@@ -6,7 +6,8 @@ document lists the tools and shows how feedback reaches an agent. Names and fiel
 ## Design rules
 
 - **Few tools, short descriptions.** Every tool description costs the agent context in every
-  session. The code review loop needs nine tools. Rarely used operations are CLI commands instead.
+  session. The code review loop needs nine tools, and two more change settings. Rarely used
+  operations are CLI commands instead.
 - **Results are compact.** A tool returns ids, counts and warnings, not file contents. Agents
   already have the code.
 - **Every call that creates something takes an idempotency key** (`key`). Repeating a call after a
@@ -52,6 +53,10 @@ and `session` fields in `submit_review` are labels for the UI on top of that.
 | `reply_to_thread` | Claims a thread, replies to it, or marks it addressed or declined |
 | `withdraw_review` | Takes a review back |
 | `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
+
+Two more tools read and change settings, so that you can adjust Review Master by asking an agent:
+`find_settings` and `change_settings`. See
+[configuration.md](configuration.md#the-mcp-tools).
 
 Planned with other kinds of review, and described in
 [extensibility.md](extensibility.md#what-agents-call): `ask_question`, `record_decision`,
@@ -369,6 +374,7 @@ Every tool has a CLI form for scripts, hooks and agents without MCP.
 | `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
 | `rvw status <review>` | Prints the current state as JSON |
 | `rvw gate <commit>` | Exits 0 only if the commit's tree is the approved head of a blocking review. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
+| `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-an-attached-index). |
 
 The command is `rvw`. `rvm` was considered and rejected because it is Ruby Version Manager's command.

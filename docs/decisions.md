@@ -16,6 +16,7 @@ Each entry gives the question, the options, a recommendation and what would chan
 | D9 | Git library | Proposed |
 | D10 | Assistant runtime | Proposed |
 | D11 | Voice providers | Proposed |
+| D12 | Settings | Proposed |
 
 ## D1: Application shell
 
@@ -282,3 +283,55 @@ model elsewhere. A cloud provider is used only when selected. All of it is confi
 of identifiers), and model size, to fix the defaults. Which browsers offer on-device recognition.
 Whether the operating system's recogniser can be reached from the daemon, or only from a packaged
 shell, which would add weight to choosing a shell in D1.
+
+## D12: Settings
+
+**Question.** Every setting should be easy for an agent to change, so that behaviour is adjusted in
+conversation. The agents that change settings are also the agents being reviewed. How are both
+true?
+
+**Recommendation.** One registry of settings in the daemon, from which the CLI, two MCP tools, the
+settings page and the reference are generated. Each setting has a class:
+
+- **Preference**: an agent's change applies at once, is logged, and can be undone.
+- **Guarded**: an agent's change is a request that you confirm with one click in the UI.
+- **Secret**: never readable, and not settable over MCP.
+
+Details are in [configuration.md](configuration.md).
+
+**Why a registry.** If settings are read ad hoc from a file, some end up reachable only from the UI
+and others only from the file, and an agent has no way to discover them. Declaring each one once,
+with a description written for a model to match against, is what makes "ask for it" work for every
+setting and not only the common ones.
+
+**Why a guarded class at all.** Without it, an agent that is told to get a review approved could
+relax the gate, switch its own work to non-blocking, or point the assistant at a different provider.
+Agents here are assumed to be cooperative, but a tool for checking their work should not rely on
+that for its own rules. The cost is one click on a small set of settings.
+
+**The proposed guarded list.**
+
+| Guarded | Why |
+| --- | --- |
+| The gate, the rubric, and policy on what needs a blocking review | They decide how strictly the agent's own work is checked |
+| Model and speech providers | They decide where code and audio are sent, and what is spent |
+| Which directories the daemon may read; the network address it listens on | They decide what the daemon can reach and who can reach it |
+| Retention | Shortening it deletes review history |
+
+Everything else is a preference, including the undo window, the wait lengths, all appearance and
+key bindings, notifications, default views, voice behaviour and the assistant's style.
+
+**Alternatives.**
+
+| Option | For | Against |
+| --- | --- | --- |
+| **Everything applies at once** | Simplest. Fully conversational. | An agent can loosen its own review. |
+| **Everything needs confirmation** | Safest. | Asking an agent to change the font and then confirming it defeats the point. |
+| **Settings only in the UI** | Familiar. | The opposite of what is wanted. |
+
+**What would change it.** If the guarded list proves annoying in daily use, items move to
+preference with a visible notice instead of a confirmation. If an agent is seen changing a
+preference in order to weaken a review (for example, shortening the undo window), that setting
+moves to guarded.
+
+**For the owner.** The guarded list is yours to set. The one above is a starting point.

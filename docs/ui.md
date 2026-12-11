@@ -196,6 +196,14 @@ voice key and speak, and the text appears as you talk. In the assistant chat, re
 sends the message, so "show me where this is used" needs no typing at all. A speech provider is
 chosen automatically for the platform. See [voice.md](voice.md).
 
+## Settings
+
+Most changes to settings are made by asking: you tell a coding agent or the assistant what you
+want, and a notice shows what changed, with an undo. The settings page exists for looking and for
+the few things only you may change. It has a search box, the handful of settings most people touch,
+a view of what differs from the defaults, and any requests from agents waiting for your
+confirmation. See [configuration.md](configuration.md).
+
 ## Keyboard
 
 Proposed defaults, in the vim tradition. All rebindable.
@@ -223,6 +231,7 @@ Proposed defaults, in the vim tradition. All rebindable.
 | `s` | Toggle split view |
 | `z` | Toggle changes only |
 | `e` | Toggle the explorer and reveal the current file |
+| `,` | Open settings |
 | `?` | Show all keys |
 
 ## How it stays fast

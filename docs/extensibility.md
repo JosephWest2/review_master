@@ -257,7 +257,16 @@ into = "response.results"
 
 [agent]
 guidance = "guidance.md"
+
+[[setting]]
+key = "default_timeout_minutes"
+type = "integer"
+default = 30
+description = "How long a playtest request stays at the top of the inbox."
 ```
+
+Settings declared here join the settings registry, so they can be searched and changed like any
+built-in setting. See [configuration.md](configuration.md#plugins).
 
 A manifest can live in the user's config directory, or in a repository under
 `.review-master/kinds/` so that a project carries its own kinds. Like the rubric, repository

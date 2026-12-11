@@ -86,6 +86,8 @@ A non-blocking review, end to end.
 - Highlighting for the first language set, with grammars built in.
 - The web client: inbox, reading list with priorities and notes, the code viewer in the default
   view, the file explorer with reveal. A desktop notification when a review arrives.
+- The settings registry exists from the first commit, with `rvw config`, `find_settings` and
+  `change_settings`. Nothing reads a tunable constant from anywhere else.
 - The core schema and the kind interface exist from the first commit, with `code_change` as the only
   implementation. Before the schema is fixed, the interface is written out on paper for `question`
   and `plan`, to catch assumptions about code early.
@@ -103,6 +105,7 @@ tool.
 - Threads with anchors, intents and claims. `wait_for_feedback`, `reply_to_thread`, `list_reviews`.
   Agent presence in the header.
 - Changes-only and split views, the fuzzy file finder, the keyboard map.
+- The settings page, the change notice with undo, and confirmation of guarded changes.
 
 **Done when** the owner leaves comments on a non-blocking review and an agent picks them up and
 replies without the owner pasting anything into chat.
@@ -165,6 +168,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | Question | Needed by |
 | --- | --- |
 | **Port.** What is the daemon's fixed port? | M1 |
+| **Guarded settings.** Which settings need your confirmation when an agent changes them? A list is proposed in [D12](decisions.md#d12-settings). | M2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
 | **Language list.** Which languages are first class in the first release? The proposal is Rust, TypeScript, Python, Go, C and C++, and Java. | Spike 1 |

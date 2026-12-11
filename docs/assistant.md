@@ -18,6 +18,7 @@ that submit reviews.
 | "Explain this." (with a selection) | Explains the selection, citing the definitions it depends on as clickable locations. |
 | "Why did this change?" (on a hunk) | Relates the hunk to the agent's summary, the item notes and the rest of the diff. |
 | "Walk me through this change." | Starts a tour: an ordered set of stops, each a location with a short narration. |
+| "Always open files in split view." | Changes the setting and shows what changed, with an undo. |
 | "What calls this, and do any callers ignore the error?" | Finds the callers with the index, reads them, and lists the ones that match. |
 
 ## The location is the shared unit
@@ -144,7 +145,10 @@ You can also speak to it. Holding the voice key records, and releasing it sends.
 
 ## What it may and may not do
 
-- **It is read-only.** It cannot change code, the repository, or anything on disk.
+- **It is read-only towards your code.** It cannot change code, the repository, or anything on
+  disk, with one exception: your Review Master settings, when you ask. It uses the same two tools
+  as outside agents, under the same rules, so a guarded setting still needs your confirmation. See
+  [configuration.md](configuration.md#who-may-change-what).
 - **It does not decide for you.** It cannot mark items, resolve threads, or give a verdict. It can
   draft a comment, which you post yourself.
 - **It moves your view only when you asked.** A request such as "take me to" navigates. Otherwise it

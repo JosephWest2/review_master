@@ -15,5 +15,8 @@ is no code yet. Start with `docs/overview.md`.
   `docs/extensibility.md`.
 - Everything works with no configuration. A change that adds a required setting, a required
   install or a first-run question needs a default that removes it. See `docs/zero-setup.md`.
+- Every setting is declared in the settings registry, so that it can be found and changed by an
+  agent. Do not design a behaviour that is tunable only through the UI or only through a file. See
+  `docs/configuration.md`.
 - Performance budgets in `docs/overview.md` are requirements. A change that affects one needs a
   measurement.
