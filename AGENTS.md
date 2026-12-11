@@ -13,5 +13,7 @@ is no code yet. Start with `docs/overview.md`.
   `docs/review-model.md`, `docs/mcp-api.md` and `docs/extensibility.md`.
 - The review core must stay independent of any one kind of review. See the rules at the end of
   `docs/extensibility.md`.
+- Everything works with no configuration. A change that adds a required setting, a required
+  install or a first-run question needs a default that removes it. See `docs/zero-setup.md`.
 - Performance budgets in `docs/overview.md` are requirements. A change that affects one needs a
   measurement.

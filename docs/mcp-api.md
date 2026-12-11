@@ -91,7 +91,7 @@ using the same tools as the built-in assistant. See
 
 | Field | Notes |
 | --- | --- |
-| `repo` | Path to a registered repository. A worktree path works; worktrees share one object database. |
+| `repo` | Path to a repository. It is registered automatically on first use. A worktree path works; worktrees share one object database. |
 | `base`, `head` | Any git revision. Resolved to commit ids on submission. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking` |
@@ -274,9 +274,9 @@ Every tool has a CLI form for scripts, hooks and agents without MCP.
 
 | Command | Does |
 | --- | --- |
-| `rvw serve` | Runs the daemon |
+| `rvw install` | Adds the MCP server to the agent clients found on the machine. The only setup step. |
+| `rvw serve` | Runs the daemon. Normally it is started on demand. |
 | `rvw mcp` | Runs the stdio MCP shim |
-| `rvw repo add <path>` | Registers a repository |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
 | `rvw wait <review>` | Blocks until there is feedback; `--verdict` waits for the verdict |
 | `rvw status <review>` | Prints the current state as JSON |

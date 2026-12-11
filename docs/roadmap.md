@@ -67,18 +67,21 @@ polling is available in the current MCP revision.
 
 A non-blocking review, end to end.
 
-- The daemon: repository registration, `get_guidelines`, `submit_review`, `get_review`, storage.
+- The daemon: automatic repository registration, `get_guidelines`, `submit_review`, `get_review`,
+  storage. Started on demand by the MCP shim.
+- `rvw install`, which adds the MCP server to the agent clients it finds.
 - Tree and blob diff, the row model, highlighting for the first language set.
 - The web client: inbox, reading list with priorities and notes, unlisted files, the code viewer in
   the default view, the file explorer with reveal.
 - The kind interface exists from the first commit, with `code_change` as its only implementation.
 
-**Done when** an agent can submit a real 20-file change and the owner can read it faster than in
-their current tool.
+**Done when** on a machine with no toolchains installed, an agent can submit a real 20-file change
+with no configuration beyond `rvw install`, and the owner can read it faster than in their current
+tool.
 
 ### M2: navigate and comment
 
-- The parser tier: definitions, references, peek, jump history, the ambiguity list.
+- The parser tier: definitions, implementations, references, peek, jump history, the ambiguity list.
 - The location list, filled by find-references and search.
 - Background indexing of the whole snapshot.
 - Threads with anchors and intents. `wait_for_feedback`, `reply_to_thread`, `list_reviews`.
@@ -99,7 +102,11 @@ waiting the whole time and no manual relay.
 
 ### M4: assistant
 
-- The provider interface, with the Anthropic and OpenAI-compatible APIs.
+- The provider interface, with the Anthropic and OpenAI-compatible APIs, and automatic discovery of
+  credentials. The installed-client backend, if it passes its checks
+  ([D10](decisions.md#d10-assistant-runtime)).
+- Voice: the speech provider interface, the per-platform defaults
+  ([D11](decisions.md#d11-voice-providers)), dictation in the composer and the chat.
 - The assistant loop, its read tools and show tools, and the location check.
 - The chat panel, view context, highlights and tours.
 - A set of test questions with known answers on a real review, to measure correctness of locations
@@ -146,6 +153,8 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Remote agents.** An agent running on another machine has commits the local repository lacks. Fetch from a shared remote on submit, or accept a bundle? | M6 |
 | **Reviewing from another machine.** Serve over a private network with the token, or stay loopback-only and rely on a tunnel? | M6 |
 | **Assistant history.** Are conversations kept with the review, and for how long? | M4 |
+| **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M4 |
+| **Language list.** Which languages are first class in the first release? Java is included on the owner's example. | M2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Several reviewers.** The model assumes one human. Is that permanent? | M7 |
 | **A hosting service.** Should a review be able to mirror its threads to a pull request? | After M6 |

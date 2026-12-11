@@ -130,6 +130,9 @@ and the name under the cursor. "This", "here" and "this function" mean what you 
 Three shortcuts start a conversation with context already attached: explain the selection, ask about
 the current hunk, and ask about the name under the cursor.
 
+You can also speak to it. Holding the voice key records, and releasing it sends. See
+[voice.md](voice.md).
+
 ## What it may and may not do
 
 - **It is read-only.** It cannot change code, the repository, or anything on disk.
@@ -148,21 +151,35 @@ produce a misleading answer.
 
 ## Providers and keys
 
+The aim is that most people configure nothing. The daemon looks for a way to reach a model in this
+order and uses the first it finds:
+
+1. A provider set explicitly in settings.
+2. A provider key already in the environment, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+3. A coding agent's command-line client that is installed and logged in on this machine. The
+   assistant runs through it with only Review Master's read-only tools enabled.
+4. A local model server on its default port.
+
+If it finds none, the chat panel shows one field to paste a key into. The key goes into the system
+keyring. Details and the reasoning are in [zero-setup.md](zero-setup.md#the-assistants-key).
+
+For those who want to choose, everything is configurable:
+
 ```toml
 [assistant]
 provider = "anthropic"
 model = "claude-opus-5-5"
 fast_model = "claude-haiku-5-5"   # optional: used for short navigation requests
-api_key_env = "ANTHROPIC_API_KEY" # or stored in the system keyring
 ```
 
 - The provider sits behind one interface: send messages with tools, receive a stream. The first
   implementations are the Anthropic API and the OpenAI-compatible API, which also covers local model
   servers.
-- The key is read by the daemon and never sent to the web client.
-- Code leaves your machine only when you use the assistant, and only to the provider you configured.
-  The chat panel says which provider is in use. The assistant can be turned off per repository.
-- With no provider configured, everything else in Review Master works. The location list, find
+- A key is read by the daemon and never sent to the web client.
+- Code leaves your machine only when you use the assistant, and only to the provider in use. The
+  chat panel names that provider, and says so the first time one was picked automatically. The
+  assistant can be turned off, globally or per repository.
+- With no provider at all, everything else in Review Master works. The location list, find
   references and search do not depend on the assistant.
 
 ## The same tools for outside agents
@@ -184,8 +201,8 @@ list and the checks stay the same. See [extensibility.md](extensibility.md).
 
 ## Open points
 
-- Whether the loop is written directly against provider APIs or built on an agent SDK. See
-  [decisions.md](decisions.md#d10-assistant-runtime).
+- Whether running through an installed coding agent's client is fast and safe enough to be the
+  no-key path. See [decisions.md](decisions.md#d10-assistant-runtime).
 - Whether conversations are kept with the review, and for how long.
 - How much of the review (summary, notes, changed-symbol outline) is placed in the prompt up front
   and how much is left to tools. This is a cost and latency trade-off to settle by measurement.

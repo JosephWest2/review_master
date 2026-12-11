@@ -15,6 +15,7 @@ Each entry gives the question, the options, a recommendation and what would chan
 | D8 | Plugin mechanism | Proposed |
 | D9 | Git library | Proposed |
 | D10 | Assistant runtime | Proposed |
+| D11 | Voice providers | Proposed |
 
 ## D1: Application shell
 
@@ -179,13 +180,42 @@ either.
 | **A small loop in the daemon**, written against provider APIs behind one interface | In-process access to the index, so tool calls cost microseconds. Full control of streaming, so show tools act the moment they arrive. Any provider with an API key. No extra runtime. | Tool-use loops, streaming and prompt caching are written and maintained here, once per provider API. |
 | **An agent SDK or a coding agent's CLI as a subprocess**, given the tools over MCP | The loop, context management and caching already exist. Could use an existing subscription instead of a key. | A second runtime to install. Slower to start. Tied to one vendor. Brings tools (file edits, shell) that must be reliably switched off. |
 
-**Recommendation.** The small loop in the daemon. The assistant's job is narrow: a handful of
-read-only tools and a handful of show tools. The latency of the first visible action is the thing
-users will feel, and it is best when the loop and the index share a process.
+**Recommendation.** Both, behind one interface, with the small loop as the main path.
 
-**Kept open.** The tools are defined once and can also be served over MCP. That makes the second
-option available later without redesign, and it is the same mechanism that would let an outside
-coding agent drive the viewer.
+The assistant's job is narrow: a handful of read-only tools and a handful of show tools. The latency
+of the first visible action is the thing users will feel, and it is best when the loop and the index
+share a process. So when a provider key is available, the daemon runs its own loop.
 
-**What would change it.** If keeping two provider APIs working costs more than expected, or if
-context management for long conversations turns into a project of its own.
+The second option earns its place because of setup. Someone using Review Master almost certainly has
+a coding agent installed and logged in, and running the assistant through that client means the
+assistant works with no key and no configuration at all. It is used when no key is found.
+
+Because the tools are defined once and can be served over MCP, the second path adds a backend, not a
+second design. It is also the mechanism that would let an outside coding agent drive the viewer.
+
+**To confirm, per client.** That it can run headless with its own tools (file edits, shell)
+reliably switched off, that this use is within its terms, and what the added latency is.
+
+**What would change it.** If the installed-client path is slow or cannot be locked down, it is
+dropped and the fallback is the one-field key prompt. If keeping two provider APIs working costs
+more than expected, the installed-client path becomes the main one.
+
+## D11: Voice providers
+
+**Question.** Dictation needs speech recognition. Which provider is the default on each platform?
+
+| Option | For | Against |
+| --- | --- | --- |
+| **The operating system's on-device recognition** | No download. Private. Usually fast. | Not every platform has one. Reaching it needs a native process with microphone permission, which a browser tab does not have. |
+| **A local model run by the daemon** | Works everywhere. Private. | A download on first use. Speed and accuracy depend on the machine and the model size. |
+| **A cloud transcription API** | Usually the most accurate, on any machine. | Needs a key. Audio leaves the machine. |
+| **The browser's built-in recognition** | Zero setup where it exists. | Missing in some browsers. Some implementations send audio to a server. |
+
+**Recommendation.** A provider interface in the daemon, with the default chosen per platform as the
+best option that keeps audio on the machine: the operating system's where it is good, the local
+model elsewhere. A cloud provider is used only when selected. All of it is configurable.
+
+**To confirm.** A measurement on each platform of latency, accuracy on review speech (which is full
+of identifiers), and model size, to fix the defaults. Whether the operating system's recogniser can
+be reached from the daemon, or only from a packaged shell, which would add weight to choosing a
+shell in D1.

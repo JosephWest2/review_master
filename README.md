@@ -11,6 +11,9 @@ and comments as you make them.
 It is a review tool, not an editor. Most of what makes an IDE heavy is there to support writing code
 by hand. Review Master leaves that out and spends the budget on speed.
 
+It works out of the box. There is no language to configure and no compiler or language server to
+install: you can review Java on a machine with no JDK.
+
 Two things sit beside the code review loop. A built-in assistant, running on your own model provider
 and key, answers questions by taking you to the code: it opens files at exact lines and lists places
 for you to click through. And code is only the first kind of review: the same loop is designed to
@@ -32,7 +35,9 @@ Start with the overview. It takes about ten minutes and links to everything else
 | [docs/mcp-api.md](docs/mcp-api.md) | The MCP tools agents use, with example payloads, and how feedback reaches them |
 | [docs/code-intelligence.md](docs/code-intelligence.md) | Reading git without a checkout, diffing, highlighting, go-to-definition in tiers |
 | [docs/ui.md](docs/ui.md) | Layout, the code viewer, the file explorer, keyboard, commenting |
+| [docs/zero-setup.md](docs/zero-setup.md) | What "works out of the box" means, and the default that removes each piece of setup |
 | [docs/assistant.md](docs/assistant.md) | The built-in AI guide: chat that navigates, location lists, tours, providers |
+| [docs/voice.md](docs/voice.md) | Dictating comments and questions, and how speech providers are chosen |
 | [docs/extensibility.md](docs/extensibility.md) | Kinds of review beyond code: questions, decisions, plugins |
 | [docs/decisions.md](docs/decisions.md) | Each architecture decision: options, recommendation, what would change it |
 | [docs/roadmap.md](docs/roadmap.md) | Spikes, milestones, open questions |

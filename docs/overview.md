@@ -17,7 +17,18 @@ listed first. Each has a recommendation, and the reasoning is in [decisions.md](
 | 2 | How the code view is built: a custom read-only renderer, CodeMirror 6, or an existing diff component | A custom read-only renderer fed by rows the daemon computes. Confirm with a spike against CodeMirror 6. |
 | 3 | How far go-to-definition goes without a language server | Parser-based navigation is always on. Precise indexes (SCIP) and a live language server are optional tiers. The first spike measures whether the parser-based tier is good enough. |
 | 4 | How a blocking review is enforced | The agent waits for the verdict over MCP, and a `rvw gate` command gives git hooks and CI an exit code. Nothing is enforced on a hosting service in the first version. |
-| 5 | How the built-in assistant runs: a small loop written against provider APIs, or an existing agent SDK | A small loop in the daemon behind a provider interface, with read-only tools. |
+| 5 | How the built-in assistant reaches a model with as little setup as possible | A small loop in the daemon for providers with a key, found automatically in the environment. With no key, run through a coding agent's client that is already installed and logged in. |
+
+## Priorities
+
+Four things decide trade-offs throughout the design, in this order after correctness:
+
+1. **Fast.** Every interaction has a budget, listed below.
+2. **Out of the box.** Nothing to configure before first use: no language setup, no compiler, no
+   language server. Every feature has a default that works. See [zero-setup.md](zero-setup.md).
+3. **Minimal.** It is for viewing and exploring code, not editing it. The UI shows what a review
+   needs and little else.
+4. **Good defaults, full configurability.** Options exist and none is required.
 
 ## Recommended architecture
 
@@ -172,10 +183,11 @@ exists and can be measured in each candidate. Full reasoning: [decisions.md](dec
 | --- | --- | --- |
 | Daemon | Rust, async HTTP server (axum on tokio) | One binary: daemon, CLI and MCP stdio shim |
 | Git access | gitoxide (`gix`) | Reads objects, diffs trees with rename tracking, diffs blobs. Falls back to the `git` binary where it lacks a feature. |
-| Parsing | tree-sitter | One parse per file version serves highlighting, symbols, folding and the changed-symbol outline |
+| Parsing | tree-sitter, with grammars compiled into the binary | One parse per file version serves highlighting, symbols, folding and the changed-symbol outline. Nothing to install per language. |
 | MCP | `rmcp`, the official Rust SDK | Streamable HTTP on the daemon and a stdio shim. Confirm client behaviour in a spike. |
 | Storage | SQLite for review state, a blob-keyed cache for derived data | Cache format to be settled in the first spike |
 | Assistant | A tool-use loop in the daemon over a provider interface | Anthropic and OpenAI-compatible APIs first. Optional: everything else works without it. |
+| Voice | A speech provider interface in the daemon | The default is chosen per platform. See [voice.md](voice.md). |
 | Web client | TypeScript, SolidJS, Vite | The framework is a low-stakes choice because the code viewer is framework-independent |
 | Code viewer | Custom virtualized read-only renderer | See decision 2 |
 | Shell | None at first | See decision 1 |
@@ -196,6 +208,8 @@ milestone keeps a benchmark for the ones it touches.
 | Assistant: first location list or navigation for a request the index can answer | 2 s, most of it the provider's response time |
 | Background index of a 5,000-file snapshot, cold | 10 s, without blocking the UI |
 | Daemon memory when idle | under 50 MB |
+| Dictation: first partial text after you start speaking | 500 ms with a local provider |
+| Setup steps between installing and seeing a first review | none required |
 | Client JavaScript, compressed | under 200 KB |
 
 ## Scope
@@ -210,6 +224,7 @@ milestone keeps a benchmark for the ones it touches.
 - Blocking and non-blocking reviews, check-offs, text-anchored comments, and delivery of all of it
   to agents as it happens.
 - A built-in assistant that answers by navigating: location lists, highlights, tours, explanations.
+- Voice dictation for comments, assistant requests and answers.
 - A second kind of review, the question, to prove the core is not tied to code.
 
 **Deliberately left out**
@@ -232,7 +247,9 @@ The daemon reads source code and takes instructions from agents, so its defaults
 
 - It listens on the loopback interface only, checks the `Host` header, and requires a token for MCP
   and HTTP.
-- It only reads repositories that have been registered with it.
+- It only reads repositories that have been registered with it. A repository is registered
+  automatically the first time a local agent holding the token submits a review for it, so this
+  costs no setup. The daemon can be restricted to listed directories.
 - The parser tier and the attached-index tier never execute repository code. The live language
   server tier can (build scripts, macros), so it is opt-in per repository.
 - Text from agents (titles, notes, replies) and file contents are rendered as text, never as HTML.
@@ -257,6 +274,10 @@ The daemon reads source code and takes instructions from agents, so its defaults
 | A framework for changes or decisions, not only code | [extensibility.md](extensibility.md) |
 | Posting plain questions so they do not get lost in a long session | [extensibility.md](extensibility.md#the-kinds-planned) |
 | User plugins for new kinds, such as a 3D viewer or a gameplay decision | [extensibility.md](extensibility.md#plugins) |
-| An integrated AI on your own provider and key | [assistant.md](assistant.md#providers-and-keys) |
+| An integrated AI on your own provider and key, with as little setup as possible | [assistant.md](assistant.md#providers-and-keys), [zero-setup.md](zero-setup.md#the-assistants-key) |
+| Everything works out of the box: no language configuration, no compiler needed | [zero-setup.md](zero-setup.md) |
+| Go to definition and go to implementation out of the box | [code-intelligence.md](code-intelligence.md#tier-0-the-parser) |
+| Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
+| Voice input with a good default provider per platform and full configurability | [voice.md](voice.md) |
 | The AI lists related files in a box you click through, to exact lines | [assistant.md](assistant.md#the-location-is-the-shared-unit) |
 | The AI navigates you to exact spots and highlights them, and shows usages | [assistant.md](assistant.md#how-it-works) |

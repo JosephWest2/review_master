@@ -114,6 +114,8 @@ For each blob the daemon extracts, with tree-sitter queries:
   container, and the signature line;
 - **scopes and local bindings**: parameters, local variables, and where each is visible;
 - **imports**: which names come from which module path;
+- **type relations**: which types implement, extend or inherit from which (an `impl Trait for
+  Type`, a class that `implements` or `extends`);
 - **references**: identifier occurrences, with a syntactic role where the grammar gives one (call,
   type position, field access).
 
@@ -148,6 +150,12 @@ saying whether it is exact, precise or a best match.
 
 **Find references** is the same index read the other way: occurrences of a name, filtered the same
 way. It is labelled as a syntactic match.
+
+**Go to implementation** uses the type relations. On an interface or trait, it lists the types that
+implement it. On a method declared in one, it lists the methods of that name in the implementing
+types. On a class, it lists its subclasses. The relations are read from declarations, so types that
+satisfy an interface without declaring it (Go, TypeScript's structural typing) are found only by
+matching method names, and the results say so.
 
 ### Tier 1: an attached index
 
@@ -187,12 +195,28 @@ is the reason tier 0 stops at imports plus ranked lookup, and leaves full precis
 
 ## Languages
 
-A language needs a tree-sitter grammar and four small query files: highlights, definitions, scopes
-and imports. An import resolver is optional and written in Rust.
+Nothing about a language is configured or installed. The language of each file is detected from its
+name, its extension and its first line. The grammars and queries are compiled into the binary. No
+compiler, runtime or language server is used: reviewing Java needs no JDK, and reviewing Rust needs
+no cargo. See [zero-setup.md](zero-setup.md).
 
-The first set, chosen because they are what the owner's repositories use: Rust, TypeScript and
-JavaScript (with JSX), Python, Go, Zig, C and C++. Markup and config formats (Markdown, JSON, TOML,
-YAML, HTML, CSS, SQL, shell) get highlighting only.
+A language is supported at one of three levels:
+
+| Level | What works | What it needs |
+| --- | --- | --- |
+| **Highlight** | Syntax highlighting, folding | A grammar and a highlight query |
+| **Navigate** | Plus outlines, go-to-definition by scope and name lookup, find-references, go-to-implementation | Queries for definitions, scopes and type relations |
+| **First class** | Plus import resolution, and a measured accuracy bar | An import resolver, written in Rust, and a place in the benchmark |
+
+Proposed for the first release:
+
+- **First class:** Rust, TypeScript and JavaScript (with JSX), Python, Go, Java.
+- **Navigate:** C, C++, C#, Kotlin, Swift, Ruby, PHP, Zig.
+- **Highlight:** Markdown, JSON, TOML, YAML, HTML, CSS, SQL, shell and other config and markup
+  formats.
+
+Compiling many grammars in makes the binary larger, by an estimated few tens of megabytes. That is
+the price of nothing to install, and the first spike measures it.
 
 ## Measuring it
 
@@ -210,5 +234,6 @@ Proposed bar for a first-class language:
 | A wrong single-result jump (no list shown) | under 2% |
 | Lookup time with a warm index | under 30 ms at the 95th percentile |
 
-A language that misses the bar still gets tier 0, with tier 1 recommended in the UI for that
-repository.
+A language that misses the bar is not listed as first class. It still gets tier 0, and its results
+are labelled as best matches more often. The UI does not push the optional tiers: they are there for
+people who look for them.

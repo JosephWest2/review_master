@@ -7,6 +7,8 @@ keyboard-first. This document describes the layout and the interactions. Visual 
 
 - **Nothing you did not ask for.** No editing, no terminal, no extensions panel, no settings
   sprawl. Each control on screen serves reading, deciding or commenting.
+- **It works before you configure anything.** Every option has a default chosen to be right for
+  most people. Changing an option is remembered. There is no first-run wizard.
 - **The next thing is always one key away.** The reading list is a queue. Accepting an item moves
   to the next.
 - **Never wait, never lose your place.** Files open from precomputed data. The next item is
@@ -110,6 +112,8 @@ saying so. That is where go-to-definition usually lands.
   Several results open a list in place, best match first, with each candidate's signature and path.
   A badge says whether the answer is exact, precise or a best match. See
   [code-intelligence.md](code-intelligence.md#go-to-definition-in-tiers).
+- **Go to implementation** on an interface, a trait or one of its methods lists the implementing
+  types or methods.
 - **Peek** shows the definition in an inline panel without leaving the file.
 - **Find references** lists uses of a name, with those inside the change first. The results open in
   the location list.
@@ -166,7 +170,14 @@ A chat panel for asking about the code and being taken to it. It is described in
   name.
 - It never marks, resolves or approves. It can draft a comment for you to post.
 
-With no model provider configured, the panel is hidden and nothing else changes.
+If no way to reach a model is found, the panel shows one field for a key and nothing else changes.
+
+## Voice
+
+Every text field accepts dictation: the comment composer, the assistant chat, answer boxes. Hold the
+voice key and speak, and the text appears as you talk. In the assistant chat, releasing the key
+sends the message, so "show me where this is used" needs no typing at all. A speech provider is
+chosen automatically for the platform. See [voice.md](voice.md).
 
 ## Keyboard
 
@@ -181,11 +192,13 @@ Proposed defaults, in the vim tradition. All rebindable.
 | `c` | Comment on the line or selection |
 | `gd` | Go to definition |
 | `gr` | Find references |
+| `gi` | Go to implementation |
 | `K` | Peek the definition |
 | `Ctrl-o` / `Ctrl-i` | Back / forward in jump history |
 | `]q` / `[q` | Next / previous entry in the location list |
 | `a` | Open the assistant with the current context |
 | `ga` | Ask the assistant to explain the selection or the name under the cursor |
+| `Ctrl-Space` (hold or tap) | Dictate into the focused field, or to the assistant when no field is focused |
 | `Ctrl-p` | Find a file |
 | `/` | Search in the file |
 | `s` | Toggle split view |
