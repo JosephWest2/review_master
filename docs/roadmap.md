@@ -31,7 +31,9 @@ nothing installed?
 
 **Method.** A Rust command-line program. It reads a repository at a commit through the object
 database, parses every file with tree-sitter, builds the name index and answers definition queries.
-Run it on real diffs from repositories covering Rust, TypeScript, Python, Go, C and C++, and Java.
+Run it on real diffs from repositories covering Rust, TypeScript, Python, Go, C and C++, Java, C#
+and PHP. The PHP sample includes both a Composer project with namespaces and older code that
+uses `require`.
 Sample about 200 identifiers per language from changed lines, including names that come from
 libraries. Compare each answer with a language server's answer for the same position. Run it once
 with and once without the cheap type hints, to see what they are worth.
@@ -195,7 +197,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Without a pointer.** Is a target set by jumps and search enough for keyboard-only use and for a screen reader? ([D15](decisions.md#d15-pointing-not-a-cursor)) | Spike 2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
-| **Language list.** Which languages are first class in the first release? The proposal is Rust, TypeScript, Python, Go, C and C++, and Java. | Spike 1 |
+| **Language list.** Which languages are first class in the first release? The list is Rust, TypeScript and JavaScript, Python, Go, C and C++, Java, C# and PHP. The owner added C# and PHP on 2026-12-11. Are any others wanted? | Spike 1 |
 | **Retention.** How long are closed reviews, their pinned commits and the cache kept? | M3 |
 | **Assistant history.** Are conversations kept with the review, and for how long? | M5 |
 | **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M5 |

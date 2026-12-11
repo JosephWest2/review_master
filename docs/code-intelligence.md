@@ -212,8 +212,8 @@ Resolution follows the steps in the diagram. Each step is narrower and more cert
    no import (Go, Java, Kotlin, C#, Swift), the name is looked up in the file's package.
 4. **Import.** The file imports the name. A per-language resolver maps the module path to a file in
    the snapshot (Rust's module tree and `use` paths, TypeScript's relative imports and path aliases,
-   Python packages, Go package directories, Java packages, C and C++ includes) and finds the
-   definition there. If the
+   Python packages, Go package directories, Java packages, C and C++ includes, C# namespaces and
+   `using` directives, PHP namespaces and `use` statements) and finds the definition there. If the
    import points outside the repository, the answer is "defined outside this repository", with the
    import shown. That is a correct answer, not a failure.
 5. **Name lookup.** The name is looked up across the whole snapshot. Candidates are filtered by
@@ -363,10 +363,29 @@ A language is supported at one of three levels:
 
 Proposed for the first release:
 
-- **First class:** Rust, TypeScript and JavaScript (with JSX), Python, Go, C and C++, Java.
-- **Navigate:** C#, Kotlin, Swift, Ruby, PHP, Zig, Lua.
+- **First class:** Rust, TypeScript and JavaScript (with JSX), Python, Go, C and C++, Java, C#,
+  PHP.
+- **Navigate:** Kotlin, Swift, Ruby, Zig, Lua.
 - **Highlight:** Markdown, JSON, TOML, YAML, HTML, CSS, SQL, shell and other config and markup
   formats.
+
+C# and PHP are first class at the owner's request (2026-12-11). Each has something its resolver
+must handle that the other first-class languages do not:
+
+- **C#.** A `using` names a namespace, not a file, and a namespace can be spread over any number
+  of files and directories. So the resolver works from an index of which files declare which
+  namespace, not from paths. Also in scope: `global using`, `using static`, aliases,
+  file-scoped namespaces, and partial types, where one type has several definitions and all of
+  them are listed.
+- **PHP.** A `use` names a class by namespace, and the file is found through the autoload rules
+  in `composer.json` (PSR-4 prefixes mapped to directories), read from the snapshot. Nothing is
+  run and Composer is not needed. `vendor/` is usually not committed, so names from packages
+  are reported as defined outside the repository. Older code that uses `require` and `include`
+  with literal paths is resolved by path. Paths built at run time are not resolved and fall to
+  the ranked list.
+
+Like every first-class language, both have to pass the bar under
+[Measuring it](#measuring-it).
 
 Compiling many grammars in makes the binary larger. Comparable tools that bundle 30 to 60 grammars
 ship binaries of roughly 50 to 100 MB. That is the price of nothing to install, and the first spike
