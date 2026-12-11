@@ -38,7 +38,9 @@ follows in a later milestone.
 they are inputs to the decision at the end of milestone 2:
 
 - A link clicked in a chat window opens a new tab each time. A shell can register as the handler
-  and route every link into one window.
+  and route every link into one window. Part of this can be had without a shell: when a client is
+  already open, the daemon can tell it to navigate, and the new tab says so and can be closed. A tab
+  cannot bring another window to the front, so this is a mitigation and not a fix.
 - The browser keeps some keys for itself.
 - The operating system's speech recognition can only be reached from a native process (see D11).
 - Desktop notifications from a tab need the tab to be open. The daemon can send them itself.
@@ -112,7 +114,9 @@ need for it.
 `rvw gate <commit>` exits 0 only if that commit's tree id equals the head tree of an approved
 revision that is still the review's latest. A commit that is in no review fails. So does anything
 added, amended or rebased after approval, unless the result has the same tree. Comparing trees and
-not commit ids means a rebase or squash that changes nothing passes.
+not commit ids means a rebase or squash that changes nothing passes. A response still inside its
+undo window does not count. In a hook, the commit to check is the tip of the branch being pushed or
+merged in, not the merge commit that results.
 
 **Where it runs.** The gate asks the local daemon, so it works in a local git hook (pre-push, or
 pre-merge on the machine where the merge happens). It does not work in hosted CI, which cannot reach
@@ -221,7 +225,7 @@ it does not cover, and each gets a defined behaviour:
 | Case | Behaviour |
 | --- | --- |
 | A repository using the reftable ref format | Fall back to the `git` binary for ref resolution |
-| A partial clone, where objects are fetched on demand | Fall back to the `git` binary, which can fetch. Refuse with a message if the object cannot be had. |
+| A partial clone, where objects are fetched on demand | Refuse with a message if an object is missing. The daemon never fetches, because a fetch runs external programs. |
 | A SHA-256 repository | Refuse with a clear message until support exists |
 
 **The fallback is hardened.** The `git` binary can run programs named in a repository's

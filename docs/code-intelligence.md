@@ -146,9 +146,14 @@ Resolution follows the steps in the diagram. Each step is narrower and more cert
 
 **When it jumps and when it lists.** Steps 1 to 4 can jump, because each rests on something the
 code says. Step 5 is a guess from the name alone, so it always shows a list, even when the list has
-one entry. This matters most for member access: in `x.get()` where `x` is a type from a library, an
-unrelated `get` somewhere in the repository would otherwise look like the answer. While background
-indexing is still running, a lookup that reaches step 5 says the list may be incomplete.
+one entry. While background indexing is still running, a lookup that reaches step 5 says the list
+may be incomplete.
+
+**Member access is the exception.** In `x.get()`, the name `get` belongs to whatever type `x` has,
+and the parser does not know that type. A function called `get` in the same file or package is not
+evidence. So a name used as a member skips steps 2 to 4 and goes to the ranked list, unless the
+receiver is `self` or `this` inside a type, or a type hint identifies the receiver's type. Without
+this rule, `x.get()` on a library type would jump confidently to an unrelated `get`.
 
 Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
 constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of
@@ -276,7 +281,7 @@ behaviour, so that nothing is slow or wrong by surprise.
 | CRLF and mixed line endings | Line endings are normalised for display. A change that only alters line endings is shown as such. |
 | Renames | Detected by similarity, with git's default threshold. Because the agent's own `git diff` may pair files differently, an item may name either path. |
 | Too many candidates for rename detection | Detection is skipped above a limit and the files show as added and removed, with a notice. |
-| Shallow clone, or a commit whose objects are missing | The submission is refused with a message naming what is missing. |
+| Shallow or partial clone, or any commit whose objects are missing locally | The submission is refused with a message naming what is missing. The daemon never fetches. |
 | A diff with no changes | The submission is refused. |
 | No merge base, or several | The submission is refused for `merge_base`, with a suggestion to use `direct`. |
 

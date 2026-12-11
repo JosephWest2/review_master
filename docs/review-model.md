@@ -41,7 +41,9 @@ erDiagram
         string status "pending, responded, withdrawn, closed"
         string title
         string summary
+        string scope "the repository"
         string agent
+        string session
         string follows "an earlier review, optional"
     }
     REVISION {
@@ -65,12 +67,12 @@ erDiagram
     THREAD {
         string intent "must_fix, suggestion, question or note"
         string state
-        string anchor
+        string anchor "summary, quote and data"
         string claimed_by
     }
     RESPONSE {
         string outcome "approved or changes_requested"
-        string note
+        string body "a note, and any gate override"
     }
     EVENT {
         int seq
@@ -106,7 +108,9 @@ work submits the two ends.
 **Work that is not committed** can be submitted too, with `head: "WORKTREE"`. Agents often finish
 with a dirty tree, and many are told not to commit without being asked. The daemon snapshots the
 working tree (tracked changes and untracked files that are not ignored) into a commit object that is
-on no branch. It does not touch the index, the working tree or any branch.
+on no branch. It does not touch the index, the working tree or any branch. Untracked files are
+included only up to a size and count limit. Anything over the limit is left out and named in a
+warning, so that build output or a stray secrets file does not end up in a git object.
 
 **Pinning.** The daemon creates a ref for each commit under `refs/review-master/` in the repository.
 Without it, git could delete the commits during garbage collection once a branch is rebased or
@@ -190,8 +194,8 @@ The defaults need no setup. Two places can override them:
 - files in a repository: `.review-master/rubric.md` for the rubric and `.review-master/config.toml`
   for gate rules and for policy, such as paths that always need a blocking review.
 
-Repository files are read from the repository's default branch, never from the commits under
-review, so a change cannot loosen the rules it is reviewed under. Any change to files under
+Repository files are read from the repository's default branch (the branch `origin/HEAD` points
+at, or else the local `main` or `master`; it can be set), never from the commits under review, so a change cannot loosen the rules it is reviewed under. Any change to files under
 `.review-master/` is treated as high priority whatever the agent says.
 
 ## Modes
@@ -239,9 +243,8 @@ respond. For a code change the outcomes are `approved` and `changes_requested`.
 ```mermaid
 stateDiagram-v2
     [*] --> pending: agent submits
-    pending --> responded: you give a response
+    pending --> responded: your response is delivered
     responded --> pending: agent submits a revision
-    responded --> pending: you undo, within the undo window
     pending --> withdrawn: agent withdraws
     responded --> withdrawn: agent withdraws
     pending --> closed: you close it
@@ -254,18 +257,22 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | | The agent submits | `pending` | `review.submitted` |
 | `pending` | You open it for the first time | `pending` | `review.opened` |
-| `pending` | You approve | `responded`, outcome `approved` | `response.set` |
-| `pending` | You request changes | `responded`, outcome `changes_requested` | `response.set` |
-| `responded` | You undo within the undo window | `pending` | none: the response was never delivered |
+| `pending` | You approve, and the undo window passes | `responded`, outcome `approved` | `response.set` |
+| `pending` | You request changes, and the undo window passes | `responded`, outcome `changes_requested` | `response.set` |
+| `pending` | You undo within the undo window | `pending` | none |
 | `responded` or `pending` | The agent submits a revision | `pending` | `revision.added` |
 | `pending` or `responded` | The agent withdraws | `withdrawn` | `review.withdrawn` |
 | `pending` | You close it without responding | `closed` | `review.closed` |
-| `responded` | You close it, or the agent reports the work merged | `closed` | `review.closed` |
+| `responded` | You close it, or the daemon finds the approved head merged into the default branch | `closed` | `review.closed` |
+| any open status | You switch the mode | unchanged | `review.mode_changed` |
 
-**The undo window.** A response is held for a short time (15 seconds by default) before it is
-delivered, and during that time you can take it back. After that it stands. This avoids the case
-where you undo an approval after the agent has already merged on it. If you change your mind later,
-you comment, and the fix arrives as a follow-up review.
+**The undo window.** When you give a response, it is not part of the review's state yet. It is held
+for a short time (15 seconds by default), like a draft, and you can take it back. During the window
+the review is still `pending` everywhere an agent can look: `get_review`, a wait result, and
+`rvw gate`. When the window passes the response is delivered: the status becomes `responded` and
+the event is appended. After that it stands. This avoids the case where you undo an approval after
+the agent has already merged on it. If you change your mind later, you comment, and the fix arrives
+as a follow-up review.
 
 A non-blocking review uses the same statuses: it is `pending` until you close it, and it may never
 be `responded`.
@@ -311,7 +318,7 @@ to the review, with no lines.
 ```mermaid
 stateDiagram-v2
     [*] --> open
-    open --> addressed: agent replies with a revision that fixes it
+    open --> addressed: agent submits a revision that addresses it
     open --> declined: agent explains why not
     addressed --> resolved: human confirms
     declined --> resolved: human accepts
@@ -325,7 +332,9 @@ An agent can move a thread to *addressed* or *declined*. Only you can resolve it
 resolve addressed threads automatically when the anchored lines changed in the new revision.
 
 **Claims.** Several agents may work in one repository. Before working on a thread an agent claims
-it, and a claimed thread is not offered to others. A claim lapses if the agent goes quiet.
+it, and a claimed thread is not offered to others. A claim is a field on the thread, not a state.
+It records the claiming session, and it lapses when that session has made no call for 30 minutes
+(a setting).
 
 **Authorship.** A comment records who wrote it. A comment that the built-in assistant drafted and
 you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that
@@ -369,9 +378,11 @@ Every state change appends an event with a sequence number that only increases.
 | `item.marked` | You accept an item, mark it needs changes, or clear a mark |
 | `items.amended` | The agent changes the reading list. Lists items whose priority was lowered or that were removed after you marked them. |
 | `thread.created`, `comment.added` | You or an agent comment |
-| `thread.state_changed` | A thread is claimed, addressed, declined, resolved or reopened |
+| `thread.claimed` | An agent session claims a thread, or a claim lapses |
+| `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
 | `response.set` | Your response is delivered, after the undo window |
 | `revision.added` | The agent submits a revision |
+| `review.mode_changed` | You switch the review between blocking and non-blocking |
 | `review.withdrawn`, `review.closed` | The review ends |
 
 Events are notifications. The stored review is the truth. If you accept an item and then clear the

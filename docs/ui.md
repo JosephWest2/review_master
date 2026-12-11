@@ -207,6 +207,7 @@ Proposed defaults, in the vim tradition. All rebindable.
 | `]c` / `[c` | Next / previous change in the file |
 | `x` | Accept the item and move to the next |
 | `r` | Mark the item needs changes |
+| `v` / `V` | Select text / whole lines, to comment on or to ask the assistant about |
 | `c` | Comment on the line or selection |
 | `gd` | Go to definition |
 | `gr` | Find references |

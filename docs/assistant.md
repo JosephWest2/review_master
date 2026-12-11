@@ -171,9 +171,9 @@ locations.
 The aim is as little setup as a model allows. The daemon looks for a way to reach one in this order
 and uses the first it finds:
 
-1. A provider set explicitly in settings.
-2. A provider key already in the daemon's environment, such as `ANTHROPIC_API_KEY` or
-   `OPENAI_API_KEY`.
+1. A provider set explicitly in settings, or a key that `rvw install` found in your shell and you
+   agreed to store.
+2. A provider key in the daemon's environment, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
 3. A local model server on its default port.
 
 If it finds none, the chat panel shows one field to paste a key into. The key goes into the system

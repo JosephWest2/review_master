@@ -56,8 +56,8 @@ flowchart TB
 | **Item target**: what a reading-list item points at | A file and line ranges | Nothing; a question has no items |
 | **Anchor**: what a comment attaches to | Side, path, lines, columns | A span of the question text, or nothing |
 | **Response**: the shape of your final answer | Approved or changes requested | The chosen options, free text, or both |
-| **Completeness rule** | Every changed file has an item | None |
-| **Carry-forward**: what survives a new revision | Marks and threads, by content id | Not applicable |
+| **Completeness rule** | Every changed hunk is covered by an item | None |
+| **Carry-forward**: what survives a new revision | Items, marks and threads, by content | Not applicable |
 | **Renderer**: how you see it | The code viewer | Text, choices, an answer box |
 | **Agent guidance**: when and how to use it | The priority rubric | When to ask instead of deciding |
 | **Assistant tools**: what the built-in assistant can read | Files, diffs, definitions, references | The question and its context |
@@ -94,10 +94,14 @@ erDiagram
     REVIEW {
         string id
         string kind
+        string scope "usually a repository"
         string mode "blocking or non_blocking"
         string status "pending, responded, withdrawn, closed"
+        string title
+        string summary
         string agent
         string session
+        string follows "an earlier review, optional"
     }
     REVISION {
         int number
@@ -111,11 +115,14 @@ erDiagram
     }
     MARK {
         string state
+        int revision
     }
     THREAD {
         string intent
         string state
+        string claimed_by
         string anchor_summary
+        string anchor_quote "optional"
         json anchor_data "validated by the kind"
     }
     RESPONSE {
@@ -128,6 +135,9 @@ erDiagram
         json data
     }
 ```
+
+**Scope** is what a review belongs to, which the inbox groups by and policy is looked up for. It is
+usually a repository, and every submission names one, a question included.
 
 **Status** is the core's and has four values for every kind: `pending` (waiting for you),
 `responded`, `withdrawn` and `closed`. What you answered is the **outcome**, which the kind
@@ -164,6 +174,7 @@ it, and the agent can wait on it or carry on.
 
 ```json
 {
+  "repo": "/home/me/dev/app",
   "question": "The export endpoint can stream rows or build the file in memory. Which do you want?",
   "choices": [
     { "id": "stream", "label": "Stream", "detail": "Constant memory. Errors after the first byte cannot change the status code." },
@@ -301,6 +312,7 @@ agent to call correctly:
 | `submit_review` | `code_change` |
 | `ask_question` | `question` |
 | `record_decision` | `decision` |
+| `submit_plan` | `plan` |
 
 Plugin kinds share two generic tools, so that installing a plugin does not add to every agent's tool
 list:
@@ -326,5 +338,8 @@ kind:
    shell. The code viewer is mounted as the renderer for one kind.
 4. Events carry the kind and an anchor made of a summary and opaque data. Nothing in delivery
    assumes lines and paths.
-5. The `question` kind is built straight after blocking code reviews work, as the first check that
-   rules 1 to 4 held. The `plan` kind is the second and harder check.
+5. Before the core schema is fixed in the first milestone, the kind interface is written out on
+   paper for `question` and for `plan`, to find what the core would have to assume. `plan` matters
+   most, because it has anchors and revisions that are not code.
+6. The `question` kind is built straight after blocking code reviews work, as the first check in
+   running code that rules 1 to 4 held.

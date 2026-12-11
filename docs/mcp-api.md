@@ -34,6 +34,11 @@ versions, and the [third spike](roadmap.md#spike-3-mcp-client-behaviour) measure
 
 The official Rust SDK, `rmcp`, provides both transports.
 
+**Every call carries the caller's session.** The shim attaches a session id to each call it
+forwards, and an HTTP client sends one as a header. The daemon uses it to record who claimed a
+thread, to leave an agent's own actions out of its wait results, and to show presence. The `agent`
+and `session` fields in `submit_review` are labels for the UI on top of that.
+
 ## Tools
 
 | Tool | Purpose |
@@ -122,10 +127,11 @@ The response:
     { "id": "it_1", "path": "src/auth/session.rs", "priority": "high", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_1" },
     { "id": "it_3", "path": "src/auth/mod.rs", "priority": "medium", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_3" },
     { "id": "it_5", "path": "src/auth/session.rs", "priority": "unlisted", "rest_of_file": true, "url": "http://127.0.0.1:4810/r/rv_7f3a/it_5" },
-    { "id": "it_6", "path": "src/util/time.rs", "priority": "unlisted", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_6" }
+    { "id": "it_6", "path": "src/util/time.rs", "priority": "unlisted", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_6" },
+    { "id": "it_7", "path": "src/auth/mod.rs", "priority": "unlisted", "rest_of_file": true, "url": "http://127.0.0.1:4810/r/rv_7f3a/it_7" }
   ],
   "warnings": [
-    { "code": "unlisted_changes", "items": ["it_5", "it_6"] },
+    { "code": "unlisted_changes", "items": ["it_5", "it_6", "it_7"] },
     { "code": "range_outside_change", "item": "it_3", "lines": [10, 14] }
   ],
   "cursor": 1041
@@ -150,6 +156,8 @@ Three things make a link dependable:
   that it gets the first time the UI is opened through `rvw open`, which `rvw install` does as its
   last step. The browser session is separate from the token agents use, and requests are checked
   for origin.
+- **An unpaired browser is told what to do.** A new default browser, or one whose cookies were
+  cleared, gets a page that says to run `rvw open` once. It does not get the review.
 - **Opening a link is fast from cold.** A click in a chat window opens a new browser tab, so the
   client has to start quickly every time. That has its own budget in
   [overview.md](overview.md#performance-budgets). A packaged shell could route links into one

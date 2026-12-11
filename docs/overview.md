@@ -87,7 +87,7 @@ flowchart TB
 **1. A review compares two immutable commits, so nothing needs a checkout.** The daemon reads file
 contents straight from the repository's object database. Every file version has a content id (the
 blob id), and everything computed from a file (its syntax tokens, its symbols, its diff against
-another version) is cached under that id for good. Two commits that share 99% of their files share
+another version) is cached under that id and never goes stale. Two commits that share 99% of their files share
 99% of the cached work. This is what makes go-to-definition work on a diff with no working tree and
 no build. See [code-intelligence.md](code-intelligence.md).
 
@@ -108,8 +108,8 @@ fast, and it is honest about ambiguity: when a name has several possible definit
 ranked list instead of jumping to a guess. Two optional tiers add precision: a prebuilt index that
 the agent attaches, and a live language server.
 
-**5. The client is thin and read-only.** There is no editing, so the client needs none of an
-editor's machinery. It draws rows the daemon computed. Because the client only speaks a documented
+**5. The client is thin and read-only.** There is no editing, so the client needs little of an
+editor's machinery: no parsing, no diffing, no typing. It draws rows the daemon computed. Because the client only speaks a documented
 protocol, it can be replaced (for example by a native one) without touching the daemon.
 
 **6. A location is the shared unit, for you and for the AI.** A location is a file and a line range
@@ -136,7 +136,7 @@ sequenceDiagram
 
     A->>D: submit_review(repo, base, head, mode, items)
     D->>G: resolve both commits, diff the two trees
-    D->>D: validate items against the diff, add unlisted files
+    D->>D: validate items against the diff, add unlisted items
     D->>D: parse changed files (highlight, symbols)
     D-->>A: review id, links, warnings
     D-)D: index the rest of the snapshot in the background
@@ -243,7 +243,8 @@ milestone keeps a benchmark for the ones it touches.
   to agents as it happens.
 - A built-in assistant that answers by navigating: location lists, highlights, tours, explanations.
 - Voice dictation for comments, assistant requests and answers.
-- A second kind of review, the question, to prove the core is not tied to code.
+- A second kind of review, the question, so that questions in a long session do not get lost. It
+  is also the first check that the core is not tied to code.
 
 **Deliberately left out**
 

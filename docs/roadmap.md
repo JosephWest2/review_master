@@ -85,9 +85,10 @@ A non-blocking review, end to end.
 - Tree and blob diff, the row model, hunk coverage and unlisted items, the degraded cases.
 - Highlighting for the first language set, with grammars built in.
 - The web client: inbox, reading list with priorities and notes, the code viewer in the default
-  view, the file explorer with reveal. Desktop notifications.
+  view, the file explorer with reveal. A desktop notification when a review arrives.
 - The core schema and the kind interface exist from the first commit, with `code_change` as the only
-  implementation.
+  implementation. Before the schema is fixed, the interface is written out on paper for `question`
+  and `plan`, to catch assumptions about code early.
 
 **Done when** on a machine with no toolchains installed, an agent can submit a real 20-file change
 with no configuration beyond `rvw install`, and the owner can read it faster than in their current

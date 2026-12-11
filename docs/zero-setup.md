@@ -74,10 +74,14 @@ setup. The aim is that most users still do nothing.
 
 The daemon looks for a way to reach a model, in this order:
 
-1. A provider set explicitly in settings.
-2. A provider key already in the daemon's environment (for example `ANTHROPIC_API_KEY` or
+1. A provider set explicitly in settings, or a key stored during `rvw install`.
+2. A provider key in the daemon's environment (for example `ANTHROPIC_API_KEY` or
    `OPENAI_API_KEY`).
 3. A local model server on its default port.
+
+The daemon runs as a service, and a service does not see variables that are exported in a shell
+profile. So `rvw install`, which you run in your shell, looks there: if it finds a provider key it
+asks whether to store it in the system keyring for the assistant.
 
 If nothing is found, the chat panel shows a single field for a key, stored in the system keyring.
 The rest of Review Master does not depend on the assistant.
