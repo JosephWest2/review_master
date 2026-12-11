@@ -30,15 +30,27 @@ Each entry gives the question, the options, a recommendation and what would chan
 
 **Recommendation.** The web client, with no shell, for the first milestones. The daemon does the
 heavy work in every option, so the shell changes startup time and memory more than it changes how
-the review feels. Decide on a packaged shell after milestone 2, by running the real client in each
-candidate against the budgets in [overview.md](overview.md#performance-budgets).
+the review feels. Decide on a packaged shell at the end of milestone 2, by running the real client
+in each candidate against the budgets in [overview.md](overview.md#performance-budgets). Packaging
+follows in a later milestone.
 
-**What would change it.** If the web client cannot meet the scroll and open budgets in spike 2, the
-native option becomes the main candidate, and D8 has to be revisited with it. If browser-owned keys
-make the keyboard model unworkable, a shell moves earlier.
+**What a browser tab cannot do, and a shell can.** These are known costs of the recommendation, and
+they are inputs to the decision at the end of milestone 2:
 
-**To confirm.** The state of a Chromium-based runtime for Tauri, which would remove its main
-drawback on Linux.
+- A link clicked in a chat window opens a new tab each time. A shell can register as the handler
+  and route every link into one window.
+- The browser keeps some keys for itself.
+- The operating system's speech recognition can only be reached from a native process (see D11).
+- Desktop notifications from a tab need the tab to be open. The daemon can send them itself.
+
+**What would change it.** If the web client cannot meet the scroll, open and cold-link budgets in
+spike 2, the native option becomes the main candidate, and D8 has to be revisited with it. If the
+costs above prove annoying in daily use, a shell moves earlier.
+
+**State of the alternatives, at the time of writing.** Tauri's Chromium-based runtime, which would
+remove its main drawback on Linux, exists only as an alpha in its next major version. GPUI is still
+before 1.0 and has begun to list a browser target, which would weaken the "no access from another
+machine" objection if it matures. Both are worth rechecking when the decision is made.
 
 ## D2: Code viewer
 
@@ -47,17 +59,20 @@ drawback on Linux.
 | Option | For | Against |
 | --- | --- | --- |
 | **Custom virtualized read-only renderer** over rows from the daemon | Exactly the model needed: precomputed tokens, removed lines as real text, comment rows, one row model for unified and split. Small. | Selection and copy across rows that are not rendered, find-in-file and screen-reader support have to be built. |
-| **CodeMirror 6**, read-only, with decorations | Mature viewport virtualization, selection, search and accessibility. | Its unified diff shows removed text as widgets, not as document text, so navigation on removed lines is awkward. Tokens from outside its own parser work against its design. More code than is used. |
+| **CodeMirror 6**, read-only, holding one document with removed lines interleaved as real text | Mature viewport virtualization with variable line heights, selection, a caret, search and accessibility. Daemon tokens and diff colours apply as decorations. Removed lines stay navigable. | Line numbers for two sides, and split view, have to be built on top. More code than is used. Its merge add-on is not usable here, because it shows removed text as widgets. |
 | **An existing diff component** (for example `@pierre/diffs`) | Diff layouts, highlighting and virtualization already built. | Highlights in the client with its own engine, so the daemon's tokens and symbols are not what is drawn. Whole-file view, navigation hooks and comment rows may not fit. Needs evaluation. |
 | **Monaco** | The VS Code editor, with a diff editor. | Large, built for editing, hard to restyle. The opposite of the goal. |
 
-**Recommendation.** The custom renderer. Review needs none of what makes an editor complex, and the
-features it does need are easier to build on a plain list of rows than to bend an editor towards.
+**Recommendation.** Leaning towards the custom renderer, with CodeMirror 6 as the baseline it has
+to beat. Review needs none of what makes an editor complex. But the viewer does need things an
+editor core gives for free: a caret to invoke go-to-definition from the keyboard, selection and copy
+across rows that are not rendered, search, wrapped lines, and rows of different heights for inline
+threads and notes. The custom renderer is worth it only if it is clearly faster or clearly simpler
+with all of those built.
 
-**What would change it.** Spike 2 builds a throwaway version of the custom renderer and the same
-view in CodeMirror 6, and measures both against the budgets. If selection and search in the custom
-renderer turn out costly, or CodeMirror meets the budgets and its handling of removed lines is
-acceptable, CodeMirror wins.
+**What decides it.** Spike 2 builds both, the custom renderer and the interleaved-document
+CodeMirror variant, with the full list above, and measures them against the budgets. If the two are
+close, CodeMirror wins, because it is less to maintain.
 
 ## D3: Navigation without a language server
 
@@ -86,12 +101,29 @@ that true?
 | Option | For | Against |
 | --- | --- | --- |
 | **The agent waits** because the tool tells it to | No setup. Works everywhere. | Depends on the agent following instructions. |
-| **`rvw gate`** in a git hook or CI step | A real check: the push or merge fails. Local. | Each repository has to install the hook. Hooks can be skipped. |
+| **`rvw gate`** in a local git hook | A real check: the push or merge fails. Local. | Each repository has to install the hook. Hooks can be skipped. It cannot run in hosted CI. |
 | **A status on the hosting service** | Enforced where merges happen, with branch protection. | Ties a local tool to a service and to credentials. |
 
 **Recommendation.** The first two. The tool descriptions tell agents to wait, and `rvw gate` gives
 repositories that want a hard stop a way to have one. Leave the hosting integration until there is a
 need for it.
+
+**What the gate checks.** An approval covers one exact tree: the head of the revision you approved.
+`rvw gate <commit>` exits 0 only if that commit's tree id equals the head tree of an approved
+revision that is still the review's latest. A commit that is in no review fails. So does anything
+added, amended or rebased after approval, unless the result has the same tree. Comparing trees and
+not commit ids means a rebase or squash that changes nothing passes.
+
+**Where it runs.** The gate asks the local daemon, so it works in a local git hook (pre-push, or
+pre-merge on the machine where the merge happens). It does not work in hosted CI, which cannot reach
+the daemon. For that, an approval would have to be exported as a signed record that CI can verify,
+which is left for later along with the hosting integration.
+
+**What it protects against.** Agents that are cooperative but fallible: one that forgets to wait,
+merges the wrong commit, or adds a change after approval. It does not protect against an agent that
+sets out to cheat. An agent runs as you and could skip the hook, or call the UI's API. The browser
+session being separate from the agents' token makes the second harder, not impossible. Stopping a
+hostile agent needs a boundary outside the machine, which is what the hosting option is for.
 
 ## D5: One Rust daemon
 
@@ -121,8 +153,18 @@ returns. Server-initiated MCP messages are not handled the same way across clien
 waits is the one mechanism every client supports, and for the agent it behaves like push: it returns
 the moment something happens.
 
-**To confirm.** Tool-call time limits in each client set the longest safe wait. Newer revisions of
-MCP may offer a better primitive for long-running calls. Spike 3 covers both.
+**What it costs.** While a human takes hours, an agent that loops on the wait takes a model turn
+each time the wait runs out. The cost depends on the wait length, which depends on the client and
+the transport: at the time of writing Claude Code limits each request to an HTTP MCP server to 60
+seconds and does not limit stdio, which is one reason stdio is the default transport.
+[mcp-api.md](mcp-api.md#what-waiting-costs) lists what keeps the cost down.
+
+**Alternatives to measure.** A background `rvw wait` command that exits when there is feedback, for
+clients with background tasks. The tasks extension in newer MCP revisions, where clients support it.
+Either could become the default for long waits.
+
+**Spike 3 decides** the wait length per client and transport, and the default mechanism, by
+measuring tokens per hour of waiting.
 
 ## D7: Where highlighting happens
 
@@ -146,7 +188,8 @@ looking out of the box, but a second parser and a larger client.
 
 **Recommendation.** Two levels, described in [extensibility.md](extensibility.md#plugins):
 declarative kinds that are a manifest with no code, and renderer plugins that add a web bundle
-running in a sandboxed frame. No plugin code runs in the daemon.
+running in a sandboxed frame, on its own origin, under a content security policy that the daemon
+sets. No plugin code runs in the daemon.
 
 **Why.** Most kinds are a schema and an arrangement of standard blocks, and need no code. The ones
 that need a custom view (3D, video) need it in the UI, where a sandboxed frame contains them safely.
@@ -168,8 +211,23 @@ versioned. Both wait until the first declarative kind exists.
 | **The `git` binary** | Always correct, always complete. | A process per operation is too slow for per-file reads. |
 
 **Recommendation.** gitoxide for all reads, with the `git` binary as the fallback for anything it
-lacks. The daemon's only write, creating and deleting refs under `refs/review-master/`, can use
-either.
+lacks. The daemon's writes (refs under `refs/review-master/`, and the snapshot commit for
+uncommitted work) can use either.
+
+**Known gaps, at the time of writing.** gitoxide implements what the common path needs: object
+reads, tree diff with rename tracking, blob diff, merge base. Its own status page lists three cases
+it does not cover, and each gets a defined behaviour:
+
+| Case | Behaviour |
+| --- | --- |
+| A repository using the reftable ref format | Fall back to the `git` binary for ref resolution |
+| A partial clone, where objects are fetched on demand | Fall back to the `git` binary, which can fetch. Refuse with a message if the object cannot be had. |
+| A SHA-256 repository | Refuse with a clear message until support exists |
+
+**The fallback is hardened.** The `git` binary can run programs named in a repository's
+configuration (hooks, filters, pagers, external diff tools). When the daemon calls it, it does so
+with those turned off: no hooks, no filters, no external diff or text conversion, no pager, no
+prompts, and system and global configuration ignored where they could name a program.
 
 ## D10: Assistant runtime
 
@@ -180,25 +238,24 @@ either.
 | **A small loop in the daemon**, written against provider APIs behind one interface | In-process access to the index, so tool calls cost microseconds. Full control of streaming, so show tools act the moment they arrive. Any provider with an API key. No extra runtime. | Tool-use loops, streaming and prompt caching are written and maintained here, once per provider API. |
 | **An agent SDK or a coding agent's CLI as a subprocess**, given the tools over MCP | The loop, context management and caching already exist. Could use an existing subscription instead of a key. | A second runtime to install. Slower to start. Tied to one vendor. Brings tools (file edits, shell) that must be reliably switched off. |
 
-**Recommendation.** Both, behind one interface, with the small loop as the main path.
+**Recommendation.** The small loop in the daemon.
 
 The assistant's job is narrow: a handful of read-only tools and a handful of show tools. The latency
 of the first visible action is the thing users will feel, and it is best when the loop and the index
-share a process. So when a provider key is available, the daemon runs its own loop.
+share a process. Credentials are found automatically where they exist (a key in the environment, a
+local model server), with one click of consent before first use.
 
-The second option earns its place because of setup. Someone using Review Master almost certainly has
-a coding agent installed and logged in, and running the assistant through that client means the
-assistant works with no key and no configuration at all. It is used when no key is found.
+**The second option, and why it is not the default.** Running through a coding agent's client that
+is already installed and logged in would need no key at all, which is exactly what the
+out-of-the-box goal asks for. Two things stand in the way. A provider's terms may not allow a
+third-party tool to rely on a subscription login: at the time of writing, Anthropic's do not allow
+it without approval. And the client's own tools (file edits, shell) would have to be reliably
+switched off. So it is not built first. The tools are defined once and can be served over MCP, so
+adding this backend later, for providers whose terms allow it, is not a redesign. That is also the
+mechanism that would let an outside coding agent drive the viewer.
 
-Because the tools are defined once and can be served over MCP, the second path adds a backend, not a
-second design. It is also the mechanism that would let an outside coding agent drive the viewer.
-
-**To confirm, per client.** That it can run headless with its own tools (file edits, shell)
-reliably switched off, that this use is within its terms, and what the added latency is.
-
-**What would change it.** If the installed-client path is slow or cannot be locked down, it is
-dropped and the fallback is the one-field key prompt. If keeping two provider APIs working costs
-more than expected, the installed-client path becomes the main one.
+**What would change it.** A provider explicitly allowing this use. Or keeping two provider APIs
+working costing more than expected.
 
 ## D11: Voice providers
 
@@ -209,13 +266,13 @@ more than expected, the installed-client path becomes the main one.
 | **The operating system's on-device recognition** | No download. Private. Usually fast. | Not every platform has one. Reaching it needs a native process with microphone permission, which a browser tab does not have. |
 | **A local model run by the daemon** | Works everywhere. Private. | A download on first use. Speed and accuracy depend on the machine and the model size. |
 | **A cloud transcription API** | Usually the most accurate, on any machine. | Needs a key. Audio leaves the machine. |
-| **The browser's built-in recognition** | Zero setup where it exists. | Missing in some browsers. Some implementations send audio to a server. |
+| **The browser's built-in recognition** | Zero setup where it exists. Some browsers now offer an on-device mode, which would make it a private, zero-download default. | Missing in some browsers. Some implementations send audio to a server. |
 
 **Recommendation.** A provider interface in the daemon, with the default chosen per platform as the
 best option that keeps audio on the machine: the operating system's where it is good, the local
 model elsewhere. A cloud provider is used only when selected. All of it is configurable.
 
 **To confirm.** A measurement on each platform of latency, accuracy on review speech (which is full
-of identifiers), and model size, to fix the defaults. Whether the operating system's recogniser can
-be reached from the daemon, or only from a packaged shell, which would add weight to choosing a
-shell in D1.
+of identifiers), and model size, to fix the defaults. Which browsers offer on-device recognition.
+Whether the operating system's recogniser can be reached from the daemon, or only from a packaged
+shell, which would add weight to choosing a shell in D1.

@@ -6,11 +6,12 @@ document lists the tools and shows how feedback reaches an agent. Names and fiel
 ## Design rules
 
 - **Few tools, short descriptions.** Every tool description costs the agent context in every
-  session. The whole surface is about ten tools.
+  session. The code review loop needs nine tools. Rarely used operations are CLI commands instead.
 - **Results are compact.** A tool returns ids, counts and warnings, not file contents. Agents
   already have the code.
-- **Every call that creates something takes an idempotency key.** Repeating a call after a lost
-  response returns the thing that was already created.
+- **Every call that creates something takes an idempotency key** (`key`). Repeating a call after a
+  lost response returns the thing that was already created. This applies to `submit_review`,
+  `submit_revision`, `reply_to_thread` and the tools for other kinds.
 - **State is the truth, events are notifications.** `get_review` always returns the current state.
   An agent that lost its cursor loses nothing.
 - **Plain tool calls only.** The design does not depend on server-to-client notifications, sampling
@@ -18,14 +19,20 @@ document lists the tools and shows how feedback reaches an agent. Names and fiel
 
 ## Transport
 
-The daemon serves MCP over streamable HTTP on the loopback interface. For clients that prefer to
-launch a process, `rvw mcp` is a stdio server that forwards to the daemon and starts it if it is not
-running. Both need the daemon's token, which lives in a file in the user's config directory. The
-stdio shim reads it for you.
+The default is **stdio**. `rvw install` registers `rvw mcp` with each agent client. It is a small
+stdio server that forwards to the daemon and makes sure the daemon is running. The shim reads the
+daemon's token itself, so nothing is configured.
 
-The official Rust SDK, `rmcp`, provides both transports. MCP itself is still changing, so the first
-milestone includes a spike that checks transport and timeout behaviour in the clients that matter
-(see [roadmap.md](roadmap.md#spike-3-mcp-client-behaviour)).
+The daemon also serves MCP over streamable HTTP on the loopback interface, for clients that cannot
+launch a process.
+
+The two differ in one way that matters: how long a tool call may wait. At the time of writing,
+Claude Code applies a 60-second limit to each request to an HTTP server and none to a stdio server,
+and Codex's default limit is several minutes. The daemon therefore chooses the wait length itself,
+per transport and client (see `wait_for_feedback` below). These limits change between client
+versions, and the [third spike](roadmap.md#spike-3-mcp-client-behaviour) measures them.
+
+The official Rust SDK, `rmcp`, provides both transports.
 
 ## Tools
 
@@ -33,20 +40,20 @@ milestone includes a spike that checks transport and timeout behaviour in the cl
 | --- | --- |
 | `get_guidelines` | Returns the priority rubric, the note limits and the gate rules for a repository. Call before submitting. |
 | `submit_review` | Submits a code change for review |
-| `amend_review` | Changes the title, summary or items of a review that has no verdict yet |
+| `amend_review` | Changes the title, summary or items of a review that has no response yet |
 | `submit_revision` | Adds a new pair of commits to an existing review, after fixes |
-| `get_review` | Returns the current state: status, marks, threads, verdict |
-| `wait_for_feedback` | Waits for events past a cursor |
-| `reply_to_thread` | Replies to a thread and optionally marks it addressed or declined |
+| `get_review` | Returns the current state: status, marks, threads, response |
+| `wait_for_feedback` | Waits for events past a cursor, on one or more reviews |
+| `reply_to_thread` | Claims a thread, replies to it, or marks it addressed or declined |
 | `withdraw_review` | Takes a review back |
 | `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
-| `attach_index` | Attaches a precise code index for a commit (optional, see [code-intelligence.md](code-intelligence.md#tier-1-an-attached-index)) |
 
-Other kinds of review add `ask_question` and a generic `submit`. They are described in
-[extensibility.md](extensibility.md#what-agents-call).
+Planned with other kinds of review, and described in
+[extensibility.md](extensibility.md#what-agents-call): `ask_question`, `record_decision`,
+`list_kinds` and a generic `submit`.
 
-A later addition lets a coding agent show you places in the viewer (`show_locations`, `start_tour`),
-using the same tools as the built-in assistant. See
+Planned later: `show_locations` and `start_tour`, which let a coding agent show you places in the
+viewer with the same tools the built-in assistant uses. See
 [assistant.md](assistant.md#the-same-tools-for-outside-agents).
 
 ### submit_review
@@ -75,6 +82,7 @@ using the same tools as the built-in assistant. See
     {
       "path": "src/auth/mod.rs",
       "priority": "medium",
+      "lines": [[10, 14]],
       "note": "Wires the new store into the login and logout handlers."
     },
     {
@@ -92,11 +100,12 @@ using the same tools as the built-in assistant. See
 | Field | Notes |
 | --- | --- |
 | `repo` | Path to a repository. It is registered automatically on first use. A worktree path works; worktrees share one object database. |
-| `base`, `head` | Any git revision. Resolved to commit ids on submission. |
+| `base`, `head` | Any git revision, resolved to commit ids on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
-| `mode` | `blocking` or `non_blocking` |
-| `items[].lines` | Optional. Line ranges on the head side, inclusive. `base_lines` points at removed code. |
+| `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
+| `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
 | `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. |
+| `follows` | Optional. The id of an earlier review that this one follows up on. |
 | `session` | A label for the agent session, shown in the UI so you can tell which conversation asked |
 
 The response:
@@ -105,22 +114,27 @@ The response:
 {
   "review_id": "rv_7f3a",
   "url": "http://127.0.0.1:4810/r/rv_7f3a",
+  "mode": "blocking",
   "base_commit": "9c1e…",
   "head_commit": "4b77…",
   "stats": { "files": 21, "added": 1840, "removed": 312 },
   "items": [
-    { "id": "it_1", "path": "src/auth/session.rs", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_1" }
+    { "id": "it_1", "path": "src/auth/session.rs", "priority": "high", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_1" },
+    { "id": "it_3", "path": "src/auth/mod.rs", "priority": "medium", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_3" },
+    { "id": "it_5", "path": "src/auth/session.rs", "priority": "unlisted", "rest_of_file": true, "url": "http://127.0.0.1:4810/r/rv_7f3a/it_5" },
+    { "id": "it_6", "path": "src/util/time.rs", "priority": "unlisted", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_6" }
   ],
   "warnings": [
-    { "code": "unlisted_files", "count": 3, "paths": ["src/util/time.rs", "tests/common.rs", "README.md"] },
-    { "code": "range_outside_change", "item": "it_2", "lines": [10, 14] }
+    { "code": "unlisted_changes", "items": ["it_5", "it_6"] },
+    { "code": "range_outside_change", "item": "it_3", "lines": [10, 14] }
   ],
   "cursor": 1041
 }
 ```
 
-Warnings do not reject the submission. Unlisted files are added to the review by the daemon. The
-agent can fix the list with `amend_review`.
+The `items` list is abbreviated here. Warnings do not reject the submission. Changed code that no
+item covers is added by the daemon as unlisted items, which get ids like any other. The agent can
+fix the list with `amend_review`.
 
 ### Links
 
@@ -128,62 +142,108 @@ Every review and every item has a stable URL. The agent pastes the review URL, o
 URLs, into the chat. Opening an item URL opens the file at that item's first range, with the item's
 note shown and the file revealed in the explorer.
 
+Three things make a link dependable:
+
+- **The port is fixed.** If it is taken, the daemon says so and does not start on another one,
+  because a moved port would break every link already pasted. The port can be changed in settings.
+- **The browser is paired once.** The link carries no secret. The browser holds a session cookie
+  that it gets the first time the UI is opened through `rvw open`, which `rvw install` does as its
+  last step. The browser session is separate from the token agents use, and requests are checked
+  for origin.
+- **Opening a link is fast from cold.** A click in a chat window opens a new browser tab, so the
+  client has to start quickly every time. That has its own budget in
+  [overview.md](overview.md#performance-budgets). A packaged shell could route links into one
+  existing window, which is one of the inputs to the [shell decision](decisions.md#d1-application-shell).
+
 ### wait_for_feedback
 
 ```json
-{ "review_id": "rv_7f3a", "cursor": 1041, "timeout_s": 60, "until": "event" }
+{ "reviews": ["rv_7f3a"], "cursor": 1041, "until": "actionable" }
 ```
 
-The call returns as soon as there is at least one event after the cursor, or when the timeout
-passes. `until: "verdict"` returns only when the review reaches a verdict or ends.
+The call returns as soon as there is a matching event after the cursor, or when the wait runs out.
+
+- `reviews` takes several ids, so an agent can wait on a code review and a question together.
+  `session` can be given instead, meaning everything that session submitted.
+- `until` chooses what wakes the agent. `actionable` (the default) means events the agent may need
+  to act on: a thread or comment from you, an item marked needs changes, a response. It skips the
+  agent's own actions, `review.opened` and plain accepts. `response` wakes only on a response or the
+  end of the review. `any` wakes on everything.
+- Events that arrive close together are returned together.
+- **The daemon chooses how long to wait**, staying under the limit of the client and transport in
+  use. When the wait runs out, the tool returns `timed_out: true` with the same cursor, and the
+  agent calls again.
 
 ```json
 {
   "events": [
-    { "seq": 1042, "type": "item.marked", "item": "it_2", "state": "accepted" },
     {
       "seq": 1043,
       "type": "thread.created",
+      "review": "rv_7f3a",
+      "kind": "code_change",
+      "by": "human",
       "thread": {
         "id": "th_9",
         "intent": "must_fix",
-        "path": "src/auth/session.rs",
-        "side": "head",
-        "lines": [61, 64],
-        "quote": "if session.expires_at < now {\n    return None;\n}",
+        "anchor": {
+          "summary": "src/auth/session.rs lines 61-64 (head)",
+          "quote": "if session.expires_at < now {\n    return None;\n}",
+          "data": { "path": "src/auth/session.rs", "side": "head", "lines": [61, 64] }
+        },
         "comments": [{ "by": "human", "body": "This leaves the expired row in the table. Delete it here or the table grows forever." }]
       }
     }
   ],
   "cursor": 1043,
-  "status": "in_review",
-  "verdict": null,
+  "reviews": { "rv_7f3a": { "status": "pending", "outcome": null, "marks": { "accepted": 2, "needs_changes": 0, "unreviewed": 4 } } },
   "timed_out": false
 }
 ```
 
-The timeout is kept below the tool-call timeout of common clients. When it passes, the tool returns
-`timed_out: true` with the same cursor and the agent calls again.
+The `anchor` has the same three parts for every kind of review: a text `summary`, an optional
+`quote`, and `data` whose shape the kind defines.
+
+**Presence.** The daemon records when an agent last waited on a review. The UI shows it: *agent
+waiting*, *last heard from 3 minutes ago*, or *no agent is listening*. You can tell whether your
+comment will be acted on now or picked up later.
 
 ### reply_to_thread
+
+To claim a thread before starting on it:
+
+```json
+{ "thread_id": "th_9", "claim": true }
+```
+
+To reply and change its state:
 
 ```json
 {
   "thread_id": "th_9",
   "body": "Expired rows are now deleted on read, and there is a test for it.",
-  "state": "addressed",
-  "revision": 2
+  "state": "addressed"
 }
 ```
+
+Claiming a thread tells other agents working in the repository that it is taken.
 
 ### submit_revision
 
 ```json
-{ "review_id": "rv_7f3a", "head": "HEAD", "notes": "Deletes expired sessions on read. Addresses th_9." }
+{
+  "review_id": "rv_7f3a",
+  "head": "HEAD",
+  "notes": "Deletes expired sessions on read.",
+  "addresses": ["th_9"],
+  "key": "sessions-to-db-2"
+}
 ```
 
-`base` is optional and only needed after a rebase. The response has the same shape as
-`submit_review` and lists which marks carried over.
+`base` is optional and only needed after a rebase. `items` is optional: without it, the existing
+items are carried onto the new head. `addresses` moves the listed threads to *addressed* and ties
+them to this revision. The response has the same shape as `submit_review` and lists which marks
+carried over.
 
 ## How feedback reaches the agent
 
@@ -195,10 +255,28 @@ works in every MCP client because it is an ordinary tool call.
 
 **2. Picking up later (the default for non-blocking reviews).** The agent does not wait. At the
 start of later work in the repository, an agent calls `list_reviews` with `open_threads: true` and
-finds anything you left.
+finds anything you left. So that this does not depend on the agent remembering, `rvw install` offers
+to add a session-start hook, for clients that have hooks, which tells a new session about open
+threads in its repository.
 
 **3. A callback (optional, later).** An orchestrator registers a URL with the review and the daemon
 posts each event to it. This suits agents that run outside an interactive session.
+
+### What waiting costs
+
+A human may take hours to respond. Each time a wait runs out, the agent takes a model turn to call
+the tool again, and each turn costs tokens. With a wait of a few minutes that is a small, steady
+cost per hour, and with a 60-second wait it is several times larger. Three things keep it down:
+
+- the daemon uses the longest wait the transport allows;
+- the default `until` wakes the agent only for events it must act on;
+- for long waits, an agent can run `rvw wait` as a background command where its client supports
+  background tasks. The command exits when there is feedback, and the agent is not consuming turns
+  while it runs.
+
+Newer revisions of MCP include a tasks extension for long-running calls. Where clients support it,
+it could replace the loop. The third spike measures tokens per hour of waiting for each approach in
+each client, and the default follows from that.
 
 A blocking review looks like this:
 
@@ -214,25 +292,25 @@ sequenceDiagram
     D-->>A: review id, links, cursor
     A->>H: "Review ready" with the links
 
-    loop until a verdict
+    loop until a response
         A->>D: wait_for_feedback(cursor)
         H->>D: accepts an item
         H->>D: must-fix comment on session.rs 61-64
-        D-->>A: events, new cursor
+        D-->>A: the thread event, new cursor
+        A->>D: reply_to_thread(claim)
         A->>A: starts the fix
     end
 
     H->>D: verdict: changes requested
-    D-->>A: verdict event
-    A->>D: reply_to_thread(addressed)
-    A->>D: submit_revision(new head)
+    D-->>A: response.set, after the undo window
+    A->>D: submit_revision(new head, addresses th_9)
     D-->>A: which marks carried over
 
-    loop until a verdict
+    loop until a response
         A->>D: wait_for_feedback(cursor)
         H->>D: resolves the thread, accepts the item
         H->>D: verdict: approved
-        D-->>A: verdict event
+        D-->>A: response.set
     end
     A->>A: merges
 ```
@@ -253,7 +331,8 @@ sequenceDiagram
     H->>D: reads later, leaves a suggestion
     B->>D: list_reviews(repo, open_threads: true)
     D-->>B: the review and its open thread
-    B->>D: reply_to_thread and submit_revision
+    B->>D: reply_to_thread(claim), then the fix
+    B->>D: submit_review(follows: the earlier review)
 ```
 
 ### What the agent is told to do
@@ -262,10 +341,10 @@ The tool descriptions carry the workflow, so it does not depend on each reposito
 instructions:
 
 - Read the guidelines before the first submission in a repository.
-- In a blocking review, do not merge or continue past the reviewed work until the verdict is
-  `approved`.
-- Feedback may arrive before the verdict. It is fine to start on must-fix threads at once. Submit a
-  revision when a verdict asks for changes, or sooner if every open thread is addressed.
+- In a blocking review, do not merge or continue past the reviewed work until the outcome is
+  `approved`. An approval covers the revision it was given on and nothing after it.
+- Feedback may arrive before the response. It is fine to start on must-fix threads at once. Submit a
+  revision when changes are requested, or sooner if every open thread is addressed.
 - Never withdraw and resubmit to clear feedback. Submit a revision.
 
 ## The command line
@@ -274,14 +353,15 @@ Every tool has a CLI form for scripts, hooks and agents without MCP.
 
 | Command | Does |
 | --- | --- |
-| `rvw install` | Adds the MCP server to the agent clients found on the machine. The only setup step. |
-| `rvw serve` | Runs the daemon. Normally it is started on demand. |
+| `rvw install` | Adds the MCP server to the agent clients found on the machine, sets the daemon up to start on demand, and pairs the browser. The only setup step. |
+| `rvw serve` | Runs the daemon in the foreground. Normally it is started on demand. |
 | `rvw mcp` | Runs the stdio MCP shim |
+| `rvw open` | Opens the UI: the inbox, a review, or any repository at any commit to explore without a review |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
-| `rvw wait <review>` | Blocks until there is feedback; `--verdict` waits for the verdict |
+| `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
 | `rvw status <review>` | Prints the current state as JSON |
-| `rvw gate <commit>` | Exits 0 if no blocking review containing the commit is unapproved. For git hooks and CI. |
-| `rvw open <review>` | Opens the review in the UI |
+| `rvw gate <commit>` | Exits 0 only if the commit's tree is the approved head of a blocking review. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
+| `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-an-attached-index). |
 
 `rvw` is a working name.
 
@@ -289,5 +369,6 @@ Every tool has a CLI form for scripts, hooks and agents without MCP.
 
 The web client uses an HTTP API on the same daemon, backed by the same core operations as the MCP
 tools, and one event stream for live updates. It adds the read paths that agents do not need: file
-rows and tokens for the viewer, tree listings for the explorer, and navigation queries. That API is
-specified when the client is built.
+rows and tokens for the viewer, tree listings for the explorer, and navigation queries. It is
+authenticated by the browser session, not by the agents' token. That API is specified when the
+client is built.

@@ -28,8 +28,10 @@ session is validated", release, and the location list appears.
   is held, so there is nothing to choose.
 - **Text appears as you speak.** Partial results stream into the field.
 - **Silence is trimmed**, so pauses do not produce stray text.
-- **A clean-up pass** removes filler words and fixes punctuation. It can be turned off or given your
-  own instructions.
+- **A clean-up pass** removes filler words and fixes punctuation. By default it is a set of local
+  rules and nothing leaves the machine. A model-based pass, which does better and can follow your
+  own instructions, is available when an assistant provider is configured. It sends the dictated
+  text to that provider, so it is off until you turn it on.
 - **It knows the code on screen.** The names visible in the viewer (the file's symbols, the
   selection, the current item) are given to the recogniser or the clean-up pass as vocabulary. So
   "session store load" can come out as `SessionStore::load`. This is the main thing a review tool
@@ -49,7 +51,7 @@ never have to choose.
 | The operating system's on-device recognition | Platforms that have a good one | No download and nothing leaves the machine. Reaching it needs a native process with microphone permission. |
 | A local model run by the daemon | Everywhere, and the default where the OS has none | Downloaded once, on first use, with a progress indicator. Private. Speed depends on the machine. |
 | A cloud transcription API | When a provider key is available | Usually the most accurate. Audio leaves the machine, so it is never chosen silently. |
-| The browser's built-in recognition | Browsers that have it | Zero setup, but availability and privacy vary by browser. |
+| The browser's built-in recognition | Browsers that have it | Zero setup. Some browsers offer an on-device mode, which keeps audio local; others send it to a server. Availability varies. |
 
 **Default.** The daemon picks the best provider that works on this machine without sending audio
 anywhere: the operating system's where it is good, otherwise the local model. A cloud provider is
@@ -90,3 +92,5 @@ address counts as one, and access from another machine needs HTTPS.
 - Recording happens only while the key is held or the toggle is on, and the UI shows it.
 - With an on-device or local provider, audio never leaves the machine.
 - Audio is not stored. Only the resulting text is kept, where you put it.
+- The dictated text stays on the machine too, unless you have turned on the model-based clean-up
+  pass.

@@ -20,30 +20,32 @@ keyboard-first. This document describes the layout and the interactions. Visual 
 ```
 +----------------------------------------------------------------------------------------------+
 | Move sessions to the database    BLOCKING    High 2/5  Medium 1/9  Low 0/4  Unlisted 3       |
-|                                                        [Request changes]  [Approve]          |
+| agent waiting                                          [Request changes]  [Approve]          |
 +------------------------+--------------------------------------------------+------------------+
-| [Reading list] [Files] | src / auth / session.rs            Unified  ...  | NOTE             |
-|                        |--------------------------------------------------| Replaces the     |
-| HIGH                   |  39   fn load(&self, id: &Id) -> Option<Session> | in-memory map    |
-| > session.rs    41-97  |  40       let row = self.db.get(id)?;            | with a table...  |
-|   0042_sessions.sql    |  41 -     self.map.get(id).cloned()              |                  |
-|                        |  41 +     let session = Session::from(row);      | THREADS          |
-| MEDIUM                 |  42 +     if session.expires_at < now {          | must fix  61-64  |
-|   mod.rs               |  43 +         return None;                       | "This leaves the |
-|   login.rs             |  44 +     }                                      |  expired row..." |
-|   ...                  |  45 +     Some(session)                          |                  |
-|                        |  46   }                                          | CHANGED SYMBOLS  |
-| LOW                    |                                                  | SessionStore     |
-|   Cargo.lock           |                                                  |   load           |
-|                        |                                                  |   save           |
-| UNLISTED (3)           |                                                  |                  |
-|   time.rs              |                                                  |                  |
+| READING LIST           | src / auth / session.rs            Unified  ...  | NOTE             |
+| HIGH                   |--------------------------------------------------| Replaces the     |
+| > session.rs    41-97  |  39   fn load(&self, id: &Id) -> Option<Session> | in-memory map    |
+|   0042_sessions.sql    |  40       let row = self.db.get(id)?;            | with a table...  |
+| MEDIUM                 |  41 -     self.map.get(id).cloned()              |                  |
+|   mod.rs               |  41 +     let session = Session::from(row);      | THREADS          |
+|   login.rs             |  42 +     if session.expires_at < now {          | must fix  61-64  |
+| LOW                    |  43 +         return None;                       | "This leaves the |
+|   Cargo.lock           |  44 +     }                                      |  expired row..." |
+| UNLISTED (3)           |  45 +     Some(session)                          |                  |
+|   session.rs (rest)    |  46   }                                          | CHANGED SYMBOLS  |
+|------------------------|                                                  | SessionStore     |
+| FILES                  |                                                  |   load           |
+| v src                  |                                                  |   save           |
+|   v auth               |                                                  |                  |
+|     > session.rs   M   |                                                  |                  |
+|       mod.rs       M   |                                                  |                  |
 +------------------------+--------------------------------------------------+------------------+
 ```
 
-- **Header.** Title, mode, progress per priority, and the verdict buttons. In a blocking review,
-  Approve is enabled when the gate is satisfied.
-- **Left panel.** Two tabs: the reading list and the file explorer.
+- **Header.** Title, mode, progress per priority, whether an agent is listening, and the verdict
+  buttons. In a blocking review, Approve is enabled when the gate is satisfied.
+- **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
+  being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer.
 - **Right panel.** The current item's note, the threads in this file, and the changed symbols. It
   collapses. The assistant's chat opens here too.
@@ -52,12 +54,21 @@ keyboard-first. This document describes the layout and the interactions. Visual 
 
 Above all reviews sits the **inbox**: everything waiting for you, across repositories and agents,
 with blocking requests first. Each entry shows its kind (a code review, a question), who asked and
-from which session.
+from which session. When a blocking review or a question arrives, the daemon sends a desktop
+notification, so that it does not depend on a tab being open.
+
+### Exploring without a review
+
+The same viewer opens any repository at any commit, with no review involved: `rvw open <repo>`. The
+explorer, highlighting, navigation, search, the assistant and voice all work. There is no reading
+list and nothing to mark. It is the tool for looking around a code base, and a review is the same
+thing with a diff and a list on top.
 
 ## Reading list
 
-Items grouped by priority, in the agent's order, then the unlisted files. Each row shows the file
-name, the line ranges, the mark, and a count of open threads. Selecting a row opens the file at the
+Items grouped by priority, in the agent's order, then the unlisted items: changed files the agent
+did not list, and the rest of files it listed only in part. Each row shows the file name, the line
+ranges, the mark, and a count of open threads. Selecting a row opens the file at the
 first range.
 
 The rubric is one click away from the list, so you can see what the agent was told high, medium and
@@ -108,9 +119,13 @@ saying so. That is where go-to-definition usually lands.
 
 ### Navigation
 
-- **Go to definition** on the name under the cursor, or with a modified click. One result jumps.
-  Several results open a list in place, best match first, with each candidate's signature and path.
-  A badge says whether the answer is exact, precise or a best match. See
+The viewer has a **cursor**, as a read-only editor buffer does. It moves with the usual motions (by
+character, word, line, page, to a search match) and with the mouse, and it is what "the name under
+the cursor" refers to. Nothing can be typed into the code.
+
+- **Go to definition** on the name under the cursor, or with a modified click. A result the code
+  itself determines (a local, an import) jumps. A match by name alone opens a list in place, best
+  match first, with each candidate's signature and path. A badge says how the answer was found. See
   [code-intelligence.md](code-intelligence.md#go-to-definition-in-tiers).
 - **Go to implementation** on an interface, a trait or one of its methods lists the implementing
   types or methods.
@@ -137,7 +152,9 @@ An editor component would bring editing, input methods and incremental parsing, 
 needed here. What is needed (tokens computed elsewhere, removed lines that are real navigable text,
 comment rows between lines, switching between unified and split without re-layout) cuts against how
 an editor models a document. The proposal is a small virtualized renderer over the daemon's rows.
-The risks are text selection across rows that are not in the DOM, find-in-file, and accessibility.
+The risks are the things an editor core gives for free: the cursor, text selection and copy across
+rows that are not in the DOM, find-in-file, wrapped lines, and accessibility. So the custom renderer
+has to beat a read-only CodeMirror 6 in a spike before it is chosen.
 [decisions.md](decisions.md#d2-code-viewer) compares the options.
 
 ## Commenting
@@ -185,7 +202,8 @@ Proposed defaults, in the vim tradition. All rebindable.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` | Next / previous item in the reading list |
+| `h` `j` `k` `l`, `w` `b`, `gg` `G`, `Ctrl-d` `Ctrl-u` | Move the cursor in the code |
+| `J` / `K` | Next / previous item in the reading list |
 | `]c` / `[c` | Next / previous change in the file |
 | `x` | Accept the item and move to the next |
 | `r` | Mark the item needs changes |
@@ -193,7 +211,7 @@ Proposed defaults, in the vim tradition. All rebindable.
 | `gd` | Go to definition |
 | `gr` | Find references |
 | `gi` | Go to implementation |
-| `K` | Peek the definition |
+| `gp` | Peek the definition |
 | `Ctrl-o` / `Ctrl-i` | Back / forward in jump history |
 | `]q` / `[q` | Next / previous entry in the location list |
 | `a` | Open the assistant with the current context |
@@ -209,8 +227,11 @@ Proposed defaults, in the vim tradition. All rebindable.
 ## How it stays fast
 
 - The daemon sends rows and tokens. The client does no diffing and no parsing.
-- The viewer draws only the rows on screen, at a fixed line height, so scroll position is
-  arithmetic.
+- The viewer draws only the rows on screen. Code rows share one height, so positions are computed,
+  not measured. The exceptions (wrapped lines, inline threads, pinned notes, peek panels) are
+  measured once and kept in an index of offsets.
+- Opening a link from cold has its own budget, because a click in a chat window opens a new tab
+  each time.
 - The next item in the reading list is fetched before you ask for it.
 - Recently viewed files stay in memory, so back and forward are instant.
 - Payloads are compact and compressed. Live updates come over one event stream.

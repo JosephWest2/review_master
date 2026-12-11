@@ -15,10 +15,10 @@ that are the same for every kind, and how other kinds plug in, are in
 | Kind | What is being reviewed. `code_change` here; `question` and others later. |
 | Revision | One pair of commits to compare. A review gets a new revision each time the agent pushes fixes. |
 | Item | An entry in the reading list: a file, optional line ranges, a priority and a note. |
-| Unlisted file | A file that changed but that the agent did not put in the reading list. The daemon adds it. |
+| Unlisted item | Changed code the agent did not put in the reading list. The daemon adds it. |
 | Mark | Your decision on an item: accepted or needs changes. |
 | Thread | A comment anchored to code, with replies. |
-| Verdict | Your decision on the whole review: approved or changes requested. |
+| Response | Your answer to the whole review. For a code change it is a **verdict**: approved or changes requested. |
 | Event | A numbered record of something that happened, delivered to agents. |
 
 ```mermaid
@@ -28,29 +28,31 @@ erDiagram
     REVIEW ||--o{ ITEM : lists
     REVIEW ||--o{ THREAD : has
     REVIEW ||--o{ EVENT : emits
-    REVIEW ||--o| VERDICT : "ends with"
-    REVISION ||--|{ FILE_CHANGE : contains
-    ITEM }o--|| FILE_CHANGE : "points at"
+    REVISION ||--o| RESPONSE : "answered by"
+    REVISION ||--o{ FILE_CHANGE : contains
+    ITEM }o--o| FILE_CHANGE : "covers hunks of"
     ITEM ||--o| MARK : receives
     THREAD ||--|{ COMMENT : contains
-    THREAD }o--o| FILE_CHANGE : "anchored in"
 
     REVIEW {
         string id
         string kind "code_change, question, ..."
         string mode "blocking or non_blocking"
-        string status
+        string status "pending, responded, withdrawn, closed"
         string title
         string summary
         string agent
+        string follows "an earlier review, optional"
     }
     REVISION {
         int number
-        string base_commit
+        string base_requested
+        string base_commit "the effective base"
         string head_commit
         string compare "merge_base or direct"
     }
     ITEM {
+        string id "stable across revisions"
         string path
         string priority "high, medium, low or unlisted"
         string ranges "line ranges, optional"
@@ -64,6 +66,11 @@ erDiagram
         string intent "must_fix, suggestion, question or note"
         string state
         string anchor
+        string claimed_by
+    }
+    RESPONSE {
+        string outcome "approved or changes_requested"
+        string note
     }
     EVENT {
         int seq
@@ -77,21 +84,18 @@ A revision names a **base** and a **head**. The agent may pass any git revision 
 `HEAD~20`, a commit id). The daemon resolves both to commit ids when the review is submitted and
 uses those ids from then on, so the review does not move if a branch moves.
 
-The daemon also creates a ref for each commit under `refs/review-master/` in the repository. Without
-it, git could delete the commits during garbage collection once a branch is rebased or removed. The
-refs are deleted when the review is archived. This is the only thing the daemon writes to a
-repository.
-
 There are two ways to compare:
 
 - `merge_base` (the default) shows what head changed since it forked from base. This is what a pull
-  request shows.
+  request shows. The daemon stores both the base the agent asked for and the effective base, which
+  is the merge base. If the two commits have no common ancestor, or more than one, the submission is
+  refused with a message saying so, and the agent can use `direct`.
 - `direct` shows the exact difference between the two trees.
 
 The series of commits between base and head does not matter. An agent that took 20 commits to do the
 work submits the two ends.
 
-Work that is already merged is reviewed the same way, because only the two commit ids matter:
+**Work that is already merged** is reviewed the same way, because only the two commit ids matter:
 
 | How it was merged | Base | Head |
 | --- | --- | --- |
@@ -99,14 +103,21 @@ Work that is already merged is reviewed the same way, because only the two commi
 | Squash commit `S` | `S^` | `S` |
 | Fast-forward or rebase | the tip of the target branch before | the tip after |
 
-Uncommitted work cannot be submitted in the first version. The agent commits first. Snapshotting a
-dirty working tree is a later option (see [roadmap.md](roadmap.md#open-questions)).
+**Work that is not committed** can be submitted too, with `head: "WORKTREE"`. Agents often finish
+with a dirty tree, and many are told not to commit without being asked. The daemon snapshots the
+working tree (tracked changes and untracked files that are not ignored) into a commit object that is
+on no branch. It does not touch the index, the working tree or any branch.
+
+**Pinning.** The daemon creates a ref for each commit under `refs/review-master/` in the repository.
+Without it, git could delete the commits during garbage collection once a branch is rebased or
+removed. The refs are deleted when the review is archived. Those refs, and the snapshot commit
+above, are the only things the daemon writes to a repository.
 
 ## Items
 
 An item tells you where to look and why. It has:
 
-- a **path** at head (or at base, for a deleted file);
+- a **path** at head (or at base, for a deleted file; for a renamed file either path is accepted);
 - optional **line ranges**, when only part of the file deserves the priority;
 - a **priority**: high, medium or low;
 - a **note** of at most three sentences and 400 characters. It says what this is, why it matters,
@@ -123,15 +134,21 @@ An example note:
 
 ### Nothing is hidden
 
-The agent chooses the order. It does not choose what you see. When a review is submitted, the daemon
-compares the items against the real diff:
+The agent chooses the order. It does not choose what you see or what you have to check. The unit of
+coverage is the **hunk**: a contiguous block of changed lines. When a review is submitted, the
+daemon compares the items against the real diff:
 
-- Every changed file with no item becomes an **unlisted** item. Unlisted files get their own section
-  in the reading list, and their count is always visible in the review header.
+- An item with no line ranges covers every hunk in its file. An item with ranges covers the hunks
+  those ranges touch.
+- **Every hunk no item covers goes into an unlisted item.** A changed file with no item at all
+  becomes one unlisted item. A file the agent listed with a narrow range gets an unlisted
+  *rest of file* item for its other hunks. Unlisted items have their own section in the reading
+  list, their count is always visible in the review header, and in a blocking review they have to be
+  marked like any other item.
 - A line range that touches no changed line is kept but flagged, since the agent may be pointing at
   context on purpose.
 - An item for a file that did not change is allowed and labelled *context*. It is how an agent says
-  "read this unchanged function to understand the change".
+  "read this unchanged function to understand the change". It covers no hunks and needs no mark.
 
 ## Priorities and the rubric
 
@@ -162,30 +179,38 @@ files, snapshots, boilerplate, fixtures.
 - High should be the smaller part of the change. If more than about a third of the changed lines are
   high, the daemon returns a warning with the submission: either the change is too big for one
   review or the priorities are inflated.
-- A file may never be left out to keep the list short. Give it low priority instead.
+- Code may never be left out to keep the list short. Give it low priority instead.
 - When in doubt between two levels, choose the higher.
 
-### Changing the rubric
+### Changing the rules
 
-A repository can override the default with a file at `.review-master/rubric.md`, and can set gate
-rules in `.review-master/config.toml`. Both are read from the **base** commit, not the head, so a
-change cannot loosen the rules it is reviewed under. Any change to files under `.review-master/` is
-treated as high priority whatever the agent says.
+The defaults need no setup. Two places can override them:
+
+- your own settings, which apply to every repository;
+- files in a repository: `.review-master/rubric.md` for the rubric and `.review-master/config.toml`
+  for gate rules and for policy, such as paths that always need a blocking review.
+
+Repository files are read from the repository's default branch, never from the commits under
+review, so a change cannot loosen the rules it is reviewed under. Any change to files under
+`.review-master/` is treated as high priority whatever the agent says.
 
 ## Modes
 
-The agent picks the mode when it submits.
+The agent proposes the mode when it submits. Repository policy can require blocking, and you can
+switch a review's mode in the UI at any time.
 
 ### Non-blocking
 
 The agent does not wait. This is for changes that are already merged, for low-risk work, or for
 keeping you informed.
 
-- You read when you like. Opening an item marks it *seen*. You may also mark items, but nothing
-  requires it.
+- You read when you like. The reading list shows which items you have opened. You may also mark
+  items, but nothing requires it.
 - Any comments you leave are recorded as threads. The submitting agent, or whichever agent works in
   the repository next, picks them up as follow-up work.
-- There is no verdict. You close the review when you are done with it, or leave it open.
+- No response is required. You close the review when you are done with it.
+- Fixes that follow from your comments on merged work are submitted as a **new review** that names
+  this one in `follows`. It shows only the fix, with the earlier threads linked.
 
 ### Blocking
 
@@ -199,30 +224,54 @@ The agent waits for your verdict before it merges or continues.
 - **Request changes** is available at any time.
 - You can approve over an unsatisfied gate. The UI asks for confirmation and the override is
   recorded in the verdict.
+- **An approval belongs to one revision.** It approves the exact tree of that revision's head. If
+  the agent submits another revision afterwards, the approval no longer applies and the review is
+  pending again.
 
-Blocking is a statement about the workflow, and the tool cannot by itself stop a merge. Enforcement
-is covered in [decisions.md](decisions.md#d4-enforcing-a-blocking-review).
+What blocking can and cannot enforce is covered in
+[decisions.md](decisions.md#d4-enforcing-a-blocking-review).
 
 ### Status
 
+Every review, of every kind, has one of four statuses. The kind adds an **outcome** when you
+respond. For a code change the outcomes are `approved` and `changes_requested`.
+
 ```mermaid
 stateDiagram-v2
-    [*] --> submitted
-    submitted --> in_review: human opens it
-    in_review --> changes_requested: verdict
-    changes_requested --> in_review: agent submits a revision
-    in_review --> approved: verdict
-    approved --> in_review: human undoes the verdict
-    submitted --> withdrawn: agent withdraws
-    in_review --> withdrawn: agent withdraws
-    changes_requested --> withdrawn: agent withdraws
-    in_review --> abandoned: human abandons
-    approved --> [*]
+    [*] --> pending: agent submits
+    pending --> responded: you give a response
+    responded --> pending: agent submits a revision
+    responded --> pending: you undo, within the undo window
+    pending --> withdrawn: agent withdraws
+    responded --> withdrawn: agent withdraws
+    pending --> closed: you close it
+    responded --> closed: you close it, or the work is merged
     withdrawn --> [*]
-    abandoned --> [*]
+    closed --> [*]
 ```
 
-A non-blocking review uses a shorter path: `submitted`, `in_review`, then `closed`.
+| From | What happens | To | Event |
+| --- | --- | --- | --- |
+| | The agent submits | `pending` | `review.submitted` |
+| `pending` | You open it for the first time | `pending` | `review.opened` |
+| `pending` | You approve | `responded`, outcome `approved` | `response.set` |
+| `pending` | You request changes | `responded`, outcome `changes_requested` | `response.set` |
+| `responded` | You undo within the undo window | `pending` | none: the response was never delivered |
+| `responded` or `pending` | The agent submits a revision | `pending` | `revision.added` |
+| `pending` or `responded` | The agent withdraws | `withdrawn` | `review.withdrawn` |
+| `pending` | You close it without responding | `closed` | `review.closed` |
+| `responded` | You close it, or the agent reports the work merged | `closed` | `review.closed` |
+
+**The undo window.** A response is held for a short time (15 seconds by default) before it is
+delivered, and during that time you can take it back. After that it stands. This avoids the case
+where you undo an approval after the agent has already merged on it. If you change your mind later,
+you comment, and the fix arrives as a follow-up review.
+
+A non-blocking review uses the same statuses: it is `pending` until you close it, and it may never
+be `responded`.
+
+Closed and withdrawn reviews are **archived** after a retention period: their pinned refs are
+removed and their cached data becomes eligible for eviction.
 
 ### Feedback as you go
 
@@ -233,8 +282,11 @@ Two rules keep that from disrupting you:
 
 - **The content you are reading never changes under you.** When the agent submits a new revision
   mid-review, the UI shows a notice. You switch to it when you choose.
-- **You can hold feedback.** A per-review switch, *send when I finish*, keeps marks and comments
-  private until you give a verdict. The default for the switch is a user setting.
+- **You can hold feedback.** With the per-review switch *hold until I publish*, your marks and
+  comments are saved as drafts. Drafts are not part of the review's state yet: they produce no
+  events and agents cannot read them. **Publish** makes them real all at once and appends their
+  events then. Giving a verdict publishes any drafts first. The default for the switch is a user
+  setting.
 
 ## Threads and comments
 
@@ -272,6 +324,13 @@ stateDiagram-v2
 An agent can move a thread to *addressed* or *declined*. Only you can resolve it. A user setting can
 resolve addressed threads automatically when the anchored lines changed in the new revision.
 
+**Claims.** Several agents may work in one repository. Before working on a thread an agent claims
+it, and a claimed thread is not offered to others. A claim lapses if the agent goes quiet.
+
+**Authorship.** A comment records who wrote it. A comment that the built-in assistant drafted and
+you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that
+text from a model is never presented as if you had typed it.
+
 **What the agent receives** for each thread: the path, the line range at the current head, the
 quoted code, the intent, and the comments. That is enough to make the fix.
 
@@ -281,19 +340,24 @@ lines. The agent applies it. This is planned for after the first version.
 ## Revisions
 
 When the agent pushes fixes, it submits a new revision of the same review: a new head, and a new
-base if it rebased.
+base if it rebased. The submission says which threads it addresses, and may update the reading list.
 
-Because every file version has a content id, carrying your work forward is simple and exact:
+Your work carries forward by content, not by position:
 
-- **Marks.** An item keeps its mark if the file's base and head contents are both identical to the
-  revision you marked it in. Otherwise the item returns to unreviewed, with a badge saying it
-  changed since you reviewed it.
-- **Threads.** The daemon diffs the old file version against the new one and maps the anchored lines
-  across. If the lines survived, the thread moves with them. If they changed, the thread is shown as
-  *outdated*, with the original quote kept.
+- **Items.** Items keep their ids. If the agent sends no new list, each item's ranges are mapped
+  onto the new head by diffing the old file against the new one. New files and new hunks that no
+  item covers become unlisted items, as on first submission.
+- **Marks.** A mark carries over when every hunk the item covers is unchanged: the same removed
+  lines and the same added lines. It survives a rebase and edits elsewhere in the file. If any
+  covered hunk changed, the item returns to unreviewed, with a badge saying it changed since you
+  reviewed it.
+- **Threads.** The anchored lines are mapped across the same way. If they survived, the thread moves
+  with them. If they changed, the thread is shown as *outdated*, with the original quote kept.
 - **Interdiff.** You can view what changed between revision *n* and revision *n+1* instead of the
   whole change again. For a file whose base did not move, this is the diff of its two head versions.
   For a rebased file, it is the diff of the two head versions with a notice that the base also moved.
+- **Response.** A response belongs to the revision it was given on. A new revision starts without
+  one.
 
 ## Events
 
@@ -301,17 +365,21 @@ Every state change appends an event with a sequence number that only increases.
 
 | Event | When |
 | --- | --- |
-| `review.opened` | You open the review for the first time |
+| `review.submitted`, `review.opened` | The agent submits; you open it for the first time |
 | `item.marked` | You accept an item, mark it needs changes, or clear a mark |
+| `items.amended` | The agent changes the reading list. Lists items whose priority was lowered or that were removed after you marked them. |
 | `thread.created`, `comment.added` | You or an agent comment |
-| `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
-| `verdict.set`, `verdict.cleared` | You give or undo a verdict |
+| `thread.state_changed` | A thread is claimed, addressed, declined, resolved or reopened |
+| `response.set` | Your response is delivered, after the undo window |
 | `revision.added` | The agent submits a revision |
-| `review.withdrawn`, `review.abandoned`, `review.closed` | The review ends without approval |
+| `review.withdrawn`, `review.closed` | The review ends |
 
 Events are notifications. The stored review is the truth. If you accept an item and then clear the
 mark, the agent sees two events and the later one wins, and reading the review always returns the
 current state.
+
+Events are named for the core, not for code: `response.set`, not "verdict". The same events carry a
+question's answer. The envelope is shown in [extensibility.md](extensibility.md#the-core-schema).
 
 ## Other kinds of review
 
@@ -320,6 +388,6 @@ order, marks, comments, and gives an answer that flows back) applies to other th
 produces: a question, a design decision, a plan, an image or a 3D model.
 
 The review core knows about reviews, items, marks, threads, responses, events and the gate. It does
-not know what a diff is. Everything on this page that mentions files, lines or commits belongs to
-the `code_change` kind. [extensibility.md](extensibility.md) describes the boundary, the kinds that
-are planned, and how users can add their own.
+not know what a diff is. Everything on this page that mentions files, lines, hunks or commits
+belongs to the `code_change` kind. [extensibility.md](extensibility.md) describes the boundary, the
+kinds that are planned, and how users can add their own.

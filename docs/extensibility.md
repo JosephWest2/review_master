@@ -62,18 +62,103 @@ flowchart TB
 | **Agent guidance**: when and how to use it | The priority rubric | When to ask instead of deciding |
 | **Assistant tools**: what the built-in assistant can read | Files, diffs, definitions, references | The question and its context |
 
-Three fields mean the same thing for every kind, and the core handles them without help: **mode**
-(blocking or non-blocking), **status** and the **event log**. So an agent waits for the answer to a
-question with the same `wait_for_feedback` call it uses for a code review.
+The table rows are the interface the core calls a kind through. In full, a kind provides:
 
-The verdict of a code review is one case of a response. The core stores a response as a status plus
-a document whose shape the kind declares.
+- schemas for its payload, its item targets, its anchors and its response, including the list of
+  **outcomes** a response can have;
+- validation of a submission, and any preparation it needs (for code: resolving and pinning commits,
+  computing the diff);
+- the completeness rule, which may add items;
+- the default gate: which outcomes need which marks;
+- carry-forward of items, marks and threads to a new revision;
+- a text summary for any anchor, so that an agent can read a comment's position without the view;
+- clean-up when a review is archived (for code: removing pinned refs);
+- its renderer, its agent guidance, and its tools for the built-in assistant.
+
+### The core schema
+
+What the core stores is the same for every kind. It has no column that mentions a file, a line or a
+commit.
+
+```mermaid
+erDiagram
+    REVIEW ||--|{ REVISION : has
+    REVIEW ||--o{ ITEM : lists
+    REVIEW ||--o{ THREAD : has
+    REVIEW ||--o{ EVENT : emits
+    REVISION ||--o| RESPONSE : "answered by"
+    ITEM ||--o| MARK : receives
+    THREAD ||--|{ COMMENT : contains
+    REVIEW ||--o{ ATTACHMENT : references
+
+    REVIEW {
+        string id
+        string kind
+        string mode "blocking or non_blocking"
+        string status "pending, responded, withdrawn, closed"
+        string agent
+        string session
+    }
+    REVISION {
+        int number
+        json payload "validated by the kind"
+    }
+    ITEM {
+        string id
+        string priority
+        string note
+        json target "validated by the kind"
+    }
+    MARK {
+        string state
+    }
+    THREAD {
+        string intent
+        string state
+        string anchor_summary
+        json anchor_data "validated by the kind"
+    }
+    RESPONSE {
+        string outcome "one of the kind's outcomes"
+        json body "validated by the kind"
+    }
+    EVENT {
+        int seq
+        string type
+        json data
+    }
+```
+
+**Status** is the core's and has four values for every kind: `pending` (waiting for you),
+`responded`, `withdrawn` and `closed`. What you answered is the **outcome**, which the kind
+declares: `approved` or `changes_requested` for a code change, `answered` for a question. The full
+table of transitions is in [review-model.md](review-model.md#status).
+
+**Events** have one envelope. Anything positional is an anchor with a text summary and kind-defined
+data:
+
+```json
+{
+  "seq": 2210,
+  "type": "response.set",
+  "review": "rv_81c2",
+  "kind": "question",
+  "by": "human",
+  "response": {
+    "outcome": "answered",
+    "body": { "choices": ["stream"], "text": "Stream, but cap the export at a million rows." }
+  }
+}
+```
+
+So an agent waits for the answer to a question with the same `wait_for_feedback` call it uses for a
+code review, and can wait on both at once.
 
 ## The kinds planned
 
 **`code_change`** is the subject of the other documents.
 
-**`question`** is the simplest kind and the second to be built. In a long agent session, a question
+**`question`** is the simplest kind and the second to be built, straight after blocking code reviews. In a long agent session, a question
 asked in chat scrolls away and is lost. Posted as a review, it sits in the inbox until you answer
 it, and the agent can wait on it or carry on.
 
@@ -95,14 +180,22 @@ it, and the agent can wait on it or carry on.
 The optional `context` links a question to a place in a code review, so the question can be shown
 beside the code it is about.
 
-Building this kind early is also a test. If adding it requires changes to the core, the core has
-assumed too much about code.
+A question in the inbox is only useful if you know it is there. The daemon sends a desktop
+notification when a blocking review or question arrives, and the inbox shows a count.
+
+Building this kind early is a first test of the core: if adding it requires changes to the core, the
+core has assumed too much about code. It is a weak test, because a question has no items, anchors or
+revisions. The `plan` kind, which has text anchors and revisions, is the real one.
 
 **`decision`** records a choice the agent already made that the request did not dictate: what it
 chose, what else it considered, and why. You accept it or override it. It is usually non-blocking.
 Over time the accepted decisions for a repository become a record of how it should be worked on.
 
-**`plan`** is a markdown document reviewed before work starts, with comments anchored to text.
+**`plan`** is a markdown document reviewed before work starts, with comments anchored to text and
+revisions as the agent reworks it.
+
+`decision` and `plan` ship with Review Master and have their own tools. Where possible they are
+written as declarative kinds (below), which tests that mechanism on real use.
 
 ## Plugins
 
@@ -155,16 +248,20 @@ into = "response.results"
 guidance = "guidance.md"
 ```
 
-A manifest can live in a repository under `.review-master/kinds/`, so a project carries its own
-kinds, or in the user's config directory.
+A manifest can live in the user's config directory, or in a repository under
+`.review-master/kinds/` so that a project carries its own kinds. Like the rubric, repository
+manifests are read from the default branch, never from a change under review.
 
 ### Level 2: renderer plugins
 
 Some subjects need a view the built-in blocks cannot give: a 3D model you can orbit, a video with
 frame stepping, a level map. A renderer plugin adds a web bundle to a manifest.
 
-- The bundle runs in a **sandboxed frame** inside the review UI. It has no network access and
-  cannot reach the daemon or the rest of the page.
+- The bundle runs in a **sandboxed frame** inside the review UI, served from an origin of its own,
+  separate from the UI's. The sandbox keeps it away from the rest of the page and from the daemon's
+  API. A content security policy on the framed document, set by the daemon and not by the plugin,
+  is what blocks network requests. Navigation of the frame is blocked as well, since a frame that
+  can navigate itself can leak data through the address.
 - It talks to the host through a small message API: get the payload, get an attachment, create an
   anchor, focus an anchor, report the response.
 - **Anchors are the plugin's own.** A 3D viewer's anchor might be a point on the mesh and a camera
@@ -187,10 +284,12 @@ already run code, so a kind that needs derived data asks the agent to compute it
 
 ## Attachments
 
-Kinds other than code need files. The daemon keeps a content-addressed attachment store: an agent
-gives a local path (or uploads over HTTP), the daemon copies the file in and names it by its hash.
-Identical files are stored once, and a payload refers to attachments by hash. For `code_change`, the
-git object database plays this role and no attachment is needed.
+Kinds other than code need files. The daemon keeps a content-addressed attachment store: the
+agent's MCP shim reads the file and uploads it, and the daemon names it by its hash. Identical files
+are stored once, and a payload refers to attachments by hash. The daemon never opens a path that a
+request names, so the store cannot be used to read arbitrary files once the daemon is reachable from
+another machine. Attachments are served to the UI from the same separate origin as plugin bundles.
+For `code_change`, the git object database plays this role and no attachment is needed.
 
 ## What agents call
 
@@ -219,12 +318,13 @@ list:
 So that this stays possible, the first implementation keeps to these rules even though it ships one
 kind:
 
-1. The core's tables and types hold no code-specific columns. Kind-specific data lives in documents
-   that the kind validates.
-2. The core calls the kind through one interface (validate a payload, check completeness, carry
-   state forward, describe an anchor). `code_change` is its first implementation, not a special
-   case.
+1. The core's tables and types are the ones in the core schema above. Kind-specific data lives in
+   documents that the kind validates.
+2. The core calls the kind through the interface listed above. `code_change` is its first
+   implementation, not a special case. Pinning commits, diffing and hunk coverage live in the kind.
 3. In the client, the inbox, the header, the thread list and the response controls belong to the
    shell. The code viewer is mounted as the renderer for one kind.
-4. Events carry the kind and an opaque anchor. Nothing in delivery assumes lines and paths.
-5. The `question` kind is built soon after the code loop works, as the check that rules 1 to 4 held.
+4. Events carry the kind and an anchor made of a summary and opaque data. Nothing in delivery
+   assumes lines and paths.
+5. The `question` kind is built straight after blocking code reviews work, as the first check that
+   rules 1 to 4 held. The `plan` kind is the second and harder check.

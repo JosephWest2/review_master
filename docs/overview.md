@@ -6,18 +6,19 @@ case, and the only one designed in detail here, is reviewing a code change betwe
 This page gives the recommended architecture and the decisions that are still open. Each section
 links to the document with the detail.
 
-## Decisions that need the owner
+## In brief
 
-Everything in these documents is a proposal. These five choices shape the most work, so they are
-listed first. Each has a recommendation, and the reasoning is in [decisions.md](decisions.md).
-
-| # | Decision | Recommendation |
-| --- | --- | --- |
-| 1 | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | A Rust daemon that serves a web client. Open it in a browser tab or an app-mode window first. Choose a desktop shell later, with measurements. |
-| 2 | How the code view is built: a custom read-only renderer, CodeMirror 6, or an existing diff component | A custom read-only renderer fed by rows the daemon computes. Confirm with a spike against CodeMirror 6. |
-| 3 | How far go-to-definition goes without a language server | Parser-based navigation is always on. Precise indexes (SCIP) and a live language server are optional tiers. The first spike measures whether the parser-based tier is good enough. |
-| 4 | How a blocking review is enforced | The agent waits for the verdict over MCP, and a `rvw gate` command gives git hooks and CI an exit code. Nothing is enforced on a hosting service in the first version. |
-| 5 | How the built-in assistant reaches a model with as little setup as possible | A small loop in the daemon for providers with a key, found automatically in the environment. With no key, run through a coding agent's client that is already installed and logged in. |
+- An agent submits two commits and a prioritised reading list over MCP. You read the change in a
+  fast, read-only viewer, mark items, comment, and give a verdict. The agent receives each of those
+  as it happens.
+- One Rust daemon does all the work: it reads git objects directly, diffs, parses with built-in
+  grammars, and indexes. The UI is a thin web client that draws what the daemon computed.
+- Highlighting, go-to-definition and go-to-implementation work with nothing installed and nothing
+  configured, on both sides of a diff, because a review compares two frozen commits.
+- A built-in assistant answers questions by navigating you to checked locations in the code. Voice
+  input works in every text field.
+- Code is the first kind of review. The core is built so that questions, decisions and plugin-made
+  kinds use the same loop.
 
 ## Priorities
 
@@ -92,8 +93,8 @@ no build. See [code-intelligence.md](code-intelligence.md).
 
 **2. The agent supplies the reading order; the tool guarantees nothing is hidden.** The agent
 submits a list of files and line ranges at high, medium or low priority, each with a note of at most
-three sentences. The daemon compares that list against the real diff. Any changed file the agent
-left out still appears, marked *unlisted*. The rubric for what high, medium and low mean is shared
+three sentences. The daemon compares that list against the real diff. Any changed code the agent
+left out still appears, marked *unlisted*, and has to be checked like the rest. The rubric for what high, medium and low mean is shared
 between you and the agents. See [review-model.md](review-model.md).
 
 **3. Feedback is an append-only event log with a cursor.** Each check-off, comment and verdict is
@@ -177,6 +178,20 @@ The recommendation is to ship the web client from the daemon first. A browser ta
 second machine over an SSH tunnel or a private network. Decide on a packaged shell once the client
 exists and can be measured in each candidate. Full reasoning: [decisions.md](decisions.md#d1-application-shell).
 
+## Decisions that need the owner
+
+Everything in these documents is a proposal. These six choices shape the most work. Each has a
+recommendation, and the reasoning is in [decisions.md](decisions.md) under the same number.
+
+| | Decision | Recommendation |
+| --- | --- | --- |
+| [D1](decisions.md#d1-application-shell) | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | A Rust daemon that serves a web client. Open it in a browser tab or an app-mode window first. Decide on a desktop shell at the end of milestone 2, with measurements. |
+| [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | Leaning custom, fed by rows the daemon computes. A spike builds both, and CodeMirror wins a tie. |
+| [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are optional extras. The first spike measures whether the parser-based tier is good enough. |
+| [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for the verdict over MCP, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
+| [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A tool call that waits for events. The wait length and the cheapest mechanism per client are settled by a spike. |
+| [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | A small loop in the daemon. A key in the environment or a local model is found automatically, with one click of consent. Otherwise, one field to paste a key. |
+
 ## Proposed stack
 
 | Layer | Proposal | Notes |
@@ -184,13 +199,13 @@ exists and can be measured in each candidate. Full reasoning: [decisions.md](dec
 | Daemon | Rust, async HTTP server (axum on tokio) | One binary: daemon, CLI and MCP stdio shim |
 | Git access | gitoxide (`gix`) | Reads objects, diffs trees with rename tracking, diffs blobs. Falls back to the `git` binary where it lacks a feature. |
 | Parsing | tree-sitter, with grammars compiled into the binary | One parse per file version serves highlighting, symbols, folding and the changed-symbol outline. Nothing to install per language. |
-| MCP | `rmcp`, the official Rust SDK | Streamable HTTP on the daemon and a stdio shim. Confirm client behaviour in a spike. |
+| MCP | `rmcp`, the official Rust SDK | A stdio shim by default, streamable HTTP as well. Client behaviour is confirmed in a spike. |
 | Storage | SQLite for review state, a blob-keyed cache for derived data | Cache format to be settled in the first spike |
 | Assistant | A tool-use loop in the daemon over a provider interface | Anthropic and OpenAI-compatible APIs first. Optional: everything else works without it. |
 | Voice | A speech provider interface in the daemon | The default is chosen per platform. See [voice.md](voice.md). |
 | Web client | TypeScript, SolidJS, Vite | The framework is a low-stakes choice because the code viewer is framework-independent |
-| Code viewer | Custom virtualized read-only renderer | See decision 2 |
-| Shell | None at first | See decision 1 |
+| Code viewer | Custom virtualized read-only renderer, or read-only CodeMirror 6 | See D2 |
+| Shell | None at first | See D1 |
 
 ## Performance budgets
 
@@ -203,13 +218,16 @@ milestone keeps a benchmark for the ones it touches.
 | Open a file from the reading list, already prefetched | 50 ms to paint |
 | Open a file cold, 5,000 lines | 150 ms to paint |
 | Scroll a 20,000-line file | no frame over 16 ms |
+| Open a link from a chat window, client not yet loaded | 500 ms to paint |
 | Go to definition, parser tier, index warm | 50 ms at the 95th percentile |
+| Text search across the snapshot, first results | 200 ms |
 | `submit_review` returns, 20 files and 5,000 changed lines | 1 s |
-| Assistant: first location list or navigation for a request the index can answer | 2 s, most of it the provider's response time |
+| Assistant: from the model's tool call arriving to the location list on screen | 100 ms. The time before that is the provider's, and is measured per model in its milestone. |
 | Background index of a 5,000-file snapshot, cold | 10 s, without blocking the UI |
+| Background index of a 50,000-file snapshot, cold | 90 s, without blocking the UI |
 | Daemon memory when idle | under 50 MB |
 | Dictation: first partial text after you start speaking | 500 ms with a local provider |
-| Setup steps between installing and seeing a first review | none required |
+| Setup between installing and seeing a first review | one command, `rvw install`, and no configuration |
 | Client JavaScript, compressed | under 200 KB |
 
 ## Scope
@@ -243,31 +261,45 @@ milestone keeps a benchmark for the ones it touches.
 
 ## Security
 
-The daemon reads source code and takes instructions from agents, so its defaults are conservative.
+The daemon reads source code, takes input from agents, may hold a model key and will run plugin
+views. Its defaults are conservative.
 
-- It listens on the loopback interface only, checks the `Host` header, and requires a token for MCP
-  and HTTP.
-- It only reads repositories that have been registered with it. A repository is registered
-  automatically the first time a local agent holding the token submits a review for it, so this
-  costs no setup. The daemon can be restricted to listed directories.
-- The parser tier and the attached-index tier never execute repository code. The live language
-  server tier can (build scripts, macros), so it is opt-in per repository.
-- Text from agents (titles, notes, replies) and file contents are rendered as text, never as HTML.
-- The assistant's tools are read-only and it has no network tools. Its model key stays in the
-  daemon. Code is sent to the model provider only when you use the assistant.
-- Plugin views run in sandboxed frames with no network access. No plugin code runs in the daemon.
+**Who it defends against.** Web pages and other machines: fully. Other users on the same machine:
+through the token and file permissions. Agents: it assumes agents that are cooperative but fallible.
+An agent runs as you and could already read your files, so Review Master does not try to contain a
+hostile one. That limit is stated where it matters, in
+[D4](decisions.md#d4-enforcing-a-blocking-review).
+
+- **Network.** It listens on the loopback interface only and checks the `Host` and `Origin` headers.
+- **Two credentials.** Agents use a token that the MCP shim reads from a file only you can read. The
+  browser uses a separate session, set up once by pairing. The token is the boundary for which
+  repositories can be read: a repository is registered the first time a holder of the token submits
+  a review for it, and the daemon can also be restricted to listed directories.
+- **No repository code runs.** The parser tier and the attached-index tier never execute anything
+  from a repository. When the daemon has to call the `git` binary, it does so with hooks, filters
+  and external programs turned off. The live language server tier can run repository code (build
+  scripts, macros), so it is opt-in per repository.
+- **Untrusted text.** File contents are rendered as text. Text from agents and from the assistant
+  (titles, notes, replies, answers, plans) is rendered as a restricted form of markdown: no HTML, no
+  remote images, and links that show where they go. The client runs under a content security policy
+  that allows no remote resources.
+- **The assistant.** Its tools are read-only and it has no network tools. Its model key stays in
+  the daemon. Code is sent to the model provider only when you use the assistant, and never before
+  you have agreed to that provider once. It cannot post comments. It drafts them, marked as its own.
+- **Plugins.** Plugin views run in sandboxed frames on a separate origin, under a policy set by the
+  daemon that blocks network access. No plugin code runs in the daemon.
 
 ## Where each requirement is addressed
 
 | Requirement | Where |
 | --- | --- |
-| Submit the two commits being compared, over MCP, including merged changes | [mcp-api.md](mcp-api.md#submit_review), [review-model.md](review-model.md#what-is-compared) |
+| Submit the two commits being compared, over MCP, including merged changes and uncommitted work | [mcp-api.md](mcp-api.md#submit_review), [review-model.md](review-model.md#what-is-compared) |
 | High, medium and low priority on files and lines, with rules for each | [review-model.md](review-model.md#priorities-and-the-rubric) |
 | A concise note per file | [review-model.md](review-model.md#items) |
 | Links that open the file in a unified diff, split view as a toggle | [ui.md](ui.md#code-viewer), [mcp-api.md](mcp-api.md#links) |
 | Reveal the file in the explorer | [ui.md](ui.md#file-explorer) |
 | Go-to-definition and highlighting with no checkout or compile, language servers optional | [code-intelligence.md](code-intelligence.md) |
-| Blocking and non-blocking reviews, check-offs | [review-model.md](review-model.md#modes) |
+| Blocking and non-blocking reviews, checking off files and changes | [review-model.md](review-model.md#modes), [review-model.md](review-model.md#nothing-is-hidden) |
 | Results sent back to agents as the review proceeds | [mcp-api.md](mcp-api.md#how-feedback-reaches-the-agent) |
 | Comments on code that agents can act on | [review-model.md](review-model.md#threads-and-comments), [ui.md](ui.md#commenting) |
 | Fast, with editing out of scope | Performance budgets and Scope, above |
@@ -278,6 +310,7 @@ The daemon reads source code and takes instructions from agents, so its defaults
 | Everything works out of the box: no language configuration, no compiler needed | [zero-setup.md](zero-setup.md) |
 | Go to definition and go to implementation out of the box | [code-intelligence.md](code-intelligence.md#tier-0-the-parser) |
 | Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
+| Viewing and exploring a code base, not editing it | [ui.md](ui.md#exploring-without-a-review) |
 | Voice input with a good default provider per platform and full configurability | [voice.md](voice.md) |
 | The AI lists related files in a box you click through, to exact lines | [assistant.md](assistant.md#the-location-is-the-shared-unit) |
 | The AI navigates you to exact spots and highlights them, and shows usages | [assistant.md](assistant.md#how-it-works) |

@@ -26,17 +26,28 @@ Three consequences:
 flowchart TB
     i1["Install one binary"] --> i2["Run: rvw install"]
     i2 --> i3["Detected agent clients get the MCP server added<br/>after you confirm"]
-    i3 --> u1["An agent calls submit_review with a repository path"]
-    u1 --> u2["The MCP shim starts the daemon if it is not running"]
+    i3 --> i4["The daemon is registered to start on demand<br/>the UI opens once, pairing the browser"]
+    i4 --> u1["An agent calls submit_review with a repository path"]
+    u1 --> u2["The daemon starts if it is not running"]
     u2 --> u3["The repository is registered automatically"]
     u3 --> u4["Languages are detected per file<br/>grammars are built in"]
     u4 --> u5["The agent posts a link"]
     u5 --> u6["You open it: diff, highlighting, go-to-definition all work"]
 ```
 
-`rvw install` is the only setup command, and it is a convenience: it finds the agent clients on the
-machine and adds the MCP server to each. Adding the server by hand is one line in a client's
-configuration.
+`rvw install` is the only setup command. It finds the agent clients on the machine and adds the MCP
+server to each, registers the daemon to start on demand, and opens the UI once so that the browser
+is paired. It asks before changing another program's configuration, and each part can also be done
+by hand.
+
+### The daemon's lifecycle
+
+A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
+might be killed when the agent's session ends. So the daemon is a per-user service (a systemd user
+unit, a launchd agent) with socket activation: the system starts it on the first connection, in the
+user's own environment. If no service manager is available, the shim starts it detached, under a
+lock so that two shims cannot start two daemons. The shim and the daemon exchange versions when they
+connect, and a shim that is newer than the running daemon restarts it.
 
 ## Where setup could creep in
 
@@ -45,8 +56,11 @@ configuration.
 | **Languages** | Every file's language is detected from its name, extension and first line. Grammars and queries for all supported languages are compiled into the binary. | `.gitattributes` overrides are honoured. |
 | **Navigation** | Go-to-definition, go-to-implementation, find-references and outlines come from the built-in parser tier for every supported language. No toolchain is used. | An attached index or a language server for more precision. See [code-intelligence.md](code-intelligence.md#go-to-definition-in-tiers). |
 | **Repositories** | A repository is registered the first time an agent submits a review for it. | Restrict the daemon to listed directories. |
-| **The daemon** | Started on demand by the MCP shim or by `rvw open`. A fixed default port, with a fallback if it is taken. | Run it as a login service. Change the port. |
+| **The daemon** | `rvw install` registers it as a per-user service that the system starts when something connects. A fixed default port. If the port is taken, it says so clearly and does not move, because moving would break links. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |
+| **The browser** | `rvw install` opens the UI once, which pairs the browser with the daemon. Links work from then on. | |
+| **Uncommitted work** | An agent can submit a dirty working tree. Nothing has to be committed first. | |
+| **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
 | **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
 | **Appearance and keys** | A light and a dark theme following the system setting. One default keymap. | Themes, rebinding, a non-vim keymap. |
 | **Assistant** | Uses credentials it can find by itself. If it finds none, the chat panel shows one field to paste a key into. See below. | Any provider and model. |
@@ -61,17 +75,24 @@ setup. The aim is that most users still do nothing.
 The daemon looks for a way to reach a model, in this order:
 
 1. A provider set explicitly in settings.
-2. A provider key already in the environment (for example `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`).
-3. A coding agent's command-line client that is installed and logged in on this machine. The
-   assistant runs through it, with only Review Master's read-only tools enabled.
-4. A local model server on its default port.
+2. A provider key already in the daemon's environment (for example `ANTHROPIC_API_KEY` or
+   `OPENAI_API_KEY`).
+3. A local model server on its default port.
 
-Someone who uses Review Master almost certainly has a coding agent installed, so step 3 is the
-common case and needs nothing from them. If nothing is found, the chat panel shows a single field
-for a key, stored in the system keyring. The rest of Review Master does not depend on the assistant.
+If nothing is found, the chat panel shows a single field for a key, stored in the system keyring.
+The rest of Review Master does not depend on the assistant.
 
-Step 3 has to be confirmed for each client: that it can be run with its own tools switched off, and
-that using it this way is within its terms. See [decisions.md](decisions.md#d10-assistant-runtime).
+**One click of consent.** Before the first use of a provider you did not choose yourself, the chat
+panel asks once whether to use it. This is the one deliberate exception to "no first-run
+questions". Sending code to a third party and spending on a key should not happen silently, and a
+key found in the environment may be a project's and not yours.
+
+**The path that would need no key.** Someone who uses Review Master almost certainly has a coding
+agent installed and logged in. Running the assistant through that client would need nothing from
+them. It is not in the default order, because a provider's terms may not allow a third-party tool to
+use a subscription login this way. At the time of writing, Anthropic's terms restrict third-party
+products from relying on a subscription login without approval. It stays a per-provider question, recorded in
+[decisions.md](decisions.md#d10-assistant-runtime), and would be opt-in wherever it is allowed.
 
 ## What stays optional on purpose
 

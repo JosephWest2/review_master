@@ -25,9 +25,16 @@ contents. Two consequences follow:
 
 - **A snapshot is just a map from path to blob id.** Listing every file at a commit is cheap and
   needs no file contents.
-- **Anything derived from a blob can be cached under its id for good.** Tokens, symbols and scopes
+- **Anything derived from one blob alone can be cached under its id.** Tokens, symbols and scopes
   for a file version are computed once. Base and head usually share almost all of their blobs, and
-  so do successive revisions of a review, so most lookups find the work already done.
+  so do successive revisions of a review, so most lookups find the work already done. The cache key
+  is the blob id plus the versions of the grammar and the queries, so an upgrade recomputes. The
+  cache has a size limit and evicts what was used least recently, sparing blobs that open reviews
+  refer to.
+- **What depends on other files is computed per snapshot.** Resolving an import depends on where
+  the file sits and on project files such as `Cargo.toml`, `tsconfig.json` or `go.mod` at that
+  commit. That resolution is a thin layer over the per-blob data, kept per snapshot, and it is cheap
+  because it reads only the cached records.
 
 ```mermaid
 flowchart LR
@@ -89,19 +96,19 @@ A file in a language with no grammar is shown as plain text.
 
 ```mermaid
 flowchart TB
-    click1["You invoke go-to-definition on a name"] --> q1{"Precise index or language server<br/>available for this snapshot?"}
+    click1["You invoke go-to-definition on a name"] --> q1{"Precise index or language server<br/>covers this file?"}
     q1 -->|"yes"| p1["Use it<br/>result marked precise"]
     q1 -->|"no"| s1{"Bound in an enclosing scope<br/>in this file?"}
-    s1 -->|"yes"| r1["Jump<br/>exact"]
+    s1 -->|"yes"| r1["Jump<br/>marked scoped"]
     s1 -->|"no"| s2{"Defined at the top level<br/>of this file?"}
     s2 -->|"yes"| r1
-    s2 -->|"no"| s3{"Imported?<br/>Resolve the import to a file<br/>in the snapshot"}
-    s3 -->|"resolved"| r2["Jump to the definition in that file"]
-    s3 -->|"not resolved"| s4["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
-    s4 --> q2{"How many candidates?"}
-    q2 -->|"one"| r2
-    q2 -->|"several"| r3["Show a ranked list<br/>do not guess"]
-    q2 -->|"none"| r4["Say so; offer text search"]
+    s2 -->|"no"| s3{"Defined in the same package<br/>or module?"}
+    s3 -->|"yes"| r2["Jump to the definition"]
+    s3 -->|"no"| s4{"Imported?<br/>Resolve the import to a file<br/>in the snapshot"}
+    s4 -->|"resolved"| r2
+    s4 -->|"points outside the repository"| r5["Say it is defined outside<br/>show the import"]
+    s4 -->|"not imported"| s5["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
+    s5 --> r3["Show a ranked list<br/>never jump on a guess"]
 ```
 
 ### Tier 0: the parser
@@ -121,19 +128,39 @@ For each blob the daemon extracts, with tree-sitter queries:
 
 Resolution follows the steps in the diagram. Each step is narrower and more certain than the next:
 
-1. **Local binding.** The name is a parameter or local variable in an enclosing scope. This is
-   exact.
+1. **Local binding.** The name is a parameter or local variable in an enclosing scope. The result
+   is marked *scoped*. It is right in the great majority of cases, and wrong where a language's
+   scoping is subtler than its syntax shows (hoisting, Python's function-wide scopes, names
+   introduced by macros).
 2. **Same file.** The name is defined at the top level of the file.
-3. **Import.** The file imports the name. A per-language resolver maps the module path to a file in
+3. **Same package or module.** In languages where files in one package see each other's names with
+   no import (Go, Java, Kotlin, C#, Swift), the name is looked up in the file's package.
+4. **Import.** The file imports the name. A per-language resolver maps the module path to a file in
    the snapshot (Rust's module tree and `use` paths, TypeScript's relative imports and path aliases,
-   Python packages, Go package directories, Zig's `@import`, C and C++ includes) and finds the
-   definition there.
-4. **Name lookup.** The name is looked up across the whole snapshot. Candidates are filtered by
+   Python packages, Go package directories, Java packages) and finds the definition there. If the
+   import points outside the repository, the answer is "defined outside this repository", with the
+   import shown. That is a correct answer, not a failure.
+5. **Name lookup.** The name is looked up across the whole snapshot. Candidates are filtered by
    language and by kind (a call wants a function or method, a type position wants a type) and ranked
    by proximity: same directory, same package or crate, files in the diff.
 
+**When it jumps and when it lists.** Steps 1 to 4 can jump, because each rests on something the
+code says. Step 5 is a guess from the name alone, so it always shows a list, even when the list has
+one entry. This matters most for member access: in `x.get()` where `x` is a type from a library, an
+unrelated `get` somewhere in the repository would otherwise look like the answer. While background
+indexing is still running, a lookup that reaches step 5 says the list may be incomplete.
+
+Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
+constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of
+the things the first spike measures.
+
 The name index maps a name to the blobs that define it. Asking "where is `load` defined at this
 commit" intersects that list with the snapshot's set of blob ids. Nothing is rebuilt per commit.
+
+**What this costs to build.** Most tree-sitter grammars ship a query for definitions. Few ship a
+complete one for scopes, and none ship type relations or import resolution in the form needed here.
+Those queries and resolvers are written and tested per language as part of this project, which is
+why languages are supported at different levels (see [Languages](#languages)).
 
 **What this tier gets right.** Local variables, functions and types with distinct names, anything
 reached through an explicit import. In typical code that is most of what a reviewer clicks on.
@@ -143,10 +170,10 @@ methods is meant, so it shows all of them, ranked. It does not see definitions g
 or build steps. It follows simple re-exports but not long chains of them. It does not see inside
 dependencies that are not in the repository.
 
-**How ambiguity is shown.** When there is more than one candidate, the UI shows a list with each
-candidate's signature and path, best guess first, and you choose. A wrong jump made silently is
-worse than a short list, because it costs trust in every later jump. Each result carries a badge
-saying whether it is exact, precise or a best match.
+**How ambiguity is shown.** The list has each candidate's signature and path, best guess first,
+and you choose. A wrong jump made silently is worse than a short list, because it costs trust in
+every later jump. Each result carries a badge saying whether it is scoped, resolved, precise or a
+best match.
 
 **Find references** is the same index read the other way: occurrences of a name, filtered the same
 way. It is labelled as a syntactic match.
@@ -162,14 +189,22 @@ matching method names, and the results say so.
 Optional, precise, and it still needs no build on the reviewing side.
 
 The agent that made the change already has a working tree that builds. It just ran the tests there.
-So the agent, or CI, can run an indexer for the head commit and attach the result with the
-`attach_index` tool. The proposed format is SCIP, an open index format with indexers for the major
+So the agent, or CI, can run an indexer for the head commit and attach the result with
+`rvw index attach`. The proposed format is SCIP, an open index format with indexers for the major
 languages (rust-analyzer can emit it, and there are indexers for TypeScript, Python, Go, Java and
 C++).
 
 The daemon stores the index against the commit. Where it covers a file, go-to-definition and
 find-references are exact, including method calls resolved through types, and hover can show
 documentation and inferred types. Where it does not, tier 0 answers.
+
+An index is only as good as the tree it was built from. On attach, the daemon samples occurrences
+from the index and checks them against the blobs at that commit. An index built from a different or
+dirty tree fails the check and is refused. An index covers one commit, so the base side of a diff
+uses tier 0 unless a second index is attached for it.
+
+Attaching is a CLI command (`rvw index attach`), not an MCP tool, because it is rare and would
+otherwise sit in every agent's tool list.
 
 This moves the expensive part, having a compiled project, to the place where one already exists.
 
@@ -215,8 +250,35 @@ Proposed for the first release:
 - **Highlight:** Markdown, JSON, TOML, YAML, HTML, CSS, SQL, shell and other config and markup
   formats.
 
-Compiling many grammars in makes the binary larger, by an estimated few tens of megabytes. That is
-the price of nothing to install, and the first spike measures it.
+Compiling many grammars in makes the binary larger. Comparable tools that bundle 30 to 60 grammars
+ship binaries of roughly 50 to 100 MB. That is the price of nothing to install, and the first spike
+measures it.
+
+## Positions
+
+Lines are counted from 1. Columns are byte offsets into the line's UTF-8 text, which is what
+tree-sitter and git produce. The client converts to its own units for display and selection, and an
+attached index is converted on import.
+
+## Degraded cases
+
+Real repositories contain things a viewer cannot treat as ordinary source. Each has a defined
+behaviour, so that nothing is slow or wrong by surprise.
+
+| Case | Behaviour |
+| --- | --- |
+| Very large file, or very long lines (minified code) | Shown without highlighting or parsing above a size and line-length limit, with a notice. Still diffed, up to a higher limit, then summarised as "changed". |
+| A parse that runs too long | Cancelled at a time limit. The file is shown as plain text. |
+| Binary file | Listed with its sizes before and after. Not shown. |
+| LFS pointer | Shown as a pointer with the object's size. The content is not fetched. |
+| Submodule | Shown as a change of commit id. The submodule's contents are not read. |
+| Text that is not UTF-8 | Decoded leniently for display, with a notice. Not parsed. |
+| CRLF and mixed line endings | Line endings are normalised for display. A change that only alters line endings is shown as such. |
+| Renames | Detected by similarity, with git's default threshold. Because the agent's own `git diff` may pair files differently, an item may name either path. |
+| Too many candidates for rename detection | Detection is skipped above a limit and the files show as added and removed, with a notice. |
+| Shallow clone, or a commit whose objects are missing | The submission is refused with a message naming what is missing. |
+| A diff with no changes | The submission is refused. |
+| No merge base, or several | The submission is refused for `merge_base`, with a suggestion to use `direct`. |
 
 ## Measuring it
 
@@ -225,14 +287,20 @@ before any UI exists. See [roadmap.md](roadmap.md#spike-1-navigation-without-a-l
 short: take real diffs from real repositories, sample the identifiers a reviewer would click,
 compare tier 0's answer with a language server's answer, and measure speed.
 
+The sample is every identifier a reviewer might click in the changed lines, not only those defined
+in the repository. For a name that comes from a library, the correct answer is "defined outside this
+repository". This matters because the worst failure, a confident jump to an unrelated definition,
+happens mostly on those.
+
 Proposed bar for a first-class language:
 
 | Measure | Bar |
 | --- | --- |
-| The correct definition is the first result | at least 85% of sampled identifiers defined in the repository |
-| The correct definition is in the first five | at least 95% |
-| A wrong single-result jump (no list shown) | under 2% |
-| Lookup time with a warm index | under 30 ms at the 95th percentile |
+| A jump (steps 1 to 4) that lands on the wrong definition | under 1% of all sampled identifiers |
+| For names defined in the repository: the correct definition is where it jumped, or first in the list | at least 85% |
+| For names defined in the repository: the correct definition is jumped to or in the first five | at least 95% |
+| For names defined outside the repository: reported as outside, or a list clearly marked as best matches | at least 90% |
+| Lookup time with a warm index | under 50 ms at the 95th percentile |
 
 A language that misses the bar is not listed as first class. It still gets tier 0, and its results
 are labelled as best matches more often. The UI does not push the optional tiers: they are there for

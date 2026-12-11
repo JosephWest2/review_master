@@ -10,11 +10,15 @@ flowchart LR
     s3["Spike 3<br/>MCP clients"] --> m1
     m1["M1<br/>read a change"] --> m2["M2<br/>navigate and comment"]
     m2 --> m3["M3<br/>blocking reviews"]
-    m3 --> m4["M4<br/>assistant"]
-    m4 --> m5["M5<br/>questions"]
-    m5 --> m6["M6<br/>precision and polish"]
+    m3 --> m4["M4<br/>questions"]
+    m2 --> m5["M5<br/>assistant and voice"]
+    m4 --> m6["M6<br/>precision and packaging"]
+    m5 --> m6
     m6 --> m7["M7<br/>plugins"]
 ```
+
+M5 depends only on M2. It is listed after M3 and M4 because the review loop is the product, but it
+can be built alongside them or moved ahead.
 
 ## Spikes
 
@@ -22,58 +26,68 @@ Each spike answers a question with a measurement. The code is thrown away.
 
 ### Spike 1: navigation without a language server
 
-**Question.** Is parser-based go-to-definition accurate and fast enough to be the default?
+**Question.** Is parser-based go-to-definition accurate and fast enough to be the default, with
+nothing installed?
 
 **Method.** A Rust command-line program. It reads a repository at a commit through the object
 database, parses every file with tree-sitter, builds the name index and answers definition queries.
-Run it on real diffs from at least three repositories covering Rust, TypeScript and Python, with a
-smaller check on Go, Zig and C++. Sample about 200 identifiers per language from changed lines.
-Compare each answer with a language server's answer for the same position.
+Run it on real diffs from at least five repositories covering Rust, TypeScript, Python, Go and Java.
+Sample about 200 identifiers per language from changed lines, including names that come from
+libraries. Compare each answer with a language server's answer for the same position. Run it once
+with and once without the cheap type hints, to see what they are worth.
 
 **Pass.** The bar in [code-intelligence.md](code-intelligence.md#measuring-it), and the indexing
 budgets in [overview.md](overview.md#performance-budgets).
 
-**Also settles.** The cache format, and whether the name index belongs in SQLite or in a purpose-built
-structure.
+**Also settles.** The cache format. Whether the name index belongs in SQLite or in a purpose-built
+structure. How much work the scope, type-relation and import queries are per language. The size of
+a binary with all the planned grammars compiled in.
 
 ### Spike 2: viewer
 
-**Question.** Can a web client meet the open and scroll budgets, and which viewer approach does it
-best?
+**Question.** Can a web client meet the open, scroll and cold-link budgets, and which viewer
+approach does it best?
 
-**Method.** A static page fed by rows and tokens exported from spike 1. Build the custom renderer
-and the same view in CodeMirror 6. Measure time to paint and frame times on files of 500, 5,000 and
-20,000 lines, in unified and split view, in Chromium, Firefox and WebKitGTK. Try selection, copy and
-search in both.
+**Method.** A static page fed by rows and tokens exported from spike 1. Build the custom renderer,
+and the same view in CodeMirror 6 as one read-only document with removed lines interleaved. Both
+must have: a keyboard cursor, selection and copy across off-screen rows, search, wrapped lines,
+inline comment rows, unified and split view. Measure time to paint, time to paint from a cold page
+load, and frame times on files of 500, 5,000 and 20,000 lines, in Chromium, Firefox and WebKitGTK.
 
 **Decides.** [D2](decisions.md#d2-code-viewer), and gives the first evidence for
 [D1](decisions.md#d1-application-shell).
 
 ### Spike 3: MCP client behaviour
 
-**Question.** Does the long-poll feedback loop work in the clients that matter?
+**Question.** Does the feedback loop work in the clients that matter, and what does waiting cost?
 
 **Method.** A minimal MCP server with `submit_review` and `wait_for_feedback` stubs, over stdio and
-streamable HTTP. In Claude Code and Codex, find the tool-call time limit, what happens when a call
-exceeds it, whether an agent reliably loops on the wait, and whether anything better than long
-polling is available in the current MCP revision.
+streamable HTTP. In Claude Code and Codex, for each transport: find the tool-call time limit and
+what happens when a call exceeds it. Check whether an agent reliably loops on the wait. Measure
+tokens per hour of waiting for the loop, for a background `rvw wait` command, and for the MCP tasks
+extension where the client supports it.
 
-**Decides.** The default wait timeout and the wording of the tool descriptions.
-[D6](decisions.md#d6-feedback-delivery).
+**Decides.** The wait length per client and transport, the default mechanism for long waits, and the
+wording of the tool descriptions. [D6](decisions.md#d6-feedback-delivery).
 
 ## Milestones
+
+Every milestone is tested on a clean machine with no compilers, language servers or toolchains
+installed. See [zero-setup.md](zero-setup.md#keeping-it-true).
 
 ### M1: read a change
 
 A non-blocking review, end to end.
 
-- The daemon: automatic repository registration, `get_guidelines`, `submit_review`, `get_review`,
-  storage. Started on demand by the MCP shim.
-- `rvw install`, which adds the MCP server to the agent clients it finds.
-- Tree and blob diff, the row model, highlighting for the first language set.
-- The web client: inbox, reading list with priorities and notes, unlisted files, the code viewer in
-  the default view, the file explorer with reveal.
-- The kind interface exists from the first commit, with `code_change` as its only implementation.
+- The daemon as an on-demand per-user service. `rvw install`, including browser pairing.
+- Automatic repository registration, `get_guidelines`, `submit_review`, `get_review`, storage.
+- Submitting uncommitted work with `head: "WORKTREE"`.
+- Tree and blob diff, the row model, hunk coverage and unlisted items, the degraded cases.
+- Highlighting for the first language set, with grammars built in.
+- The web client: inbox, reading list with priorities and notes, the code viewer in the default
+  view, the file explorer with reveal. Desktop notifications.
+- The core schema and the kind interface exist from the first commit, with `code_change` as the only
+  implementation.
 
 **Done when** on a machine with no toolchains installed, an agent can submit a real 20-file change
 with no configuration beyond `rvw install`, and the owner can read it faster than in their current
@@ -82,43 +96,30 @@ tool.
 ### M2: navigate and comment
 
 - The parser tier: definitions, implementations, references, peek, jump history, the ambiguity list.
-- The location list, filled by find-references and search.
 - Background indexing of the whole snapshot.
-- Threads with anchors and intents. `wait_for_feedback`, `reply_to_thread`, `list_reviews`.
+- The location list, filled by find-references and search.
+- Opening any repository at any commit to explore, with no review.
+- Threads with anchors, intents and claims. `wait_for_feedback`, `reply_to_thread`, `list_reviews`.
+  Agent presence in the header.
 - Changes-only and split views, the fuzzy file finder, the keyboard map.
 
 **Done when** the owner leaves comments on a non-blocking review and an agent picks them up and
 replies without the owner pasting anything into chat.
 
+**Then decide the shell** ([D1](decisions.md#d1-application-shell)), with the real client measured
+in each candidate.
+
 ### M3: blocking reviews
 
-- Marks, the gate, verdicts, live and held feedback.
-- Revisions: `submit_revision`, carrying marks forward, moving threads, interdiff.
+- Marks, the gate, verdicts with the undo window, live feedback and held drafts.
+- Revisions: `submit_revision`, carrying items, marks and threads forward by content, interdiff.
 - `amend_review`, `withdraw_review`, `rvw gate`.
-- Repository configuration and rubric overrides under `.review-master/`.
+- Repository rubric and policy under `.review-master/`, read from the default branch.
 
 **Done when** a change goes from submission through requested changes to approval with the agent
 waiting the whole time and no manual relay.
 
-### M4: assistant
-
-- The provider interface, with the Anthropic and OpenAI-compatible APIs, and automatic discovery of
-  credentials. The installed-client backend, if it passes its checks
-  ([D10](decisions.md#d10-assistant-runtime)).
-- Voice: the speech provider interface, the per-platform defaults
-  ([D11](decisions.md#d11-voice-providers)), dictation in the composer and the chat.
-- The assistant loop, its read tools and show tools, and the location check.
-- The chat panel, view context, highlights and tours.
-- A set of test questions with known answers on a real review, to measure correctness of locations
-  and time to the first visible action.
-
-**Done when** the owner can ask where something is handled, get a list of checked locations, and
-click through them faster than searching by hand.
-
-This milestone depends only on M2. It can move ahead of M3 if exploring turns out to matter more
-than gating.
-
-### M5: questions
+### M4: questions
 
 - The `question` kind and `ask_question`.
 - The attachment store.
@@ -127,18 +128,33 @@ than gating.
 **Done when** an agent in a long session asks a question through Review Master and continues on the
 answer.
 
-### M6: precision and polish
+### M5: assistant and voice
 
-- `attach_index` and the precise tier. The live language server tier, if still wanted.
+- The provider interface, with the Anthropic and OpenAI-compatible APIs, automatic discovery of
+  credentials, and the one-time consent.
+- The assistant loop, its read tools with handles, its show tools, and the location check.
+- The chat panel, view context, highlights and tours.
+- A set of test questions with known answers on a real review, to measure the correctness of
+  locations and the time to the first visible action for each model.
+- Voice: the speech provider interface, the per-platform defaults
+  ([D11](decisions.md#d11-voice-providers)), dictation in the composer and the chat.
+
+**Done when** the owner can ask where something is handled, by typing or by voice, get a list of
+checked locations, and click through them faster than searching by hand.
+
+### M6: precision and packaging
+
+- `rvw index attach` and the precise tier. The live language server tier, if still wanted.
 - Moved-block detection, suggested changes in comments.
-- The shell decision ([D1](decisions.md#d1-application-shell)) and packaging.
+- Packaging in the shell chosen after M2, if one was chosen.
 - Callbacks for orchestrators.
 - Show tools over MCP, so an outside agent can offer locations and tours.
 
 ### M7: plugins
 
 - Declarative kinds: manifests, the standard blocks, `list_kinds`, `submit`.
-- The `decision` and `plan` kinds, built as declarative kinds where possible.
+- The `plan` kind, with text anchors and revisions, as the real test that the core is not tied to
+  code. The `decision` kind.
 - Renderer plugins and their message API, with a 3D model viewer as the first one.
 
 ## Open questions
@@ -147,15 +163,13 @@ These do not block the spikes. Each needs an answer before the milestone named.
 
 | Question | Needed by |
 | --- | --- |
-| **Names.** Is the command `rvw`? What is the daemon's default port? | M1 |
-| **Licence.** The repository is intended to be public. Which licence? | Before publishing |
-| **Uncommitted work.** Should an agent be able to submit a dirty working tree, snapshotted by the daemon, or must it always commit first? | M3 |
-| **Remote agents.** An agent running on another machine has commits the local repository lacks. Fetch from a shared remote on submit, or accept a bundle? | M6 |
-| **Reviewing from another machine.** Serve over a private network with the token, or stay loopback-only and rely on a tunnel? | M6 |
-| **Assistant history.** Are conversations kept with the review, and for how long? | M4 |
-| **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M4 |
-| **Language list.** Which languages are first class in the first release? Java is included on the owner's example. | M2 |
+| **Names.** Is the command `rvw`? What is the daemon's fixed port? | M1 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
+| **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
+| **Language list.** Which languages are first class in the first release? | M2 |
+| **Retention.** How long are closed reviews, their pinned commits and the cache kept? | M3 |
+| **Assistant history.** Are conversations kept with the review, and for how long? | M5 |
+| **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M5 |
+| **A hosting service.** Should a review be able to mirror its threads to a pull request, and should approvals be exportable for hosted CI? | After M6 |
 | **Several reviewers.** The model assumes one human. Is that permanent? | M7 |
-| **A hosting service.** Should a review be able to mirror its threads to a pull request? | After M6 |
-| **Retention.** How long are closed reviews and their pinned commits kept? | M3 |
+| **Licence.** The repository is intended to be public. Which licence? | Before publishing |
