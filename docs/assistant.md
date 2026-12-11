@@ -14,7 +14,7 @@ that submit reviews.
 | --- | --- |
 | "List the files related to session expiry." | Shows a list of locations, each a file and line range with a line saying why it is relevant. Clicking one opens it at those lines. |
 | "Take me to where the token is validated." | Opens the file at the function and highlights it. |
-| "Show me everywhere this is used." (with the cursor on a name) | Opens the references in a location list, grouped by file, with the ones inside the change first. |
+| "Show me everywhere this is used." (pointing at a name) | Opens the references in a location list, grouped by file, with the ones inside the change first. |
 | "Explain this." (with a selection) | Explains the selection, citing the definitions it depends on as clickable locations. |
 | "Why did this change?" (on a hunk) | Relates the hunk to the agent's summary, the item notes and the rest of the diff. |
 | "Walk me through this change." | Starts a tour: an ordered set of stops, each a location with a short narration. |
@@ -82,7 +82,7 @@ flowchart LR
 
 | Tool | Returns |
 | --- | --- |
-| `get_context` | Where you are: the snapshot and what it is compared with, the review if there is one, the file, the visible lines, the selection, the name under the cursor, the current item's note |
+| `get_context` | Where you are: the snapshot and what it is compared with, the review if there is one, the file, the visible lines, the selection, the target (the code under the pointer), the current item's note |
 | `list_changes` | The changed files with their priorities, notes and changed symbols. Available when there is a comparison. |
 | `read` | Lines of a file at a snapshot, with line numbers |
 | `outline` | The symbols in a file |
@@ -101,7 +101,7 @@ flowchart LR
 | `navigate` | Opens a location in the viewer |
 | `highlight` | Highlights one or more ranges |
 | `start_tour` | Opens a tour |
-| `draft_comment` | Puts a comment draft in the composer at a location, marked as drafted by the assistant. You post it or discard it. |
+| `draft_comment` | Puts a comment draft in a comment blurb at a location, marked as drafted by the assistant. You post it or discard it. |
 
 The index does the finding and the model does the judging. "Where is this used" is answered by
 `find_references` in milliseconds. The model's part is deciding which results matter and saying why.
@@ -160,13 +160,40 @@ the assistant can already search and read while it does.
 ## It knows where you are
 
 Each message carries your view context: the review, the open file, the visible range, the selection
-and the name under the cursor. "This", "here" and "this function" mean what you would expect.
-
-Three shortcuts start a conversation with context already attached: explain the selection, ask about
-the current hunk, and ask about the name under the cursor.
+and the target. The target is the code under the mouse pointer: the token, its line and the
+function or type around it ([ui.md](ui.md#pointing-not-a-cursor)). "This", "here" and "this
+function" mean what you would expect.
 
 You can also speak to it. Holding the voice key records, and releasing it sends. See
 [voice.md](voice.md).
+
+## Asking in place
+
+The quickest way to ask is at the code. Point at something, or select it, and press `q`. A question
+blurb opens under the line, and what you type or say is sent as soon as you press `Enter`. An empty
+question asks for an explanation of the target.
+
+The answer is written into the blurb. It comes from the same assistant, with the same read and show
+tools, so it can also act: scroll to the place it is talking about, highlight a range, open a
+location list, start a tour. Asking is a request, so the rule under
+[What it may and may not do](#what-it-may-and-may-not-do) is met: it moves your view because you
+asked.
+
+Three points keep this from being confused with commenting:
+
+- **It is answered now, by the built-in assistant.** A comment (`c`) goes to the agent that
+  submitted the review, with your other feedback, and is answered when that agent reads it.
+- **It is private.** A question and its answer are not a thread. They are not stored in the review,
+  they produce no events, and the submitting agent cannot read them.
+- **It can become a comment.** One action turns an exchange into a comment draft. Text the
+  assistant wrote keeps its mark as drafted by the assistant, as any draft of its does.
+
+A question asked in place and the chat panel are one conversation. The blurb is the short way in.
+The panel shows the whole history, with a link from each question back to where it was asked.
+
+Asking in place does not change what the assistant may do. It is still read-only towards your code,
+and whether an agent started from the viewer may change code is a separate question
+([D14](decisions.md#d14-changing-code-from-inside-review-master)).
 
 ## What it may and may not do
 
@@ -189,7 +216,7 @@ things:
 
 - **A misleading answer.** The defence is that every claim comes with locations you can open.
 - **A misleading comment draft.** If you post it, the coding agent receives it. So a draft is
-  visibly marked as the assistant's in the composer, the mark stays on the posted comment, and the
+  visibly marked as the assistant's in the comment blurb, the mark stays on the posted comment, and the
   agent is told the comment was drafted by a model. The assistant cannot post anything itself.
 
 Answers are rendered as a restricted form of markdown: no HTML, no images, and links only to

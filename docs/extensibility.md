@@ -75,6 +75,12 @@ The table rows are the interface the core calls a kind through. In full, a kind 
 - clean-up when a review is archived (for code: removing pinned refs);
 - its renderer, its agent guidance, and its tools for the built-in assistant.
 
+The renderer has one duty towards the core besides drawing: it reports the **target**, which is
+whatever is under the mouse pointer or selected, as an anchor of its kind. The core's comment and
+question keys act on that anchor, so pointing and pressing `c` or `q` works the same way on a
+line of code, a span of a question's text or, later, a part of a 3D scene
+([decisions.md](decisions.md#d15-pointing-not-a-cursor)).
+
 ### The core schema
 
 What the core stores is the same for every kind. It has no column that mentions a file, a line or a

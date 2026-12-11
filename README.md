@@ -39,7 +39,7 @@ Start with the overview. It takes about ten minutes and links to everything else
 | [docs/review-model.md](docs/review-model.md) | Reviews, priorities and their rubric, blocking and non-blocking modes, comments, revisions |
 | [docs/mcp-api.md](docs/mcp-api.md) | The MCP tools agents use, with example payloads, and how feedback reaches them |
 | [docs/code-intelligence.md](docs/code-intelligence.md) | Reading git without a checkout, diffing, highlighting, go-to-definition in tiers |
-| [docs/ui.md](docs/ui.md) | Layout, the code viewer, the file explorer, keyboard, commenting |
+| [docs/ui.md](docs/ui.md) | Layout, the code viewer, pointing and keys, search, commenting |
 | [docs/zero-setup.md](docs/zero-setup.md) | What "works out of the box" means, and the default that removes each piece of setup |
 | [docs/configuration.md](docs/configuration.md) | Settings: one registry, changed by asking an agent, through the CLI or MCP, or on a small settings page |
 | [docs/assistant.md](docs/assistant.md) | The built-in AI guide: chat that navigates, location lists, tours, providers |

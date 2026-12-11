@@ -349,6 +349,11 @@ It records the claiming session, and it lapses when that session has made no cal
 you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that
 text from a model is never presented as if you had typed it.
 
+**Questions to the built-in assistant are not comments.** A question asked at the code with `q` is
+between you and the assistant. It is not a thread, it produces no events, and the submitting agent
+does not receive it. It enters the review only if you turn it into a comment and post it
+([assistant.md](assistant.md#asking-in-place)).
+
 **What the agent receives** for each thread: the path, the line range at the current head, the
 quoted code, the intent, and the comments. That is enough to make the fix.
 

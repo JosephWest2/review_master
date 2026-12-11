@@ -1,7 +1,8 @@
 # User interface
 
-The UI has one job: get you through a review quickly and with confidence. It is read-only and
-keyboard-first. This document describes the layout and the interactions. Visual design comes later.
+The UI has one job: get you through a review quickly and with confidence. It is read-only, and it
+is not an editor: there is no text cursor. You point at code and press a key. This document
+describes the layout and the interactions. Visual design comes later.
 
 ## Principles
 
@@ -11,6 +12,8 @@ keyboard-first. This document describes the layout and the interactions. Visual 
   most people. Changing an option is remembered. There is no first-run wizard.
 - **The next thing is always one key away.** The reading list is a queue. Accepting an item moves
   to the next.
+- **Point, then press.** Whatever is under the mouse pointer is what a key acts on. There is no
+  cursor to move there first.
 - **Never wait, never lose your place.** Files open from precomputed data. The next item is
   prefetched. Every jump can be undone with one key.
 - **Never change what you are reading.** New revisions and new events arrive as notices.
@@ -32,10 +35,10 @@ keyboard-first. This document describes the layout and the interactions. Visual 
 | LOW                    |  43 +         return None;                       | "This leaves the |
 |   Cargo.lock           |  44 +     }                                      |  expired row..." |
 | UNLISTED (3)           |  45 +     Some(session)                          |                  |
-|   session.rs (rest)    |  46   }                                          | CHANGED SYMBOLS  |
-|------------------------|                                                  | SessionStore     |
-| FILES                  |                                                  |   load           |
-| v src                  |                                                  |   save           |
+|   session.rs (rest)    |  46   }                                          |                  |
+|------------------------|                                                  |                  |
+| FILES                  |                                                  |                  |
+| v src                  |                                                  |                  |
 |   v auth               |                                                  |                  |
 |     > session.rs   M   |                                                  |                  |
 |       mod.rs       M   |                                                  |                  |
@@ -47,10 +50,10 @@ keyboard-first. This document describes the layout and the interactions. Visual 
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer.
-- **Right panel.** The current item's note, the threads in this file, and the changed symbols. It
-  collapses. The assistant's chat opens here too.
+- **Right panel.** The current item's note and the threads in this file. It collapses. The
+  [symbols list](#finding-things) and the assistant's chat open here when asked for.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
-  find-references, search, or the assistant.
+  find-references, a search in all files, or the assistant.
 
 Above all reviews sits the **inbox**: everything waiting for you, across repositories and agents,
 with blocking requests first. Each entry shows its kind (a code review, a question), who asked and
@@ -109,7 +112,7 @@ in the commit and nothing else.
 - **Opening any file reveals it in the tree**: the tree expands to the file and scrolls it into
   view, whether you got there from the reading list, a link, or go-to-definition.
 - A toggle switches between the whole repository and changed files only.
-- A fuzzy file finder opens any file in the snapshot by name.
+- The file finder opens any file in the snapshot by name. See [Finding things](#finding-things).
 
 ## Code viewer
 
@@ -142,84 +145,201 @@ In the gutter and margins:
 Files that are not part of the change open in the same viewer, at the head snapshot, with a banner
 saying so. That is where go-to-definition usually lands.
 
+### Pointing, not a cursor
+
+An editor has a text cursor because text is typed at it. Nothing is typed into the code here, so
+there is no cursor to move and no cursor position to keep track of. The mouse pointer does that
+job.
+
+**The target** is what a key acts on. It is the code under the pointer: the token, the line it is
+on, and the function or type around it. The viewer shows it as you move: the line is lightly
+marked, and a name that can be followed is underlined. The answers for every name in the file
+arrived with the file ([code-intelligence.md](code-intelligence.md#what-is-computed-when)), so
+showing the target takes no request and keeps up with the pointer.
+
+The rules are few:
+
+- **A selection wins.** If text is selected, the selection is the target, wherever the pointer is.
+- **Scrolling moves the target too.** It is recomputed when the code moves under a pointer that is
+  holding still, not only when the pointer moves.
+- **Opening a blurb fixes the target.** Once a comment or a question is open on a place, moving the
+  pointer does not move it.
+- **Removed lines can be targets.** Pointing at a removed line targets the base side, so you can
+  comment on what was deleted or follow a name in it.
+- **A jump sets the target.** *(Proposed.)* When a key takes you somewhere (the next change, a
+  search match, an entry in the symbols list or the location list), that place is marked and is the
+  target until the pointer next moves. This is what lets the same keys work with no pointer over
+  the code, and it is the basis for using the viewer from the keyboard alone.
+
+Keys act on the target:
+
+| Key | What it does at the target |
+| --- | --- |
+| `c` | Opens a comment there. See [Commenting](#commenting). |
+| `q` | Asks the assistant about it. See [Asking in place](#asking-in-place). |
+| `g`, or `Ctrl`-click | Goes to the definition |
+| `Shift-g` | Goes to the implementations |
+| `w` | Shows where it is used |
+| `v` | Peeks at the definition without leaving the file |
+| `f` | Folds or unfolds the function or block around it |
+
+`c` and `q` are the two the owner asked for. The navigation letters are proposed: they sit under
+the left hand, so the right hand stays on the mouse.
+
 ### Navigation
 
-The viewer has a **cursor**, as a read-only editor buffer does. It moves with the usual motions (by
-character, word, line, page, to a search match) and with the mouse, and it is what "the name under
-the cursor" refers to. Nothing can be typed into the code.
-
-- **Go to definition** on the name under the cursor, or with a modified click. A result the code
-  itself determines (a local, an import) jumps. A match by name alone opens a list in place, best
-  match first, with each candidate's signature and path. A badge says how the answer was found. See
+- **Go to definition** on the target. A result the code itself determines (a local, an import)
+  jumps. A match by name alone opens a list in place, best match first, with each candidate's
+  signature and path. A badge says how the answer was found. See
   [code-intelligence.md](code-intelligence.md#go-to-definition-in-tiers).
 - **Go to implementation** on an interface, a trait or one of its methods lists the implementing
   types or methods.
 - **Peek** shows the definition in an inline panel without leaving the file.
-- **Find references** lists uses of a name, with those inside the change first. The results open in
+- **Where used** lists uses of a name, with those inside the change first. The results open in
   the location list.
 - **Back and forward** walk the jump history. A jump never loses your place in the review: the
   reading list keeps its selection, and one key returns to the current item.
-- **Hover** shows the signature line of the definition, when there is exactly one.
+- **The signature** of a name's definition appears when the pointer rests on the name for a moment,
+  when there is exactly one definition. The delay is a setting, so the code is not covered with
+  pop-ups as you move across it.
+
+**Open: should a plain click follow a name?** A plain click is the fastest way to follow a name,
+and it is how a link behaves. Against it: a double-click selects a word and a drag selects a range,
+so a plain click that navigates leads to jumps you did not mean. The default is therefore
+`Ctrl`-click and the `g` key, with plain click as a setting to try.
+
+### Finding things
+
+With no cursor to move, getting around is pointing, following names, and searching. These are the
+only tools for it, and each opens with one key.
+
+| Tool | Key | What it does |
+| --- | --- | --- |
+| **Search in the file** | `Ctrl-f` | Finds text in the open file. Matches are marked in the code and in the scrollbar. `Enter` and `Shift-Enter` step through them. Options for case, whole word and regular expression. |
+| **Search in all files** | `Ctrl-Shift-f` | Finds text in every file of the snapshot. The results open in the location list, grouped by file, and fill in as they are found. The same options, plus limiting the search to changed files or to a directory. |
+| **Find a file** | `Ctrl-p` | Opens a file by typing part of its name or path. Matching is fuzzy and changed files rank first. |
+| **Symbols in the file** | `o` | Shows the symbols list. |
+| **Go to a line** | `Ctrl-g` | Scrolls to a line number. |
+
+Search in the file is the viewer's own and not the browser's, because the viewer draws only the
+rows on screen and the browser's search would miss the rest. Search in all files runs in the daemon
+over the snapshot, so it finds what is in the commit you are looking at, whether or not that commit
+is checked out. It is the same search the assistant uses.
+
+**The symbols list** is every function, type and method in the open file, in file order and nested
+as the code is. It is hidden until you ask for it, and then it stays open in the right panel as
+you move between files.
+
+- Selecting a symbol scrolls to it. Stepping through the list with the arrow keys moves the code
+  with you.
+- Typing narrows the list.
+- The symbol the target is inside is marked, so the list also tells you where you are in a long
+  file.
+- When there is a comparison, symbols the change touched are marked, and one toggle shows only
+  those.
+
+Finding a symbol in any file by name is the same lookup go-to-definition uses, and is a small
+addition to the file finder. *(Proposed.)*
 
 ### Location list
 
 Any set of places in the code is shown the same way: a titled list of locations, optionally grouped,
 each with its file, its lines, a preview of the line and, when there is one, a reason. Selecting an
 entry opens it in the viewer with the range highlighted. Two keys step to the next and previous
-entry from anywhere (`F8` and `Shift-F8`, or `]q` and `[q` in Vim mode), so you can walk a list while your attention stays on the code.
+entry from anywhere (`F8` and `Shift-F8`), so you can walk a list while your attention stays on the
+code.
 
-Find-references, search and the assistant all fill this one panel. A list stays until it is
+Where-used, search in all files and the assistant all fill this one panel. A list stays until it is
 replaced, and earlier lists can be recalled.
 
 ### Why a custom viewer
 
-An editor component would bring editing, input methods and incremental parsing, none of which is
-needed here. What is needed (tokens computed elsewhere, removed lines that are real navigable text,
-comment rows between lines, switching between unified and split without re-layout) cuts against how
-an editor models a document. The proposal is a small virtualized renderer over the daemon's rows.
-The risks are the things an editor core gives for free: the cursor, text selection and copy across
-rows that are not in the DOM, find-in-file, wrapped lines, and accessibility. So the custom renderer
-has to beat a read-only CodeMirror 6 in a spike before it is chosen.
+An editor component would bring editing, a text cursor, input methods and incremental parsing, none
+of which is needed here. What is needed (tokens computed elsewhere, removed lines that are real
+navigable text, comment and question blurbs between lines, switching between unified and split
+without re-layout) cuts against how an editor models a document. The proposal is a small
+virtualized renderer over the daemon's rows. The risks are the things an editor core gives for
+free: text selection and copy across rows that are not in the DOM, find-in-file, wrapped lines, and
+accessibility. And either choice has to map the pointer to a token and a line on every kind of row.
+So the custom renderer has to beat a read-only CodeMirror 6 in a spike before it is chosen.
 [decisions.md](decisions.md#d2-code-viewer) compares the options.
 
 ## Commenting
 
 Commenting has to be as cheap as thinking the thought.
 
-- Select text, or put the cursor on a line, and press the comment key. A composer opens under the
-  line. The selection is the anchor.
+- Point at a line and press `c`. A comment blurb opens under the line, ready to type or dictate
+  into. With text selected, the selection is the anchor. Otherwise the line is.
 - Choose the intent with one key: must fix, suggestion, question, note. The default is suggestion.
 - A second key posts. Escape keeps the draft.
 - Threads show inline under their lines and in the right panel. Replies from the agent appear live.
 - Comments can also be left on a whole file or on the review.
 
-In a blocking review, marking an item *needs changes* opens the composer if the item has no thread
+A comment is for the agent that submitted the review. It reaches that agent with the rest of your
+feedback, as you go or held until your verdict, as
+[review-model.md](review-model.md#feedback-as-you-go) describes. It is not answered on the spot.
+For an answer now, ask the assistant with `q`.
+
+In a blocking review, marking an item *needs changes* opens the blurb if the item has no thread
 yet.
+
+Outside a review there is no agent waiting for comments. What `c` should do there is an
+[open question](roadmap.md#open-questions).
 
 ## Assistant
 
-A chat panel for asking about the code and being taken to it. It is described in
-[assistant.md](assistant.md). What matters for the UI:
+The assistant answers questions about the code and takes you to it. It is described in
+[assistant.md](assistant.md). There are two ways in, and they are one conversation.
 
-- One key opens the chat with your current context attached: the file, the visible lines, the
-  selection, the name under the cursor.
+### Asking in place
+
+Point at code and press `q`. A question blurb opens under the line. Type or dictate the question
+and press `Enter`. It goes to the assistant at once, with the target attached: the token, the line,
+the function around it, and the selection if there is one. The answer appears in the blurb as it
+is written.
+
+- **It can act on your view.** The assistant has its full set of read and show tools, so an answer
+  can scroll to a place, highlight a range, open a location list or start a tour, as well as
+  explain in words. A question is a request, so it may move your view. Every move goes into the
+  jump history, and one key takes you back.
+- **An empty question means "explain this".** Pressing `Enter` straight away asks for an
+  explanation of the target.
+- **It is private to you.** A question and its answer are not a comment. They are not part of the
+  review and the submitting agent never sees them. One action turns an exchange into a comment
+  draft when you do want the agent to act on it.
+- **It stays where you asked.** A closed blurb leaves a small marker in the margin for the rest of
+  the session, and the exchange is in the chat's history.
+- **With no assistant connected**, the blurb shows the list of ways to connect one, and nothing is
+  used until you pick. See [zero-setup.md](zero-setup.md#connecting-the-assistant).
+
+Three things here are called a question, and they go to different places. `q` asks the built-in
+assistant and is answered now. A comment with the intent *question* asks the agent that wrote the
+change and is answered when that agent next reads its feedback. A *question review* is an agent
+asking you ([extensibility.md](extensibility.md#the-kinds-planned)).
+
+### The chat panel
+
+`a` opens the chat in the right panel, for a longer conversation or one that is not about a
+particular place. What matters for the UI:
+
+- It opens with your current context attached: the file, the visible lines, the selection, the
+  target.
+- Questions asked in place appear in it too, each with a link back to where it was asked.
 - Its answers do things in the viewer. A list of related files arrives as a location list. "Take me
   to" opens the place and highlights it. A walkthrough arrives as a tour, with the narration for each
   stop shown beside the code.
 - Every reference to code in an answer is a link to a location that has been checked against the
   snapshot.
-- Three shortcuts skip the typing: explain the selection, ask about this change, ask about this
-  name.
 - It never marks, resolves or approves. It can draft a comment for you to post.
-
-If no way to reach a model is found, the panel shows one field for a key and nothing else changes.
 
 ## Voice
 
-Every text field accepts dictation: the comment composer, the assistant chat, answer boxes. Hold the
-voice key and speak, and the text appears as you talk. In the assistant chat, releasing the key
-sends the message, so "show me where this is used" needs no typing at all. A speech provider is
-chosen automatically for the platform. See [voice.md](voice.md).
+Every text field accepts dictation: the comment blurb, the question blurb, the assistant chat,
+answer boxes. Hold the voice key and speak, and the text appears as you talk. In the chat and in a
+question blurb, releasing the key sends the message. With the pointer on code and no field open,
+holding the voice key asks about the target, so "show me where this is used" needs no typing and
+no other key. A speech provider is chosen automatically for the platform. See
+[voice.md](voice.md).
 
 ## Settings
 
@@ -231,37 +351,40 @@ them. See [configuration.md](configuration.md).
 
 ## Keyboard
 
-Everything can be done from the keyboard, with arrow keys and the shortcuts people know from
-editors and from web apps. There is nothing to learn before the first review. Every binding can be
-changed, and the command palette lists every action with its current key.
+One hand is on the mouse and the other on the keyboard. The actions used most are single letters,
+most of them under the left hand. There is nothing to learn before the first review: pointing and
+scrolling work as they do on a web page, and `?` shows the keys. Every binding can be changed, and
+the command palette lists every action with its current key.
 
 | Action | Key |
 | --- | --- |
-| Move the cursor | Arrows, `Home` `End`, `PageUp` `PageDown`, `Ctrl-Home` `Ctrl-End` |
-| Select text | `Shift` with the movement keys, or the mouse |
-| Copy | `Ctrl-c` |
-| Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
-| Go to a line | `Ctrl-g` |
-| Go to definition | `F12`, or a modified click |
-| Go to implementation | `Ctrl-F12` |
-| Find references | `Shift-F12` |
-| Peek the definition | `Alt-F12` |
-| Back / forward in jump history | `Alt-Left` / `Alt-Right` |
+| Comment on the target | `c` |
+| Ask the assistant about the target | `q` |
+| Go to definition | `g`, or `Ctrl`-click |
+| Go to implementation | `Shift-g` |
+| Where used | `w` |
+| Peek the definition | `v` |
+| Fold or unfold at the target | `f` |
+| Back / forward in jump history | `Alt-Left` / `Alt-Right`, or the mouse's back and forward buttons |
 | Next / previous change in the file | `Alt-Down` / `Alt-Up` |
 | Next / previous entry in the location list | `F8` / `Shift-F8` |
 | Next / previous item in the reading list | `j` / `k` |
 | Accept the item and move to the next | `x` |
 | Mark the item needs changes | `r` |
-| Comment on the line or selection | `c` |
-| Open the assistant with the current context | `a` |
-| Ask the assistant to explain the selection or name | `Shift-a` |
+| Open the assistant chat | `a` |
+| Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
+| Search in all files | `Ctrl-Shift-f` |
+| Find a file | `Ctrl-p` |
+| Show or hide the symbols list | `o` |
+| Go to a line | `Ctrl-g` |
 | Toggle split view | `s` |
 | Turn the comparison off / on | `d` |
 | Choose what to compare with | `Shift-d` |
 | Changes only / whole file | `z` |
-| Fold or unfold at the cursor | `Ctrl-Shift-[` / `Ctrl-Shift-]` |
 | Show the explorer and reveal the current file | `e` |
-| Find a file | `Ctrl-p` |
+| Scroll | The wheel, the arrow keys, `PageUp` `PageDown`, `Home` `End` |
+| Select text | Drag, or double-click a word |
+| Copy the selection | `Ctrl-c` |
 | Command palette | `Ctrl-Shift-p` |
 | Dictate (hold or tap) | `Ctrl-Space` |
 | Settings | `Ctrl-,` |
@@ -270,49 +393,42 @@ changed, and the command palette lists every action with its current key.
 Jump history is tied to the browser's history, so the browser's own back and forward buttons and
 keys do the same thing.
 
-Some of these keys (the function keys, `Ctrl-p`, `Ctrl-Shift-p`) belong to the browser when the UI
+Some of these keys (`Ctrl-p`, `Ctrl-Shift-p`, `Ctrl-Shift-f`) belong to the browser when the UI
 runs in an ordinary tab, and not every browser lets a page take them. The defaults are therefore
 settled by testing in each browser, and every action is reachable from the command palette whatever
 happens to its key. An app-mode window or a packaged shell frees those keys, which is one of the
-inputs to the [shell decision](decisions.md#d1-application-shell).
+inputs to the [shell decision](decisions.md#d1-application-shell). The editor function keys
+(`F12` and its variants) are left out of the defaults for the same reason: in a browser tab `F12`
+opens the developer tools.
 
-Single letters can be actions because nothing can be typed into the code. Inside a text field (the
-comment composer, the chat, an answer box) keys type text as usual, and `Escape` returns to the code.
+Single letters can be actions because nothing can be typed into the code. Inside a text field (a
+comment or question blurb, the chat, an answer box) keys type text as usual, and `Escape` returns
+to the code.
 
-### Under consideration: a Vim mode
+### Without a pointer
 
-An optional mode for navigating the code with Vim's motions has been raised and is **not a
-requirement**. The owner wants to think it through before it becomes one. This note records the
-idea so that it is not lost and so that nothing built in the meantime rules it out.
+The design is pointer-first, and it must not be pointer-only. Every action is a named command in
+the palette. The keys that jump (next change, next search match, an entry in the symbols list or
+the location list, the next item) set the target, so `c`, `q`, `g` and the rest work on the place
+you jumped to. What this gives up, compared with an editor, is moving to an arbitrary token with
+the keyboard alone: you reach the line by a jump or a search and act on the line or on a name in
+it. Whether that is enough, and what a screen reader needs, is recorded as open in
+[D15](decisions.md#d15-pointing-not-a-cursor).
 
-What it would be, if adopted:
+### Considered and dropped: a Vim mode
 
-- One setting that switches how the cursor moves: `h` `j` `k` `l`, word and line motions, counts,
-  `/` search with `n` and `N`, visual selection and yank, marks, and the jump list on `Ctrl-o` and
-  `Ctrl-i`. Code navigation on `gd`, `gi`, `gr` and `K`.
-- Navigation only. No insert mode and no editing commands, since the viewer is read-only.
-- The review actions could stay on the same keys in both modes, because Vim's editing keys (`x`,
-  `r`, `c`, `s`, `a`, `d`) do nothing in a read-only buffer.
-
-Questions to settle before it is a requirement:
-
-- How much of Vim is enough. A partial set of motions can be more irritating to a Vim user than
-  none.
-- Whether it should extend to the text fields, where there is real editing.
-- What it costs. With CodeMirror 6 as the viewer an existing Vim extension could be adapted. With
-  the custom renderer the motions would be written here. See
-  [decisions.md](decisions.md#d2-code-viewer).
-- Whether rebinding alone gets close enough for most people who want it.
-
-What keeps the door open at no cost: the viewer has a real cursor, every action is a named command
-with a rebindable key, and key handling goes through one layer.
+An optional mode for moving a cursor with Vim's motions was raised and then dropped by the owner.
+With no cursor there is nothing for the motions to move. Search in the file, the symbols list and
+jump history cover what the motions were wanted for.
 
 ## How it stays fast
 
 - The daemon sends rows and tokens. The client does no diffing and no parsing.
 - The viewer draws only the rows on screen. Code rows share one height, so positions are computed,
-  not measured. The exceptions (wrapped lines, inline threads, pinned notes, peek panels) are
-  measured once and kept in an index of offsets.
+  not measured. The exceptions (wrapped lines, inline threads, blurbs, pinned notes, peek panels)
+  are measured once and kept in an index of offsets.
+- The target is found from the pointer by arithmetic on those offsets and on the row's tokens. It
+  is not looked up in the DOM and it needs no request.
 - Opening a link from cold has its own budget, because a click in a chat window opens a new tab
   each time.
 - The next item in the reading list is fetched before you ask for it.

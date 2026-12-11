@@ -64,19 +64,18 @@ machine" objection if it matures. Both are worth rechecking when the decision is
 | Option | For | Against |
 | --- | --- | --- |
 | **Custom virtualized read-only renderer** over rows from the daemon | Exactly the model needed: precomputed tokens, removed lines as real text, comment rows, one row model for unified and split. Small. | Selection and copy across rows that are not rendered, find-in-file and screen-reader support have to be built. |
-| **CodeMirror 6**, read-only, holding one document with removed lines interleaved as real text | Mature viewport virtualization with variable line heights, selection, a caret, search and accessibility. Daemon tokens and diff colours apply as decorations. Removed lines stay navigable. | Line numbers for two sides, and split view, have to be built on top. More code than is used. Its merge add-on is not usable here, because it shows removed text as widgets. |
+| **CodeMirror 6**, read-only, holding one document with removed lines interleaved as real text | Mature viewport virtualization with variable line heights, selection, search and accessibility. Daemon tokens and diff colours apply as decorations. Removed lines stay navigable. | Line numbers for two sides, and split view, have to be built on top. More code than is used. Its merge add-on is not usable here, because it shows removed text as widgets. |
 | **An existing diff component** (for example `@pierre/diffs`) | Diff layouts, highlighting and virtualization already built. | Highlights in the client with its own engine, so the daemon's tokens and symbols are not what is drawn. Whole-file view, navigation hooks and comment rows may not fit. Needs evaluation. |
 | **Monaco** | The VS Code editor, with a diff editor. | Large, built for editing, hard to restyle. The opposite of the goal. |
 
 **Recommendation.** Leaning towards the custom renderer, with CodeMirror 6 as the baseline it has
 to beat. Review needs none of what makes an editor complex. But the viewer does need things an
-editor core gives for free: a caret to invoke go-to-definition from the keyboard, selection and copy
-across rows that are not rendered, search, wrapped lines, and rows of different heights for inline
-threads and notes. A Vim mode is under consideration and is not a requirement
-([ui.md](ui.md#under-consideration-a-vim-mode)). If it is adopted it bears on this choice: for
-CodeMirror 6 a Vim extension already exists, though it brings editing commands that would have to
-be switched off, while for the custom renderer the motions would be written here. The custom renderer is worth it only if it is clearly faster or clearly simpler
-with all of those built.
+editor core gives for free: selection and copy across rows that are not rendered, search, wrapped
+lines, and rows of different heights for inline threads, blurbs and notes. It does not need a text
+cursor ([D15](#d15-pointing-not-a-cursor)), which removes one thing an editor core was wanted for.
+It adds one thing both options have to do: map the pointer to a token and a line, on every kind of
+row, in the time of a frame. Neither change settles the choice. The custom renderer is worth it
+only if it is clearly faster or clearly simpler with all of those built.
 
 **What decides it.** Spike 2 builds both, the custom renderer and the interleaved-document
 CodeMirror variant, with the full list above, and measures them against the budgets. If the two are
@@ -395,3 +394,58 @@ can ever write.
 
 **What would decide it.** Using the review and exploration loop for real, and seeing how often the
 next step after reading is a small change request, and how awkward it is to make it elsewhere.
+
+## D15: Pointing, not a cursor
+
+**Status.** Proposed by the owner on 2026-12-11 and adopted as the working design. The parts added
+while writing it down are marked as proposed below.
+
+**Question.** How do you say which piece of code an action is about?
+
+**Decision.** With the mouse pointer. The viewer has no text cursor. Whatever is under the pointer
+is the target, a selection overrides it, and single keys act on it. See
+[ui.md](ui.md#pointing-not-a-cursor).
+
+**Why.** A text cursor exists so that text can be typed at it. Nothing is typed into the code here,
+so a cursor is only a second pointer that has to be moved to where the eyes and the mouse already
+are. Removing it removes the step between seeing something and acting on it.
+
+**What the owner specified.**
+
+- The target follows the pointer as it moves over the code.
+- `c` opens a comment at the target. The comment goes to the agent with the review's feedback.
+- `q` asks a question at the target, or about a selection. It goes at once to an assistant that has
+  its full tool set, so the answer can move the view as well as explain.
+- Getting around is by search: text in the file (`Ctrl-f`), text in all files, and file names.
+- A list of the symbols in the file, hidden by default, to jump through.
+- No Vim mode.
+
+**What was added in writing it down (proposed).**
+
+- Letters for navigation at the target (`g` definition, `Shift-g` implementation, `w` where used,
+  `v` peek, `f` fold), chosen to sit under the left hand.
+- A jump sets the target until the pointer next moves, so the same keys work with no pointer on the
+  code.
+- Holding the voice key while pointing asks about the target.
+- An empty question means "explain this".
+- Questions asked in place are private to the reader, and can be turned into a comment draft.
+
+**Costs and open points.**
+
+| Point | State |
+| --- | --- |
+| **Use without a pointer.** There is no way to reach an arbitrary token from the keyboard alone. Jumps and search reach a line or a name. | Accepted for now. Revisit if it gets in the way. |
+| **Accessibility.** A screen reader has no caret to follow. The jump-set target and the symbols list are the intended basis, and they are untested. | Open. Checked in spike 2. |
+| **Plain click to follow a name.** Fastest, but it competes with double-click and drag selection and makes accidental jumps. | Open. `Ctrl`-click and `g` by default, plain click as a setting to try. |
+| **Touch screens.** There is no hover on a touch screen. | Out of scope. This is a desktop tool. |
+| **`c` outside a review.** There is no agent to receive the comment. | Open, with "comments while exploring" in [roadmap.md](roadmap.md#open-questions). |
+
+**What it changes elsewhere.** [D2](#d2-code-viewer) no longer needs a caret and does need fast
+hit-testing. The optional Vim mode that was under consideration is dropped. The kind interface
+gains one duty: a kind's renderer reports the target under the pointer as an anchor, so that
+commenting and asking work the same way for kinds that are not code
+([extensibility.md](extensibility.md#what-a-kind-defines)).
+
+**Vim mode, for the record.** An optional mode for moving a cursor with Vim's motions was first
+added as a requirement, then held for consideration, then dropped by the owner on 2026-12-11 along
+with the cursor itself.

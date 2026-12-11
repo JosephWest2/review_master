@@ -125,7 +125,7 @@ tokens as it draws rows. It never parses.
 The same parse tree also yields:
 
 - **Folding ranges**, used to collapse unchanged functions.
-- **An outline** of the file.
+- **An outline** of the file. The UI shows it as the [symbols list](ui.md#finding-things).
 - **A changed-symbol outline.** Both sides are parsed, so the daemon can say which functions, types
   and methods a change touched. The UI shows this per file, and agents can point an item at a symbol
   instead of at line numbers.
@@ -178,9 +178,10 @@ Two cases still go to the daemon when you ask, and each is a single lookup with 
 - **A name-only match while the background index is still filling.** The answer sent with the file
   is marked provisional, and asking again fetches the current one.
 
-Having the answers in the client has two further uses. Identifiers that resolve can be shown as
-links when a modifier key is held, so you can see what is navigable before you click. And hover
-needs no request either.
+Having the answers in the client is what makes pointing work. There is no text cursor: the code
+under the mouse pointer is what a key acts on ([ui.md](ui.md#pointing-not-a-cursor)). As the
+pointer moves, a name that resolves is underlined, so you see what can be followed before you ask,
+and the signature shown when the pointer rests on a name needs no request either.
 
 A precise index or a language server, when one is in use, feeds the same per-file answers. A live
 language server is the exception: it answers when asked, and its speed is its own.
@@ -386,6 +387,7 @@ behaviour, so that nothing is slow or wrong by surprise.
 | --- | --- |
 | Very large file, or very long lines (minified code) | Shown without highlighting or parsing above a size and line-length limit, with a notice. Still diffed, up to a higher limit, then summarised as "changed". |
 | A parse that runs too long | Cancelled at a time limit. The file is shown as plain text. |
+| A file with no symbols to list: plain text, a language at the Highlight level, or a parse that was cancelled | The symbols list says there is nothing to list for this file. Search in the file still works. |
 | Binary file | Listed with its sizes before and after. Not shown. |
 | LFS pointer | Shown as a pointer with the object's size. The content is not fetched. |
 | Submodule | Shown as a change of commit id. The submodule's contents are not read. |

@@ -234,7 +234,9 @@ milestone keeps a benchmark for the ones it touches.
 | Open a file from the reading list, already prefetched | 50 ms to paint |
 | Open a file cold, 5,000 lines | 150 ms to paint |
 | Scroll a 20,000-line file | no frame over 16 ms |
-| Move the cursor with a key | painted in the next frame |
+| Mark the code under the pointer as it moves | painted in the next frame, with no request |
+| Open a comment or question blurb at the pointer | painted in the next frame |
+| Search in the open file, 20,000 lines | matches marked within 50 ms of a keystroke |
 | Open a link from a chat window, client not yet loaded | 500 ms to paint |
 | Go to definition in an open file | no request: the answer arrived with the file. Navigation starts in the next frame. |
 | Go to definition when the answer has to be fetched | 50 ms at the 95th percentile |
@@ -346,7 +348,8 @@ hostile one. That limit is stated where it matters, in
 | Detect and use an index that is already available, out of the box | [code-intelligence.md](code-intelligence.md#using-what-is-already-there) |
 | Go to definition and go to implementation out of the box | [code-intelligence.md](code-intelligence.md#tier-0-the-parser) |
 | Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
-| An optional Vim binding mode for navigating the text (under consideration, not a requirement) | [ui.md](ui.md#under-consideration-a-vim-mode) |
+| No text cursor: point at code and press `c` to comment or `q` to ask the assistant, which answers at once and can move the view | [ui.md](ui.md#pointing-not-a-cursor), [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d15-pointing-not-a-cursor) |
+| Search in the file, search in all files, find a file by name, and a symbols list for the file | [ui.md](ui.md#finding-things) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |
 | Exploring an unfamiliar code base, in a way that works well with an LLM | [assistant.md](assistant.md#exploring-a-code-base-you-do-not-know) |
 | The two-commit diff is not hard-coded: view any commit or checkout, compared with another or with nothing, in one viewer | [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons), [decisions.md](decisions.md#d13-a-diff-is-a-layer) |

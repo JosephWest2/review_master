@@ -13,13 +13,14 @@ Anywhere you can type.
 
 | Place | What speaking does |
 | --- | --- |
-| The comment composer | Dictates a comment on the line or selection |
-| The assistant chat | Asks the assistant. With the hold-to-talk key, releasing the key sends the message. |
+| A comment blurb | Dictates a comment on the line or selection |
+| A question blurb, or the assistant chat | Asks the assistant. With the hold-to-talk key, releasing the key sends the message. |
+| The code, with no field open | Asks the assistant about the code under the pointer. Holding the key opens a question blurb there, and releasing sends it. |
 | A question's answer box | Dictates the answer |
 | Review-level notes and verdict notes | Dictates the note |
 
-Voice and the assistant together give hands-free exploring: hold the key, say "show me where the
-session is validated", release, and the location list appears.
+Voice and the assistant together mean exploring without typing: point at a name, hold the key, say
+"show me where this is used", release, and the location list appears.
 
 ## How it behaves
 
@@ -37,8 +38,8 @@ session is validated", release, and the location list appears.
   "session store load" can come out as `SessionStore::load`. This is the main thing a review tool
   can do for dictation that a general one cannot.
 - **Nothing is posted by voice alone.** Dictation fills a field. You post the comment or send the
-  message, except in the hold-to-talk case in the assistant chat, where release-to-send is the
-  point.
+  message, except in the hold-to-talk case for questions to the assistant, where release-to-send
+  is the point. A comment is never posted by releasing a key.
 
 ## Providers
 

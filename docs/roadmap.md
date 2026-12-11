@@ -51,10 +51,13 @@ approach does it best?
 
 **Method.** A static page fed by rows and tokens exported from spike 1. Build the custom renderer,
 and the same view in CodeMirror 6 as one read-only document with removed lines interleaved. Both
-must have: a keyboard cursor, selection and copy across off-screen rows, search, wrapped lines,
-inline comment rows, unified and split view. Note for each what adding Vim motions would take, in
-case that mode is adopted. Measure time to paint, time to paint from a cold page
-load, and frame times on files of 500, 5,000 and 20,000 lines, in Chromium, Firefox and WebKitGTK.
+must have: the target under the pointer (found through wrapped lines, tabs, split view and removed
+lines, and kept correct while scrolling), a blurb that opens under any line, selection and copy
+across off-screen rows, search in the file, wrapped lines, unified and split view. Measure time to
+paint, time to paint from a cold page load, frame times while scrolling, and frame times while
+moving the pointer across code, on files of 500, 5,000 and 20,000 lines, in Chromium, Firefox and
+WebKitGTK. Try each with a screen reader and with the keyboard alone, and note what is missing
+([D15](decisions.md#d15-pointing-not-a-cursor)).
 
 **Decides.** [D2](decisions.md#d2-code-viewer), and gives the first evidence for
 [D1](decisions.md#d1-application-shell).
@@ -104,13 +107,17 @@ tool.
 
 ### M2: navigate and comment
 
+- The target under the pointer, and the keys that act on it
+  ([ui.md](ui.md#pointing-not-a-cursor)).
 - The parser tier: definitions, implementations, references, peek, jump history, the ambiguity list.
 - Background indexing of the whole snapshot.
-- The location list, filled by find-references and search.
+- Search in the file, search in all files, and the symbols list.
+- The location list, filled by where-used and search in all files.
 - The *at* and *compared with* selectors.
-- Threads with anchors, intents and claims. `wait_for_feedback`, `reply_to_thread`, `list_reviews`.
+- The comment blurb on `c`. Threads with anchors, intents and claims. `wait_for_feedback`,
+  `reply_to_thread`, `list_reviews`.
   Agent presence in the header.
-- Changes-only and split views, the fuzzy file finder, the command palette.
+- Changes-only and split views, the file finder, the command palette.
 - The keymap, with every action a named, rebindable command.
 - The settings page, and the change notice with undo.
 
@@ -147,11 +154,11 @@ answer.
 - Running through a coding agent's client, for each agent that passes the checks in
   [D10](decisions.md#d10-assistant-runtime): terms, lock-down and cost.
 - The assistant loop, its read tools with handles, its show tools, and the location check.
-- The chat panel, view context, highlights and tours.
+- Asking in place with `q`, the chat panel, view context, highlights and tours.
 - A set of test questions with known answers on a real review, to measure the correctness of
   locations and the time to the first visible action for each model.
 - Voice: the speech provider interface, the per-platform defaults
-  ([D11](decisions.md#d11-voice-providers)), dictation in the composer and the chat.
+  ([D11](decisions.md#d11-voice-providers)), dictation in the blurbs and the chat.
 
 **Done when** the owner can ask where something is handled, by typing or by voice, get a list of
 checked locations, and click through them faster than searching by hand. And when, on a repository
@@ -182,9 +189,10 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | Question | Needed by |
 | --- | --- |
 | **Port.** What is the daemon's fixed port? | M1 |
-| **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? | M2 |
+| **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? Until this is answered, `c` has nowhere to send a comment when there is no review. | M2 |
 | **Changing code from inside.** Asking an agent for a change from the viewer and reading the result as a diff is under consideration ([D14](decisions.md#d14-changing-code-from-inside-review-master)). Is it wanted? | After M5 |
-| **Vim mode.** An optional mode for navigating code with Vim motions is under consideration. Is it wanted, and how much of Vim? | M2 |
+| **Plain click.** Should a plain click on a name go to its definition, as a link does, or only `Ctrl`-click and `g`? ([D15](decisions.md#d15-pointing-not-a-cursor)) | M2 |
+| **Without a pointer.** Is a target set by jumps and search enough for keyboard-only use and for a screen reader? ([D15](decisions.md#d15-pointing-not-a-cursor)) | Spike 2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
 | **Language list.** Which languages are first class in the first release? The proposal is Rust, TypeScript, Python, Go, C and C++, and Java. | Spike 1 |
