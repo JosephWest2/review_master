@@ -1,0 +1,17 @@
+# Review Master
+
+Review Master is in its design phase. The documents under `docs/` are the source of truth, and there
+is no code yet. Start with `docs/overview.md`.
+
+- Technology choices are proposals until `docs/decisions.md` marks them accepted. Do not scaffold
+  code for a proposed choice unless the task asks for a spike.
+- This repository is not published. Do not add a remote or push until the owner says so.
+- Diagrams are Mermaid blocks inside the markdown. Use only `flowchart`, `sequenceDiagram`,
+  `stateDiagram-v2` and `erDiagram`, and check every block renders before committing:
+  `scripts/check-diagrams`.
+- Keep the documents consistent with each other. A change to the review model usually touches
+  `docs/review-model.md`, `docs/mcp-api.md` and `docs/extensibility.md`.
+- The review core must stay independent of any one kind of review. See the rules at the end of
+  `docs/extensibility.md`.
+- Performance budgets in `docs/overview.md` are requirements. A change that affects one needs a
+  measurement.

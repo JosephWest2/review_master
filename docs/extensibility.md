@@ -1,0 +1,230 @@
+# Extensibility: kinds of review
+
+Code is the first and most important thing to review, but it is not the only thing an agent
+produces that needs a human. An agent also asks questions, makes design decisions, writes plans, and
+produces things that are not text at all: images, 3D models, a build to play.
+
+This document describes how Review Master is structured so that new kinds of review can be added,
+first by the project and later by users as plugins. Only the code kind is built first. The structure
+is decided now because it is cheap to build in from the start and expensive to add afterwards.
+
+## One loop, many kinds
+
+Every review, whatever it is about, follows the same loop:
+
+1. An agent submits something and says whether it will wait.
+2. It appears in your inbox.
+3. You look at it, in a view suited to what it is.
+4. You respond: marks, comments anchored to parts of it, and a final answer.
+5. The response flows back to the agent as events.
+
+The **review core** implements that loop and nothing else. It stores reviews, items, marks, threads,
+responses and events, runs the gate, and delivers feedback. It does not know what a diff is.
+
+A **kind** supplies everything specific to one type of subject.
+
+```mermaid
+flowchart TB
+    subgraph core["Review core: the same for every kind"]
+        inbox["Inbox and queue"]
+        loop["Modes, marks, threads, responses"]
+        events["Event log and delivery to agents"]
+        gate["Gate"]
+        store["Storage and attachments"]
+    end
+
+    subgraph kinds["Kinds"]
+        k1["code_change<br/>built in, first"]
+        k2["question<br/>built in, second"]
+        k3["decision, plan<br/>built in, later"]
+        k4["Declarative plugin<br/>a manifest, no code"]
+        k5["Renderer plugin<br/>a sandboxed web view"]
+    end
+
+    k1 --> core
+    k2 --> core
+    k3 --> core
+    k4 --> core
+    k5 --> core
+```
+
+### What a kind defines
+
+| A kind defines | `code_change` | `question` |
+| --- | --- | --- |
+| **Payload**: what the agent submits | Repository, base, head, compare mode | The question text, optional choices, optional context |
+| **Item target**: what a reading-list item points at | A file and line ranges | Nothing; a question has no items |
+| **Anchor**: what a comment attaches to | Side, path, lines, columns | A span of the question text, or nothing |
+| **Response**: the shape of your final answer | Approved or changes requested | The chosen options, free text, or both |
+| **Completeness rule** | Every changed file has an item | None |
+| **Carry-forward**: what survives a new revision | Marks and threads, by content id | Not applicable |
+| **Renderer**: how you see it | The code viewer | Text, choices, an answer box |
+| **Agent guidance**: when and how to use it | The priority rubric | When to ask instead of deciding |
+| **Assistant tools**: what the built-in assistant can read | Files, diffs, definitions, references | The question and its context |
+
+Three fields mean the same thing for every kind, and the core handles them without help: **mode**
+(blocking or non-blocking), **status** and the **event log**. So an agent waits for the answer to a
+question with the same `wait_for_feedback` call it uses for a code review.
+
+The verdict of a code review is one case of a response. The core stores a response as a status plus
+a document whose shape the kind declares.
+
+## The kinds planned
+
+**`code_change`** is the subject of the other documents.
+
+**`question`** is the simplest kind and the second to be built. In a long agent session, a question
+asked in chat scrolls away and is lost. Posted as a review, it sits in the inbox until you answer
+it, and the agent can wait on it or carry on.
+
+```json
+{
+  "question": "The export endpoint can stream rows or build the file in memory. Which do you want?",
+  "choices": [
+    { "id": "stream", "label": "Stream", "detail": "Constant memory. Errors after the first byte cannot change the status code." },
+    { "id": "buffer", "label": "Buffer", "detail": "Simple error handling. Memory grows with the export." }
+  ],
+  "pick": 1,
+  "allow_text": true,
+  "recommended": "stream",
+  "mode": "blocking",
+  "context": { "review": "rv_7f3a", "path": "src/export.rs", "lines": [12, 40] }
+}
+```
+
+The optional `context` links a question to a place in a code review, so the question can be shown
+beside the code it is about.
+
+Building this kind early is also a test. If adding it requires changes to the core, the core has
+assumed too much about code.
+
+**`decision`** records a choice the agent already made that the request did not dictate: what it
+chose, what else it considered, and why. You accept it or override it. It is usually non-blocking.
+Over time the accepted decisions for a repository become a record of how it should be worked on.
+
+**`plan`** is a markdown document reviewed before work starts, with comments anchored to text.
+
+## Plugins
+
+Two levels of plugin are planned. They differ in how much they can do and how much trust they need.
+
+### Level 1: declarative kinds
+
+A declarative kind is a manifest file. It contains no code. It declares the payload and response
+schemas and lays out the view from blocks the UI already has:
+
+- text and markdown
+- single and multiple choice
+- a checklist with pass, fail and a note per line
+- a free-text answer
+- an image or a gallery, with click-to-pin comments
+- file attachments and links
+- a command to copy (for example, how to launch a build)
+
+That covers a lot. A **gameplay decision** is a prompt, a gallery of screenshots or a clip, and a
+choice. A **playtest** is a launch command and a checklist. A **copy review** is a text block and
+comments. None needs code.
+
+A sketch of a manifest:
+
+```toml
+kind = "playtest"
+title = "Playtest"
+description = "Ask the owner to run a build and check a list of behaviours."
+
+[payload]
+schema = "payload.schema.json"
+
+[response]
+schema = "response.schema.json"
+
+[[view]]
+block = "markdown"
+from = "payload.brief"
+
+[[view]]
+block = "command"
+from = "payload.launch"
+
+[[view]]
+block = "checklist"
+from = "payload.checks"
+into = "response.results"
+
+[agent]
+guidance = "guidance.md"
+```
+
+A manifest can live in a repository under `.review-master/kinds/`, so a project carries its own
+kinds, or in the user's config directory.
+
+### Level 2: renderer plugins
+
+Some subjects need a view the built-in blocks cannot give: a 3D model you can orbit, a video with
+frame stepping, a level map. A renderer plugin adds a web bundle to a manifest.
+
+- The bundle runs in a **sandboxed frame** inside the review UI. It has no network access and
+  cannot reach the daemon or the rest of the page.
+- It talks to the host through a small message API: get the payload, get an attachment, create an
+  anchor, focus an anchor, report the response.
+- **Anchors are the plugin's own.** A 3D viewer's anchor might be a point on the mesh and a camera
+  pose. The core stores it without interpreting it. Because an agent cannot read a camera pose, the
+  plugin must also give each anchor a **text summary**, and may give a **snapshot image**. The agent
+  receives the summary, the snapshot and the comment.
+
+The core still supplies the inbox, modes, threads, responses and delivery. A renderer plugin writes
+only the view.
+
+This is one of the reasons the UI is a web client. A sandboxed frame is a well-understood way to run
+third-party view code safely, and the web has a ready ecosystem for exactly these views. A native UI
+would need its own plugin runtime.
+
+### Not planned: plugins that run in the daemon
+
+A plugin that runs code inside the daemon could add derived data, such as thumbnails for a model
+format. It would also run with access to your repositories. The proposal is to avoid this. Agents
+already run code, so a kind that needs derived data asks the agent to compute it and attach it.
+
+## Attachments
+
+Kinds other than code need files. The daemon keeps a content-addressed attachment store: an agent
+gives a local path (or uploads over HTTP), the daemon copies the file in and names it by its hash.
+Identical files are stored once, and a payload refers to attachments by hash. For `code_change`, the
+git object database plays this role and no attachment is needed.
+
+## What agents call
+
+Built-in kinds get their own MCP tool, because a tool with named, typed fields is easier for an
+agent to call correctly:
+
+| Tool | Kind |
+| --- | --- |
+| `submit_review` | `code_change` |
+| `ask_question` | `question` |
+| `record_decision` | `decision` |
+
+Plugin kinds share two generic tools, so that installing a plugin does not add to every agent's tool
+list:
+
+| Tool | Purpose |
+| --- | --- |
+| `list_kinds` | The kinds available for a repository, each with a one-line description |
+| `submit` | Takes a kind, a payload and a mode. The payload is validated against the kind's schema. |
+
+`get_guidelines` takes a kind and returns its payload schema and its guidance. `wait_for_feedback`,
+`get_review`, `reply_to_thread`, `withdraw_review` and `list_reviews` work for every kind.
+
+## What the code milestones must respect
+
+So that this stays possible, the first implementation keeps to these rules even though it ships one
+kind:
+
+1. The core's tables and types hold no code-specific columns. Kind-specific data lives in documents
+   that the kind validates.
+2. The core calls the kind through one interface (validate a payload, check completeness, carry
+   state forward, describe an anchor). `code_change` is its first implementation, not a special
+   case.
+3. In the client, the inbox, the header, the thread list and the response controls belong to the
+   shell. The code viewer is mounted as the renderer for one kind.
+4. Events carry the kind and an opaque anchor. Nothing in delivery assumes lines and paths.
+5. The `question` kind is built soon after the code loop works, as the check that rules 1 to 4 held.

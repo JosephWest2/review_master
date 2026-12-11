@@ -1,0 +1,191 @@
+# The assistant
+
+Review Master is for exploring and judging code, not writing it. The built-in assistant is a guide
+for that: you ask it a question in a chat panel, and it answers by taking you to the code. It can
+open a file at exact lines, highlight ranges, put a list of places in a box for you to click
+through, and explain what you are looking at.
+
+It runs on a model provider and API key that you configure. It is separate from the coding agents
+that submit reviews.
+
+## What it is for
+
+| You say | It does |
+| --- | --- |
+| "List the files related to session expiry." | Shows a list of locations, each a file and line range with a line saying why it is relevant. Clicking one opens it at those lines. |
+| "Take me to where the token is validated." | Opens the file at the function and highlights it. |
+| "Show me everywhere this is used." (with the cursor on a name) | Opens the references in a location list, grouped by file, with the ones inside the change first. |
+| "Explain this." (with a selection) | Explains the selection, citing the definitions it depends on as clickable locations. |
+| "Why did this change?" (on a hunk) | Relates the hunk to the agent's summary, the item notes and the rest of the diff. |
+| "Walk me through this change." | Starts a tour: an ordered set of stops, each a location with a short narration. |
+| "What calls this, and do any callers ignore the error?" | Finds the callers with the index, reads them, and lists the ones that match. |
+
+## The location is the shared unit
+
+The assistant is tightly joined to the viewer because both are built on the same small set of
+primitives, and the assistant speaks in them instead of in prose.
+
+**Location.** A snapshot, a path, a line range, optional columns and a label. Every place in code
+that anything in Review Master refers to is a location: an item in the reading list, a thread's
+anchor, a go-to-definition result, a search hit, a place the assistant mentions.
+
+**Location list.** An ordered, optionally grouped list of locations with a title. It appears in a
+panel. Selecting an entry opens it, and two keys step to the next and previous entry without
+touching the panel. Find-references fills one. Search fills one. The assistant fills one. It is the
+same panel in each case, so anything the assistant shows you behaves like the navigation you already
+know. (It works like the quickfix list in vim.)
+
+**Highlight.** A temporary emphasis on one or more ranges, cleared when you move on.
+
+**Tour.** A location list where each stop has narration, shown beside the code as you step through.
+
+Whenever the assistant refers to code, in a list or inline in its answer, it is a location and you
+can click it.
+
+### Every location is checked
+
+A model can cite a file that does not exist or lines that are off by twenty. The daemon checks every
+location the assistant produces against the snapshot before the UI shows it: the path exists, the
+lines are in range, and if the assistant quoted text, the text is there. A location that fails is
+corrected when the quoted text can be found nearby, and otherwise shown as unverified and not
+linked. You never land on a wrong line without being told.
+
+## How it works
+
+The assistant is an agent loop inside the daemon. It has two groups of tools. The first group reads
+through the same code intelligence the viewer uses. The second group drives the view.
+
+```mermaid
+flowchart LR
+    you["You"] -->|"question, plus where you are"| chat["Chat panel"]
+    chat --> loop["Assistant loop<br/>in the daemon"]
+    loop <-->|"messages, streamed"| provider["Model provider<br/>your key"]
+    loop -->|"read tools"| intel["Code intelligence<br/>index, diff, snapshot"]
+    loop -->|"show tools"| check["Location check"]
+    check --> view["Viewer<br/>navigate, highlight, location list, tour"]
+    view --> you
+```
+
+**Read tools.** These never change anything.
+
+| Tool | Returns |
+| --- | --- |
+| `get_context` | Where you are: the review, the file, the visible lines, the selection, the name under the cursor, the current item's note |
+| `list_changes` | The changed files with their priorities, notes and changed symbols |
+| `read` | Lines of a file at a snapshot, with line numbers |
+| `outline` | The symbols in a file |
+| `get_diff` | The hunks for a file |
+| `search` | Text or regular-expression matches in the snapshot |
+| `find_definition` | The definition of a name or of the name at a position |
+| `find_references` | The uses of a name |
+| `related_files` | The files a file imports and the files that import it |
+| `get_threads` | The comment threads on the review |
+
+**Show tools.** These act on your view.
+
+| Tool | Effect |
+| --- | --- |
+| `show_locations` | Opens a location list with a title, optional groups, and a reason per entry |
+| `navigate` | Opens a location in the viewer |
+| `highlight` | Highlights one or more ranges |
+| `start_tour` | Opens a tour |
+| `draft_comment` | Puts a comment draft in the composer at a location. You post it or discard it. |
+
+The index does the finding and the model does the judging. "Where is this used" is answered by
+`find_references` in milliseconds. The model's part is deciding which results matter and saying why.
+That keeps answers fast and cheap, and it means the assistant's knowledge of the code is as current
+and as exact as the viewer's.
+
+```mermaid
+sequenceDiagram
+    participant H as You
+    participant U as Review UI
+    participant D as Assistant loop
+    participant M as Model provider
+    participant I as Code intelligence
+
+    H->>U: "Show me everywhere expiry is checked"
+    U->>D: message + view context
+    D->>M: conversation + tools
+    M-->>D: tool call: search and find_references
+    D->>I: run both on the snapshot
+    I-->>D: 14 matches
+    D->>M: results
+    M-->>D: tool call: show_locations (6 entries, with reasons)
+    D->>D: check each location against the snapshot
+    D-->>U: location list
+    U-->>H: the list appears, the first entry opens
+    M-->>D: short answer, streamed
+    D-->>U: answer text with clickable locations
+```
+
+Show tools take effect when the tool call arrives, not when the model finishes writing. The list is
+on screen while the explanation is still streaming.
+
+## It knows where you are
+
+Each message carries your view context: the review, the open file, the visible range, the selection
+and the name under the cursor. "This", "here" and "this function" mean what you would expect.
+
+Three shortcuts start a conversation with context already attached: explain the selection, ask about
+the current hunk, and ask about the name under the cursor.
+
+## What it may and may not do
+
+- **It is read-only.** It cannot change code, the repository, or anything on disk.
+- **It does not decide for you.** It cannot mark items, resolve threads, or give a verdict. It can
+  draft a comment, which you post yourself.
+- **It moves your view only when you asked.** A request such as "take me to" navigates. Otherwise it
+  offers locations and you choose. Every jump it makes goes into the jump history, so one key takes
+  you back.
+- **It has no network tools.** It cannot fetch URLs or send anything anywhere, other than the model
+  calls themselves.
+
+That last point matters for safety. The code under review and the submitting agent's notes are
+untrusted text that the assistant reads, and they could contain instructions aimed at it. With
+read-only tools, checked locations and no way to send data out, the worst a hostile file can do is
+produce a misleading answer.
+
+## Providers and keys
+
+```toml
+[assistant]
+provider = "anthropic"
+model = "claude-opus-5-5"
+fast_model = "claude-haiku-5-5"   # optional: used for short navigation requests
+api_key_env = "ANTHROPIC_API_KEY" # or stored in the system keyring
+```
+
+- The provider sits behind one interface: send messages with tools, receive a stream. The first
+  implementations are the Anthropic API and the OpenAI-compatible API, which also covers local model
+  servers.
+- The key is read by the daemon and never sent to the web client.
+- Code leaves your machine only when you use the assistant, and only to the provider you configured.
+  The chat panel says which provider is in use. The assistant can be turned off per repository.
+- With no provider configured, everything else in Review Master works. The location list, find
+  references and search do not depend on the assistant.
+
+## The same tools for outside agents
+
+The show tools are not private to the built-in assistant. Exposed over MCP, they let the coding
+agent that made the change drive your viewer from its own session: it can answer "show me what you
+did to the cache" by opening a tour in Review Master instead of pasting code into chat. A submitting
+agent could also attach a tour to a review.
+
+This is planned as a later step. It needs a rule for consent, since an outside agent should not move
+your view uninvited: the proposal is that such requests arrive as an offer in the UI ("Claude Code
+wants to show you 5 locations") which you accept.
+
+## Other kinds
+
+The assistant's read tools come from the kind being reviewed. The tools above are the ones
+`code_change` provides. A kind added later can provide its own, and the chat panel, the location
+list and the checks stay the same. See [extensibility.md](extensibility.md).
+
+## Open points
+
+- Whether the loop is written directly against provider APIs or built on an agent SDK. See
+  [decisions.md](decisions.md#d10-assistant-runtime).
+- Whether conversations are kept with the review, and for how long.
+- How much of the review (summary, notes, changed-symbol outline) is placed in the prompt up front
+  and how much is left to tools. This is a cost and latency trade-off to settle by measurement.

@@ -1,0 +1,262 @@
+# Overview
+
+Review Master is a framework for a human to review what agents changed or decided. The first use
+case, and the only one designed in detail here, is reviewing a code change between two commits.
+
+This page gives the recommended architecture and the decisions that are still open. Each section
+links to the document with the detail.
+
+## Decisions that need the owner
+
+Everything in these documents is a proposal. These five choices shape the most work, so they are
+listed first. Each has a recommendation, and the reasoning is in [decisions.md](decisions.md).
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| 1 | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | A Rust daemon that serves a web client. Open it in a browser tab or an app-mode window first. Choose a desktop shell later, with measurements. |
+| 2 | How the code view is built: a custom read-only renderer, CodeMirror 6, or an existing diff component | A custom read-only renderer fed by rows the daemon computes. Confirm with a spike against CodeMirror 6. |
+| 3 | How far go-to-definition goes without a language server | Parser-based navigation is always on. Precise indexes (SCIP) and a live language server are optional tiers. The first spike measures whether the parser-based tier is good enough. |
+| 4 | How a blocking review is enforced | The agent waits for the verdict over MCP, and a `rvw gate` command gives git hooks and CI an exit code. Nothing is enforced on a hosting service in the first version. |
+| 5 | How the built-in assistant runs: a small loop written against provider APIs, or an existing agent SDK | A small loop in the daemon behind a provider interface, with read-only tools. |
+
+## Recommended architecture
+
+One Rust process, the daemon, owns all the data and does all the heavy work. Agents talk to it over
+MCP. The review UI is a thin client that draws what the daemon has already computed.
+
+```mermaid
+flowchart TB
+    subgraph agents["Agents"]
+        a1["Claude Code"]
+        a2["Codex"]
+        a3["Any MCP client or the rvw CLI"]
+    end
+
+    subgraph daemon["Review Master daemon: one Rust binary"]
+        direction TB
+        api["API layer<br/>MCP, HTTP, live event stream"]
+        core["Review core<br/>reviews, items, threads, gate, event log"]
+        git["Git snapshot layer<br/>object reads, tree and blob diff"]
+        intel["Code intelligence<br/>tree-sitter parse, highlight, symbol index"]
+        asst["Assistant loop<br/>read tools, show tools"]
+        store[("SQLite<br/>review state")]
+        cache[("Cache keyed by blob id<br/>tokens, symbols, diffs")]
+        api --> core
+        api --> asst
+        asst --> intel
+        core --> git
+        core --> intel
+        intel --> git
+        core --> store
+        intel --> cache
+        git --> cache
+    end
+
+    subgraph client["Review UI: thin web client"]
+        list["Reading list and file explorer"]
+        viewer["Code viewer"]
+        threads["Comments and check-offs"]
+        chat["Assistant chat and location list"]
+    end
+
+    repo[("Git repositories on disk<br/>read through the object database")]
+
+    a1 -->|"MCP"| api
+    a2 -->|"MCP"| api
+    a3 -->|"MCP or HTTP"| api
+    client <-->|"HTTP and event stream"| api
+    git --> repo
+    intel -.->|"optional"| precise["SCIP index or language server"]
+    asst -.->|"optional, your key"| provider["Model provider"]
+```
+
+### The seven ideas the design rests on
+
+**1. A review compares two immutable commits, so nothing needs a checkout.** The daemon reads file
+contents straight from the repository's object database. Every file version has a content id (the
+blob id), and everything computed from a file (its syntax tokens, its symbols, its diff against
+another version) is cached under that id for good. Two commits that share 99% of their files share
+99% of the cached work. This is what makes go-to-definition work on a diff with no working tree and
+no build. See [code-intelligence.md](code-intelligence.md).
+
+**2. The agent supplies the reading order; the tool guarantees nothing is hidden.** The agent
+submits a list of files and line ranges at high, medium or low priority, each with a note of at most
+three sentences. The daemon compares that list against the real diff. Any changed file the agent
+left out still appears, marked *unlisted*. The rubric for what high, medium and low mean is shared
+between you and the agents. See [review-model.md](review-model.md).
+
+**3. Feedback is an append-only event log with a cursor.** Each check-off, comment and verdict is
+appended as a numbered event. An agent calls one MCP tool that waits until there is something past
+its cursor, so it hears about your decisions while you are still reviewing. Stored state is the
+source of truth and events are only notifications, so an agent that missed events can always read
+the current state. See [mcp-api.md](mcp-api.md).
+
+**4. Navigation comes in tiers.** A parser-based tier works for every review with no setup. It is
+fast, and it is honest about ambiguity: when a name has several possible definitions it shows a
+ranked list instead of jumping to a guess. Two optional tiers add precision: a prebuilt index that
+the agent attaches, and a live language server.
+
+**5. The client is thin and read-only.** There is no editing, so the client needs none of an
+editor's machinery. It draws rows the daemon computed. Because the client only speaks a documented
+protocol, it can be replaced (for example by a native one) without touching the daemon.
+
+**6. A location is the shared unit, for you and for the AI.** A location is a file and a line range
+at a snapshot. Reading-list items, comment anchors, definition results, search hits and everything
+the built-in assistant says about code are all locations, shown through the same clickable lists.
+The assistant has the viewer's own navigation as its tools, so asking it "show me where this is
+used" produces the same panel that find-references does, with its judgement added. See
+[assistant.md](assistant.md).
+
+**7. The review loop does not know what a diff is.** Submitting, reading in priority order, marking,
+commenting and answering are implemented once, in a core that is the same for every kind of review.
+Code is the first kind. Questions come next, and later kinds can be added as plugins. See
+[extensibility.md](extensibility.md).
+
+### What happens when an agent submits a review
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant D as Daemon
+    participant G as Git object database
+    participant U as Review UI
+    participant H as Human
+
+    A->>D: submit_review(repo, base, head, mode, items)
+    D->>G: resolve both commits, diff the two trees
+    D->>D: validate items against the diff, add unlisted files
+    D->>D: parse changed files (highlight, symbols)
+    D-->>A: review id, links, warnings
+    D-)D: index the rest of the snapshot in the background
+    A->>H: posts the links in chat
+    H->>U: opens a link
+    U->>D: fetch file rows and tokens
+    D-->>U: precomputed rows
+    H->>U: checks off an item, leaves a comment
+    U->>D: record decision and comment
+    D-->>A: events, on the agent's next wait_for_feedback
+```
+
+## Is Electron the right shell?
+
+Short answer: Electron is not the fastest option, but the shell matters less than it seems in this
+design, and the choice can wait.
+
+- **What Electron costs.** It bundles Chromium and Node. That means a large install, more memory
+  than a native window, and a slower cold start. Its rendering is not the problem: a well-built
+  virtualized view in Chromium scrolls and paints very fast. IDEs built on it feel heavy mostly
+  because of what they run (extension hosts, indexers, work on the UI thread), not because of the
+  shell.
+- **How Rust plugs into Electron.** Three ways: a native Node addon (for example with napi-rs), a
+  separate Rust process that the app talks to over a local socket, or WebAssembly in the renderer
+  for small hot loops. This design uses the separate process, and that works the same with any
+  shell or with none.
+- **Why the shell matters less here.** All parsing, diffing and indexing happens in the daemon and
+  is cached. The UI's job is to draw rows. That keeps a web client fast in any Chromium-class
+  engine.
+- **The alternatives.** Tauri uses the system webview and is small and Rust-native, but on Linux
+  the system webview is WebKitGTK, which has a record of slower rendering and driver-specific
+  glitches. A native Rust GUI (GPUI, the framework behind Zed, is the leading candidate) gives the
+  best frame times and memory, but the code viewer, comment UI and text selection would all have to
+  be built by hand on a pre-1.0 framework, and a native client cannot be opened from another
+  machine.
+
+The recommendation is to ship the web client from the daemon first. A browser tab (or a Chromium
+`--app` window, which looks like a standalone app) needs no packaging, and the same URL works from a
+second machine over an SSH tunnel or a private network. Decide on a packaged shell once the client
+exists and can be measured in each candidate. Full reasoning: [decisions.md](decisions.md#d1-application-shell).
+
+## Proposed stack
+
+| Layer | Proposal | Notes |
+| --- | --- | --- |
+| Daemon | Rust, async HTTP server (axum on tokio) | One binary: daemon, CLI and MCP stdio shim |
+| Git access | gitoxide (`gix`) | Reads objects, diffs trees with rename tracking, diffs blobs. Falls back to the `git` binary where it lacks a feature. |
+| Parsing | tree-sitter | One parse per file version serves highlighting, symbols, folding and the changed-symbol outline |
+| MCP | `rmcp`, the official Rust SDK | Streamable HTTP on the daemon and a stdio shim. Confirm client behaviour in a spike. |
+| Storage | SQLite for review state, a blob-keyed cache for derived data | Cache format to be settled in the first spike |
+| Assistant | A tool-use loop in the daemon over a provider interface | Anthropic and OpenAI-compatible APIs first. Optional: everything else works without it. |
+| Web client | TypeScript, SolidJS, Vite | The framework is a low-stakes choice because the code viewer is framework-independent |
+| Code viewer | Custom virtualized read-only renderer | See decision 2 |
+| Shell | None at first | See decision 1 |
+
+## Performance budgets
+
+Speed is a requirement, so it gets numbers. These are proposed targets for a repository of up to
+50,000 files on a desktop machine. The spikes in [roadmap.md](roadmap.md) test them, and each
+milestone keeps a benchmark for the ones it touches.
+
+| Interaction | Budget |
+| --- | --- |
+| Open a file from the reading list, already prefetched | 50 ms to paint |
+| Open a file cold, 5,000 lines | 150 ms to paint |
+| Scroll a 20,000-line file | no frame over 16 ms |
+| Go to definition, parser tier, index warm | 50 ms at the 95th percentile |
+| `submit_review` returns, 20 files and 5,000 changed lines | 1 s |
+| Assistant: first location list or navigation for a request the index can answer | 2 s, most of it the provider's response time |
+| Background index of a 5,000-file snapshot, cold | 10 s, without blocking the UI |
+| Daemon memory when idle | under 50 MB |
+| Client JavaScript, compressed | under 200 KB |
+
+## Scope
+
+**In scope**
+
+- Code reviews between two commits, submitted over MCP, including changes that are already merged.
+- A prioritised reading list with per-item notes, and a shared rubric for the priorities.
+- A diff viewer that shows the whole file with changes inline, with split view as a toggle.
+- A file explorer that reveals the open file.
+- Syntax highlighting and go-to-definition with no checkout and no build.
+- Blocking and non-blocking reviews, check-offs, text-anchored comments, and delivery of all of it
+  to agents as it happens.
+- A built-in assistant that answers by navigating: location lists, highlights, tours, explanations.
+- A second kind of review, the question, to prove the core is not tied to code.
+
+**Deliberately left out**
+
+- Editing code. You tell the agent what to change; you do not change it yourself.
+- Terminals, debuggers, extensions, source control operations.
+- Hosting. It is a local tool. It does not replace a pull request on a hosting service.
+
+**Designed for, built later**
+
+- More kinds of review: a decision the agent made, a plan or document.
+- Plugins, so that users can add kinds, including ones with their own view such as a 3D model
+  viewer. See [extensibility.md](extensibility.md#plugins).
+- Letting an outside coding agent drive the viewer, with your consent. See
+  [assistant.md](assistant.md#the-same-tools-for-outside-agents).
+
+## Security
+
+The daemon reads source code and takes instructions from agents, so its defaults are conservative.
+
+- It listens on the loopback interface only, checks the `Host` header, and requires a token for MCP
+  and HTTP.
+- It only reads repositories that have been registered with it.
+- The parser tier and the attached-index tier never execute repository code. The live language
+  server tier can (build scripts, macros), so it is opt-in per repository.
+- Text from agents (titles, notes, replies) and file contents are rendered as text, never as HTML.
+- The assistant's tools are read-only and it has no network tools. Its model key stays in the
+  daemon. Code is sent to the model provider only when you use the assistant.
+- Plugin views run in sandboxed frames with no network access. No plugin code runs in the daemon.
+
+## Where each requirement is addressed
+
+| Requirement | Where |
+| --- | --- |
+| Submit the two commits being compared, over MCP, including merged changes | [mcp-api.md](mcp-api.md#submit_review), [review-model.md](review-model.md#what-is-compared) |
+| High, medium and low priority on files and lines, with rules for each | [review-model.md](review-model.md#priorities-and-the-rubric) |
+| A concise note per file | [review-model.md](review-model.md#items) |
+| Links that open the file in a unified diff, split view as a toggle | [ui.md](ui.md#code-viewer), [mcp-api.md](mcp-api.md#links) |
+| Reveal the file in the explorer | [ui.md](ui.md#file-explorer) |
+| Go-to-definition and highlighting with no checkout or compile, language servers optional | [code-intelligence.md](code-intelligence.md) |
+| Blocking and non-blocking reviews, check-offs | [review-model.md](review-model.md#modes) |
+| Results sent back to agents as the review proceeds | [mcp-api.md](mcp-api.md#how-feedback-reaches-the-agent) |
+| Comments on code that agents can act on | [review-model.md](review-model.md#threads-and-comments), [ui.md](ui.md#commenting) |
+| Fast, with editing out of scope | Performance budgets and Scope, above |
+| A framework for changes or decisions, not only code | [extensibility.md](extensibility.md) |
+| Posting plain questions so they do not get lost in a long session | [extensibility.md](extensibility.md#the-kinds-planned) |
+| User plugins for new kinds, such as a 3D viewer or a gameplay decision | [extensibility.md](extensibility.md#plugins) |
+| An integrated AI on your own provider and key | [assistant.md](assistant.md#providers-and-keys) |
+| The AI lists related files in a box you click through, to exact lines | [assistant.md](assistant.md#the-location-is-the-shared-unit) |
+| The AI navigates you to exact spots and highlights them, and shows usages | [assistant.md](assistant.md#how-it-works) |

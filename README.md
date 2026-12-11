@@ -1,0 +1,53 @@
+# Review Master
+
+A fast, local-first tool for a human to review what coding agents did.
+
+An agent finishes a large change (say 20 files and a few thousand lines). Over MCP it submits the two
+commits to compare, plus a reading list: which files and lines matter most, and a short note on each.
+You open the link, read the change in a diff viewer that has syntax highlighting and go-to-definition
+with no checkout or build, check things off, and leave comments. The agent receives your decisions
+and comments as you make them.
+
+It is a review tool, not an editor. Most of what makes an IDE heavy is there to support writing code
+by hand. Review Master leaves that out and spends the budget on speed.
+
+Two things sit beside the code review loop. A built-in assistant, running on your own model provider
+and key, answers questions by taking you to the code: it opens files at exact lines and lists places
+for you to click through. And code is only the first kind of review: the same loop is designed to
+carry questions, decisions and, through plugins, things like images and 3D models.
+
+## Status
+
+**Design phase.** There is no code yet. The documents below describe the proposed design. Every
+technology choice is marked *proposed* until it is accepted in [docs/decisions.md](docs/decisions.md).
+
+## Documents
+
+Start with the overview. It takes about ten minutes and links to everything else.
+
+| Document | What it covers |
+| --- | --- |
+| [docs/overview.md](docs/overview.md) | The recommended architecture, the open decisions, performance budgets |
+| [docs/review-model.md](docs/review-model.md) | Reviews, priorities and their rubric, blocking and non-blocking modes, comments, revisions |
+| [docs/mcp-api.md](docs/mcp-api.md) | The MCP tools agents use, with example payloads, and how feedback reaches them |
+| [docs/code-intelligence.md](docs/code-intelligence.md) | Reading git without a checkout, diffing, highlighting, go-to-definition in tiers |
+| [docs/ui.md](docs/ui.md) | Layout, the code viewer, the file explorer, keyboard, commenting |
+| [docs/assistant.md](docs/assistant.md) | The built-in AI guide: chat that navigates, location lists, tours, providers |
+| [docs/extensibility.md](docs/extensibility.md) | Kinds of review beyond code: questions, decisions, plugins |
+| [docs/decisions.md](docs/decisions.md) | Each architecture decision: options, recommendation, what would change it |
+| [docs/roadmap.md](docs/roadmap.md) | Spikes, milestones, open questions |
+
+## The idea in one diagram
+
+```mermaid
+flowchart LR
+    agent["Coding agent"] -->|"MCP: submit two commits + reading list"| daemon["Review Master daemon (Rust)"]
+    daemon -->|"reads objects, never checks out"| repo[("Git repository")]
+    daemon <-->|"HTTP + live events"| ui["Review UI"]
+    human["You"] -->|"read, check off, comment"| ui
+    daemon -->|"MCP: decisions and comments, as they happen"| agent
+```
+
+## Licence
+
+Not chosen yet.

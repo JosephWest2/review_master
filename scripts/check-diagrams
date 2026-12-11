@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Renders every Mermaid block in the markdown files and checks that links between
+# the documents point at headings that exist. Exits non-zero on any failure.
+#
+# Needs: mmdc (the Mermaid CLI) and a Chrome or Chromium binary.
+#   MMDC=/path/to/mmdc CHROME=/path/to/chrome scripts/check-diagrams
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+out=.diagram-check
+rm -rf "$out"
+mkdir -p "$out"
+
+mmdc_bin=${MMDC:-$(command -v mmdc || true)}
+chrome_bin=${CHROME:-$(command -v google-chrome-stable chromium chromium-browser 2>/dev/null | head -n1 || true)}
+if [[ -z "$mmdc_bin" || -z "$chrome_bin" ]]; then
+  echo "check-diagrams: need mmdc and a Chrome binary (set MMDC and CHROME)" >&2
+  exit 2
+fi
+printf '{"executablePath": "%s", "args": ["--no-sandbox"]}\n' "$chrome_bin" > "$out/puppeteer.json"
+
+python3 - "$out" <<'PY'
+import pathlib, re, sys
+
+out = pathlib.Path(sys.argv[1])
+files = [pathlib.Path("README.md"), *sorted(pathlib.Path("docs").glob("*.md"))]
+failed = False
+
+def slug(heading: str) -> str:
+    text = re.sub(r"[`*]", "", heading.strip()).lower()
+    text = re.sub(r"[^\w\- ]", "", text)
+    return text.replace(" ", "-")
+
+anchors = {}
+for f in files:
+    body = f.read_text()
+    prose = re.sub(r"```.*?```", "", body, flags=re.S)
+    anchors[f.resolve()] = {slug(h) for h in re.findall(r"^#{1,6} (.+)$", prose, flags=re.M)}
+    for n, block in enumerate(re.findall(r"```mermaid\n(.*?)```", body, flags=re.S), 1):
+        first = block.strip().split()[0]
+        if first not in {"flowchart", "sequenceDiagram", "stateDiagram-v2", "erDiagram"}:
+            print(f"{f}: diagram {n} uses '{first}', which is not an allowed diagram type")
+            failed = True
+        (out / f"{f.stem}-{n}.mmd").write_text(block)
+
+for f in files:
+    prose = re.sub(r"```.*?```", "", f.read_text(), flags=re.S)
+    for target in re.findall(r"\]\(([^)\s]+)\)", prose):
+        if re.match(r"[a-z]+://", target):
+            continue
+        path, _, anchor = target.partition("#")
+        dest = (f.parent / path).resolve() if path else f.resolve()
+        if not dest.exists():
+            print(f"{f}: link to missing file {target}")
+            failed = True
+        elif anchor and dest in anchors and anchor not in anchors[dest]:
+            print(f"{f}: link to missing heading {target}")
+            failed = True
+
+sys.exit(1 if failed else 0)
+PY
+
+status=0
+for src in "$out"/*.mmd; do
+  if ! "$mmdc_bin" -q -p "$out/puppeteer.json" -i "$src" -o "${src%.mmd}.png" -s 2 -b white 2> "${src%.mmd}.err"; then
+    echo "FAILED to render: $src"
+    cat "${src%.mmd}.err"
+    status=1
+  fi
+done
+count=$(find "$out" -name '*.mmd' | wc -l)
+if [[ $status -eq 0 ]]; then
+  echo "check-diagrams: $count diagrams rendered, links ok"
+fi
+exit $status
