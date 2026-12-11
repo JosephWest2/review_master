@@ -134,6 +134,9 @@ A file in a language with no grammar is shown as plain text.
 
 ## Go to definition, in tiers
 
+The diagram shows how an answer is decided. It does not show when the work is done, and almost none
+of it is done when you press the key. See [what is computed when](#what-is-computed-when) below.
+
 ```mermaid
 flowchart TB
     click1["You invoke go-to-definition on a name"] --> q1{"Precise index or language server<br/>covers this file?"}
@@ -152,6 +155,35 @@ flowchart TB
     s4 -->|"not imported"| s5["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
     s5 --> r3["Show a ranked list<br/>never jump on a guess"]
 ```
+
+### What is computed when
+
+Go-to-definition has to feel instant, so the work is moved ahead of the request in three stages.
+
+| When | What is done | Cost |
+| --- | --- | --- |
+| **Indexing**, in the background, once per file version | Parsing. Extracting definitions, scopes, imports and type relations. Adding names to the name index. | The expensive part. Cached by content id and never repeated. |
+| **When a file is served to the viewer** | Every identifier in that file is resolved through the steps in the diagram, and the answers are sent with the file's tokens. | A few lookups per identifier in data that is already in memory. Done for the open file, and ahead of time for the next item in the reading list. |
+| **When you press the key** | The client reads the answer it already has and navigates. | No request to the daemon. |
+
+So the decision steps in the diagram do run per identifier, but they run when the file is loaded,
+not when you ask, and each step is a lookup in a table that indexing already built. Nothing is
+parsed or searched at that point.
+
+Two cases still go to the daemon when you ask, and each is a single lookup with a budget of
+50 ms:
+
+- **A file whose answers are not ready yet**, for example one opened a moment ago in a large
+  repository.
+- **A name-only match while the background index is still filling.** The answer sent with the file
+  is marked provisional, and asking again fetches the current one.
+
+Having the answers in the client has two further uses. Identifiers that resolve can be shown as
+links when a modifier key is held, so you can see what is navigable before you click. And hover
+needs no request either.
+
+A precise index or a language server, when one is in use, feeds the same per-file answers. A live
+language server is the exception: it answers when asked, and its speed is its own.
 
 ### Tier 0: the parser
 

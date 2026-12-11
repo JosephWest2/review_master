@@ -236,7 +236,9 @@ milestone keeps a benchmark for the ones it touches.
 | Scroll a 20,000-line file | no frame over 16 ms |
 | Move the cursor with a key | painted in the next frame |
 | Open a link from a chat window, client not yet loaded | 500 ms to paint |
-| Go to definition, parser tier, index warm | 50 ms at the 95th percentile |
+| Go to definition in an open file | no request: the answer arrived with the file. Navigation starts in the next frame. |
+| Go to definition when the answer has to be fetched | 50 ms at the 95th percentile |
+| Resolving every identifier in a 5,000-line file when it is served | 20 ms, without delaying the first paint |
 | Text search across the snapshot, first results | 200 ms |
 | `submit_review` returns, 20 files and 5,000 changed lines | 1 s |
 | Assistant: from the model's tool call arriving to the location list on screen | 100 ms. The time before that is the provider's, and is measured per model in its milestone. |
