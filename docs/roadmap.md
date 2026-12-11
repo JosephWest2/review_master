@@ -41,7 +41,8 @@ budgets in [overview.md](overview.md#performance-budgets).
 
 **Also settles.** The cache format. Whether the name index belongs in SQLite or in a purpose-built
 structure. How much work the scope, type-relation and import queries are per language. The size of
-a binary with all the planned grammars compiled in.
+a binary with all the planned grammars compiled in. A survey of which toolchains leave a usable
+index or reusable build state on disk, and how long each indexer takes on a built project.
 
 ### Spike 2: viewer
 
@@ -86,7 +87,7 @@ A non-blocking review, end to end.
 - The snapshot as the unit everything is built on, with the comparison optional from the first
   commit. Tree and blob diff, the row model, hunk coverage and unlisted items, the degraded cases.
 - Highlighting for the first language set, with grammars built in.
-- `rvw open <repo>`: any repository at any commit, or its working tree, with no review and no
+- `rvw .` and `rvw <path>`: any directory, in a git repository or not, with no review and no
   agent. Exploring is available from the first milestone, since it is the viewer without a
   comparison.
 - The web client: inbox, reading list with priorities and notes, the code viewer in the default
@@ -159,7 +160,9 @@ reading it in an editor.
 
 ### M6: precision and packaging
 
-- `rvw index attach` and the precise tier. The live language server tier, if still wanted.
+- The precise tier: `rvw index attach`, automatic use of an index file that already exists, and
+  the one-click offer to build one with a tool already on the machine. The live language server
+  tier, if still wanted.
 - Moved-block detection, suggested changes in comments.
 - Packaging in the shell chosen after M2, if one was chosen.
 - Callbacks for orchestrators.

@@ -54,12 +54,12 @@ connect, and a shim that is newer than the running daemon restarts it.
 | Area | Default, with no setup | Optional |
 | --- | --- | --- |
 | **Languages** | Every file's language is detected from its name, extension and first line. Grammars and queries for all supported languages are compiled into the binary. | `.gitattributes` overrides are honoured. |
-| **Navigation** | Go-to-definition, go-to-implementation, find-references and outlines come from the built-in parser tier for every supported language. No toolchain is used. | An attached index or a language server for more precision. See [code-intelligence.md](code-intelligence.md#go-to-definition-in-tiers). |
+| **Navigation** | Go-to-definition, go-to-implementation, find-references and outlines come from the built-in parser tier for every supported language. No toolchain is used. | More precision from a precise index. One that already exists in the project is used automatically. Where a language tool and a built project are already on the machine, building one is offered in one click. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there). |
 | **Repositories** | A repository is registered the first time an agent submits a review for it. | Restrict the daemon to listed directories. |
 | **The daemon** | `rvw install` registers it as a per-user service that the system starts when something connects. A fixed default port. If the port is taken, it says so clearly and does not move, because moving would break links. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |
 | **The browser** | `rvw install` opens the UI once, which pairs the browser with the daemon. Links work from then on. | |
-| **Exploring** | `rvw open <repo>` shows any repository, with nothing prepared and no agent involved. | |
+| **Exploring** | `rvw .` opens the current directory, the way `code .` does, with nothing prepared and no agent involved. It works on any directory, in a git repository or not. | |
 | **Uncommitted work** | An agent can submit a dirty working tree. Nothing has to be committed first. | |
 | **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
 | **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |

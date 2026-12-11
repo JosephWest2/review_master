@@ -25,7 +25,9 @@ be:
 - **a commit**, named by any git revision;
 - **a working tree**, as the files are on disk right now. The daemon reads the files, identifies
   each by a hash of its contents (the same id git would give it), and follows changes on disk. It
-  writes nothing to the repository to do this.
+  writes nothing to the repository to do this. The directory does not have to be in a git
+  repository. Ignore files are honoured where they exist, and commits and comparisons are simply
+  not available where there is no repository.
 
 Highlighting, outlines, the explorer, search, go-to-definition, references and the assistant all
 work on a snapshot. None of them needs anything else.
@@ -230,9 +232,10 @@ types. On a class, it lists its subclasses. The relations are read from declarat
 satisfy an interface without declaring it (Go, TypeScript's structural typing) are found only by
 matching method names, and the results say so.
 
-### Tier 1: an attached index
+### Tier 1: a precise index
 
-Optional, precise, and it still needs no build on the reviewing side.
+Optional and precise. It comes from one of three places: an agent attaches it, the daemon finds one
+that already exists, or a tool already on the machine builds it.
 
 The agent that made the change already has a working tree that builds. It just ran the tests there.
 So the agent can run an indexer for the head commit and attach the result with
@@ -253,6 +256,42 @@ Attaching is a CLI command (`rvw index attach`), not an MCP tool, because it is 
 otherwise sit in every agent's tool list.
 
 This moves the expensive part, having a compiled project, to the place where one already exists.
+
+#### Using what is already there
+
+Precision should not need a command when the means for it are already on the machine. When a
+snapshot is opened, the daemon looks for two things.
+
+**An index file that already exists.** If the repository or working tree contains an index in a
+standard format (a SCIP or LSIF file in the usual place, or a `tags` file), the daemon uses it
+without being asked. It applies the same check as for an attached index, file by file: the index is
+trusted for a file only where it matches that file's contents in the snapshot, so a stale index
+helps where it is still right and is ignored where it is not.
+
+This will not find much. Most toolchains do not leave a portable index on disk. At the time of
+writing, rust-analyzer keeps its analysis in memory, clangd's on-disk index is in its own format,
+and editors' caches are private to them. A project that has been compiled is not, by that fact, a
+project that has been indexed.
+
+**Tools that could build one.** What a compiled project on a developer's machine usually does have
+is the tool that can produce an index, and a build that tool can reuse: a language server or
+indexer on the `PATH`, next to a build directory, installed dependencies or a
+`compile_commands.json`. When the daemon sees that, and the snapshot is a working tree that the
+tool can read in place, it can offer precise navigation for that repository. The offer appears
+where it is useful, beside a result that is only a best match, and takes one click. Once accepted
+for a repository, the index is built in the background and kept up to date.
+
+It is an offer and not automatic for two reasons. These tools can take minutes and gigabytes on a
+large project, which would break the promise that opening a repository is instant. And some of them
+run code from the project (build scripts, macros). For your own checkout that you already build,
+that is nothing new. For a change an agent has just written, it is a choice to make knowingly. A
+setting makes it automatic for those who want that.
+
+Whatever is found or built is stored against the snapshot's contents like everything else, so it is
+reused across reviews and sessions.
+
+Which toolchains leave a usable index or build state, and how fast each indexer is on a built
+project, is surveyed in the first spike.
 
 ### Tier 2: a live language server
 

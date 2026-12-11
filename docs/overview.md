@@ -336,6 +336,8 @@ hostile one. That limit is stated where it matters, in
 | No key or login used unless you chose it; nothing searched for on disk | [zero-setup.md](zero-setup.md#connecting-the-assistant) |
 | The option to run the assistant through Claude Code, Codex or Antigravity on a subscription | [assistant.md](assistant.md#through-a-coding-agents-client) |
 | Everything works out of the box: no language configuration, no compiler needed | [zero-setup.md](zero-setup.md) |
+| Opening a directory with `rvw .`, as you would an editor | [mcp-api.md](mcp-api.md#the-command-line), [ui.md](ui.md#one-viewer-with-or-without-a-diff) |
+| Detect and use an index that is already available, out of the box | [code-intelligence.md](code-intelligence.md#using-what-is-already-there) |
 | Go to definition and go to implementation out of the box | [code-intelligence.md](code-intelligence.md#tier-0-the-parser) |
 | Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
 | An optional Vim binding mode for navigating the text (under consideration, not a requirement) | [ui.md](ui.md#under-consideration-a-vim-mode) |

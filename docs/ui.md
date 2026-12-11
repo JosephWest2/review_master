@@ -79,8 +79,10 @@ Changing either one changes what the diff layer shows and nothing else. The file
 same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
 they were. One key turns the comparison off and on, for a quick look at the code without the diff.
 
-Opening a repository with no review, `rvw open <repo>`, starts with the working tree compared with
-nothing. Opening a review starts with the review's head compared with its base, and adds the
+Opening a directory with no review, `rvw .`, starts with the working tree compared with nothing.
+It is meant to be as habitual as opening an editor in a directory. A directory that is not in a git
+repository opens the same way: it is a snapshot of the files on disk, with everything except
+comparisons. Opening a review starts with the review's head compared with its base, and adds the
 reading list, marks and threads. In a review you can still change the comparison to look around.
 The review itself stays tied to the comparison it was submitted with, and that is one click away.
 

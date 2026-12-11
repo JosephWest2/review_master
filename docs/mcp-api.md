@@ -362,20 +362,23 @@ instructions:
 
 ## The command line
 
-Every tool has a CLI form for scripts, hooks and agents without MCP.
+Every tool has a CLI form for scripts, hooks and agents without MCP. The command people will type
+most is the shortest one: `rvw .` in a project directory.
 
 | Command | Does |
 | --- | --- |
 | `rvw install` | Adds the MCP server to the agent clients found on the machine, sets the daemon up to start on demand, and pairs the browser. The only setup step. |
 | `rvw serve` | Runs the daemon in the foreground. Normally it is started on demand. |
 | `rvw mcp` | Runs the stdio MCP shim |
-| `rvw open` | Opens the UI: the inbox, a review, or any repository at any commit to explore without a review |
+| `rvw <path>` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
+| `rvw` | With no arguments, opens the UI on the inbox |
+| `rvw open <review>` | Opens a review. With `--at <revision>` and `--compare <revision>`, opens a repository at any commit, compared with any other. |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
 | `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
 | `rvw status <review>` | Prints the current state as JSON |
 | `rvw gate <commit>` | Exits 0 only if the commit's tree is the approved head of a blocking review. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
-| `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-an-attached-index). |
+| `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 
 The command is `rvw`. `rvm` was considered and rejected because it is Ruby Version Manager's command.
 

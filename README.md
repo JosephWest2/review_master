@@ -8,8 +8,8 @@ You open the link, read the change in a diff viewer that has syntax highlighting
 with no checkout or build, check things off, and leave comments. The agent receives your decisions
 and comments as you make them.
 
-The other use is exploring. Open any repository, at any commit or as it is on disk, and look around
-with no diff and no agent involved. If you are new to a code base, ask the built-in assistant for a
+The other use is exploring. Run `rvw .` in any project directory, as you would open an editor
+there, and look around with no diff and no agent involved. If you are new to a code base, ask the built-in assistant for a
 tour, or where something is handled, and it takes you there. A diff is a layer you can turn on
 against any other commit, and a review is one use of the same viewer.
 

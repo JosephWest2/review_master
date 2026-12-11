@@ -83,12 +83,17 @@ close, CodeMirror wins, because it is less to maintain.
 
 ## D3: Navigation without a language server
 
-**Question.** How does go-to-definition work on a diff, with no checkout and no build?
+**Question.** How does go-to-definition work on any snapshot, with no checkout and no build?
 
 **Recommendation.** Three tiers, described in
 [code-intelligence.md](code-intelligence.md#go-to-definition-in-tiers): a parser-based tier that is
-always on, an optional attached index (SCIP) for precision, and an optional live language server.
-When the parser tier is unsure, it shows a ranked list.
+always on, an optional precise index (SCIP), and an optional live language server. When the parser
+tier is unsure, it shows a ranked list.
+
+The precise index should not need a command where the means for it already exist. An index file
+already in the project is used automatically. Where a language tool and a built project are already
+on the machine, building an index is offered in one click, because it can be slow and can run the
+project's code. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there).
 
 **Why not only a language server.** It needs a checkout and usually a build, takes time to warm up,
 covers one snapshot, and may run code from the change under review.

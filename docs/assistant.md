@@ -136,7 +136,7 @@ on screen while the explanation is still streaming.
 
 ## Exploring a code base you do not know
 
-The assistant needs no review. Run `rvw open` in any repository and ask.
+The assistant needs no review. Run `rvw .` in any project directory and ask.
 
 This is where the design differs most from asking a chat model about code, or from a chat panel in
 an editor. There, the answer is prose with file names in it, and you go and find the places
