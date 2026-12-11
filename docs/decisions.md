@@ -115,7 +115,9 @@ need for it.
 revision that is still the review's latest. A commit that is in no review fails. So does anything
 added, amended or rebased after approval, unless the result has the same tree. Comparing trees and
 not commit ids means a rebase or squash that changes nothing passes. A response still inside its
-undo window does not count. In a hook, the commit to check is the tip of the branch being pushed or
+undo window does not count. A review of uncommitted work approves the snapshot's tree, so the commit
+made afterwards passes only if it contains the same files. If the snapshot left out files over its
+size limit, the agent commits first and submits that as a revision. In a hook, the commit to check is the tip of the branch being pushed or
 merged in, not the merge commit that results.
 
 **Where it runs.** The gate asks the local daemon, so it works in a local git hook (pre-push, or

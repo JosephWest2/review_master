@@ -31,7 +31,7 @@ nothing installed?
 
 **Method.** A Rust command-line program. It reads a repository at a commit through the object
 database, parses every file with tree-sitter, builds the name index and answers definition queries.
-Run it on real diffs from at least five repositories covering Rust, TypeScript, Python, Go and Java.
+Run it on real diffs from repositories covering Rust, TypeScript, Python, Go, C and C++, and Java.
 Sample about 200 identifiers per language from changed lines, including names that come from
 libraries. Compare each answer with a language server's answer for the same position. Run it once
 with and once without the cheap type hints, to see what they are worth.
@@ -167,7 +167,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Names.** Is the command `rvw`? What is the daemon's fixed port? | M1 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
-| **Language list.** Which languages are first class in the first release? | M2 |
+| **Language list.** Which languages are first class in the first release? The proposal is Rust, TypeScript, Python, Go, C and C++, and Java. | Spike 1 |
 | **Retention.** How long are closed reviews, their pinned commits and the cache kept? | M3 |
 | **Assistant history.** Are conversations kept with the review, and for how long? | M5 |
 | **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M5 |

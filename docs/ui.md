@@ -93,7 +93,7 @@ lines in red in the place they were removed from, changed words marked inside ch
 the unified view of a normal git diff, except that the whole file is there, so you read the change
 in its context and can scroll anywhere.
 
-Toggles, each one key:
+Toggles, each bound to a key:
 
 | Toggle | Effect |
 | --- | --- |

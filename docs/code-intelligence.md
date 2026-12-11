@@ -100,7 +100,9 @@ flowchart TB
     q1 -->|"yes"| p1["Use it<br/>result marked precise"]
     q1 -->|"no"| s1{"Bound in an enclosing scope<br/>in this file?"}
     s1 -->|"yes"| r1["Jump<br/>marked scoped"]
-    s1 -->|"no"| s2{"Defined at the top level<br/>of this file?"}
+    s1 -->|"no"| m1{"Used as a member, like x.name,<br/>with a receiver of unknown type?"}
+    m1 -->|"yes"| s5
+    m1 -->|"no"| s2{"Defined at the top level<br/>of this file?"}
     s2 -->|"yes"| r1
     s2 -->|"no"| s3{"Defined in the same package<br/>or module?"}
     s3 -->|"yes"| r2["Jump to the definition"]
@@ -137,7 +139,8 @@ Resolution follows the steps in the diagram. Each step is narrower and more cert
    no import (Go, Java, Kotlin, C#, Swift), the name is looked up in the file's package.
 4. **Import.** The file imports the name. A per-language resolver maps the module path to a file in
    the snapshot (Rust's module tree and `use` paths, TypeScript's relative imports and path aliases,
-   Python packages, Go package directories, Java packages) and finds the definition there. If the
+   Python packages, Go package directories, Java packages, C and C++ includes) and finds the
+   definition there. If the
    import points outside the repository, the answer is "defined outside this repository", with the
    import shown. That is a correct answer, not a failure.
 5. **Name lookup.** The name is looked up across the whole snapshot. Candidates are filtered by
@@ -194,7 +197,7 @@ matching method names, and the results say so.
 Optional, precise, and it still needs no build on the reviewing side.
 
 The agent that made the change already has a working tree that builds. It just ran the tests there.
-So the agent, or CI, can run an indexer for the head commit and attach the result with
+So the agent can run an indexer for the head commit and attach the result with
 `rvw index attach`. The proposed format is SCIP, an open index format with indexers for the major
 languages (rust-analyzer can emit it, and there are indexers for TypeScript, Python, Go, Java and
 C++).
@@ -250,8 +253,8 @@ A language is supported at one of three levels:
 
 Proposed for the first release:
 
-- **First class:** Rust, TypeScript and JavaScript (with JSX), Python, Go, Java.
-- **Navigate:** C, C++, C#, Kotlin, Swift, Ruby, PHP, Zig.
+- **First class:** Rust, TypeScript and JavaScript (with JSX), Python, Go, C and C++, Java.
+- **Navigate:** C#, Kotlin, Swift, Ruby, PHP, Zig, Lua.
 - **Highlight:** Markdown, JSON, TOML, YAML, HTML, CSS, SQL, shell and other config and markup
   formats.
 
