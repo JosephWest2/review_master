@@ -371,7 +371,7 @@ Every tool has a CLI form for scripts, hooks and agents without MCP.
 | `rvw gate <commit>` | Exits 0 only if the commit's tree is the approved head of a blocking review. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-an-attached-index). |
 
-`rvw` is a working name.
+The command is `rvw`. `rvm` was considered and rejected because it is Ruby Version Manager's command.
 
 ## The UI's API
 

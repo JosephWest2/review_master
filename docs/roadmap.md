@@ -164,7 +164,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 
 | Question | Needed by |
 | --- | --- |
-| **Names.** Is the command `rvw`? What is the daemon's fixed port? | M1 |
+| **Port.** What is the daemon's fixed port? | M1 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
 | **Language list.** Which languages are first class in the first release? The proposal is Rust, TypeScript, Python, Go, C and C++, and Java. | Spike 1 |
