@@ -21,7 +21,7 @@ Every setting is declared once, in a registry inside the daemon. A declaration h
 | Description | One or two plain sentences, written so that a model can match a request to the setting |
 | Also known as | Other words people use for it ("side by side" for split view) |
 | Scope | Whether it can be set for you, for one repository, or both |
-| Class | Preference, guarded or secret. See [who may change what](#who-may-change-what). |
+| Secret | Whether the value is a credential, which is stored in the system keyring and never shown |
 
 Everything else is produced from the registry: the CLI's `config` commands, the MCP tools, the
 settings page, the reference documentation, validation, and the configuration file's format. A
@@ -40,10 +40,8 @@ flowchart TB
 
     reg["Settings registry<br/>keys, types, defaults, descriptions"]
     val{"Valid?"}
-    cls{"Class?"}
-    pend["Waits for your confirmation<br/>in the UI"]
-    apply["Applied<br/>logged with who, old and new"]
-    live["Every open window updates<br/>no restart"]
+    apply["Applied at once<br/>logged with who, old and new"]
+    live["Every open window updates<br/>a notice shows the change, with undo"]
     err["Refused, with the allowed values"]
 
     w1 --> reg
@@ -53,11 +51,7 @@ flowchart TB
     w5 --> reg
     reg --> val
     val -->|"no"| err
-    val -->|"yes"| cls
-    cls -->|"preference"| apply
-    cls -->|"guarded, from the settings page"| apply
-    cls -->|"guarded, from anywhere else"| pend
-    pend -->|"you confirm"| apply
+    val -->|"yes"| apply
     apply --> live
 ```
 
@@ -117,29 +111,29 @@ Two tools, so that the agent's tool list stays short:
 | Tool | Purpose |
 | --- | --- |
 | `find_settings` | Takes words or keys. Returns matching settings with current value, default, accepted values and description. |
-| `change_settings` | Takes a list of changes, and an optional repository to scope them to. Returns before and after for each, or why it was refused, or that it is waiting for your confirmation. |
+| `change_settings` | Takes a list of changes, and an optional repository to scope them to. Returns before and after for each, or why it was refused. |
 
 The built-in assistant has the same two tools, so "make the font a bit bigger" in the chat panel
 works the same way.
 
 ## Who may change what
 
-The agents that change settings are the same agents whose work is being reviewed. An agent should
-not be able to quietly loosen the rules it is reviewed under, or change where your code is sent. So
-settings fall into three classes.
+Anyone who can reach the daemon can change any setting, and the change applies at once. That
+includes coding agents, and it includes the settings that govern reviews: the gate, the rubric,
+which changes need a blocking review, the model and speech providers. There is no confirmation
+step. Asking an agent to change something and then having to approve it would defeat the purpose.
 
-| Class | Examples | From an agent, the CLI or the file | From the settings page |
-| --- | --- | --- | --- |
-| **Preference** | Appearance, key bindings, default views, notifications, voice behaviour, the assistant's tone, the undo window | Applied at once | Applied at once |
-| **Guarded** | The gate and the rubric, policy on which changes need a blocking review, the model and speech providers, which directories the daemon may read, network access, retention | Recorded as a request. Applied when you confirm it in the UI. | Applied at once |
-| **Secret** | Provider keys | Can be set from the CLI, read from standard input so the key is not in the command line. Cannot be set or read over MCP. | Set in a field. Never shown again. |
+What stands in for a confirmation is that nothing changes out of sight:
 
-A guarded change that an agent asks for appears in your inbox like any other request, saying who
-asked, the old value and the new one. You confirm or dismiss it with one click. This uses the same
-loop as a question, and the agent can wait on it the same way.
+- Every change raises a notice in the UI saying what changed and who changed it, with an undo.
+- Every change is in the log, and `rvw config undo` reverts it.
+- A review records the gate and rubric it was submitted under, and its header says so if they
+  differ from the current ones. You can always see what rules a given approval was given under.
 
-Most settings are preferences, so conversational changes take effect at once. The guarded list is
-short and is itself a design decision: see [decisions.md](decisions.md#d12-settings).
+**Keys are write-only.** A provider key is a setting like any other and an agent can set it. But
+its value is never returned, by any path: not by `find_settings`, not by `rvw config get`, not by
+the settings page. From the CLI a key can be read from standard input so that it does not appear in
+the command line.
 
 ## Layers
 
@@ -175,9 +169,8 @@ viewer.fold_unchanged = true
 ```
 
 You can edit it by hand or keep it in version control. The daemon notices edits and applies them
-without a restart. An edit that fails validation is reported and the previous value is kept. A
-guarded value changed in the file is treated like one changed by an agent: it waits for
-confirmation, since an agent can edit a file too.
+without a restart. An edit that fails validation is reported and the previous value is kept. Keys
+are not kept in this file. They are in the system keyring.
 
 ## The settings page
 
@@ -187,7 +180,7 @@ The page is small on purpose.
 - The handful of settings most people change, grouped under a few headings.
 - A *Modified* view: only what differs from the defaults, each with a reset.
 - Every setting shows its key, so you can name it to an agent.
-- Requests waiting for your confirmation, and the recent change history with undo.
+- The recent change history, with who made each change and an undo.
 
 Everything else is reached by search, or by asking.
 

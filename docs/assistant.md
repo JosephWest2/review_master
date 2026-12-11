@@ -147,7 +147,7 @@ You can also speak to it. Holding the voice key records, and releasing it sends.
 
 - **It is read-only towards your code.** It cannot change code, the repository, or anything on
   disk, with one exception: your Review Master settings, when you ask. It uses the same two tools
-  as outside agents, under the same rules, so a guarded setting still needs your confirmation. See
+  as outside agents, and every change it makes is shown with an undo. See
   [configuration.md](configuration.md#who-may-change-what).
 - **It does not decide for you.** It cannot mark items, resolve threads, or give a verdict. It can
   draft a comment, which you post yourself.

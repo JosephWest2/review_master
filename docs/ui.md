@@ -199,10 +199,10 @@ chosen automatically for the platform. See [voice.md](voice.md).
 ## Settings
 
 Most changes to settings are made by asking: you tell a coding agent or the assistant what you
-want, and a notice shows what changed, with an undo. The settings page exists for looking and for
-the few things only you may change. It has a search box, the handful of settings most people touch,
-a view of what differs from the defaults, and any requests from agents waiting for your
-confirmation. See [configuration.md](configuration.md).
+want, and a notice shows what changed, with an undo. The settings page exists for looking, and
+for changing something by hand when that is quicker. It has a search box, the handful of settings
+most people touch, a view of what differs from the defaults, and the recent changes with who made
+them. See [configuration.md](configuration.md).
 
 ## Keyboard
 

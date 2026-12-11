@@ -17,8 +17,8 @@ links to the document with the detail.
   configured, on both sides of a diff, because a review compares two frozen commits.
 - A built-in assistant answers questions by navigating you to checked locations in the code. Voice
   input works in every text field.
-- Every setting lives in one registry and can be changed by an agent in conversation. Settings
-  that affect how strictly work is reviewed wait for your confirmation.
+- Every setting lives in one registry and can be changed by an agent in conversation. Changes
+  apply at once, with a notice and an undo.
 - Code is the first kind of review. The core is built so that questions, decisions and plugin-made
   kinds use the same loop.
 
@@ -184,7 +184,7 @@ exists and can be measured in each candidate. Full reasoning: [decisions.md](dec
 
 ## Decisions that need the owner
 
-Everything in these documents is a proposal. These seven choices shape the most work. Each has a
+Everything in these documents is a proposal. These six choices shape the most work. Each has a
 recommendation, and the reasoning is in [decisions.md](decisions.md) under the same number.
 
 | | Decision | Recommendation |
@@ -194,7 +194,6 @@ recommendation, and the reasoning is in [decisions.md](decisions.md) under the s
 | [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are optional extras. The first spike measures whether the parser-based tier is good enough. |
 | [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for the verdict over MCP, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
 | [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A tool call that waits for events. The wait length and the cheapest mechanism per client are settled by a spike. |
-| [D12](decisions.md#d12-settings) | Which settings an agent may change without asking you | Preferences apply at once. A short guarded list (the gate, the rubric, review policy, providers, what the daemon can read or reach, retention) waits for one click from you. |
 | [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | A small loop in the daemon. A key in the environment or a local model is found automatically, with one click of consent. Otherwise, one field to paste a key. |
 
 ## Proposed stack
@@ -293,9 +292,9 @@ hostile one. That limit is stated where it matters, in
 - **The assistant.** Its tools are read-only and it has no network tools. Its model key stays in
   the daemon. Code is sent to the model provider only when you use the assistant, and never before
   you have agreed to that provider once. It cannot post comments. It drafts them, marked as its own.
-- **Settings.** Agents can change preferences directly. A change to anything that affects how
-  strictly work is reviewed, where code is sent, or what the daemon can reach waits for your
-  confirmation in the UI. Keys cannot be read or set over MCP.
+- **Settings.** An agent can change any setting, including the gate and the rubric, and the change
+  applies at once. This is deliberate. Every change is shown in the UI with who made it and an undo,
+  and a review records the rules it was submitted under. Keys can be set but never read back.
 - **Plugins.** Plugin views run in sandboxed frames on a separate origin, under a policy set by the
   daemon that blocks network access. No plugin code runs in the daemon.
 
