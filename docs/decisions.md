@@ -70,7 +70,11 @@ machine" objection if it matures. Both are worth rechecking when the decision is
 to beat. Review needs none of what makes an editor complex. But the viewer does need things an
 editor core gives for free: a caret to invoke go-to-definition from the keyboard, selection and copy
 across rows that are not rendered, search, wrapped lines, and rows of different heights for inline
-threads and notes. The custom renderer is worth it only if it is clearly faster or clearly simpler
+threads and notes. It also needs an optional layer of Vim motions
+([ui.md](ui.md#vim-mode)). For CodeMirror 6 a Vim extension already exists, though it brings editing
+commands that would have to be switched off. For the custom renderer the motions would be written
+here: they are well defined and need only a cursor over lines of text, but it is real work, and it
+counts against the custom option. The custom renderer is worth it only if it is clearly faster or clearly simpler
 with all of those built.
 
 **What decides it.** Spike 2 builds both, the custom renderer and the interleaved-document

@@ -4,8 +4,7 @@ Defaults come first: Review Master is meant to be right for most people with not
 people differ in small ways, so everything that could reasonably be a preference is a setting.
 
 The way to change a setting is to ask. You tell a coding agent, or the built-in assistant, what you
-want ("open files in split view", "stop notifying me about non-blocking reviews", "make the undo
-window 30 seconds") and it makes the change. Every setting can be read and changed through the CLI
+want ("open files in split view", "turn on Vim keys", "stop notifying me about non-blocking reviews") and it makes the change. Every setting can be read and changed through the CLI
 and through MCP, and is described well enough for a model to find the right one from a loose
 description. There is also a settings page in the UI, kept small.
 

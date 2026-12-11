@@ -223,6 +223,7 @@ milestone keeps a benchmark for the ones it touches.
 | Open a file from the reading list, already prefetched | 50 ms to paint |
 | Open a file cold, 5,000 lines | 150 ms to paint |
 | Scroll a 20,000-line file | no frame over 16 ms |
+| Move the cursor with any key, in either key mode | painted in the next frame |
 | Open a link from a chat window, client not yet loaded | 500 ms to paint |
 | Go to definition, parser tier, index warm | 50 ms at the 95th percentile |
 | Text search across the snapshot, first results | 200 ms |
@@ -319,6 +320,7 @@ hostile one. That limit is stated where it matters, in
 | Everything works out of the box: no language configuration, no compiler needed | [zero-setup.md](zero-setup.md) |
 | Go to definition and go to implementation out of the box | [code-intelligence.md](code-intelligence.md#tier-0-the-parser) |
 | Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
+| An optional Vim binding mode for navigating the text | [ui.md](ui.md#vim-mode) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#exploring-without-a-review) |
 | Voice input with a good default provider per platform and full configurability | [voice.md](voice.md) |
 | Every setting easy for an agent to change through the CLI or MCP, in conversation | [configuration.md](configuration.md#changing-settings-by-conversation) |

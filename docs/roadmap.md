@@ -50,8 +50,8 @@ approach does it best?
 
 **Method.** A static page fed by rows and tokens exported from spike 1. Build the custom renderer,
 and the same view in CodeMirror 6 as one read-only document with removed lines interleaved. Both
-must have: a keyboard cursor, selection and copy across off-screen rows, search, wrapped lines,
-inline comment rows, unified and split view. Measure time to paint, time to paint from a cold page
+must have: a keyboard cursor, a representative set of Vim motions, selection and copy across
+off-screen rows, search, wrapped lines, inline comment rows, unified and split view. Measure time to paint, time to paint from a cold page
 load, and frame times on files of 500, 5,000 and 20,000 lines, in Chromium, Firefox and WebKitGTK.
 
 **Decides.** [D2](decisions.md#d2-code-viewer), and gives the first evidence for
@@ -104,7 +104,8 @@ tool.
 - Opening any repository at any commit to explore, with no review.
 - Threads with anchors, intents and claims. `wait_for_feedback`, `reply_to_thread`, `list_reviews`.
   Agent presence in the header.
-- Changes-only and split views, the fuzzy file finder, the keyboard map.
+- Changes-only and split views, the fuzzy file finder, the command palette.
+- The standard keymap and the optional Vim mode.
 - The settings page, and the change notice with undo.
 
 **Done when** the owner leaves comments on a non-blocking review and an agent picks them up and

@@ -62,7 +62,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | **Uncommitted work** | An agent can submit a dirty working tree. Nothing has to be committed first. | |
 | **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
 | **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
-| **Appearance and keys** | A light and a dark theme following the system setting. One default keymap. | Themes, rebinding, a non-vim keymap. |
+| **Appearance and keys** | A light and a dark theme following the system setting. A standard keymap that needs no learning. | Vim mode for navigating code. Themes. Rebinding any key. |
 | **Assistant** | Uses credentials it can find by itself. If it finds none, the chat panel shows one field to paste a key into. See below. | Any provider and model. |
 | **Voice** | The best available speech provider for the platform is chosen automatically. See [voice.md](voice.md). | Any provider, microphone, language and clean-up behaviour. |
 | **Settings** | No configuration file needs to exist. | Every setting can be changed by asking an agent, with `rvw config`, on the settings page, or in a file. See [configuration.md](configuration.md). |
