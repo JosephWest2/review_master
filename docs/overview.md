@@ -267,7 +267,7 @@ milestone keeps a benchmark for the ones it touches.
 
 **Deliberately left out**
 
-- Editing code. You tell the agent what to change; you do not change it yourself.
+- Typing code. The viewer is read-only for you. Changes are made by agents.
 - Terminals, debuggers, extensions, source control operations.
 - Hosting. It is a local tool. It does not replace a pull request on a hosting service.
 
@@ -276,6 +276,9 @@ milestone keeps a benchmark for the ones it touches.
 - More kinds of review: a decision the agent made, a plan or document.
 - Plugins, so that users can add kinds, including ones with their own view such as a 3D model
   viewer. See [extensibility.md](extensibility.md#plugins).
+- Under consideration, not a requirement: asking an agent for a change from inside Review Master
+  and reading the result as a diff. See
+  [assistant.md](assistant.md#under-consideration-asking-an-agent-to-change-code).
 - Letting an outside coding agent drive the viewer, with your consent. See
   [assistant.md](assistant.md#the-same-tools-for-outside-agents).
 
@@ -334,6 +337,7 @@ hostile one. That limit is stated where it matters, in
 | User plugins for new kinds, such as a 3D viewer or a gameplay decision | [extensibility.md](extensibility.md#plugins) |
 | An integrated AI on your own provider and key, with as little setup as possible | [assistant.md](assistant.md#providers-and-keys), [zero-setup.md](zero-setup.md#connecting-the-assistant) |
 | No key or login used unless you chose it; nothing searched for on disk | [zero-setup.md](zero-setup.md#connecting-the-assistant) |
+| Asking an agent to change code from inside the viewer, never typing it yourself (under consideration) | [assistant.md](assistant.md#under-consideration-asking-an-agent-to-change-code) |
 | The option to run the assistant through Claude Code, Codex or Antigravity on a subscription | [assistant.md](assistant.md#through-a-coding-agents-client) |
 | Everything works out of the box: no language configuration, no compiler needed | [zero-setup.md](zero-setup.md) |
 | Opening a directory with `rvw .`, as you would an editor | [mcp-api.md](mcp-api.md#the-command-line), [ui.md](ui.md#one-viewer-with-or-without-a-diff) |

@@ -18,6 +18,7 @@ Each entry gives the question, the options, a recommendation and what would chan
 | D11 | Voice providers | Proposed |
 | D12 | Settings | Accepted 2026-12-11 |
 | D13 | A diff is a layer | Accepted 2026-12-11 (the selector's form is proposed) |
+| D14 | Changing code from inside Review Master | Under consideration |
 
 ## D1: Application shell
 
@@ -364,3 +365,33 @@ with* can be nothing. One key turns the comparison off and on. See
 
 **Left open.** Whether comments made while exploring, outside any review, should be collected
 somewhere agents can pick them up. It would let you start the conversation, not only answer it.
+
+## D14: Changing code from inside Review Master
+
+**Status.** Under consideration. Raised by the owner on 2026-12-11 as a possibility, not a
+requirement. Review and exploration have priority.
+
+**Question.** Review Master can run a coding agent's client ([D10](#d10-assistant-runtime)). A
+client run with its own tools on can change files. Should you be able to ask for a code change from
+inside the viewer?
+
+**The case for.** The premise of the tool is that you read and agents write. If the best place to
+read a change is also where you can ask for the next one, the loop of read, ask, read again never
+leaves the viewer. Small requests made from a selection ("make this a class") are awkward to
+describe in a terminal and natural to make from the code.
+
+**The case against, or for waiting.** It is a different kind of feature from everything else here:
+the rest of Review Master cannot change your code and this can. It brings permissions, collisions
+with agents already working in the tree, and the pull towards becoming an agent front end, which
+other tools already are.
+
+**The shape it would take.** A separate role, the worker, distinct from the read-only assistant.
+The result of every request comes back as a diff in the same viewer. See
+[assistant.md](assistant.md#under-consideration-asking-an-agent-to-change-code).
+
+**What is done now.** Only what keeps it possible: the code that runs an agent's client is a
+general session with stated permissions, and nothing else assumes that no agent started from here
+can ever write.
+
+**What would decide it.** Using the review and exploration loop for real, and seeing how often the
+next step after reading is a small change request, and how awkward it is to make it elsewhere.

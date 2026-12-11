@@ -183,6 +183,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | --- | --- |
 | **Port.** What is the daemon's fixed port? | M1 |
 | **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? | M2 |
+| **Changing code from inside.** Asking an agent for a change from the viewer and reading the result as a diff is under consideration ([D14](decisions.md#d14-changing-code-from-inside-review-master)). Is it wanted? | After M5 |
 | **Vim mode.** An optional mode for navigating code with Vim motions is under consideration. Is it wanted, and how much of Vim? | M2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |

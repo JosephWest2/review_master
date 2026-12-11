@@ -259,6 +259,75 @@ What differs:
 It is more machinery than the job needs. It is offered because many people would sooner use the
 subscription they already pay for than set up an API key, and for most questions it is good enough.
 
+## Under consideration: asking an agent to change code
+
+This is **not a requirement**. It is recorded because running a coding agent's client from inside
+Review Master, which the assistant can already do, makes it possible, and because the design should
+not rule it out. Review and exploration come first.
+
+**The idea.** You never type a change yourself, but you can ask for one from where you are reading.
+Select a struct and say "make this a class", or comment on a line and have the fix made, without
+going back to a terminal.
+
+**How it would fit.** The assistant described above stays a guide: read-only, locked down. A change
+is handed to a second role, a **worker**, which is a coding agent's client run with its own tools
+on, in the working tree. The two are kept apart on purpose:
+
+| | Guide | Worker |
+| --- | --- | --- |
+| What it is | The built-in assistant | A coding agent's own client (Claude Code, Codex, Antigravity) |
+| Its tools | Review Master's read and show tools only | The agent's own: edit files, run commands |
+| Where it runs | Outside the repository | In the working tree, or a worktree for a branch |
+| What it changes | Nothing | Files on disk |
+| What it needs | Any of the ways to connect | A coding agent's client. A bare API key is not enough. |
+
+**The loop closes inside Review Master.** What the worker changes comes back the way everything
+else does: as a diff. The daemon takes a snapshot when the request is made, and the result is the
+working tree compared with that snapshot, in the same viewer. You accept it or ask again. Nothing
+about reading the result is new.
+
+```mermaid
+sequenceDiagram
+    participant H as You
+    participant U as Review UI
+    participant D as Daemon
+    participant W as Worker: a coding agent's client
+
+    H->>U: selects code, asks for a change
+    U->>D: the request, with the location and the quoted code
+    D->>D: snapshot the working tree
+    D->>W: start, or message, a session with the request
+    W->>W: edits files, runs tests
+    W-->>D: done, with a summary
+    D-->>U: the working tree compared with the snapshot
+    U-->>H: the change, as a diff to read
+    H->>U: accepts, or asks again
+```
+
+**It also answers a gap in reviews.** Today a comment waits for an agent that is listening. With
+this, a comment on a review where no agent is listening could offer "start an agent on this", and
+the result would arrive as the next revision.
+
+**What would have to be settled first.**
+
+- **Permissions.** A worker is a full coding agent. Whose rules govern what it may run: the
+  agent's own permission settings, or something Review Master adds?
+- **Where it works.** Changing the working tree in place is simple and can collide with an agent
+  already working there. A separate worktree is safer and more to manage.
+- **Undo.** The snapshot shows exactly what changed. Restoring it would mean Review Master writing
+  to your files, which it otherwise never does.
+- **Scope.** Small requests made from a selection are a natural fit. Long tasks are what the
+  agent's own interface is for, and Review Master should not grow into a second one.
+- **Terms.** The same per-agent question as for the assistant, in
+  [decisions.md](decisions.md#d10-assistant-runtime).
+
+**What keeps the door open at no cost.** The part of the daemon that runs an agent's client is
+built as a general session (start, send a message with context, receive events, stop) with a stated
+set of permissions, not as something that can only be read-only. Requests carry the same location
+context the assistant already gets. The daemon can already snapshot a working tree.
+
+See [decisions.md](decisions.md#d14-changing-code-from-inside-review-master).
+
 ## The same tools for outside agents
 
 The show tools are not private to the built-in assistant. Exposed over MCP, they let the coding
