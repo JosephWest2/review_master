@@ -312,6 +312,9 @@ is written.
 - **With no assistant connected**, the blurb shows the list of ways to connect one, and nothing is
   used until you pick. See [zero-setup.md](zero-setup.md#connecting-the-assistant).
 
+Whether `q` should go to the built-in assistant, or to the agent that submitted the review, is
+under consideration in [D16](decisions.md#d16-who-answers-a-question).
+
 Three things here are called a question, and they go to different places. `q` asks the built-in
 assistant and is answered now. A comment with the intent *question* asks the agent that wrote the
 change and is answered when that agent next reads its feedback. A *question review* is an agent

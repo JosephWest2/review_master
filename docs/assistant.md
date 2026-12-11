@@ -8,6 +8,12 @@ through, and explain what you are looking at.
 It runs on a model provider and API key that you configure. It is separate from the coding agents
 that submit reviews.
 
+> **Under consideration.** Whether Review Master should run a model itself at all is open. The
+> alternative is that questions go to an agent that is already there: the one that submitted the
+> review, or one you attach while exploring. See
+> [D16](decisions.md#d16-who-answers-a-question). This document describes the design as it
+> stands until that is decided.
+
 ## What it is for
 
 | You say | It does |

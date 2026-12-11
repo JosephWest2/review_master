@@ -1,7 +1,8 @@
 # Architecture decisions
 
-Each entry gives the question, the options, a recommendation and what would change it. All are
-**proposed**. An entry becomes **accepted** when the owner agrees, and the date is recorded here.
+Each entry gives the question, the options, a recommendation and what would change it. An entry
+is **proposed** until the owner agrees, when it becomes **accepted** and the date is recorded
+here. The table gives the state of each.
 
 | # | Decision | Status |
 | --- | --- | --- |
@@ -19,6 +20,8 @@ Each entry gives the question, the options, a recommendation and what would chan
 | D12 | Settings | Accepted 2026-12-11 |
 | D13 | A diff is a layer | Accepted 2026-12-11 (the selector's form is proposed) |
 | D14 | Changing code from inside Review Master | Under consideration |
+| D15 | Pointing, not a cursor | Working design, from the owner 2026-12-11 (additions proposed) |
+| D16 | Who answers a question | Under consideration |
 
 ## D1: Application shell
 
@@ -449,3 +452,63 @@ commenting and asking work the same way for kinds that are not code
 **Vim mode, for the record.** An optional mode for moving a cursor with Vim's motions was first
 added as a requirement, then held for consideration, then dropped by the owner on 2026-12-11 along
 with the cursor itself.
+
+## D16: Who answers a question
+
+**Status.** Under consideration. Raised by the owner on 2026-12-11. Nothing else in these documents
+has been changed for it yet.
+
+**Question.** When you ask a question at a piece of code, who answers: a model that Review Master
+runs itself, or an agent that is already there? And if agents that are already there can answer,
+does Review Master need to run a model at all?
+
+**The owner's observation.** With five agents each waiting on a review, a question about review one
+can go to the agent that wrote change one, and you move on to review two while it answers. That
+agent already has the context. Asked "why did you do it this way?", it can say why. A separate
+model reading the diff can only guess. And no second model has to be connected.
+
+**The two kinds of question.**
+
+| Question | Who can answer it well |
+| --- | --- |
+| About intent: why this way, what else was tried, is this meant to handle that case | The agent that wrote the change. Nobody else has the reasons. |
+| About the code as it is: what does this do, where is this handled, show me how these fit together | Any agent that can read the snapshot. Much of it needs no model: go to definition, where used, search and the symbols list. |
+
+**Options.**
+
+| Option | For | Against |
+| --- | --- | --- |
+| **A. Built-in model only** (the design as written): `q` goes to a model Review Master runs | Answers in seconds. Works with no agent around. | A provider interface, connections and keys, a tool loop and its safety boundary, all inside Review Master. Guesses at intent. |
+| **B. Agents only**: `q` goes to an agent session attached to what you are looking at. In a review that is the submitting agent. When exploring it is a session you attach, or one Review Master starts through an installed coding agent's client. | Review Master runs no model and holds no key. One concept, an attached agent, in place of two. Intent questions get the author's answer. Most of it exists already: threads, `reply_to_thread`, `wait_for_feedback`, and the read and show tools offered over MCP. | Answers take as long as an agent's turn, and only come if the agent is still listening. Each question spends the author's context. The author is not an independent reader of its own work. |
+| **C. Both**: the author by default in a review, a built-in model for exploring and for a second opinion | Each question goes to the best answerer. | Everything A costs, plus a choice to explain at every question. |
+
+**Recommendation.** B first, and A only if B proves too slow in use. The parts of A that are
+expensive to build and to trust are the provider interface, the keys and the in-daemon loop, and B
+needs none of them. The thing B must have that is not yet designed is **attaching**: an agent
+session declares that it will answer questions for a snapshot, with no review. Starting such a
+session through a coding agent's client is the same mechanism [D10](#d10-assistant-runtime)
+already describes.
+
+**What B changes if adopted.**
+
+- `q` and `c` both go to the attached agent. `q` asks for an answer and no change. `c` is feedback
+  to act on. The private exchange with a built-in assistant described in
+  [ui.md](ui.md#asking-in-place) goes away, and so does the third meaning of "question".
+- The header's "agent listening" state becomes important: a question to an agent that has stopped
+  listening must say so, and offer to start or resume one.
+- The in-daemon model loop, the provider interface and the key handling leave the first release.
+- Voice and tours stay. They are tools an attached agent calls.
+
+**Risks to check before deciding.**
+
+- **Time to an answer.** How long from posting a question to the answer appearing, for an agent
+  waiting in each client. Added to [spike 3](roadmap.md#spike-3-mcp-client-behaviour). If it is
+  tens of seconds, B is fine for questions you leave behind and poor for questions you wait on.
+- **Agents that are no longer listening.** A session that has ended cannot answer unless it can be
+  resumed. Which clients can resume a session from outside is part of the same spike.
+- **An author is not a neutral witness.** Its account of its own reasons is a reconstruction, more
+  so after a long session, and it tends to defend its work. For "is this right?" a second agent,
+  attached as a reader, is the better answerer. That is still B.
+- **A question must not start work.** An agent asked "why this way?" may reply by rewriting the
+  code. The question intent has to say that only an answer is wanted, and the tool descriptions
+  have to hold agents to it.

@@ -72,7 +72,9 @@ WebKitGTK. Try each with a screen reader and with the keyboard alone, and note w
 streamable HTTP. In Claude Code and Codex, for each transport: find the tool-call time limit and
 what happens when a call exceeds it. Check whether an agent reliably loops on the wait. Measure
 tokens per hour of waiting for the loop, for a background `rvw wait` command, and for the MCP tasks
-extension where the client supports it.
+extension where the client supports it. Measure the time from a question being posted to a
+waiting agent's answer arriving, and check which clients can resume an ended session from
+outside ([D16](decisions.md#d16-who-answers-a-question)).
 
 **Decides.** The wait length per client and transport, the default mechanism for long waits, and the
 wording of the tool descriptions. [D6](decisions.md#d6-feedback-delivery).
@@ -193,6 +195,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Port.** What is the daemon's fixed port? | M1 |
 | **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? Until this is answered, `c` has nowhere to send a comment when there is no review. | M2 |
 | **Changing code from inside.** Asking an agent for a change from the viewer and reading the result as a diff is under consideration ([D14](decisions.md#d14-changing-code-from-inside-review-master)). Is it wanted? | After M5 |
+| **Who answers questions.** Should questions go to the submitting agent, or an attached one, with no model run by Review Master itself? ([D16](decisions.md#d16-who-answers-a-question)) | Spike 3 for the evidence; M2 for the answer, since it decides what `q` does |
 | **Plain click.** Should a plain click on a name go to its definition, as a link does, or only `Ctrl`-click and `g`? ([D15](decisions.md#d15-pointing-not-a-cursor)) | M2 |
 | **Without a pointer.** Is a target set by jumps and search enough for keyboard-only use and for a screen reader? ([D15](decisions.md#d15-pointing-not-a-cursor)) | Spike 2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
