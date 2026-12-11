@@ -12,7 +12,7 @@ that are the same for every kind, and how other kinds plug in, are in
 | Term | Meaning |
 | --- | --- |
 | Review | One request for a human to look at something an agent did. Has a kind, a mode, a status and one or more revisions. |
-| Kind | What is being reviewed. `code_change` here; `question` and others later. |
+| Kind | What is being reviewed. `code` here; `question` and others later. |
 | Revision | One pair of commits to compare. A review gets a new revision each time the agent pushes fixes. |
 | Item | An entry in the reading list: a file, optional line ranges, a priority and a note. |
 | Unlisted item | Changed code the agent did not put in the reading list. The daemon adds it. |
@@ -36,7 +36,7 @@ erDiagram
 
     REVIEW {
         string id
-        string kind "code_change, question, ..."
+        string kind "code, question, ..."
         string mode "blocking or non_blocking"
         string status "pending, responded, withdrawn, closed"
         string title
@@ -82,7 +82,11 @@ erDiagram
 
 ## What is compared
 
-A revision names a **base** and a **head**. The agent may pass any git revision (a branch, a tag,
+The viewer can show any snapshot of the code, compared with any other or with nothing (see
+[code-intelligence.md](code-intelligence.md#snapshots-and-comparisons)). A review pins one such
+view, so that the reading list, the marks and the approval all refer to the same thing.
+
+A revision names a **head** and, almost always, a **base**. The agent may pass any git revision (a branch, a tag,
 `HEAD~20`, a commit id). The daemon resolves both to commit ids when the review is submitted and
 uses those ids from then on, so the review does not move if a branch moves.
 
@@ -93,6 +97,11 @@ There are two ways to compare:
   is the merge base. If the two commits have no common ancestor, or more than one, the submission is
   refused with a message saying so, and the agent can use `direct`.
 - `direct` shows the exact difference between the two trees.
+
+**A review with no base** is allowed. It asks you to read code as it is, with no change involved:
+a module the agent wants you to understand before a decision, or a guided reading of unfamiliar
+code. The items point at files and ranges, there are no hunks to cover, and the gate is simply the
+items.
 
 The series of commits between base and head does not matter. An agent that took 20 commits to do the
 work submits the two ends.
@@ -400,5 +409,5 @@ produces: a question, a design decision, a plan, an image or a 3D model.
 
 The review core knows about reviews, items, marks, threads, responses, events and the gate. It does
 not know what a diff is. Everything on this page that mentions files, lines, hunks or commits
-belongs to the `code_change` kind. [extensibility.md](extensibility.md) describes the boundary, the
+belongs to the `code` kind. [extensibility.md](extensibility.md) describes the boundary, the
 kinds that are planned, and how users can add their own.

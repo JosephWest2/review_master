@@ -1,7 +1,13 @@
 # Overview
 
-Review Master is a framework for a human to review what agents changed or decided. The first use
-case, and the only one designed in detail here, is reviewing a code change between two commits.
+Review Master is a framework for a human to review what agents changed or decided. The kind of
+review designed in detail here is code, and its viewer has two uses of equal standing:
+
+- **Reviewing a change.** An agent submits two commits and a reading list, and you read, mark and
+  comment.
+- **Exploring a code base.** You open any repository, with no agent and no diff, and find your way
+  around it: by navigation that works with nothing installed, and by asking the built-in assistant
+  to show you. This is meant to be a better way into unfamiliar code than opening it in an editor.
 
 This page gives the recommended architecture and the decisions that are still open. Each section
 links to the document with the detail.
@@ -14,7 +20,9 @@ links to the document with the detail.
 - One Rust daemon does all the work: it reads git objects directly, diffs, parses with built-in
   grammars, and indexes. The UI is a thin web client that draws what the daemon computed.
 - Highlighting, go-to-definition and go-to-implementation work with nothing installed and nothing
-  configured, on both sides of a diff, because a review compares two frozen commits.
+  configured, because the viewer always shows a fixed snapshot of the code.
+- A diff is a layer on that snapshot, not a separate mode. The same viewer shows any commit or the
+  working tree by itself, or compared with anything else. A review is one use of it.
 - A built-in assistant answers questions by navigating you to checked locations in the code. Voice
   input works in every text field.
 - Every setting lives in one registry and can be changed by an agent in conversation. Changes
@@ -88,12 +96,15 @@ flowchart TB
 
 ### The seven ideas the design rests on
 
-**1. A review compares two immutable commits, so nothing needs a checkout.** The daemon reads file
-contents straight from the repository's object database. Every file version has a content id (the
-blob id), and everything computed from a file (its syntax tokens, its symbols, its diff against
-another version) is cached under that id and never goes stale. Two commits that share 99% of their files share
-99% of the cached work. This is what makes go-to-definition work on a diff with no working tree and
-no build. See [code-intelligence.md](code-intelligence.md).
+**1. Everything is a view of a snapshot, and a diff is an optional layer on it.** A snapshot is the
+code at one point: a commit, or the working tree as it is now. The daemon reads file contents
+straight from the repository's object database, or from disk for a working tree. Every file version
+has a content id (the blob id), and everything computed from a file (its syntax tokens, its
+symbols, its diff against another version) is cached under that id and never goes stale. Two
+snapshots that share 99% of their files share 99% of the cached work. This is what makes
+go-to-definition work with no checkout and no build. Comparing a snapshot with another one adds a
+diff. Comparing it with nothing is just as valid, so exploring a code base and reviewing a change
+are the same viewer. See [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons).
 
 **2. The agent supplies the reading order; the tool guarantees nothing is hidden.** The agent
 submits a list of files and line ranges at high, medium or low priority, each with a note of at most
@@ -240,6 +251,8 @@ milestone keeps a benchmark for the ones it touches.
 
 **In scope**
 
+- Exploring any repository, at any commit or as it is on disk, by itself or compared with another
+  commit, in one viewer, with no agent or review needed.
 - Code reviews between two commits, submitted over MCP, including changes that are already merged.
 - A prioritised reading list with per-item notes, and a shared rubric for the priorities.
 - A diff viewer that shows the whole file with changes inline, with split view as a toggle.
@@ -321,7 +334,9 @@ hostile one. That limit is stated where it matters, in
 | Go to definition and go to implementation out of the box | [code-intelligence.md](code-intelligence.md#tier-0-the-parser) |
 | Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
 | An optional Vim binding mode for navigating the text | [ui.md](ui.md#vim-mode) |
-| Viewing and exploring a code base, not editing it | [ui.md](ui.md#exploring-without-a-review) |
+| Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |
+| Exploring an unfamiliar code base, in a way that works well with an LLM | [assistant.md](assistant.md#exploring-a-code-base-you-do-not-know) |
+| The two-commit diff is not hard-coded: view any commit or checkout, compared with another or with nothing, in one viewer | [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons), [decisions.md](decisions.md#d13-a-diff-is-a-layer) |
 | Voice input with a good default provider per platform and full configurability | [voice.md](voice.md) |
 | Every setting easy for an agent to change through the CLI or MCP, in conversation | [configuration.md](configuration.md#changing-settings-by-conversation) |
 | A clean settings UI | [configuration.md](configuration.md#the-settings-page) |

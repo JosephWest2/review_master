@@ -59,6 +59,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | **The daemon** | `rvw install` registers it as a per-user service that the system starts when something connects. A fixed default port. If the port is taken, it says so clearly and does not move, because moving would break links. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |
 | **The browser** | `rvw install` opens the UI once, which pairs the browser with the daemon. Links work from then on. | |
+| **Exploring** | `rvw open <repo>` shows any repository, with nothing prepared and no agent involved. | |
 | **Uncommitted work** | An agent can submit a dirty working tree. Nothing has to be committed first. | |
 | **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
 | **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |

@@ -1,7 +1,7 @@
 # The assistant
 
 Review Master is for exploring and judging code, not writing it. The built-in assistant is a guide
-for that: you ask it a question in a chat panel, and it answers by taking you to the code. It can
+for that, and it works the same whether you are in a review or just looking around a repository: you ask it a question in a chat panel, and it answers by taking you to the code. It can
 open a file at exact lines, highlight ranges, put a list of places in a box for you to click
 through, and explain what you are looking at.
 
@@ -18,6 +18,8 @@ that submit reviews.
 | "Explain this." (with a selection) | Explains the selection, citing the definitions it depends on as clickable locations. |
 | "Why did this change?" (on a hunk) | Relates the hunk to the agent's summary, the item notes and the rest of the diff. |
 | "Walk me through this change." | Starts a tour: an ordered set of stops, each a location with a short narration. |
+| "I'm new here. Give me a tour of this code base." | Starts a tour of the entry points and the main parts, in an order that builds understanding. |
+| "What happens to a request from the moment it arrives?" | Lists the path as an ordered location list, one stop per step. |
 | "Always open files in split view." | Changes the setting and shows what changed, with an undo. |
 | "What calls this, and do any callers ignore the error?" | Finds the callers with the index, reads them, and lists the ones that match. |
 
@@ -80,11 +82,11 @@ flowchart LR
 
 | Tool | Returns |
 | --- | --- |
-| `get_context` | Where you are: the review, the file, the visible lines, the selection, the name under the cursor, the current item's note |
-| `list_changes` | The changed files with their priorities, notes and changed symbols |
+| `get_context` | Where you are: the snapshot and what it is compared with, the review if there is one, the file, the visible lines, the selection, the name under the cursor, the current item's note |
+| `list_changes` | The changed files with their priorities, notes and changed symbols. Available when there is a comparison. |
 | `read` | Lines of a file at a snapshot, with line numbers |
 | `outline` | The symbols in a file |
-| `get_diff` | The hunks for a file |
+| `get_diff` | The hunks for a file. Available when there is a comparison. |
 | `search` | Text or regular-expression matches in the snapshot |
 | `find_definition` | The definition of a name or of the name at a position |
 | `find_references` | The uses of a name |
@@ -131,6 +133,29 @@ sequenceDiagram
 
 Show tools take effect when the tool call arrives, not when the model finishes writing. The list is
 on screen while the explanation is still streaming.
+
+## Exploring a code base you do not know
+
+The assistant needs no review. Run `rvw open` in any repository and ask.
+
+This is where the design differs most from asking a chat model about code, or from a chat panel in
+an editor. There, the answer is prose with file names in it, and you go and find the places
+yourself. Here, the answer is the places:
+
+- **A tour** of an unfamiliar repository: where it starts, what the main parts are, how they
+  connect. Each stop opens the code it is about, with a few sentences beside it. You step through
+  with two keys and can leave and rejoin.
+- **A traced path**: "what happens when a user logs in" comes back as an ordered list of
+  locations, one per step, across however many files it takes.
+- **A map on demand**: "what are the main parts of this" comes back as groups of locations you can
+  open, not a description you have to trust.
+- **Follow-up in place**: at any stop, select something and ask about it. The answer starts from
+  where you are.
+
+It works on a code base nobody has prepared. There is no index to build first and no project to
+configure, because the assistant's tools are the same parser-based navigation and search that the
+viewer has out of the box. On a large repository the index fills in over the first seconds, and
+the assistant can already search and read while it does.
 
 ## It knows where you are
 
@@ -220,7 +245,7 @@ wants to show you 5 locations") which you accept.
 ## Other kinds
 
 The assistant's read tools come from the kind being reviewed. The tools above are the ones
-`code_change` provides. A kind added later can provide its own, and the chat panel, the location
+`code` provides. A kind added later can provide its own, and the chat panel, the location
 list and the checks stay the same. See [extensibility.md](extensibility.md).
 
 ## Open points

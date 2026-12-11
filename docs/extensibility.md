@@ -34,7 +34,7 @@ flowchart TB
     end
 
     subgraph kinds["Kinds"]
-        k1["code_change<br/>built in, first"]
+        k1["code<br/>built in, first"]
         k2["question<br/>built in, second"]
         k3["decision, plan<br/>built in, later"]
         k4["Declarative plugin<br/>a manifest, no code"]
@@ -50,13 +50,13 @@ flowchart TB
 
 ### What a kind defines
 
-| A kind defines | `code_change` | `question` |
+| A kind defines | `code` | `question` |
 | --- | --- | --- |
-| **Payload**: what the agent submits | Repository, base, head, compare mode | The question text, optional choices, optional context |
+| **Payload**: what the agent submits | Repository, head, and an optional base and compare mode | The question text, optional choices, optional context |
 | **Item target**: what a reading-list item points at | A file and line ranges | Nothing; a question has no items |
 | **Anchor**: what a comment attaches to | Side, path, lines, columns | A span of the question text, or nothing |
 | **Response**: the shape of your final answer | Approved or changes requested | The chosen options, free text, or both |
-| **Completeness rule** | Every changed hunk is covered by an item | None |
+| **Completeness rule** | Every changed hunk is covered by an item, when there is a base | None |
 | **Carry-forward**: what survives a new revision | Items, marks and threads, by content | Not applicable |
 | **Renderer**: how you see it | The code viewer | Text, choices, an answer box |
 | **Agent guidance**: when and how to use it | The priority rubric | When to ask instead of deciding |
@@ -166,7 +166,7 @@ code review, and can wait on both at once.
 
 ## The kinds planned
 
-**`code_change`** is the subject of the other documents.
+**`code`** is the subject of the other documents.
 
 **`question`** is the simplest kind and the second to be built, straight after blocking code reviews. In a long agent session, a question
 asked in chat scrolls away and is lost. Posted as a review, it sits in the inbox until you answer
@@ -309,7 +309,7 @@ agent's MCP shim reads the file and uploads it, and the daemon names it by its h
 are stored once, and a payload refers to attachments by hash. The daemon never opens a path that a
 request names, so the store cannot be used to read arbitrary files once the daemon is reachable from
 another machine. Attachments are served to the UI from the same separate origin as plugin bundles.
-For `code_change`, the git object database plays this role and no attachment is needed.
+For `code`, the git object database plays this role and no attachment is needed.
 
 ## What agents call
 
@@ -318,7 +318,7 @@ agent to call correctly:
 
 | Tool | Kind |
 | --- | --- |
-| `submit_review` | `code_change` |
+| `submit_review` | `code` |
 | `ask_question` | `question` |
 | `record_decision` | `decision` |
 | `submit_plan` | `plan` |
@@ -341,7 +341,7 @@ kind:
 
 1. The core's tables and types are the ones in the core schema above. Kind-specific data lives in
    documents that the kind validates.
-2. The core calls the kind through the interface listed above. `code_change` is its first
+2. The core calls the kind through the interface listed above. `code` is its first
    implementation, not a special case. Pinning commits, diffing and hunk coverage live in the kind.
 3. In the client, the inbox, the header, the thread list and the response controls belong to the
    shell. The code viewer is mounted as the renderer for one kind.

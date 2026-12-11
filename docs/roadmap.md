@@ -82,13 +82,17 @@ A non-blocking review, end to end.
 - The daemon as an on-demand per-user service. `rvw install`, including browser pairing.
 - Automatic repository registration, `get_guidelines`, `submit_review`, `get_review`, storage.
 - Submitting uncommitted work with `head: "WORKTREE"`.
-- Tree and blob diff, the row model, hunk coverage and unlisted items, the degraded cases.
+- The snapshot as the unit everything is built on, with the comparison optional from the first
+  commit. Tree and blob diff, the row model, hunk coverage and unlisted items, the degraded cases.
 - Highlighting for the first language set, with grammars built in.
+- `rvw open <repo>`: any repository at any commit, or its working tree, with no review and no
+  agent. Exploring is available from the first milestone, since it is the viewer without a
+  comparison.
 - The web client: inbox, reading list with priorities and notes, the code viewer in the default
   view, the file explorer with reveal. A desktop notification when a review arrives.
 - The settings registry exists from the first commit, with `rvw config`, `find_settings` and
   `change_settings`. Nothing reads a tunable constant from anywhere else.
-- The core schema and the kind interface exist from the first commit, with `code_change` as the only
+- The core schema and the kind interface exist from the first commit, with `code` as the only
   implementation. Before the schema is fixed, the interface is written out on paper for `question`
   and `plan`, to catch assumptions about code early.
 
@@ -101,7 +105,7 @@ tool.
 - The parser tier: definitions, implementations, references, peek, jump history, the ambiguity list.
 - Background indexing of the whole snapshot.
 - The location list, filled by find-references and search.
-- Opening any repository at any commit to explore, with no review.
+- The *at* and *compared with* selectors.
 - Threads with anchors, intents and claims. `wait_for_feedback`, `reply_to_thread`, `list_reviews`.
   Agent presence in the header.
 - Changes-only and split views, the fuzzy file finder, the command palette.
@@ -145,7 +149,9 @@ answer.
   ([D11](decisions.md#d11-voice-providers)), dictation in the composer and the chat.
 
 **Done when** the owner can ask where something is handled, by typing or by voice, get a list of
-checked locations, and click through them faster than searching by hand.
+checked locations, and click through them faster than searching by hand. And when, on a repository
+the owner has never seen, a tour and a few questions give a working picture of it faster than
+reading it in an editor.
 
 ### M6: precision and packaging
 
@@ -169,6 +175,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | Question | Needed by |
 | --- | --- |
 | **Port.** What is the daemon's fixed port? | M1 |
+| **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? | M2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
 | **Language list.** Which languages are first class in the first release? The proposal is Rust, TypeScript, Python, Go, C and C++, and Java. | Spike 1 |

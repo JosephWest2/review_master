@@ -1,12 +1,17 @@
 # Review Master
 
-A fast, local-first tool for a human to review what coding agents did.
+A fast, local-first tool for a human to review what coding agents did, and to explore code.
 
 An agent finishes a large change (say 20 files and a few thousand lines). Over MCP it submits the two
 commits to compare, plus a reading list: which files and lines matter most, and a short note on each.
 You open the link, read the change in a diff viewer that has syntax highlighting and go-to-definition
 with no checkout or build, check things off, and leave comments. The agent receives your decisions
 and comments as you make them.
+
+The other use is exploring. Open any repository, at any commit or as it is on disk, and look around
+with no diff and no agent involved. If you are new to a code base, ask the built-in assistant for a
+tour, or where something is handled, and it takes you there. A diff is a layer you can turn on
+against any other commit, and a review is one use of the same viewer.
 
 It is a review tool, not an editor. Most of what makes an IDE heavy is there to support writing code
 by hand. Review Master leaves that out and spends the budget on speed.

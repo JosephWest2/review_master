@@ -11,6 +11,8 @@ is no code yet. Start with `docs/overview.md`.
   `scripts/check-diagrams`.
 - Keep the documents consistent with each other. A change to the review model usually touches
   `docs/review-model.md`, `docs/mcp-api.md` and `docs/extensibility.md`.
+- The unit is a snapshot of the code, and a comparison is optional. Nothing in the viewer, the
+  index or the assistant may assume a diff exists. See D13 in `docs/decisions.md`.
 - The review core must stay independent of any one kind of review. See the rules at the end of
   `docs/extensibility.md`.
 - Everything works with no configuration. A change that adds a required setting, a required

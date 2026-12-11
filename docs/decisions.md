@@ -17,6 +17,7 @@ Each entry gives the question, the options, a recommendation and what would chan
 | D10 | Assistant runtime | Proposed |
 | D11 | Voice providers | Proposed |
 | D12 | Settings | Accepted 2026-12-11 |
+| D13 | A diff is a layer | Accepted 2026-12-11 (the selector's form is proposed) |
 
 ## D1: Application shell
 
@@ -317,3 +318,32 @@ under. Keys can be set by an agent but are never returned by any path.
 
 **What would change it.** An agent being seen to loosen review rules in order to get its own work
 through. The remedy would be a confirmation on those specific settings.
+
+## D13: A diff is a layer
+
+**Status.** The principle was set by the owner on 2026-12-11. The form of the control is proposed.
+
+**Question.** The first use is reviewing the difference between two commits. Should the
+architecture be built around a pair of commits?
+
+**Decision.** No. The unit is a **snapshot**: one commit, or a working tree. A comparison with a
+second snapshot is optional and adds a diff as a layer. There is one viewer, with no separate diff
+and non-diff modes. A review is a pinned snapshot and comparison with a reading list on top. See
+[code-intelligence.md](code-intelligence.md#snapshots-and-comparisons).
+
+**Why.** Exploring a code base matters as much as reviewing a change, and people move between the
+two constantly: from a changed line to the unchanged function it calls, from a review to the code
+around it. Two modes would mean two sets of behaviour to learn and to build. It also costs nothing
+technically: highlighting, navigation, search and the assistant only ever needed a snapshot, and a
+file with no comparison is a file whose rows are all unchanged.
+
+**What it rules out.** Any component that needs a base to work. The index, the row model, the
+explorer, the assistant's tools and the plugin interface for the code kind all take a snapshot and
+an optional comparison.
+
+**Proposed form.** Two selectors in the viewer's header, *at* and *compared with*, where *compared
+with* can be nothing. One key turns the comparison off and on. See
+[ui.md](ui.md#one-viewer-with-or-without-a-diff). The owner has said this form is not fixed.
+
+**Left open.** Whether comments made while exploring, outside any review, should be collected
+somewhere agents can pick them up. It would let you start the conversation, not only answer it.

@@ -110,7 +110,7 @@ viewer with the same tools the built-in assistant uses. See
 | Field | Notes |
 | --- | --- |
 | `repo` | Path to a repository. It is registered automatically on first use. A worktree path works; worktrees share one object database. |
-| `base`, `head` | Any git revision, resolved to commit ids on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. |
+| `base`, `head` | Any git revision, resolved to commit ids on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
@@ -194,7 +194,7 @@ The call returns as soon as there is a matching event after the cursor, or when 
       "seq": 1043,
       "type": "thread.created",
       "review": "rv_7f3a",
-      "kind": "code_change",
+      "kind": "code",
       "by": "human",
       "thread": {
         "id": "th_9",

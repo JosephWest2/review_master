@@ -11,8 +11,43 @@ navigate a diff you would have to check out the head commit in a working tree, i
 wait for the server to index, and still have nothing for the base side. That is slow and it is a lot
 of setup for a review.
 
-Review has a property that editing does not: the code is frozen. Both commits are immutable. That
-makes a different approach possible.
+Viewing has a property that editing does not: the code you are looking at is a fixed snapshot. A
+commit never changes, and even a working tree is, at any moment, a set of files with known contents.
+That makes a different approach possible.
+
+## Snapshots and comparisons
+
+Two ideas carry everything in this document, and the second is optional.
+
+A **snapshot** is the code at one point: a map from each path to the contents of that file. It can
+be:
+
+- **a commit**, named by any git revision;
+- **a working tree**, as the files are on disk right now. The daemon reads the files, identifies
+  each by a hash of its contents (the same id git would give it), and follows changes on disk. It
+  writes nothing to the repository to do this.
+
+Highlighting, outlines, the explorer, search, go-to-definition, references and the assistant all
+work on a snapshot. None of them needs anything else.
+
+A **comparison** is a second snapshot to compare the first against. It adds a diff on top: changed
+files are marked in the explorer, and added and removed lines are shown in the viewer. With no
+comparison there is simply no diff, and everything else is the same.
+
+So a diff is a layer, not a mode, and the two-commit review is one use of the viewer, not its
+definition:
+
+| What you are doing | Snapshot | Compared with |
+| --- | --- | --- |
+| Looking around a code base | Any commit, or the working tree | Nothing |
+| Seeing what is uncommitted | The working tree | `HEAD` |
+| Reading a commit | That commit | Its parent |
+| Reviewing an agent's change | The review's head | The review's base |
+| Seeing what an agent changed since you last looked | The newest revision's head | The previous revision's head |
+| Reading code an agent asks you to look at, with no change involved | The commit it names | Nothing |
+
+The daemon, the index, the viewer and the assistant are built on the snapshot. Nothing in them may
+assume that a comparison exists.
 
 ## Reading git without a checkout
 
@@ -59,6 +94,8 @@ seconds. The UI shows when indexing is still running.
 
 ## Diff
 
+A diff is computed when a snapshot has a comparison, and only then.
+
 - **Files.** A tree-to-tree diff with rename detection gives the list of added, removed, modified
   and renamed files.
 - **Lines.** Each changed pair of blobs is diffed with the histogram algorithm, which gives readable
@@ -68,7 +105,8 @@ seconds. The UI shows when indexing is still running.
   binaries are detected (by `.gitattributes`, by name and by content) and collapsed by default.
 
 The daemon turns this into **rows** for the viewer. A row is a context line, an added line or a
-removed line, with its line number on each side. The default view is the whole head file with
+removed line, with its line number on each side. With no comparison, every row is a plain line of
+the file, and the same viewer draws it. With a comparison, the default view is the whole file with
 removed lines interleaved. "Changes only" filters the same rows to hunks with context. Split view
 pairs the same rows into two columns. One row model serves all three views, so switching between
 them is instant.

@@ -57,12 +57,35 @@ with blocking requests first. Each entry shows its kind (a code review, a questi
 from which session. When a blocking review or a question arrives, the daemon sends a desktop
 notification, so that it does not depend on a tab being open.
 
-### Exploring without a review
+### One viewer, with or without a diff
 
-The same viewer opens any repository at any commit, with no review involved: `rvw open <repo>`. The
-explorer, highlighting, navigation, search, the assistant and voice all work. There is no reading
-list and nothing to mark. It is the tool for looking around a code base, and a review is the same
-thing with a diff and a list on top.
+There is one viewer and it has no modes. What it shows is set by two things in its header:
+
+```
+src / auth / session.rs      at  [ review head 4b77 ]    compared with  [ review base 9c1e  v ]
+```
+
+- **At** is the snapshot you are looking at: a commit, a branch, or the working tree.
+- **Compared with** is what the diff is against. Its choices are:
+  - *nothing*: the code as it is, with no diff;
+  - the parent commit;
+  - the point where this branch left the default branch;
+  - `HEAD`, when looking at the working tree, which shows what is uncommitted;
+  - any other branch, tag or commit;
+  - in a review: the review's base (the default there), or an earlier revision, which shows only
+    what changed since.
+
+Changing either one changes what the diff layer shows and nothing else. The file stays open at the
+same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
+they were. One key turns the comparison off and on, for a quick look at the code without the diff.
+
+Opening a repository with no review, `rvw open <repo>`, starts with the working tree compared with
+nothing. Opening a review starts with the review's head compared with its base, and adds the
+reading list, marks and threads. In a review you can still change the comparison to look around.
+The review itself stays tied to the comparison it was submitted with, and that is one click away.
+
+The exact form of the two selectors is open. What is fixed is that there is one viewer and that the
+comparison is optional.
 
 ## Reading list
 
@@ -88,7 +111,7 @@ in the commit and nothing else.
 
 ## Code viewer
 
-The default view is the **whole file at head, with changes inline**: added lines in green, removed
+When there is a comparison, the default view is the **whole file, with changes inline**: added lines in green, removed
 lines in red in the place they were removed from, changed words marked inside changed lines. This is
 the unified view of a normal git diff, except that the whole file is there, so you read the change
 in its context and can scroll anywhere.
@@ -240,6 +263,8 @@ anything not shown below.
 | Open the assistant with the current context | `a` | `a` |
 | Ask the assistant to explain the selection or name | `Shift-a` | `ga` |
 | Toggle split view | `s` | `s` |
+| Turn the comparison off / on | `d` | `d` |
+| Choose what to compare with | `Shift-d` | `D` |
 | Changes only / whole file | `z` | `zM` / `zR` |
 | Fold or unfold at the cursor | `Ctrl-Shift-[` / `Ctrl-Shift-]` | `za` |
 | Show the explorer and reveal the current file | `e` | `-` |
@@ -282,9 +307,9 @@ out editing, which a read-only viewer has no use for.
 | Folds | `za`, `zM`, `zR` |
 | Code navigation | `gd` `gi` `gr` `K`, `]c` `[c`, `]q` `[q` |
 
-**The review actions fit in the gaps.** Vim's editing keys (`x`, `r`, `c`, `s`, `a`) do nothing in
-a read-only buffer, so in Vim mode they are the review actions: accept, needs changes, comment,
-split, assistant. They are the same keys as in standard mode, so the two modes differ only in how
+**The review actions fit in the gaps.** Vim's editing keys (`x`, `r`, `c`, `s`, `a`, `d`) do
+nothing in a read-only buffer, so in Vim mode they are the review actions: accept, needs changes,
+comment, split, assistant, comparison. They are the same keys as in standard mode, so the two modes differ only in how
 you move.
 
 **Left out.** Insert mode and every editing command, registers other than the clipboard, macros,
