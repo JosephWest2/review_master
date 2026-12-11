@@ -50,8 +50,9 @@ approach does it best?
 
 **Method.** A static page fed by rows and tokens exported from spike 1. Build the custom renderer,
 and the same view in CodeMirror 6 as one read-only document with removed lines interleaved. Both
-must have: a keyboard cursor, a representative set of Vim motions, selection and copy across
-off-screen rows, search, wrapped lines, inline comment rows, unified and split view. Measure time to paint, time to paint from a cold page
+must have: a keyboard cursor, selection and copy across off-screen rows, search, wrapped lines,
+inline comment rows, unified and split view. Note for each what adding Vim motions would take, in
+case that mode is adopted. Measure time to paint, time to paint from a cold page
 load, and frame times on files of 500, 5,000 and 20,000 lines, in Chromium, Firefox and WebKitGTK.
 
 **Decides.** [D2](decisions.md#d2-code-viewer), and gives the first evidence for
@@ -109,7 +110,7 @@ tool.
 - Threads with anchors, intents and claims. `wait_for_feedback`, `reply_to_thread`, `list_reviews`.
   Agent presence in the header.
 - Changes-only and split views, the fuzzy file finder, the command palette.
-- The standard keymap and the optional Vim mode.
+- The keymap, with every action a named, rebindable command.
 - The settings page, and the change notice with undo.
 
 **Done when** the owner leaves comments on a non-blocking review and an agent picks them up and
@@ -176,6 +177,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | --- | --- |
 | **Port.** What is the daemon's fixed port? | M1 |
 | **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? | M2 |
+| **Vim mode.** An optional mode for navigating code with Vim motions is under consideration. Is it wanted, and how much of Vim? | M2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
 | **Language list.** Which languages are first class in the first release? The proposal is Rust, TypeScript, Python, Go, C and C++, and Java. | Spike 1 |

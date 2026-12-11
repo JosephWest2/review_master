@@ -229,99 +229,81 @@ them. See [configuration.md](configuration.md).
 
 ## Keyboard
 
-Everything can be done from the keyboard. There are two key modes, and every binding in either can
-be changed.
+Everything can be done from the keyboard, with arrow keys and the shortcuts people know from
+editors and from web apps. There is nothing to learn before the first review. Every binding can be
+changed, and the command palette lists every action with its current key.
 
-- **Standard**, the default. Arrow keys and the shortcuts people know from editors and from web
-  apps. Nothing to learn before the first review.
-- **Vim**, optional. The code is navigated with Vim's motions. It is one setting,
-  `keys.mode = "vim"`, which you can turn on by asking an agent or on the settings page.
+| Action | Key |
+| --- | --- |
+| Move the cursor | Arrows, `Home` `End`, `PageUp` `PageDown`, `Ctrl-Home` `Ctrl-End` |
+| Select text | `Shift` with the movement keys, or the mouse |
+| Copy | `Ctrl-c` |
+| Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
+| Go to a line | `Ctrl-g` |
+| Go to definition | `F12`, or a modified click |
+| Go to implementation | `Ctrl-F12` |
+| Find references | `Shift-F12` |
+| Peek the definition | `Alt-F12` |
+| Back / forward in jump history | `Alt-Left` / `Alt-Right` |
+| Next / previous change in the file | `Alt-Down` / `Alt-Up` |
+| Next / previous entry in the location list | `F8` / `Shift-F8` |
+| Next / previous item in the reading list | `j` / `k` |
+| Accept the item and move to the next | `x` |
+| Mark the item needs changes | `r` |
+| Comment on the line or selection | `c` |
+| Open the assistant with the current context | `a` |
+| Ask the assistant to explain the selection or name | `Shift-a` |
+| Toggle split view | `s` |
+| Turn the comparison off / on | `d` |
+| Choose what to compare with | `Shift-d` |
+| Changes only / whole file | `z` |
+| Fold or unfold at the cursor | `Ctrl-Shift-[` / `Ctrl-Shift-]` |
+| Show the explorer and reveal the current file | `e` |
+| Find a file | `Ctrl-p` |
+| Command palette | `Ctrl-Shift-p` |
+| Dictate (hold or tap) | `Ctrl-Space` |
+| Settings | `Ctrl-,` |
+| Show all keys | `?` |
 
-The command palette lists every action with its current key, in both modes, and is the way to find
-anything not shown below.
+Jump history is tied to the browser's history, so the browser's own back and forward buttons and
+keys do the same thing.
 
-### Actions and their keys
-
-| Action | Standard | Vim mode |
-| --- | --- | --- |
-| Move the cursor | Arrows, `Home` `End`, `PageUp` `PageDown`, `Ctrl-Home` `Ctrl-End` | Vim motions, see below |
-| Select text | `Shift` with the movement keys, or the mouse | `v`, `V` |
-| Copy | `Ctrl-c` | `y` |
-| Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` | `/` `?`, then `n` / `N`; `*` `#` for the word under the cursor |
-| Go to a line | `Ctrl-g` | `:` and the number, or the number and `G` |
-| Go to definition | `F12` | `gd` |
-| Go to implementation | `Ctrl-F12` | `gi` |
-| Find references | `Shift-F12` | `gr` |
-| Peek the definition | `Alt-F12` | `K` |
-| Back / forward in jump history | `Alt-Left` / `Alt-Right` | `Ctrl-o` / `Ctrl-i` |
-| Next / previous change in the file | `Alt-Down` / `Alt-Up` | `]c` / `[c` |
-| Next / previous entry in the location list | `F8` / `Shift-F8` | `]q` / `[q` |
-| Next / previous item in the reading list | `j` / `k` | `Ctrl-j` / `Ctrl-k` |
-| Accept the item and move to the next | `x` | `x` |
-| Mark the item needs changes | `r` | `r` |
-| Comment on the line or selection | `c` | `c` |
-| Open the assistant with the current context | `a` | `a` |
-| Ask the assistant to explain the selection or name | `Shift-a` | `ga` |
-| Toggle split view | `s` | `s` |
-| Turn the comparison off / on | `d` | `d` |
-| Choose what to compare with | `Shift-d` | `D` |
-| Changes only / whole file | `z` | `zM` / `zR` |
-| Fold or unfold at the cursor | `Ctrl-Shift-[` / `Ctrl-Shift-]` | `za` |
-| Show the explorer and reveal the current file | `e` | `-` |
-| Find a file | `Ctrl-p` | `Ctrl-p` |
-| Command palette | `Ctrl-Shift-p` | `:` |
-| Dictate (hold or tap) | `Ctrl-Space` | `Ctrl-Space` |
-| Settings | `Ctrl-,` | `Ctrl-,` |
-| Show all keys | `?` | `g?` |
-
-Go-to-definition is also a modified click in both modes. Jump history is tied to the browser's
-history, so the browser's own back and forward buttons and keys do the same thing.
-
-Some standard keys (the function keys, `Ctrl-p`, `Ctrl-Shift-p`) belong to the browser when the UI
-runs in an ordinary tab, and not every browser lets a page take them. The standard defaults are
-therefore settled by testing in each browser, and every action is reachable from the command
-palette whatever happens to its key. An app-mode window or a packaged shell frees those keys, which
-is one of the inputs to the [shell decision](decisions.md#d1-application-shell). Vim mode is mostly
-unaffected, since it uses plain letters.
+Some of these keys (the function keys, `Ctrl-p`, `Ctrl-Shift-p`) belong to the browser when the UI
+runs in an ordinary tab, and not every browser lets a page take them. The defaults are therefore
+settled by testing in each browser, and every action is reachable from the command palette whatever
+happens to its key. An app-mode window or a packaged shell frees those keys, which is one of the
+inputs to the [shell decision](decisions.md#d1-application-shell).
 
 Single letters can be actions because nothing can be typed into the code. Inside a text field (the
 comment composer, the chat, an answer box) keys type text as usual, and `Escape` returns to the code.
 
-### Vim mode
+### Under consideration: a Vim mode
 
-Vim mode is for moving through text the way Vim users already do. It covers navigation and leaves
-out editing, which a read-only viewer has no use for.
+An optional mode for navigating the code with Vim's motions has been raised and is **not a
+requirement**. The owner wants to think it through before it becomes one. This note records the
+idea so that it is not lost and so that nothing built in the meantime rules it out.
 
-**Included.**
+What it would be, if adopted:
 
-| Group | Keys |
-| --- | --- |
-| Characters and lines | `h` `j` `k` `l`, `0` `^` `$`, `gg` `G`, `{count}` before a motion |
-| Words | `w` `b` `e` `ge`, and `W` `B` `E` |
-| Find in line | `f` `F` `t` `T`, then `;` and `,` |
-| Blocks | `{` `}` by paragraph, `%` to the matching bracket |
-| Screen | `Ctrl-d` `Ctrl-u`, `Ctrl-f` `Ctrl-b`, `H` `M` `L`, `zz` `zt` `zb` |
-| Search | `/` `?` `n` `N`, `*` `#` |
-| Selection and copy | `v` `V`, then `y` to copy to the system clipboard |
-| Jumps and marks | `Ctrl-o` `Ctrl-i`, `m{a-z}`, `'{a-z}`, `''` |
-| Folds | `za`, `zM`, `zR` |
-| Code navigation | `gd` `gi` `gr` `K`, `]c` `[c`, `]q` `[q` |
+- One setting that switches how the cursor moves: `h` `j` `k` `l`, word and line motions, counts,
+  `/` search with `n` and `N`, visual selection and yank, marks, and the jump list on `Ctrl-o` and
+  `Ctrl-i`. Code navigation on `gd`, `gi`, `gr` and `K`.
+- Navigation only. No insert mode and no editing commands, since the viewer is read-only.
+- The review actions could stay on the same keys in both modes, because Vim's editing keys (`x`,
+  `r`, `c`, `s`, `a`, `d`) do nothing in a read-only buffer.
 
-**The review actions fit in the gaps.** Vim's editing keys (`x`, `r`, `c`, `s`, `a`, `d`) do
-nothing in a read-only buffer, so in Vim mode they are the review actions: accept, needs changes,
-comment, split, assistant, comparison. They are the same keys as in standard mode, so the two modes differ only in how
-you move.
+Questions to settle before it is a requirement:
 
-**Left out.** Insert mode and every editing command, registers other than the clipboard, macros,
-and the command line apart from `:` with a line number, which otherwise opens the command palette.
+- How much of Vim is enough. A partial set of motions can be more irritating to a Vim user than
+  none.
+- Whether it should extend to the text fields, where there is real editing.
+- What it costs. With CodeMirror 6 as the viewer an existing Vim extension could be adapted. With
+  the custom renderer the motions would be written here. See
+  [decisions.md](decisions.md#d2-code-viewer).
+- Whether rebinding alone gets close enough for most people who want it.
 
-**Text fields.** The composer and the chat use ordinary text editing in both modes. Vim editing
-inside those fields is a possible later option.
-
-**Where it comes from.** The motions are a layer over the viewer's cursor, not a second viewer, so
-everything else (selection, comments, the location list, the assistant's context) works the same in
-both modes. How that layer is built depends on the viewer: see
-[decisions.md](decisions.md#d2-code-viewer).
+What keeps the door open at no cost: the viewer has a real cursor, every action is a named command
+with a rebindable key, and key handling goes through one layer.
 
 ## How it stays fast
 
