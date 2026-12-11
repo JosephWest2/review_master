@@ -197,23 +197,22 @@ locations.
 
 ## Providers and keys
 
-The aim is as little setup as a model allows. The daemon looks for a way to reach one in this order
-and uses the first it finds:
+The assistant is off until you connect it. The first time you open the chat panel it lists the ways
+to connect that are available on this machine, and you pick one:
 
-1. A provider set explicitly in settings, or a key that `rvw install` found in your shell and you
-   agreed to store.
-2. A provider key in the daemon's environment, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
-3. A local model server on its default port.
+| Choice | Offered when | What it uses |
+| --- | --- | --- |
+| **A coding agent you already use** (Claude Code, Codex, Antigravity) | Its command is installed | That agent's own command-line client, run by Review Master. It uses the login and the subscription you already have with it. No key. |
+| **The key in your environment** | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set | That key, with the provider's API directly |
+| **A local model** | A local model server answers on its default port | That server. Nothing leaves the machine. |
+| **Paste a key** | Always | A key you enter, kept in the system keyring |
 
-If it finds none, the chat panel shows one field to paste a key into. The key goes into the system
-keyring.
+Nothing is used before you pick. The daemon works out what to offer by checking only whether those
+two named environment variables are set, whether the named agent commands are installed, and
+whether a local model server answers. It does not search the disk or read other programs'
+credentials. The full statement is in [zero-setup.md](zero-setup.md#connecting-the-assistant).
 
-The first time a provider that you did not choose is about to be used, the chat panel asks once:
-"Use the Anthropic key found in your environment?" Using it sends code to a third party and spends
-money, and a key in the environment may belong to a project and not to you, so one click of consent
-is worth the cost. Details are in [zero-setup.md](zero-setup.md#the-assistants-key).
-
-For those who want to choose, everything is configurable:
+Everything is configurable afterwards:
 
 ```toml
 [assistant]
@@ -222,14 +221,43 @@ model = "claude-opus-5-5"
 fast_model = "claude-haiku-5-5"   # optional: used for short navigation requests
 ```
 
-- The provider sits behind one interface: send messages with tools, receive a stream. The first
-  implementations are the Anthropic API and the OpenAI-compatible API, which also covers local model
-  servers.
-- A key is read by the daemon and never sent to the web client.
-- Code leaves your machine only when you use the assistant, and only to the provider in use. The
-  chat panel names that provider. The assistant can be turned off, globally or per repository.
+- A key is held by the daemon and never sent to the web client.
+- Code leaves your machine only when you use the assistant, and only to the provider you picked.
+  The chat panel names it. The assistant can be turned off, globally or per repository.
 - With no provider at all, everything else in Review Master works. The location list, find
   references and search do not depend on the assistant.
+
+### Two ways to run it
+
+**With a key or a local model: a loop in the daemon.** The daemon talks to the provider's API
+itself, behind one interface: send messages with tools, receive a stream. The first implementations
+are the Anthropic API and the OpenAI-compatible API, which also covers local model servers. This is
+the fastest path, because the loop and the code index share a process.
+
+### Through a coding agent's client
+
+**With a coding agent you already use: the agent's own client runs the loop.** Review Master starts
+the agent's command-line client in its non-interactive mode and gives it the assistant's tools over
+MCP. The client supplies the model, the login and the conversation loop. Review Master supplies the
+tools and the view.
+
+What stays the same: the tools are served by the daemon, so read tools return the same handles,
+every location is checked the same way, and a show tool acts the moment the client calls it.
+
+What differs:
+
+- **It is slower to start.** A process is launched, and the client adds its own instructions to
+  every request, so the first answer takes longer and uses more of your allowance.
+- **It uses your subscription's limits**, shared with your normal use of that agent.
+- **Less control.** The model, the way context is managed, and how output streams are the
+  client's.
+- **It has to be locked down.** A coding agent's client can edit files and run commands. Run as
+  the assistant, it gets only Review Master's tools: its own tools are switched off, and it is
+  started in an empty directory, not in your repository. A client that cannot be restricted this
+  way is not offered.
+
+It is more machinery than the job needs. It is offered because many people would sooner use the
+subscription they already pay for than set up an API key, and for most questions it is good enough.
 
 ## The same tools for outside agents
 
@@ -250,8 +278,8 @@ list and the checks stay the same. See [extensibility.md](extensibility.md).
 
 ## Open points
 
-- Whether the assistant may run through a coding agent's client that is already installed and
-  logged in, which would need no key at all. It depends on each provider's terms. See
+- For each coding agent, whether its terms allow another tool to run its client this way, and
+  whether its own tools can be reliably switched off. See
   [decisions.md](decisions.md#d10-assistant-runtime).
 - Whether conversations are kept with the review, and for how long.
 - How much of the review (summary, notes, changed-symbol outline) is placed in the prompt up front

@@ -64,40 +64,51 @@ connect, and a shim that is newer than the running daemon restarts it.
 | **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
 | **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
 | **Appearance and keys** | A light and a dark theme following the system setting. A standard keymap that needs no learning. | Themes. Rebinding any key. |
-| **Assistant** | Uses credentials it can find by itself. If it finds none, the chat panel shows one field to paste a key into. See below. | Any provider and model. |
+| **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. It never uses a key or a login you have not picked. See below. | Any provider and model. |
 | **Voice** | The best available speech provider for the platform is chosen automatically. See [voice.md](voice.md). | Any provider, microphone, language and clean-up behaviour. |
 | **Settings** | No configuration file needs to exist. | Every setting can be changed by asking an agent, with `rvw config`, on the settings page, or in a file. See [configuration.md](configuration.md). |
 
-## The assistant's key
+## Connecting the assistant
 
-A model has to run somewhere, so the assistant is the one feature that cannot be fully free of
-setup. The aim is that most users still do nothing.
+A model has to run somewhere, so the assistant is the one feature that cannot work with no step at
+all. The aim is that the step is a single click and that nothing is ever used without you choosing
+it.
 
-The daemon looks for a way to reach a model, in this order:
+The first time you open the chat panel, it shows the ways to connect that are available on this
+machine, and you pick one:
 
-1. A provider set explicitly in settings, or a key stored during `rvw install`.
-2. A provider key in the daemon's environment (for example `ANTHROPIC_API_KEY` or
-   `OPENAI_API_KEY`).
-3. A local model server on its default port.
+| Choice | Offered when | What it uses |
+| --- | --- | --- |
+| **A coding agent you already use** (Claude Code, Codex, Antigravity) | Its command is installed | That agent's own command-line client, run by Review Master. It uses the login and the subscription you already have with it. No key. |
+| **The key in your environment** | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set | That key, with the provider's API directly |
+| **A local model** | A local model server answers on its default port | That server. Nothing leaves the machine. |
+| **Paste a key** | Always | A key you enter, kept in the system keyring |
 
-The daemon runs as a service, and a service does not see variables that are exported in a shell
-profile. So `rvw install`, which you run in your shell, looks there: if it finds a provider key it
-asks whether to store it in the system keyring for the assistant.
+**Nothing is taken.** A key or a login that exists on your machine was put there for some other
+purpose, and Review Master does not help itself to it. Until you pick, the assistant makes no
+calls. Your choice is a setting like any other and can be changed later.
 
-If nothing is found, the chat panel shows a single field for a key, stored in the system keyring.
-The rest of Review Master does not depend on the assistant.
+**What "available" means, exactly.** To build that list the daemon checks three things and nothing
+else:
 
-**One click of consent.** Before the first use of a provider you did not choose yourself, the chat
-panel asks once whether to use it. This is the one deliberate exception to "no first-run
-questions". Sending code to a third party and spending on a key should not happen silently, and a
-key found in the environment may be a project's and not yours.
+- whether the two named environment variables are set. It notes that they exist. It does not read
+  a value until you pick that option;
+- whether the named agent commands are on the `PATH`;
+- whether a local model server answers on its default port.
 
-**The path that would need no key.** Someone who uses Review Master almost certainly has a coding
-agent installed and logged in. Running the assistant through that client would need nothing from
-them. It is not in the default order, because a provider's terms may not allow a third-party tool to
-use a subscription login this way. At the time of writing, Anthropic's terms restrict third-party
-products from relying on a subscription login without approval. It stays a per-provider question, recorded in
-[decisions.md](decisions.md#d10-assistant-runtime), and would be opt-in wherever it is allowed.
+It does not search the disk. It does not read other programs' configuration files, credential
+stores or keychains, or shell history. It does not look for keys under other names.
+
+**Keys from the shell.** The daemon runs as a service and does not see variables exported in a
+shell profile. So the environment-key option is offered by `rvw install`, which you run in your
+shell: if one of the two variables is set there, it asks whether to use it, and if you say yes it
+copies the key into the system keyring. If you say no, it is not asked again.
+
+**Using a coding agent you already have.** This is the option that needs no key at all, and it
+lets the assistant run on a subscription. It works differently from the others, and its limits are
+described in [assistant.md](assistant.md#through-a-coding-agents-client). Whether it can be offered
+for each agent depends on that agent's terms, which is recorded in
+[decisions.md](decisions.md#d10-assistant-runtime).
 
 ## What stays optional on purpose
 

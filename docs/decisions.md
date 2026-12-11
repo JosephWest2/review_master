@@ -242,31 +242,44 @@ prompts, and system and global configuration ignored where they could name a pro
 
 ## D10: Assistant runtime
 
-**Question.** The built-in assistant is a model with tools. What runs the loop?
+**Question.** The built-in assistant is a model with tools. What runs the loop, and where do the
+credentials come from?
 
 | Option | For | Against |
 | --- | --- | --- |
-| **A small loop in the daemon**, written against provider APIs behind one interface | In-process access to the index, so tool calls cost microseconds. Full control of streaming, so show tools act the moment they arrive. Any provider with an API key. No extra runtime. | Tool-use loops, streaming and prompt caching are written and maintained here, once per provider API. |
-| **An agent SDK or a coding agent's CLI as a subprocess**, given the tools over MCP | The loop, context management and caching already exist. Could use an existing subscription instead of a key. | A second runtime to install. Slower to start. Tied to one vendor. Brings tools (file edits, shell) that must be reliably switched off. |
+| **A small loop in the daemon**, written against provider APIs behind one interface | In-process access to the index, so tool calls cost microseconds. Full control of streaming. Any provider with an API key, and local models. No extra runtime. | Needs an API key, which many people do not have or do not want to set up. Tool-use loops, streaming and prompt caching are maintained here, once per provider API. |
+| **A coding agent's own client** (Claude Code, Codex, Antigravity), run as a subprocess and given the tools over MCP | No key. Uses the subscription the person already has. The loop, context management and caching already exist. | Slower to start, and more tokens per request. Less control. The client's own tools (file edits, shell) must be reliably switched off. Depends on each agent's terms. |
 
-**Recommendation.** The small loop in the daemon.
+**Recommendation.** Offer both, and let the person pick. Neither is used until they do.
 
-The assistant's job is narrow: a handful of read-only tools and a handful of show tools. The latency
-of the first visible action is the thing users will feel, and it is best when the loop and the index
-share a process. Credentials are found automatically where they exist (a key in the environment, a
-local model server), with one click of consent before first use.
+The tools are defined once and served by the daemon, so the two options share almost everything:
+the read tools, the handles, the location check and the show tools. They differ only in what runs
+the conversation. Serving the tools over MCP is also the mechanism that would let an outside coding
+agent drive the viewer, so the second option does not add a separate design.
 
-**The second option, and why it is not the default.** Running through a coding agent's client that
-is already installed and logged in would need no key at all, which is exactly what the
-out-of-the-box goal asks for. Two things stand in the way. A provider's terms may not allow a
-third-party tool to rely on a subscription login: at the time of writing, Anthropic's do not allow
-it without approval. And the client's own tools (file edits, shell) would have to be reliably
-switched off. So it is not built first. The tools are defined once and can be served over MCP, so
-adding this backend later, for providers whose terms allow it, is not a redesign. That is also the
-mechanism that would let an outside coding agent drive the viewer.
+**Credentials are never taken.** An earlier draft had the daemon find a key in the environment and
+use it after a consent click. The owner's concern was that a key on someone's machine was not put
+there for this, and that it must be plain that nothing is searched for. The rule now is: the chat
+panel lists what is available, and nothing is used until one is picked. To build the list, the
+daemon checks only whether `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, whether the named agent
+commands are installed, and whether a local model server answers. It reads no other program's
+files or credential stores. See [zero-setup.md](zero-setup.md#connecting-the-assistant).
 
-**What would change it.** A provider explicitly allowing this use. Or keeping two provider APIs
-working costing more than expected.
+**To confirm, for each coding agent, before its option ships.**
+
+- **Terms.** Whether another tool may run the agent's client on the person's own login. At the time
+  of writing, Anthropic's terms say third-party developers may not offer Claude.ai login or its
+  rate limits in their own products without approval, and also that a person may sign in to the
+  unmodified client with their own subscription. Running the person's own installed, unmodified
+  client sits between those two statements, and other tools do it. It needs a clear answer for a
+  public tool, per agent. If the answer is no for one of them, that agent is not offered.
+- **Lock-down.** That the client can be run with its own tools off and outside the repository.
+- **Cost.** The added time to the first visible action and the tokens per request, measured.
+
+**What would change it.** If no agent's client passes the three checks, the second option is
+dropped and the choice is a key or a local model. If the second option turns out to be fast enough
+and is what people pick, the daemon's own loop may not be worth maintaining for more than one
+provider API.
 
 ## D11: Voice providers
 

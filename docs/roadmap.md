@@ -140,8 +140,11 @@ answer.
 
 ### M5: assistant and voice
 
-- The provider interface, with the Anthropic and OpenAI-compatible APIs, automatic discovery of
-  credentials, and the one-time consent.
+- The provider interface, with the Anthropic and OpenAI-compatible APIs.
+- Connecting the assistant: the chat panel lists what is available and you pick. Nothing is used
+  before that.
+- Running through a coding agent's client, for each agent that passes the checks in
+  [D10](decisions.md#d10-assistant-runtime): terms, lock-down and cost.
 - The assistant loop, its read tools with handles, its show tools, and the location check.
 - The chat panel, view context, highlights and tours.
 - A set of test questions with known answers on a real review, to measure the correctness of

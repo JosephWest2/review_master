@@ -205,7 +205,7 @@ recommendation, and the reasoning is in [decisions.md](decisions.md) under the s
 | [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are optional extras. The first spike measures whether the parser-based tier is good enough. |
 | [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for the verdict over MCP, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
 | [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A tool call that waits for events. The wait length and the cheapest mechanism per client are settled by a spike. |
-| [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | A small loop in the daemon. A key in the environment or a local model is found automatically, with one click of consent. Otherwise, one field to paste a key. |
+| [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | You pick, in one click, from what is available: a coding agent you already use (run through its own client, on your subscription), the API key in your environment, a local model, or a pasted key. Nothing is used until you pick. The coding-agent option depends on each agent's terms. |
 
 ## Proposed stack
 
@@ -216,7 +216,7 @@ recommendation, and the reasoning is in [decisions.md](decisions.md) under the s
 | Parsing | tree-sitter, with grammars compiled into the binary | One parse per file version serves highlighting, symbols, folding and the changed-symbol outline. Nothing to install per language. |
 | MCP | `rmcp`, the official Rust SDK | A stdio shim by default, streamable HTTP as well. Client behaviour is confirmed in a spike. |
 | Storage | SQLite for review state, a blob-keyed cache for derived data | Cache format to be settled in the first spike |
-| Assistant | A tool-use loop in the daemon over a provider interface | Anthropic and OpenAI-compatible APIs first. Optional: everything else works without it. |
+| Assistant | A tool-use loop in the daemon over a provider interface, or a coding agent's own client given the same tools | You pick which. Optional: everything else works without it. |
 | Voice | A speech provider interface in the daemon | The default is chosen per platform. See [voice.md](voice.md). |
 | Settings | One registry in the daemon, stored as a TOML file | The CLI, the MCP tools, the settings page and the reference are generated from it. See [configuration.md](configuration.md). |
 | Web client | TypeScript, SolidJS, Vite | The framework is a low-stakes choice because the code viewer is framework-independent |
@@ -303,9 +303,12 @@ hostile one. That limit is stated where it matters, in
   (titles, notes, replies, answers, plans) is rendered as a restricted form of markdown: no HTML, no
   remote images, and links that show where they go. The client runs under a content security policy
   that allows no remote resources.
-- **The assistant.** Its tools are read-only and it has no network tools. Its model key stays in
-  the daemon. Code is sent to the model provider only when you use the assistant, and never before
-  you have agreed to that provider once. It cannot post comments. It drafts them, marked as its own.
+- **The assistant.** It is off until you connect it, and it uses only the key, login or local
+  model you picked. The daemon does not search for credentials. Its tools are read-only and it has
+  no network tools. A key stays in the daemon. When it runs through a coding agent's client, that
+  client's own tools are switched off and it is started outside the repository. Code is sent to a
+  provider only when you use the assistant. It cannot post comments. It drafts them, marked as its
+  own.
 - **Settings.** An agent can change any setting, including the gate and the rubric, and the change
   applies at once. This is deliberate. Every change is shown in the UI with who made it and an undo,
   and a review records the rules it was submitted under. Keys can be set but never read back.
@@ -329,7 +332,9 @@ hostile one. That limit is stated where it matters, in
 | A framework for changes or decisions, not only code | [extensibility.md](extensibility.md) |
 | Posting plain questions so they do not get lost in a long session | [extensibility.md](extensibility.md#the-kinds-planned) |
 | User plugins for new kinds, such as a 3D viewer or a gameplay decision | [extensibility.md](extensibility.md#plugins) |
-| An integrated AI on your own provider and key, with as little setup as possible | [assistant.md](assistant.md#providers-and-keys), [zero-setup.md](zero-setup.md#the-assistants-key) |
+| An integrated AI on your own provider and key, with as little setup as possible | [assistant.md](assistant.md#providers-and-keys), [zero-setup.md](zero-setup.md#connecting-the-assistant) |
+| No key or login used unless you chose it; nothing searched for on disk | [zero-setup.md](zero-setup.md#connecting-the-assistant) |
+| The option to run the assistant through Claude Code, Codex or Antigravity on a subscription | [assistant.md](assistant.md#through-a-coding-agents-client) |
 | Everything works out of the box: no language configuration, no compiler needed | [zero-setup.md](zero-setup.md) |
 | Go to definition and go to implementation out of the box | [code-intelligence.md](code-intelligence.md#tier-0-the-parser) |
 | Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
