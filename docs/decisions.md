@@ -22,6 +22,7 @@ here. The table gives the state of each.
 | D14 | Changing code from inside Review Master | Under consideration |
 | D15 | Pointing, not a cursor | Working design, from the owner 2026-12-11 (additions proposed) |
 | D16 | Who answers a question | Under consideration |
+| D17 | Agent-facing guidance assumes capable agents | Accepted 2026-12-11 |
 
 ## D1: Application shell
 
@@ -138,8 +139,9 @@ pre-merge on the machine where the merge happens). It does not work in hosted CI
 the daemon. For that, an approval would have to be exported as a signed record that CI can verify,
 which is left for later along with the hosting integration.
 
-**What it protects against.** Agents that are cooperative but fallible: one that forgets to wait,
-merges the wrong commit, or adds a change after approval. It does not protect against an agent that
+**What it protects against.** Slips by agents that are capable and cooperative: merging the wrong
+commit, or adding a change after approval. It is an optional check that a repository can turn on,
+not a constraint on every agent ([D17](#d17-agent-facing-guidance-assumes-capable-agents)). It does not protect against an agent that
 sets out to cheat. An agent runs as you and could skip the hook, or call the UI's API. The browser
 session being separate from the agents' token makes the second harder, not impossible. Stopping a
 hostile agent needs a boundary outside the machine, which is what the hosting option is for.
@@ -510,5 +512,68 @@ already describes.
   so after a long session, and it tends to defend its work. For "is this right?" a second agent,
   attached as a reader, is the better answerer. That is still B.
 - **A question must not start work.** An agent asked "why this way?" may reply by rewriting the
-  code. The question intent has to say that only an answer is wanted, and the tool descriptions
-  have to hold agents to it.
+  code. The question intent says that an answer is wanted and a change is not. Whether that is
+  enough is seen in use, and a rule is added only if it is not
+  ([D17](#d17-agent-facing-guidance-assumes-capable-agents)).
+
+## D17: Agent-facing guidance assumes capable agents
+
+**Status.** Accepted 2026-12-11. Stated by the owner as a principle of the project.
+
+**Question.** How should Review Master talk to agents, and how much should its interfaces constrain
+them?
+
+**Decision.** Everything agents read or call is designed for agents that are capable, responsible
+and trustworthy, and that are getting more so quickly. Guidance states goals and reasons. Interfaces
+check facts. Rules about behaviour exist only for problems that keep happening, and they are
+removed when the problem stops.
+
+**Why.** Many tools were built when agents were much weaker. Their instructions assume an agent
+that must be told every step and warned off every mistake. Those instructions did not age: with a
+better agent they are at best noise in its context, and at worst they forbid the sensible thing and
+make the tool useless. Guidance written from fear of what an agent might do wrong becomes the
+problem itself. The cost of the opposite error is small: a capable agent that was given a goal and
+a reason and still makes a mistake is corrected by the review, which is what this tool is.
+
+**What it covers.** The MCP tool descriptions and schemas, `get_guidelines` and the default rubric,
+error and warning messages, the prompt given to a coding agent's client when Review Master starts
+one, the guidance a plugin kind ships, this repository's own `AGENTS.md`, and anything Review
+Master writes into a repository's agent instructions.
+
+**The tests a piece of guidance has to pass.**
+
+| Test | Fails it |
+| --- | --- |
+| Would it still read as sensible to an agent far better than today's? | Step-by-step procedures. Warnings in capitals. The same instruction three times. |
+| Does it give the reason? | "Never do X", with nothing about what X would break. |
+| Is it there because of a problem seen more than once in real use? | A rule for a case that someone imagined. |
+| If it is a workaround for a weakness, is it in text and not in the interface? | A required field, an extra call or a refused submission that exists only to force a habit. |
+| Is it short enough that an agent with little context to spare would still want it? | Anything that repeats what the schema already says. |
+
+**What is still enforced, and why it is not distrust.**
+
+- **Facts.** A commit that does not exist or a path that is not in the tree is refused, because
+  there is nothing sensible to do with it.
+- **What a review is for.** The reader sees every changed line whatever the agent listed. The
+  verdict is the reader's. These hold for a perfect agent too.
+- **Hostile input.** Text from a repository is untrusted wherever it reaches a model. That is
+  about the text, not about the agent.
+- **Things outside the agent's control.** Idempotency keys exist because responses get lost. Wait
+  lengths are chosen by the daemon because clients have time limits.
+
+**How rules are added and removed.** A rule about behaviour is added with a note of the problem it
+answers and where it was seen. When the guidance is revised, each such rule is tried without, with
+current agents, and deleted if the problem does not come back. Removing is the default direction.
+The guidance should get shorter over time.
+
+**What it changed when adopted.**
+
+- The item note's length became a suggestion. A longer note is folded in the list, not refused.
+- `get_guidelines` is not required before a submission.
+- The workflow in the tool descriptions was rewritten as reasons
+  ([mcp-api.md](mcp-api.md#what-the-agent-is-told-to-do)).
+- [D4](#d4-enforcing-a-blocking-review) describes the gate as an optional check for slips.
+
+**What would change it.** Nothing foreseen. If agents in general became less trustworthy, the
+answer would be boundaries outside the agent, as in D4's hosting option, and not longer
+instructions.

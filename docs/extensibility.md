@@ -271,6 +271,9 @@ default = 30
 description = "How long a playtest request stays at the top of the inbox."
 ```
 
+A kind's guidance follows the same rule as the built-in guidance: goals and reasons for a capable
+agent, not procedures ([D17](decisions.md#d17-agent-facing-guidance-assumes-capable-agents)).
+
 Settings declared here join the settings registry, so they can be searched and changed like any
 built-in setting. See [configuration.md](configuration.md#plugins).
 

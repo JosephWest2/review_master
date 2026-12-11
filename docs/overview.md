@@ -32,7 +32,8 @@ links to the document with the detail.
 
 ## Priorities
 
-Four things decide trade-offs throughout the design, in this order after correctness:
+Five things decide trade-offs throughout the design. The first four are in this order after
+correctness. The fifth applies to everything agents read:
 
 1. **Fast.** Every interaction has a budget, listed below.
 2. **Out of the box.** Nothing to configure before first use: no language setup, no compiler, no
@@ -42,6 +43,11 @@ Four things decide trade-offs throughout the design, in this order after correct
 4. **Good defaults, then full configurability.** Options exist and none is required. Every setting
    can be changed by asking an agent, through the CLI or MCP, so behaviour is adjusted in
    conversation and not by hunting through menus. See [configuration.md](configuration.md).
+5. **Written for capable agents.** Guidance and interfaces for agents assume agents that are
+   capable and trustworthy, and becoming more so. They state goals and reasons, not procedures,
+   and they carry a rule only for a problem that keeps happening. Guidance written out of fear
+   of unlikely mistakes ages badly and makes good agents worse. See
+   [mcp-api.md](mcp-api.md#written-for-capable-agents).
 
 ## Recommended architecture
 
@@ -292,9 +298,10 @@ The daemon reads source code, takes input from agents, may hold a model key and 
 views. Its defaults are conservative.
 
 **Who it defends against.** Web pages and other machines: fully. Other users on the same machine:
-through the token and file permissions. Agents: it assumes agents that are cooperative but fallible.
-An agent runs as you and could already read your files, so Review Master does not try to contain a
-hostile one. That limit is stated where it matters, in
+through the token and file permissions. Agents: it assumes agents that are capable and cooperative.
+The few checks on them catch slips, such as merging a commit other than the one approved, and are
+not a cage. An agent runs as you and could already read your files, so Review Master does not try
+to contain a hostile one. That limit is stated where it matters, in
 [D4](decisions.md#d4-enforcing-a-blocking-review).
 
 - **Network.** It listens on the loopback interface only and checks the `Host` and `Origin` headers.
@@ -350,6 +357,7 @@ hostile one. That limit is stated where it matters, in
 | Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
 | No text cursor: point at code and press `c` to comment or `q` to ask the assistant, which answers at once and can move the view | [ui.md](ui.md#pointing-not-a-cursor), [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d15-pointing-not-a-cursor) |
 | Search in the file, search in all files, find a file by name, and a symbols list for the file | [ui.md](ui.md#finding-things) |
+| Guidance and interfaces for agents that stay right as agents get better: goals and reasons, not rules written out of fear | [mcp-api.md](mcp-api.md#written-for-capable-agents), [decisions.md](decisions.md#d17-agent-facing-guidance-assumes-capable-agents) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |
 | Exploring an unfamiliar code base, in a way that works well with an LLM | [assistant.md](assistant.md#exploring-a-code-base-you-do-not-know) |
 | The two-commit diff is not hard-coded: view any commit or checkout, compared with another or with nothing, in one viewer | [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons), [decisions.md](decisions.md#d13-a-diff-is-a-layer) |

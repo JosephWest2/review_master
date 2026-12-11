@@ -20,5 +20,9 @@ is no code yet. Start with `docs/overview.md`.
 - Every setting is declared in the settings registry, so that it can be found and changed by an
   agent. Do not design a behaviour that is tunable only through the UI or only through a file. See
   `docs/configuration.md`.
+- Anything written for agents to read or call (tool descriptions, guidelines, errors, prompts,
+  schemas) assumes capable, trustworthy agents. State the goal and the reason, and leave the
+  method to the agent. Add a rule only for a problem seen repeatedly, and prefer removing rules
+  to adding them. See D17 in `docs/decisions.md`.
 - Performance budgets in `docs/overview.md` are requirements. A change that affects one needs a
   measurement.

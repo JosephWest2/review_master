@@ -18,6 +18,40 @@ document lists the tools and shows how feedback reaches an agent. Names and fiel
 - **Plain tool calls only.** The design does not depend on server-to-client notifications, sampling
   or any optional MCP feature, because client support for those varies.
 
+## Written for capable agents
+
+Everything Review Master says to an agent (tool descriptions, guidelines, errors, the prompt given
+to a wrapped client) is written for an agent that is capable and trustworthy, and getting more so.
+Tools built for the agents of a few years ago now carry instructions that make good agents worse:
+long lists of rules for mistakes that no longer happen. The aim is that this guidance still reads
+as sensible to an agent far better than today's. The rule and its reasons are in
+[D17](decisions.md#d17-agent-facing-guidance-assumes-capable-agents). In practice:
+
+- **Say what is wanted and why, not how to do it.** The rubric says what the reader needs from a
+  high, medium or low item. It does not prescribe how to sort a change into them.
+- **Give the reason with every rule.** An agent that knows why a rule exists can tell when a case
+  falls outside it. A bare rule cannot be judged, only obeyed or broken.
+- **Check facts, not behaviour.** The daemon refuses what it cannot make sense of: a commit that
+  does not exist, a path that is not in the tree. It does not police the order of calls, the
+  length of a note or whether the guidelines were read.
+- **Limits that exist for the reader are soft.** A note longer than the suggested length is
+  accepted and shown folded. A change with more high-priority code than expected gets a warning.
+  Neither is refused.
+- **Errors say what was wrong and what would work**, in one or two sentences, and leave the fix to
+  the agent.
+- **No ceremony.** No call is required only to prove that the agent prepared. An agent that
+  already knows a repository's rubric can submit straight away.
+- **A rule is added only for a problem that keeps happening**, seen in real use and written down
+  with the rule. A problem that might happen is not a reason.
+- **Rules are removed.** Each one is retested with current agents when the guidance is revised,
+  and deleted when the problem no longer appears without it.
+- **A workaround for a weakness goes in the guidance text, not in the schema.** Text is cheap to
+  delete. A required field or an extra call is not.
+
+What this does not relax: the reader sees every changed line whatever the agent listed, the verdict
+is yours, and text from a repository is treated as untrusted input. Those are about what a review
+is for and about hostile input. They are not doubts about the agent.
+
 ## Transport
 
 The default is **stdio**. `rvw install` registers `rvw mcp` with each agent client. It is a small
@@ -44,7 +78,7 @@ and `session` fields in `submit_review` are labels for the UI on top of that.
 
 | Tool | Purpose |
 | --- | --- |
-| `get_guidelines` | Returns the priority rubric, the note limits and the gate rules for a repository. Call before submitting. |
+| `get_guidelines` | Returns the priority rubric, the suggested note length and the gate rules for a repository. Worth reading once per repository. Not required before submitting. |
 | `submit_review` | Submits a code change for review |
 | `amend_review` | Changes the title, summary or items of a review that has no response yet |
 | `submit_revision` | Adds a new pair of commits to an existing review, after fixes |
@@ -351,14 +385,20 @@ sequenceDiagram
 ### What the agent is told to do
 
 The tool descriptions carry the workflow, so it does not depend on each repository's agent
-instructions:
+instructions. They are short, and each point comes with its reason
+([Written for capable agents](#written-for-capable-agents)):
 
-- Read the guidelines before the first submission in a repository.
-- In a blocking review, do not merge or continue past the reviewed work until the outcome is
-  `approved`. An approval covers the revision it was given on and nothing after it.
-- Feedback may arrive before the response. It is fine to start on must-fix threads at once. Submit a
-  revision when changes are requested, or sooner if every open thread is addressed.
-- Never withdraw and resubmit to clear feedback. Submit a revision.
+- The guidelines hold this repository's rubric, which the owner may have changed. They are worth
+  reading before the first submission there.
+- A blocking review means the owner wants to see the work before it goes further, so merging or
+  building on it waits for `approved`. An approval covers the revision it was given on, because
+  that is what the owner read.
+- Feedback may arrive before the response. Starting on it at once is fine. A revision is the way to
+  send fixes, as soon as there is something worth re-reading.
+- A revision keeps the owner's marks and threads, and a withdrawn review loses them. So fixes go in
+  a revision, and withdrawing is for work that is being abandoned.
+
+How the agent orders its work, when it revises and what it puts in a note are its own judgement.
 
 ## The command line
 

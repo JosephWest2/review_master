@@ -58,7 +58,7 @@ erDiagram
         string path
         string priority "high, medium, low or unlisted"
         string ranges "line ranges, optional"
-        string note "three sentences at most"
+        string note "about three sentences"
     }
     MARK {
         string state "accepted or needs_changes"
@@ -133,8 +133,9 @@ An item tells you where to look and why. It has:
 - a **path** at head (or at base, for a deleted file; for a renamed file either path is accepted);
 - optional **line ranges**, when only part of the file deserves the priority;
 - a **priority**: high, medium or low;
-- a **note** of at most three sentences and 400 characters. It says what this is, why it matters,
-  and, when useful, what to check.
+- a **note** of about three sentences. It says what this is, why it matters, and, when useful,
+  what to check. The length is for the reader, who is scanning a list. A longer note is accepted
+  and shown folded after the first few lines. It is not refused.
 
 A file can have several items, for example one high-priority range and a low-priority item for the
 rest. The file shows the highest priority among its items. Within a priority, the order in which the

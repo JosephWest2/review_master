@@ -272,7 +272,9 @@ the fastest path, because the loop and the code index share a process.
 **With a coding agent you already use: the agent's own client runs the loop.** Review Master starts
 the agent's command-line client in its non-interactive mode and gives it the assistant's tools over
 MCP. The client supplies the model, the login and the conversation loop. Review Master supplies the
-tools and the view.
+tools and the view. What it tells the client is short: what the person asked, where they are, and
+what the tools are for. It does not wrap the agent in rules
+([D17](decisions.md#d17-agent-facing-guidance-assumes-capable-agents)).
 
 What stays the same: the tools are served by the daemon, so read tools return the same handles,
 every location is checked the same way, and a show tool acts the moment the client calls it.
