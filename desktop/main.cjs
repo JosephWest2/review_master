@@ -102,7 +102,7 @@ async function run() {
       const url = webURL(link);
       if (
         url?.origin === origin &&
-        /^\/r\/rv_[\da-f]{1,16}(\/it_[\da-f]{1,16})?$/i.test(url.pathname)
+        /^\/r\/rv_[\da-fA-F]{1,16}(\/[a-zA-Z0-9_-]+)?$/.test(url.pathname)
       ) {
         path = url.pathname;
       }

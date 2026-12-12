@@ -87,27 +87,30 @@ impl Api {
 }
 
 pub fn review_link(path: &str) -> bool {
-    fn id(s: &str, prefix: &str) -> bool {
-        s.strip_prefix(prefix).is_some_and(|hex| {
-            !hex.is_empty() && hex.len() <= 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        })
-    }
-    let Some(rest) = path.strip_prefix("/r/") else {
+    let Some(rest) = path.strip_prefix("/r/rv_") else {
         return false;
     };
     let (review, item) = rest
         .split_once('/')
         .map_or((rest, None), |(r, i)| (r, Some(i)));
-    id(review, "rv_") && item.is_none_or(|i| id(i, "it_"))
+    !review.is_empty()
+        && review.len() <= 16
+        && review.bytes().all(|b| b.is_ascii_hexdigit())
+        && item.is_none_or(crate::dispatch::valid_item_id)
 }
 
 #[test]
 fn only_review_and_item_links() {
     assert!(review_link("/r/rv_a"));
     assert!(review_link("/r/rv_123/it_a"));
+    assert!(review_link("/r/rv_1/allocate"));
+    assert!(review_link("/r/rv_ab/Follow_Stock-Order_42"));
     for link in [
         "/r/rv_",
-        "/r/rv_a/it_",
+        "/r/rv_a/",
+        "/r/rv_a/why?",
+        "/r/rv_a/%2f",
+        "/r/rv_a/bad.item",
         "/r/rv_a/it_1/x",
         "/r/rv_1?x",
         "//example.org",

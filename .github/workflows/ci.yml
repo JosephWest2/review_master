@@ -45,4 +45,23 @@ jobs:
           cargo test --locked -p rvw-git
       - run: make build
       - run: make notices
-      - run: make desktop-test
+      - name: Test the packaged desktop application
+        env:
+          DEBUG: pw:browser
+        run: |
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true) == 1 ]]; then
+            # Let the packaged Chromium sandbox create its user namespace.
+            # Scope the profile to this test's private installation directory.
+            export RVW_TEST_PARENT=$(mktemp -d /tmp/rvw-ci.XXXXXX)
+            profile="$RVW_TEST_PARENT/desktop.profile"
+            cat > "$profile" <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile review-master-test "$RVW_TEST_PARENT/rvw-??????/Local Apps/lib/review-master/review-master" flags=(unconfined) {
+            userns,
+          }
+          EOF
+            sudo apparmor_parser -a "$profile"
+            trap 'sudo apparmor_parser -R "$profile"; rm -rf "$RVW_TEST_PARENT"' EXIT
+          fi
+          make desktop-test

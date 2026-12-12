@@ -20,7 +20,7 @@ const flags = ["--password-store=basic", "--use-mock-keychain"];
 if (!mac) flags.push("--ozone-platform=x11");
 
 test("installed Review Master", { timeout: 90000 }, async (t) => {
-  const root = realpathSync(mkdtempSync("/tmp/rvw-"));
+  const root = realpathSync(mkdtempSync(join(process.env.RVW_TEST_PARENT ?? "/tmp", "rvw-")));
   const prefix = join(root, "Local Apps");
   const env = { PATH: `${root}:${process.env.PATH}`, RVW_PORT: "0", TMPDIR: root };
   for (const name of ["DISPLAY", "XAUTHORITY", "LANG"]) {
@@ -152,9 +152,11 @@ test("installed Review Master", { timeout: 90000 }, async (t) => {
   assert.ok((await app.evaluate(({ app }) => app.getPath("userData"))).startsWith(root));
   assert.ok(!existsSync(join(env.HOME, "launch")));
   await window.evaluate((w) => w.hide());
-  const review = `${origin}/r/rv_ab/it_1`;
-  await promisify(execFile)(executablePath, [...flags, review], { env, timeout: 10000 });
-  await page.waitForURL(review);
+  const review = `${origin}/r/rv_ab/Follow_Stock-Order_42`;
+  for (const link of [`${origin}/r/rv_ab/it_1`, review]) {
+    await promisify(execFile)(executablePath, [...flags, link], { env, timeout: 10000 });
+    await page.waitForURL(link);
+  }
   assert.equal(await window.evaluate((w) => w.isVisible()), true);
   assert.equal(app.windows().length, 1);
   assert.match(cli("open", "rv_1"), /window/);
