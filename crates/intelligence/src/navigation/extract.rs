@@ -104,6 +104,7 @@ impl Grammar {
                         name,
                         span,
                         byte: node.start_byte() as u32,
+                        python_scope: 0,
                         role: Role::Read,
                         receiver: None,
                         definition: false,
@@ -248,7 +249,43 @@ struct Site<'a, 't, 's> {
     grammar: Grammar,
 }
 impl<'t, 's> Site<'_, 't, 's> {
+    // A method's defaults run in the class body, but the method itself
+    // does not close over that body. Only a comprehension's first iterable
+    // runs in the surrounding scope.
+    fn python_scope(&self) -> u32 {
+        let mut field = self.field;
+        for (i, edge) in self.ancestors.iter().enumerate().rev() {
+            let node = edge.node;
+            match node.kind() {
+                "function_definition" | "class_definition" | "lambda" if field == "body" => {
+                    return node.start_byte() as u32;
+                }
+                "list_comprehension"
+                | "dictionary_comprehension"
+                | "set_comprehension"
+                | "generator_expression" => {
+                    let first_iterable = self.ancestors.get(i + 1).is_some_and(|child| {
+                        child.node.kind() == "for_in_clause"
+                            && node
+                                .named_children(&mut node.walk())
+                                .find(|n| n.kind() == "for_in_clause")
+                                == Some(child.node)
+                    });
+                    if !first_iterable {
+                        return node.start_byte() as u32;
+                    }
+                }
+                _ => {}
+            }
+            field = edge.field;
+        }
+        0
+    }
+
     fn usage(&self, n: &mut Occurrence, pool: &mut Pool<'s>) {
+        if self.grammar == Grammar::Python {
+            n.python_scope = self.python_scope();
+        }
         // Generic member names sit one or two edges below the access. Follow
         // only the name, never identifiers within its type arguments.
         let mut ancestors = self.ancestors;
@@ -338,6 +375,14 @@ impl<'t, 's> Site<'_, 't, 's> {
             Role::Label
         } else if k == "macro_invocation" {
             Role::Macro
+        } else if self.grammar == Grammar::Java
+            && k == "method_reference"
+            && p.child(p.child_count() as u32 - 1)
+                .is_some_and(|last| last.kind() == "new")
+        {
+            // In T::<Args>new the receiver must be a type, even when a
+            // variable or field has the same name. T::method can use either.
+            Role::Type
         } else if self.grammar == Grammar::Java
             && (matches!(k, "method_invocation" | "field_access") && field == "object"
                 || k == "method_reference" && self.node.start_byte() == p.start_byte())

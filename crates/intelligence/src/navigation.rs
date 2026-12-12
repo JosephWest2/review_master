@@ -49,6 +49,8 @@ struct Occurrence {
     name: Name,
     span: Span,
     byte: u32,
+    // Start of the Python scope evaluating this expression.
+    python_scope: u32,
     role: Role,
     // Some("") for complex receivers. These must never fall through to locals.
     receiver: Option<Name>,
@@ -63,6 +65,9 @@ struct Definition {
     // Usually the prefix before a declaration takes effect. A Python
     // comprehension also has a visible result expression before this gap.
     hidden: std::ops::Range<u32>,
+    // A Python loop binds its target on entry to the body. After the
+    // body an earlier binding can still apply if there were no iterations.
+    loop_body_end: u32,
     owner: Option<Name>,
     hint: Option<Name>,
     signature: Name,
@@ -71,8 +76,15 @@ struct Definition {
 }
 
 impl Definition {
-    fn visible_at(&self, byte: u32) -> bool {
-        self.scope.contains(&byte) && !self.hidden.contains(&byte)
+    fn hidden_at(&self, n: &Occurrence) -> bool {
+        // A closure can read an enclosing loop target even if its body
+        // appears before the loop. A comprehension's own gap still applies.
+        self.hidden.contains(&n.byte)
+            && !(self.loop_body_end != 0 && n.python_scope > self.scope.start)
+    }
+
+    fn visible_at(&self, n: &Occurrence) -> bool {
+        self.scope.contains(&n.byte) && !self.hidden_at(n)
     }
 }
 
@@ -81,10 +93,26 @@ struct Import {
     name: String,
     alias: String,
     line: u32,
+    byte: u32,
     statement: String,
     global: bool,
     local: bool,
+    // Beyond a conditional class import's suite, lookup might still reach
+    // an outer binding.
+    class_suite_end: Option<u32>,
     scope: std::ops::Range<u32>,
+}
+
+impl Import {
+    fn conditional_at(&self, n: &Occurrence) -> bool {
+        self.class_suite_end.is_some_and(|end| n.byte >= end)
+    }
+
+    fn visible_at(&self, n: &Occurrence) -> bool {
+        self.scope.contains(&n.byte)
+            && (self.class_suite_end.is_none()
+                || n.python_scope == self.scope.start && self.byte <= n.byte)
+    }
 }
 
 pub struct Symbols {

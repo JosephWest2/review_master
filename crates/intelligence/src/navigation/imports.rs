@@ -96,6 +96,7 @@ impl Symbols {
             let global = text.starts_with("global using ");
             let mut scope = 0..u32::MAX;
             let mut local = false;
+            let mut class_suite_end = None;
             let mut parent = node.parent();
             while let Some(p) = parent {
                 // Python control-flow suites do not create lexical scopes.
@@ -111,7 +112,9 @@ impl Symbols {
                     )
                 {
                     scope = p.start_byte() as u32..p.end_byte() as u32;
-                    // A Python class attribute is not a local in its methods.
+                    if self.grammar == Grammar::Python && p.kind() == "class_definition" {
+                        class_suite_end = node.parent().map(|suite| suite.end_byte() as u32);
+                    }
                     local = matches!(
                         (self.grammar, p.kind()),
                         (Grammar::Rust, "block") | (Grammar::Python, "function_definition")
@@ -131,9 +134,11 @@ impl Symbols {
                         name: name.into(),
                         alias: alias.into(),
                         line,
+                        byte: node.start_byte() as u32,
                         statement: text.chars().take(240).collect(),
                         global,
                         local,
+                        class_suite_end,
                         scope: scope.clone(),
                     });
                 }

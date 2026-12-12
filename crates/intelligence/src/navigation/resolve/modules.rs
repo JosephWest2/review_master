@@ -29,7 +29,7 @@ impl Index {
                         .then(|| (other, &other.symbols.imports[j]))
                 }));
         let imports = imports.filter(|(_, i)| {
-            (i.global || i.scope.contains(&n.byte))
+            (i.global || i.visible_at(n))
                 && (i.alias == "*" || i.alias == receiver.unwrap_or(&n.name))
         });
         self.resolve_imports(f, n, receiver, imports, Vec::new())
@@ -50,6 +50,7 @@ impl Index {
         // names a module for which there is no declaration to list.
         let mut unresolved = !hits.is_empty();
         for (origin, i) in imports {
+            unresolved |= i.conditional_at(n);
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 continue;

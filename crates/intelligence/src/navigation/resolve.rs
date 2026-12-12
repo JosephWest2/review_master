@@ -167,7 +167,7 @@ impl Index {
                 let receiver = receiver.trim_start_matches('$');
                 let bound = f
                     .named(receiver)
-                    .filter(|d| d.visible_at(n.byte))
+                    .filter(|d| d.visible_at(n))
                     .min_by_key(|d| d.scope.len());
                 hint = bound.and_then(|d| d.hint.as_deref());
                 if (bound.is_none()
@@ -206,7 +206,7 @@ impl Index {
         let mut depth = usize::MAX;
         for d in f.named(name) {
             if !d.scope.contains(&n.byte)
-                || (d.hidden.contains(&n.byte) && f.symbols.names[d.pos as usize].byte != n.byte)
+                || (d.hidden_at(n) && f.symbols.names[d.pos as usize].byte != n.byte)
                 || !accepts(n.role, d.kind)
             {
                 continue;
@@ -226,6 +226,9 @@ impl Index {
                 depth = d.scope.len()
             }
             if d.scope.len() == depth {
+                if (d.hidden.end..d.loop_body_end).contains(&n.byte) {
+                    scoped.clear();
+                }
                 scoped.push((f, d))
             }
         }
@@ -255,25 +258,43 @@ impl Index {
             }
             scoped.clear();
         }
-        // A block use or function import binds the alias in that scope, even
+        // A block use or Python import binds the alias in that scope, even
         // when resolution fails. Only the innermost imports can compete.
         if matches!(g, Rust | Python) {
             let local = f.symbols.imports.iter().filter(|i| {
-                i.local
-                    && i.scope.contains(&n.byte)
+                i.visible_at(n)
                     && i.alias == name
-                    && (g == Rust || i.line <= n.span.line)
+                    && match g {
+                        Rust => i.local,
+                        _ => i.byte <= n.byte || n.python_scope > i.scope.start,
+                    }
             });
-            if let Some(width) = local.clone().map(|i| i.scope.len()).min()
-                && (width < depth || g == Python && width == depth && !n.definition)
+            if let Some(inner) = local.clone().min_by_key(|i| i.scope.len())
+                && (inner.scope.len() < depth
+                    || g == Python && inner.scope.len() == depth && !n.definition)
             {
                 // Python can assign or import the same local on different
                 // paths. Rust lets hide an item in the same block.
-                if width < depth {
+                let local = local.filter(|i| i.scope == inner.scope);
+                if inner.scope.len() < depth
+                    && (inner.class_suite_end.is_none()
+                        || !local.clone().any(|i| i.conditional_at(n)))
+                {
                     scoped.clear();
                 }
-                let imports = local.filter(|i| i.scope.len() == width).map(|i| (f, i));
-                return self.resolve_imports(f, n, None, imports, scoped);
+                if inner.class_suite_end.is_some() {
+                    // Class attributes normally stay out of lexical lookup.
+                    // A competing assignment here can rebind the import.
+                    scoped.extend(
+                        f.named(name)
+                            .filter(|d| {
+                                d.scope == inner.scope
+                                    && f.symbols.names[d.pos as usize].byte < n.byte
+                            })
+                            .map(|d| (f, d)),
+                    );
+                }
+                return self.resolve_imports(f, n, None, local.map(|i| (f, i)), scoped);
             }
         }
         if !scoped.is_empty()
@@ -434,7 +455,7 @@ impl Index {
                     continue;
                 }
                 if let Some(d) = local
-                    && (f.path != file.path || site.receiver.is_some() || !d.visible_at(site.byte))
+                    && (f.path != file.path || site.receiver.is_some() || !d.visible_at(site))
                 {
                     continue;
                 }

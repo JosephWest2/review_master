@@ -906,3 +906,202 @@ int run() {
         );
     }
 }
+
+// Type-only constructor references, destructured defaults and Python scope boundaries.
+#[test]
+fn java_constructor_references_require_a_type() {
+    let mut index = java_bills();
+    let path = "report/App.java";
+    let src = "package report;
+import prices.Bill;
+import java.util.function.Supplier;
+class App {
+  String Bill = \"value\";
+  Supplier<prices.Bill> ctor() { return Bill::new; }
+  Supplier<prices.Bill> generic(String Bill) { return Bill::/* ctor */<String>new; }
+  Supplier<String> method() { return Bill::trim; }
+  int length() { return Bill.length(); }
+}";
+    add(&mut index, path, src, false);
+    for (expr, expected) in [
+        ("Bill::new", ("prices/Bill.java", 1)),
+        ("Bill::/* ctor */<String>new", ("prices/Bill.java", 1)),
+        ("Bill::trim", (path, 5)),
+        ("Bill.length", (path, 5)),
+    ] {
+        let result = lookup(&index, path, src, expr);
+        let Answer::Jump { target, .. } = result else {
+            panic!("{expr}: {result:?}");
+        };
+        assert_eq!((target.path, target.span.line), expected, "{expr}");
+    }
+}
+
+#[test]
+fn catch_shorthand_defaults_bind_only_the_left_side() {
+    for path in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        scoped_uses(
+            path,
+            "const message = 'outer';
+const fallback = 'default';
+try {} catch ({message = §fallback}) {
+  log(§message, §fallback);
+  try {} catch ({reason: {message = 'inner'}}) { log(§message); }
+  log(§message);
+}
+try {} catch ({reason: message = 'inner'}) { log(§message); }
+try {} catch ({message}) { log(§message); }
+log(§message);",
+            &[
+                (2, 7),
+                (3, 16),
+                (2, 7),
+                (5, 27),
+                (3, 16),
+                (8, 24),
+                (9, 16),
+                (1, 7),
+            ],
+        );
+    }
+}
+
+#[test]
+fn python_class_imports_are_visible_only_while_executing_the_body() {
+    let mut index = Index::default();
+    let src = "def ping(): return 'outer'
+class Config:
+    before = ping(); from dep import ping
+    value = ping()
+    def method(self, default=ping()): return ping()
+    later = lambda: ping()
+    items = [ping() # result
+             for i in ping()]
+    class Nested:
+        value = ping()
+def outer():
+    class Inner:
+        from dep import ping
+        value = ping()
+    return ping()";
+    add(&mut index, "app.py", src, false);
+    add(&mut index, "dep.py", "def ping(): return 'inner'", false);
+    for (line, row) in src.lines().enumerate() {
+        for (col, _) in row.match_indices("ping()") {
+            let line = line as u32 + 1;
+            let expected = match line {
+                4 | 8 | 14 => "dep.py",
+                5 if row[..col].ends_with("default=") => "dep.py",
+                _ => "app.py",
+            };
+            let result = index.lookup("app.py", line, col as u32 + 1);
+            assert!(
+                matches!(&result, Answer::Jump {target,..} if target.path == expected && target.span.line == 1),
+                "{line} {col}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn python_imports_with_competing_bindings_offer_both_targets() {
+    let mut index = Index::default();
+    add(&mut index, "dep.py", "def ping(): pass", false);
+    for (path, src, expected) in [
+        (
+            "conditional.py",
+            "def ping(): pass
+class Config:
+    if flag:
+        from dep import ping
+    value = ping()",
+            1,
+        ),
+        (
+            "assignment.py",
+            "class Config:
+    from dep import ping
+    ping = lambda: 0
+    value = ping()",
+            3,
+        ),
+        (
+            "module.py",
+            "def ping(): pass
+def read(): return ping()
+from dep import ping",
+            1,
+        ),
+    ] {
+        add(&mut index, path, src, false);
+        let result = lookup(&index, path, src, "ping()");
+        let Answer::Matches { targets, .. } = result else {
+            panic!("{path}: {result:?}");
+        };
+        assert_eq!(
+            targets
+                .iter()
+                .map(|t| (t.path, t.span.line))
+                .collect::<Vec<_>>(),
+            [(path, expected), ("dep.py", 1)]
+        );
+    }
+}
+
+#[test]
+fn python_closures_capture_later_imports_and_loop_targets() {
+    let mut index = Index::default();
+    let src = "def ping(): return 'outer'
+def run():
+    def read(): return ping()
+    later = lambda: ping()
+    from dep import compute as ping
+    return read(), later()";
+    add(&mut index, "app.py", src, false);
+    add(&mut index, "dep.py", "def compute(): return 'inner'", false);
+    for line in [3, 4] {
+        let col = src.lines().nth(line - 1).unwrap().find("ping").unwrap();
+        let result = index.lookup("app.py", line as u32, col as u32 + 1);
+        assert!(
+            matches!(&result, Answer::Jump {target,..} if target.path=="dep.py"),
+            "{result:?}"
+        );
+    }
+    scoped_uses(
+        "loop.py",
+        "x = 0
+def run(rows):
+    def read(): return §x
+    later = lambda: §x
+    if rows:
+        for x in rows: pass
+    return read(), later()
+print(§x)",
+        &[(6, 13), (6, 13), (1, 1)],
+    );
+}
+
+#[test]
+fn python_conditional_module_loop_can_leave_either_binding() {
+    let mut index = Index::default();
+    let src = "x = -1
+if __name__ == '__main__':
+    for x in [x, 2]:
+        print(x)
+print(x)";
+    add(&mut index, "main.py", src, false);
+    for (line, col, expected) in [(3, 15, 1), (4, 15, 3)] {
+        let result = index.lookup("main.py", line, col);
+        assert!(
+            matches!(&result, Answer::Jump {target,..} if target.span.line==expected),
+            "{result:?}"
+        );
+    }
+    let Answer::Matches { targets, .. } = index.lookup("main.py", 5, 7) else {
+        panic!("the suite or the loop might not run");
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+        [1, 3]
+    );
+}

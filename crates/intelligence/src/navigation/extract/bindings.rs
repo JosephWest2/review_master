@@ -41,7 +41,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     true
                 }
                 "pair_pattern" => field == "value",
-                "assignment_pattern" => field == "left",
+                "assignment_pattern" | "object_assignment_pattern" => field == "left",
                 "function_declarator" if field == "declarator" => {
                     callable = true;
                     true
@@ -234,7 +234,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 scope = range(e.node);
                 break;
             }
-            if !scoped
+            // Python suites do not create a scope, including at module level.
+            if g != Grammar::Python
+                && !scoped
                 && matches!(
                     block,
                     "block"
@@ -364,13 +366,16 @@ impl<'t, 's> Site<'_, 't, 's> {
             .map(simple)
             .filter(|s| !s.is_empty() && *s != "var")
             .map(|s| intern(pool, s));
+        let mut loop_body_end = 0;
         let hidden = if let Some((region, gap)) = pattern_scope {
             scope = region;
             gap
         } else if g == Grammar::Python && k == "for_statement" {
             // The iterable is evaluated before the first assignment. A normal
             // for target, unlike a comprehension target, stays in this scope.
-            0..p.child_by_field_name("body")?.start_byte() as u32
+            let body = range(p.child_by_field_name("body")?);
+            loop_body_end = body.end;
+            0..body.start
         } else if matches!(g, Grammar::C | Grammar::Cpp) && kind == Variable && k == "declaration" {
             // The name becomes visible after its own declarator, including
             // array bounds, but before its initializer or the next declarator.
@@ -433,6 +438,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             pos: 0,
             scope,
             hidden,
+            loop_body_end,
             owner,
             hint,
             signature,
