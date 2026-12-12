@@ -94,11 +94,16 @@ export async function browserSelections(page, { agent, review }) {
               const box = range.getBoundingClientRect();
               return [box.left + 0.25, box.top + box.height / 2];
             }, offset);
-        async function dragTo(text, offset) {
-          await page.mouse.move(...(await at(bidi, 0)));
+        async function dragTo(text, offset, from = bidi) {
+          await page.mouse.move(...(await at(from, 0)));
           await page.mouse.down();
           await page.mouse.move(...(await at(text, offset)), { steps: 10 });
           await page.mouse.up();
+        }
+        async function extendTo(text, offset) {
+          await page.keyboard.down("Shift");
+          await page.mouse.click(...(await at(text, offset)));
+          await page.keyboard.up("Shift");
         }
         const shared = await at("row 6", 3);
         await dragTo("row 6", 3);
@@ -115,9 +120,7 @@ export async function browserSelections(page, { agent, review }) {
         await check("outside selection", "head", [headLine + 1, headLine + 1], "row 7");
 
         await dragTo(bidi, 4);
-        await page.keyboard.down("Shift");
-        await page.mouse.click(...shared);
-        await page.keyboard.up("Shift");
+        await extendTo("row 6", 3);
         await check("shift click", side, [6, 8], `${bidi}\nanother\nrow`, [1, 3]);
 
         // A drag up to the first column ends with the previous newline.
@@ -127,6 +130,20 @@ export async function browserSelections(page, { agent, review }) {
         await check("past newline", "head", [headLine, headLine], "row 6");
         await page.mouse.move(...(await at("another", 3)));
         await check("on newline", side, [6, 7], `${bidi}\nanother\n`, [1, 8]);
+
+        if (side === "base") {
+          // A deletion is a valid display boundary for a head selection.
+          for (const [action, before] of [
+            ["extend", "row 4"],
+            ["shrink", "row 6"],
+          ]) {
+            await dragTo(before, 3, "row 4");
+            await extendTo("another", 4);
+            await check(`${action} on deletion`, "base", [7, 7], "another");
+            await page.mouse.move(...(await at("row 5", 3)));
+            await check(`${action} to gap`, "head", [4, 5], "row 4\nrow 5\n", [1, 6]);
+          }
+        }
       }
 
       await jump(side, 6);

@@ -250,11 +250,15 @@ export function renderCode(
     );
     const data = rows.data.get(row);
     if (!data) return;
+    // In unified view the only visible cell can be on the other side.
+    // It still gives the selection a display boundary. The anchor chooses
+    // the source and selectedRange skips cells missing from that source.
     const side =
-      force ??
-      ((split ? x - box.left >= host.clientWidth / 2 : data.head)
-        ? "head"
-        : "base");
+      force && (split || data[force])
+        ? force
+        : (split ? x - box.left >= host.clientWidth / 2 : data.head)
+          ? "head"
+          : "base";
     return hits.get(row)?.(x, y, side, boundary);
   }
   function point(x: number, y: number) {
