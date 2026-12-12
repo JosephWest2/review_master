@@ -70,7 +70,7 @@ pub async fn ensure_running() -> Result<()> {
     ready.context("timed out starting rvw serve")?
 }
 
-fn connection_limit() -> usize {
+fn connection_limits() -> Result<rvw_server::Limits> {
     use rustix::process::{Resource::Nofile, getrlimit, setrlimit};
     // macOS can report an unlimited hard limit but reject values above
     // kern.maxfilesperproc. Try progressively smaller raises in that case.
@@ -84,12 +84,19 @@ fn connection_limit() -> usize {
         }
         target /= 2;
     }
-    // Leave descriptors for private commands, SQLite, Git pipes and pairing.
-    getrlimit(Nofile)
-        .current
-        .unwrap_or(u64::MAX)
-        .saturating_sub(64)
-        .clamp(1, 512) as usize
+    let files = getrlimit(Nofile).current.unwrap_or(u64::MAX);
+    ensure!(
+        files >= 80,
+        "rvw serve needs at least 80 open files (limit is {files}). Raise the file limit before starting the daemon"
+    );
+    // Budget for the runtime, listeners, SQLite, Git pipes and launch file
+    // even with every handshake and both HTTP transports occupied.
+    let available = files as usize - 32 - control::HANDSHAKES - control::QUEUE;
+    let public = ((available - rvw_server::SHORT_COMMANDS) / 2).min(512);
+    Ok(rvw_server::Limits {
+        public,
+        waits: (available - public - rvw_server::SHORT_COMMANDS).min(4096),
+    })
 }
 
 pub async fn serve(detached: bool) -> Result<()> {
@@ -107,7 +114,7 @@ pub async fn serve(detached: bool) -> Result<()> {
 }
 
 async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
-    let limit = connection_limit();
+    let limits = connection_limits()?;
     let socket = dir.join("daemon.sock");
     let lock = if detached {
         data::inherited_lock(dir)?
@@ -145,8 +152,8 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     eprintln!("Review Master listening at http://{address}");
 
     let (shutdown, receiver) = oneshot::channel();
-    let (private, commands) = tokio::sync::mpsc::channel(4);
-    let server = rvw_server::serve(http, api.clone(), limit, commands, async move {
+    let (private, commands) = tokio::sync::mpsc::channel(control::QUEUE);
+    let server = rvw_server::serve(http, api.clone(), limits, commands, async move {
         let _ = receiver.await;
     });
     tokio::pin!(server);

@@ -290,7 +290,7 @@ impl Change {
     }
 }
 
-fn apply(changes: &[Change]) -> Result<()> {
+fn apply(changes: &[Change], verify_claude: Option<(PathBuf, Value)>) -> Result<()> {
     let staged = changes
         .iter()
         .map(|c| c.stage(&c.after))
@@ -307,6 +307,25 @@ fn apply(changes: &[Change]) -> Result<()> {
             }
             return Err(e).with_context(|| format!("Updating {}", change.path.display()));
         }
+    }
+    if let Some((path, expected)) = verify_claude {
+        let (current, _) = read(&path)?;
+        let config = serde_json::from_str::<Value>(
+            current
+                .as_deref()
+                .unwrap_or_default()
+                .trim_start_matches('\u{feff}'),
+        )
+        .ok();
+        ensure!(
+            config.is_some_and(|v| v["mcpServers"][NAME] == expected),
+            "Could not verify {NAME} in {}. Quit Claude Code and rerun rvw install",
+            path.display()
+        );
+        println!(
+            "Verified {NAME} by reading back {}. Restart Claude Code if it is running. A running client may rewrite this file.",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -338,17 +357,15 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         paths.push(google.join("config/mcp_config.json"));
     }
     // The shared directory alone does not identify the legacy client.
-    if remove
-        || env::var_os("PATH").is_some_and(|path| {
-            env::split_paths(&path).any(|dir| {
-                dir.join("gemini")
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
-            })
+    let legacy = gemini.join("settings.json");
+    let has_legacy = env::var_os("PATH").is_some_and(|path| {
+        env::split_paths(&path).any(|dir| {
+            dir.join("gemini")
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
         })
-    {
-        paths.push(gemini.join("settings.json"));
-    }
+    });
+    paths.push(legacy.clone());
     if config.try_exists()? || claude.unwrap_or_else(|| home.join(".claude")).is_dir() {
         paths.push(config);
     }
@@ -358,11 +375,20 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         serde_json::from_str(before.as_deref().unwrap_or("{}"))?;
     let mut changes = vec![];
     let mut verify_claude = None;
+    let mut detected = false;
+    let mut actions = Vec::new();
     for path in paths {
+        // Only an exact receipt match may be removed when Gemini disappears.
+        let stale = path == legacy && !has_legacy;
+        let remove = remove || stale;
+        if remove && !path.to_str().is_some_and(|k| receipts.contains_key(k)) {
+            continue;
+        }
         let parent = path.parent().unwrap();
         if !parent.try_exists()? {
             continue;
         }
+        detected |= !stale;
         if !parent.symlink_metadata()?.is_dir()
             || path
                 .symlink_metadata()
@@ -375,9 +401,6 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
             .to_str()
             .context("Expected UTF-8 configuration path")?
             .to_owned();
-        if remove && !receipts.contains_key(&key) {
-            continue;
-        }
         let (original, mode) = read(&path)?;
         let text = original.as_deref().unwrap_or_default();
         let mut receipt=receipts.get(&key).cloned().unwrap_or_else(|| {
@@ -428,12 +451,20 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
                 println!("  {server}");
             }
         }
+        actions.push(if remove {
+            "Removed"
+        } else {
+            "Added or repaired"
+        });
         changes.push(Change {
             path,
             before: original,
             after: (!delete).then_some(next),
             mode,
         });
+    }
+    if !remove && !detected {
+        println!("No supported MCP clients detected.");
     }
     if dry {
         if !remove {
@@ -442,7 +473,6 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         return Ok(());
     }
     if !changes.is_empty() {
-        let configs = changes.len();
         data::directory()?;
         let after = if receipts.is_empty() {
             None
@@ -457,34 +487,10 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
                 mode,
             });
         }
-        apply(&changes)?;
-        for change in &changes[..configs] {
-            let action = if remove {
-                "Removed"
-            } else {
-                "Added or repaired"
-            };
-            println!("{action} {NAME} in {}", change.path.display());
-        }
     }
-    if let Some((path, expected)) = verify_claude {
-        let (current, _) = read(&path)?;
-        let config = serde_json::from_str::<Value>(
-            current
-                .as_deref()
-                .unwrap_or_default()
-                .trim_start_matches('\u{feff}'),
-        )
-        .ok();
-        ensure!(
-            config.is_some_and(|v| v["mcpServers"][NAME] == expected),
-            "Could not verify {NAME} in {}. Quit Claude Code and rerun rvw install",
-            path.display()
-        );
-        println!(
-            "Verified {NAME} in {}. Restart Claude Code if it is running.",
-            path.display()
-        );
+    apply(&changes, verify_claude)?;
+    for (change, action) in changes.iter().zip(actions) {
+        println!("{action} {NAME} in {}", change.path.display());
     }
     if !remove {
         open(None)
@@ -564,6 +570,27 @@ mod tests {
         );
     }
     #[test]
+    fn claude_verification_checks_the_published_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".claude.json");
+        let expected =
+            json!({"type":"stdio","command":"rvw","args":["mcp"],"env":{"RVW_PORT":"0"}});
+        let before = json!({"mcpServers":{NAME:expected}});
+        fs::write(&path, before.to_string()).unwrap();
+        // The pre-write entry matches. Only a fresh read can see the mismatch.
+        let mut after = before.clone();
+        after["mcpServers"][NAME]["env"]["RVW_PORT"] = json!("1");
+        let change = Change {
+            path: path.clone(),
+            before: Some(before.to_string()),
+            after: Some(after.to_string()),
+            mode: fs::metadata(&path).unwrap().mode() & 0o777,
+        };
+        let err = apply(&[change], Some((path, expected))).unwrap_err();
+        assert!(err.to_string().contains("Quit Claude Code"));
+    }
+
+    #[test]
     fn failure_during_publish_restores_previous_configurations() {
         let tmp = tempfile::tempdir().unwrap();
         let changes = ["a", "b"].map(|name| Change {
@@ -573,7 +600,7 @@ mod tests {
             mode: 0o600,
         });
         fs::write(&changes[1].path, "concurrent edit").unwrap();
-        assert!(apply(&changes).is_err());
+        assert!(apply(&changes, None).is_err());
         assert!(!changes[0].path.exists());
         assert_eq!(
             fs::read_to_string(&changes[1].path).unwrap(),

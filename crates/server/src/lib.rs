@@ -3,6 +3,7 @@
 mod api;
 mod dispatch;
 pub mod operations;
+mod write_deadline;
 pub use api::Api;
 
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -25,6 +26,7 @@ use hyper_util::{
 use include_dir::{Dir, include_dir};
 use std::time::Duration;
 use tokio::{
+    io::BufReader,
     net::{TcpListener, UnixStream},
     sync::{mpsc, watch},
     task::JoinSet,
@@ -44,9 +46,30 @@ pub async fn bind(port: u16) -> Result<TcpListener> {
 
 const CSP: &str = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 
+// Discard refused bodies a frame at a time so the peer can read the
+// refusal before close. Pairing alone carries a fixed-size key in the body.
+async fn drain_body(body: Body, mut key: &mut [u8]) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut frames = Limited::new(body, 2 << 20);
+        let mut fits = true;
+        while let Some(frame) = frames.frame().await {
+            let Ok(frame) = frame else { return false };
+            if let Ok(bytes) = frame.into_data() {
+                if let Some(dst) = key.split_off_mut(..bytes.len()) {
+                    dst.copy_from_slice(&bytes);
+                } else {
+                    fits = false;
+                }
+            }
+        }
+        fits && key.is_empty()
+    })
+    .await
+    .unwrap_or(false)
+}
+
 async fn discard(body: Body) {
-    let mut frames = Limited::new(body, 2 << 20);
-    while let Some(Ok(_)) = frames.frame().await {}
+    drain_body(body, &mut []).await;
 }
 
 /// A failed accept is local to the listener. Remember error kinds across
@@ -86,11 +109,18 @@ impl AcceptRetry {
     }
 }
 
+pub const SHORT_COMMANDS: usize = 12;
+
+pub struct Limits {
+    pub public: usize,
+    pub waits: usize,
+}
+
 pub async fn serve(
     listener: TcpListener,
     api: Api,
-    limit: usize,
-    mut private: mpsc::Receiver<UnixStream>,
+    limits: Limits,
+    mut private: mpsc::Receiver<BufReader<UnixStream>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let authority = listener.local_addr()?.to_string();
@@ -126,13 +156,7 @@ pub async fn serve(
             async move {
                 let mut response = match rejection {
                     Some(message) => {
-                        // Closing with an unread POST body can reset the connection
-                        // before the client receives the refusal. Bound both costs.
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(5),
-                            discard(request.into_body()),
-                        )
-                        .await;
+                        discard(request.into_body()).await;
                         (StatusCode::FORBIDDEN, message).into_response()
                     }
                     None => match tokio::time::timeout(
@@ -167,6 +191,9 @@ pub async fn serve(
 
     // CLI and MCP traffic uses the private socket with the same HTTP router,
     // authentication and deadlines. Public connections cannot take its slots.
+    let private_app = app.clone().layer(axum::Extension(std::sync::Arc::new(
+        tokio::sync::Semaphore::new(limits.waits),
+    )));
     let mut connections = JoinSet::new();
     let mut commands = JoinSet::new();
     let mut retry = AcceptRetry::default();
@@ -177,13 +204,13 @@ pub async fn serve(
             _ = &mut shutdown => break,
             _ = connections.join_next(), if !connections.is_empty() => {},
             _ = commands.join_next(), if !commands.is_empty() => {},
-            Some(stream) = private.recv(), if commands.len()<16 => {
-                commands.spawn(connection(stream,app.clone(),drain.clone()));
+            Some(stream) = private.recv(), if commands.len()<limits.waits + SHORT_COMMANDS => {
+                commands.spawn(connection(stream,private_app.clone(),drain.clone()));
             }
             (stream,_) = retry.accept(|| listener.accept()) => {
                 // An idle peer can observe EOF before join_next wins the select.
                 while connections.try_join_next().is_some() {}
-                if connections.len()<limit {
+                if connections.len()<limits.public {
                     connections.spawn(connection(stream,app.clone(),drain.clone()));
                 }
             }
@@ -204,8 +231,13 @@ async fn connection(
     // Hyper restarts this timer on every idle transition, including keep-alive.
     let connection = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
+        // Bound Hyper's adaptive read buffer too, including during discard.
+        .max_buf_size(16 * 1024)
         .header_read_timeout(Duration::from_secs(5))
-        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+        .serve_connection(
+            TokioIo::new(write_deadline::WriteDeadline::new(stream)),
+            TowerToHyperService::new(app),
+        );
     tokio::pin!(connection);
     tokio::select! {
         _ = &mut connection => {},
@@ -278,5 +310,54 @@ mod tests {
     #[tokio::test]
     async fn refused_body_drops_each_chunk_before_reading_the_next() {
         discard(Body::new(Chunks(Bytes::from(vec![1; 65536]), 0))).await;
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_routes_never_collect_the_body() {
+        use hyper::service::Service;
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let service = TowerToHyperService::new(api::routes(api));
+        for path in ["/api/list_reviews", "/owner/comment", "/pair"] {
+            let request = Request::post(path)
+                .header("origin", "http://127.0.0.1:0")
+                .body(Body::new(Chunks(Bytes::from(vec![1; 65536]), 0)))
+                .unwrap();
+            assert_eq!(
+                service.call(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_deadline_starts_only_when_the_peer_stops_reading() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let app = Router::new().route(
+            "/",
+            get(async || {
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                "x".repeat(4096)
+            }),
+        );
+        let (_stop, drain) = watch::channel(());
+        for reads in [false, true] {
+            let (mut peer, socket) = tokio::io::duplex(256);
+            peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let task = tokio::spawn(connection(socket, app.clone(), drain.clone()));
+            let start = tokio::time::Instant::now();
+            if reads {
+                let mut response = String::new();
+                peer.read_to_string(&mut response).await.unwrap();
+                assert!(response.ends_with(&"x".repeat(4096)));
+            }
+            tokio::time::timeout(Duration::from_secs(52), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(start.elapsed().as_secs(), if reads { 45 } else { 50 });
+        }
     }
 }

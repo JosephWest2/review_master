@@ -52,9 +52,12 @@ with the argument `mcp`, then run `rvw open`.
 The installer looks for the client directories, including `.claude`, or Claude's user
 file. Antigravity uses the `.gemini/config` directory. The older Gemini CLI must also
 have a `gemini` executable on PATH for installation, since both clients use `.gemini`.
-For Claude Code the installer edits just the user entry, then reads it back to verify
-the command, arguments and environment. Restart Claude Code if it was already running.
-If verification fails, quit the client and rerun `rvw install`.
+If Gemini CLI is no longer on PATH, reinstalling removes its old entry only if it
+still matches the receipt. The installer reports removals and says when it finds no clients.
+For Claude Code the installer edits just the user entry and reads it back to verify
+the command, arguments and environment at that moment. Restart Claude Code if it is
+running. It may rewrite the file. If the entry disappears or verification fails,
+quit the client and rerun `rvw install`.
 All entries specify the absolute command, arguments and the non-secret `HOME`,
 `XDG_DATA_HOME` and `RVW_PORT` in `env`. Git still needs to be on the client's path.
 Codex offers explicit forwarding through `env_vars`, [Gemini filters inherited
@@ -119,12 +122,23 @@ nothing is running. SIGINT and SIGTERM also request an orderly shutdown.
 A startup lock serialises concurrent commands. A private Unix socket carries the daemon's
 semantic version, executable hash, listening port and shutdown requests. CLI and
 MCP requests use HTTP over this same socket with the usual token and request checks.
-The daemon tries to raise its file limit, reserves descriptors for local work and
-closes excess loopback connections immediately. Idle connections, including keep-alive,
-get five seconds to send the next request headers. A newer command
-replaces an older daemon. At the same version a changed executable or a different requested
-port also triggers replacement. A command reuses a matching or newer daemon, and an explicit
-`rvw serve` reports that it is already running in that case.
+The daemon tries to raise its open-file limit and needs at least 80. It sets aside
+32 descriptors for local work, 16 for control connections, four for queued commands
+and 12 for short private requests. Half the remainder (rounded down, at most 512)
+is for loopback connections. Excess loopback connections close immediately. The rest
+allows up to 4,096 held private waits. When all those waits are occupied, another
+wait checks for events immediately and returns the usual timeout with its cursor
+if there are none. This leaves room for commands such as `rvw gate` even when the
+browser listener is full.
+
+The HTTP buffer for request headers is 16 KiB. Idle connections, including keep-alive,
+get five seconds to send the next request headers. The daemon drops a connection after
+five seconds without progress on a blocked write. Waiting for feedback or for the next
+event does not start that timer.
+
+A newer command replaces an older daemon. At the same version a changed executable or a
+different requested port also triggers replacement. A command reuses a matching or newer
+daemon, and an explicit `rvw serve` reports that it is already running in that case.
 
 The default address is `http://127.0.0.1:4810`. The client is at `/` and `GET /health` returns
 `ok`. Set `RVW_PORT` to select a port. If it is occupied, the command reports the conflict.

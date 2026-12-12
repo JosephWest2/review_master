@@ -1,7 +1,7 @@
 use super::*;
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::{FromRequest, Path, State},
     http::HeaderMap,
     routing::post,
 };
@@ -191,6 +191,11 @@ fn json_response(status: StatusCode, value: Value) -> Response {
 pub(super) fn failure(status: StatusCode, code: &str, message: &str) -> Response {
     json_response(status, json!({"error":{"code":code,"message":message}}))
 }
+async fn refuse(body: Body) -> Response {
+    discard(body).await;
+    unauthorized()
+}
+
 fn unauthorized() -> Response {
     failure(
         StatusCode::UNAUTHORIZED,
@@ -200,11 +205,12 @@ fn unauthorized() -> Response {
 }
 
 async fn agent(
-    State(api): State<Api>,
+    State(mut api): State<Api>,
+    waits: Option<axum::Extension<Arc<tokio::sync::Semaphore>>>,
     Path(name): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> Response {
+    let headers = request.headers();
     let mut auth = headers.get_all(header::AUTHORIZATION).iter();
     if auth
         .next()
@@ -215,7 +221,7 @@ async fn agent(
         || headers.contains_key("x-rvw-browser")
         || headers.contains_key(header::COOKIE)
     {
-        return unauthorized();
+        return refuse(request.into_body()).await;
     }
     let mut sessions = headers.get_all("x-rvw-session").iter();
     let session = sessions
@@ -224,17 +230,23 @@ async fn agent(
         .unwrap_or_default()
         .trim();
     if api.sensitive(session) {
+        discard(request.into_body()).await;
         return failure(StatusCode::BAD_REQUEST, "invalid", CREDENTIAL);
     }
     let Some(session) = rvw_core::AgentSession::new(session.to_owned())
         .ok()
         .filter(|_| sessions.next().is_none())
     else {
+        discard(request.into_body()).await;
         return failure(
             StatusCode::BAD_REQUEST,
             "invalid",
             "Supply a nonempty caller session",
         );
+    };
+    let body = match Bytes::from_request(request, &api).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
     };
     if name == "schema" {
         return json_response(
@@ -248,6 +260,19 @@ async fn agent(
     let input = match parse(&api, &body) {
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
+    };
+    // Never park a wait in the slots reserved for short commands. At the
+    // file budget, still check for events and return the usual poll cursor.
+    let _permit = if let Some(axum::Extension(waits)) = waits
+        && op.action == operations::Action::Wait
+    {
+        let permit = waits.try_acquire_owned().ok();
+        if permit.is_none() {
+            api.wait_limit = Duration::ZERO;
+        }
+        permit
+    } else {
+        None
     };
     api.respond(api.dispatch(op, session, input).await)
 }
@@ -266,14 +291,10 @@ fn parse(api: &Api, body: &Bytes) -> Result<Value, &'static str> {
     Ok(value)
 }
 
-async fn owner(
-    State(api): State<Api>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !same_origin(&api, &headers) {
-        return unauthorized();
+async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
+    let headers = request.headers();
+    if !same_origin(&api, headers) {
+        return refuse(request.into_body()).await;
     }
     let mut credentials = headers.get_all("x-rvw-browser").iter();
     let Some((id, key)) = credentials
@@ -283,10 +304,10 @@ async fn owner(
         .and_then(|s| s.split_once('.'))
         .filter(|(_, key)| key.len() == 64 && credentials.next().is_none())
     else {
-        return unauthorized();
+        return refuse(request.into_body()).await;
     };
     let Ok(id) = id.parse() else {
-        return unauthorized();
+        return refuse(request.into_body()).await;
     };
     let browser = match api
         .store
@@ -294,8 +315,12 @@ async fn owner(
         .await
     {
         Ok(Some(browser)) => browser,
-        Ok(None) => return unauthorized(),
+        Ok(None) => return refuse(request.into_body()).await,
         Err(e) => return api.respond(Err(e)),
+    };
+    let body = match Bytes::from_request(request, &api).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
     };
     let input = match parse(&api, &body) {
         Ok(input) => input,
@@ -312,8 +337,12 @@ fn same_origin(api: &Api, headers: &HeaderMap) -> bool {
             .is_some_and(|v| v == api.origin.as_str())
 }
 
-async fn pair(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Response {
-    if !same_origin(&api, &headers) || !api.consume(&body) {
+async fn pair(State(api): State<Api>, headers: HeaderMap, body: Body) -> Response {
+    if !same_origin(&api, &headers) {
+        return refuse(body).await;
+    }
+    let mut ticket = [0; 5 + 64];
+    if !drain_body(body, &mut ticket).await || !api.consume(&ticket) {
         return unauthorized();
     }
     let Ok(key) = random_key() else {
@@ -371,17 +400,55 @@ mod tests {
         assert!(!path.exists());
     }
 
-    async fn wait_request(port: u16) -> TcpStream {
-        let address = address(port);
-        let mut stream = TcpStream::connect(address).await.unwrap();
+    fn wait_http(address: impl std::fmt::Display) -> String {
         let data = r#"{"session":"other","until":"response"}"#;
-        let request = format!(
+        format!(
             "POST /api/wait_for_feedback HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nX-Rvw-Session: listener\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
             "a".repeat(64),
             data.len()
-        );
+        )
+    }
+
+    async fn wait_request(port: u16) -> TcpStream {
+        let address = address(port);
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let request = wait_http(address);
         stream.write_all(request.as_bytes()).await.unwrap();
         stream
+    }
+
+    #[tokio::test]
+    async fn exhausted_private_wait_budget_still_serves_a_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = bind(0).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let api = Api::open(dir.path(), addr.port(), "a".repeat(64))
+            .await
+            .unwrap();
+        let (send, recv) = mpsc::channel(1);
+        let task = tokio::spawn(serve(
+            listener,
+            api,
+            Limits {
+                public: 1,
+                waits: 0,
+            },
+            recv,
+            std::future::pending(),
+        ));
+        let (mut client, server) = UnixStream::pair().unwrap();
+        send.send(BufReader::new(server)).await.unwrap();
+        client.write_all(wait_http(addr).as_bytes()).await.unwrap();
+        let mut response = String::new();
+        timeout(Duration::from_secs(3), client.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            response.contains("\"timed_out\":true") && response.contains("\"cursor\":null"),
+            "{response}"
+        );
+        task.abort();
     }
 
     #[tokio::test]
@@ -394,7 +461,10 @@ mod tests {
         let short = tokio::spawn(serve(
             listener,
             api.clone(),
-            16,
+            Limits {
+                public: 16,
+                waits: 16,
+            },
             mpsc::channel(1).1,
             std::future::pending(),
         ));
@@ -441,7 +511,10 @@ mod tests {
         let long = tokio::spawn(serve(
             listener,
             api,
-            16,
+            Limits {
+                public: 16,
+                waits: 16,
+            },
             mpsc::channel(1).1,
             std::future::pending(),
         ));

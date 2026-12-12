@@ -249,6 +249,7 @@ struct Db {
     now: Time,
     deliveries: BTreeMap<Id, Backoff>,
     claim_retry: Backoff,
+    browser_retry: Backoff,
     notify: watch::Sender<()>,
     changed: Cell<bool>,
     #[cfg(test)]
@@ -279,6 +280,7 @@ impl Store {
                         now: (settings.clock)(),
                         deliveries: BTreeMap::new(),
                         claim_retry: Backoff::default(),
+                        browser_retry: Backoff::default(),
                         settings,
                         notify,
                         changed: Cell::new(false),
@@ -578,12 +580,18 @@ impl Db {
                 "SELECT min(t) FROM (SELECT min(due) t FROM responses WHERE due IS NOT NULL
              AND review NOT IN (SELECT value FROM json_each(?))
              UNION ALL SELECT max(?,min(expires)) FROM threads WHERE expires IS NOT NULL
-             UNION ALL SELECT min(expires) FROM browsers
+             UNION ALL SELECT max(?,min(expires)) FROM browsers
              UNION ALL SELECT ?)",
             )?
-            .query_row(params![json!(failed), self.claim_retry.next, retry], |r| {
-                r.get(0)
-            })?)
+            .query_row(
+                params![
+                    json!(failed),
+                    self.claim_retry.next,
+                    self.browser_retry.next,
+                    retry
+                ],
+                |r| r.get(0),
+            )?)
     }
 
     fn end_delivery_retry(&mut self, id: Id, outcome: &str) {
@@ -597,7 +605,17 @@ impl Db {
         if self.panic_on_expire.replace(false) {
             panic!("fault in expire");
         }
-        self.transaction(|db| db.expire_browsers())?;
+        if self.now >= self.browser_retry.next {
+            match guarded(|| self.transaction(|db| db.expire_browsers())) {
+                Ok(()) => self.browser_retry = Backoff::default(),
+                Err(error) => {
+                    if self.browser_retry.delay == 0 {
+                        eprintln!("Browser expiry failed, retrying: {error}");
+                    }
+                    self.browser_retry.fail(self.now);
+                }
+            }
+        }
         let ids = self
             .sql
             .prepare_cached("SELECT review FROM responses WHERE due<=? ORDER BY due,review")?
@@ -715,6 +733,38 @@ mod tests {
             .dispatch(|db| {
                 // Undo after a backwards clock step can leave a retry without a hold.
                 db.deliveries.insert(42, Backoff::default());
+                db.expire()?;
+                assert_eq!(db.next_deadline()?, None);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_browser_expiry_does_not_block_claims_or_spin() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        store
+            .dispatch(|db| {
+                db.sql.execute_batch(
+                    "INSERT INTO browsers(digest,paired,last_used,expires) VALUES(zeroblob(32),0,0,0);
+                     INSERT INTO threads(scope,kind,intent,state,original,claimed_by,expires)
+                     VALUES('x','x','x','x','x','s',0);
+                     CREATE TRIGGER fail_browser BEFORE DELETE ON browsers
+                     BEGIN SELECT RAISE(ABORT,'fault'); END;",
+                )?;
+                db.expire()?;
+                assert!(
+                    !db.sql
+                        .prepare("SELECT 1 FROM threads WHERE claimed_by IS NOT NULL")?
+                        .exists([])?
+                );
+                assert!(db.browser_retry.next > db.now);
+                assert_eq!(db.next_deadline()?, Some(db.browser_retry.next));
+                db.sql.execute_batch("DROP TRIGGER fail_browser")?;
+                db.now = db.browser_retry.next;
                 db.expire()?;
                 assert_eq!(db.next_deadline()?, None);
                 Ok(())

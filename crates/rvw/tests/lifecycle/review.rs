@@ -1192,6 +1192,14 @@ fn idle_http_connections_leave_room_for_commands() {
     assert!(child.try_wait().unwrap().is_none());
     success(home.agent().arg("sessions").output().unwrap());
     success(home.agent().arg("list").output().unwrap());
+    fs::create_dir(home.root.path().join("repo/sub")).unwrap();
+    home.gate(false);
+    let mut shim = Mcp::new(&home);
+    shim.send(
+        "tools/call",
+        json!({"name":"list_reviews","arguments":{"repo":home.root.path().join("repo")}}),
+    );
+    assert_eq!(shim.receive()["isError"], false);
     assert_eq!(reader.read(&mut byte).unwrap(), 0);
     for stream in &mut idle {
         stream
@@ -1202,4 +1210,120 @@ fn idle_http_connections_leave_room_for_commands() {
     assert!(get(addr, "/health", &addr.to_string(), "").contains("200 OK"));
     home.stop();
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn held_private_waits_leave_room_for_list_and_gate() {
+    let home = Home::repo();
+    fs::create_dir(home.root.path().join("repo/sub")).unwrap();
+    success(
+        home.agent()
+            .args(["submit", "--head", "HEAD"])
+            .output()
+            .unwrap(),
+    );
+    let token = home.secret("token");
+    let mut waits = vec![];
+    for _ in 0..64 {
+        let (mut socket, addr) = home.connect();
+        socket.write_all(b"http\n").unwrap();
+        let mut ack = [0; 3];
+        socket.read_exact(&mut ack).unwrap();
+        assert_eq!(&ack, b"ok\n");
+        let body = r#"{"reviews":["rv_1"]}"#;
+        write!(socket,"POST /api/wait_for_feedback HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nX-Rvw-Session: author\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        waits.push(socket);
+    }
+    let start = Instant::now();
+    success(home.agent().arg("list").output().unwrap());
+    home.gate(false);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    home.owner("comment",json!({"review_id":"rv_1","revision":1,"intent":"must_fix","body":"Update","anchor":{"path":"f","lines":[1,1]}}));
+    for mut wait in waits {
+        let mut response = String::new();
+        wait.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 200") && response.contains("thread.created"),
+            "{response}"
+        );
+    }
+}
+
+#[test]
+fn private_handshake_preserves_pipelined_http() {
+    let home = Home::new();
+    success(home.command().output().unwrap());
+    let (mut socket, addr) = home.connect();
+    let request =
+        format!("http\nGET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    socket.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).unwrap();
+    assert!(
+        response.starts_with("ok\nHTTP/1.1 200") && response.ends_with("ok\n"),
+        "{response}"
+    );
+}
+
+#[test]
+fn daemon_reports_an_unusable_file_limit() {
+    let home = Home::new();
+    let daemon = home.command();
+    let output = Command::new("/bin/sh")
+        .env_clear()
+        .envs(daemon.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+        .args(["-c", "ulimit -n 65 && exec \"$0\" serve"])
+        .arg(daemon.get_program())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("at least 80 open files"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn install_without_gemini_removes_only_its_recorded_entry() {
+    let home = Home::new();
+    let root = home.root.path();
+    let settings = root.join(".gemini/settings.json");
+    fs::create_dir(root.join(".gemini")).unwrap();
+    let original = r#"{"other":true}"#;
+    fs::write(&settings, original).unwrap();
+    let launcher = root.join(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    let gemini = root.join("gemini");
+    fs::hard_link(&launcher, &gemini).unwrap();
+    let install = |args: &[&str]| {
+        success(
+            home.command()
+                .env("PATH", root)
+                .arg("install")
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    install(&[]);
+    fs::remove_file(gemini).unwrap();
+    let managed = fs::read_to_string(&settings).unwrap();
+    assert!(install(&["--dry-run"]).contains("Would remove"));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), managed);
+    fs::write(&settings, managed.replace("mcp\"", "custom\"")).unwrap();
+    assert!(install(&[]).contains("Unchanged"));
+    assert!(fs::read_to_string(&settings).unwrap().contains("custom"));
+    fs::write(&settings, managed).unwrap();
+    let message = install(&[]);
+    assert!(
+        message.contains("Removed") && message.contains("No supported MCP clients"),
+        "{message}"
+    );
+    assert_eq!(fs::read_to_string(settings).unwrap(), original);
+    assert!(!home.data().join("installed.json").exists());
 }

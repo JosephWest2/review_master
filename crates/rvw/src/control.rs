@@ -14,6 +14,8 @@ use tokio::{
     time::timeout,
 };
 
+pub const HANDSHAKES: usize = 16;
+pub const QUEUE: usize = 4;
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Build {
@@ -113,16 +115,18 @@ async fn handle(
     mut stream: UnixStream,
     greeting: Arc<str>,
     api: rvw_server::Api,
-    private: mpsc::Sender<UnixStream>,
+    private: mpsc::Sender<BufReader<UnixStream>>,
 ) -> Option<UnixStream> {
     // A disconnect or timeout affects only that connection.
     timeout(TIMEOUT, async {
         stream.write_all(greeting.as_bytes()).await.ok()?;
-        match line(&mut stream).await.ok()?.as_str() {
-            "stop\n" => Some(stream),
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        (&mut stream).take(1024).read_line(&mut line).await.ok()?;
+        match line.as_str() {
+            "stop\n" => Some(stream.into_inner()),
             "http\n" => {
-                // Acknowledge before the client writes HTTP. The line reader
-                // must never read ahead into the first request.
+                // Pass the reader along: the HTTP headers may already be buffered.
                 let slot = private.reserve().await.ok()?;
                 stream.write_all(b"ok\n").await.ok()?;
                 slot.send(stream);
@@ -157,14 +161,14 @@ pub async fn wait_for_stop(
     listener: &UnixListener,
     greeting: String,
     api: rvw_server::Api,
-    private: mpsc::Sender<UnixStream>,
+    private: mpsc::Sender<BufReader<UnixStream>>,
 ) -> io::Result<UnixStream> {
     let greeting: Arc<str> = greeting.into();
     let mut clients = JoinSet::new();
     let mut retry = rvw_server::AcceptRetry::default();
     loop {
         tokio::select! {
-            (stream,_) = retry.accept(||listener.accept()), if clients.len()<16 => {
+            (stream,_) = retry.accept(||listener.accept()), if clients.len()<HANDSHAKES => {
                 clients.spawn(handle(stream, greeting.clone(),api.clone(),private.clone()));
             }
             result = clients.join_next(), if !clients.is_empty() => {
