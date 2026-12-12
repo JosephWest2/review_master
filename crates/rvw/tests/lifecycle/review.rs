@@ -2727,7 +2727,8 @@ fn settings_bare_repository_edits_and_undo_audit_policy_and_warnings() {
     let topic = fs::read_to_string(&config).unwrap();
     // Only the shared Git directory is available when the changes are audited.
     h.git(&["-C", bare, "worktree", "remove", "../../linked"]);
-    let mut after = set["id"].clone();
+    let mut change_id = set["id"].clone();
+    let mut after = change_id.clone();
     for (edit, blocking) in [
         (Some(""), true),
         (Some(topic.as_str()), false),
@@ -2740,7 +2741,7 @@ fn settings_bare_repository_edits_and_undo_audit_policy_and_warnings() {
             fs::write(&config, text).unwrap();
             None
         } else {
-            Some(h.rvw(&["config", "undo", &after.to_string()]))
+            Some(h.rvw(&["config", "undo", &change_id.to_string()]))
         };
         let log = h.rvw(&["config", "log"]);
         let event = log["events"].as_array().unwrap().last().unwrap();
@@ -2751,6 +2752,8 @@ fn settings_bare_repository_edits_and_undo_audit_policy_and_warnings() {
         assert_eq!(policy["scope"], json!(scope));
         let notices = h.owner("settings_events", json!({"after":after}));
         let events = notices["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1 + usize::from(blocking));
+        assert!(events.contains(event));
         let warning = events.iter().find(|e| e["name"] == "settings.warning");
         assert_eq!(warning.is_some(), blocking);
         if let Some(warning) = warning {
@@ -2761,6 +2764,9 @@ fn settings_bare_repository_edits_and_undo_audit_policy_and_warnings() {
                 assert_eq!(undo["warnings"], warning["warnings"]);
             }
         }
-        after = event["id"].clone();
+        // File audit warnings can follow the change. Resume after all notices
+        // but undo the change itself.
+        after = events.last().unwrap()["id"].clone();
+        change_id = event["id"].clone();
     }
 }
