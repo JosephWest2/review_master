@@ -336,7 +336,10 @@ setting and not only the common ones.
 
 **Why no confirmation step.** A design with a guarded class, where changes to the gate, the rubric,
 review policy and providers waited for one click, was proposed and rejected by the owner as
-unnecessary. The point of this pillar is that you ask and it is done. Agents are assumed to be
+unnecessary. The point of this pillar is that you ask and it is done. The owner's comparison is an editor
+asking for consent before its own settings change: it makes no sense, because anyone with access
+to the file system can change the settings file, so a confirmation in one interface protects
+nothing. Agents are assumed to be
 cooperative, which is the same assumption the rest of the tool makes
 ([D4](#d4-enforcing-a-blocking-review)).
 
