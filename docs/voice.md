@@ -17,7 +17,7 @@ Anywhere you can type.
 | A question blurb, or the assistant chat | Asks the assistant. With the hold-to-talk key, releasing the key sends the message. |
 | The code, with no field open | Asks the assistant about the code under the pointer. Holding the key opens a question blurb there, and releasing sends it. |
 | A question's answer box | Dictates the answer |
-| Review-level notes and verdict notes | Dictates the note |
+| Review-level notes and the note on a response | Dictates the note |
 
 Voice and the assistant together mean exploring without typing: point at a name, hold the key, say
 "show me where this is used", release, and the location list appears.

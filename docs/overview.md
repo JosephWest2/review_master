@@ -3,8 +3,8 @@
 Review Master is a framework for a human to review what agents changed or decided. The kind of
 review designed in detail here is code, and its viewer has two uses of equal standing:
 
-- **Reviewing a change.** An agent submits two commits and a reading list, and you read, mark and
-  comment.
+- **Reviewing a change.** An agent submits a change and a reading list, and you read, comment and
+  respond.
 - **Exploring a code base.** You open any repository, with no agent and no diff, and find your way
   around it: by navigation that works with nothing installed, and by asking the built-in assistant
   to show you. This is meant to be a better way into unfamiliar code than opening it in an editor.
@@ -15,8 +15,8 @@ links to the document with the detail.
 ## In brief
 
 - An agent submits two commits and a prioritised reading list over MCP. You read the change in a
-  fast, read-only viewer, mark items, comment, and give a verdict. The agent receives each of those
-  as it happens.
+  fast, read-only viewer, comment, and choose one of the answers the agent offered. The agent
+  receives your comments and your answer as they happen.
 - One Rust daemon does all the work: it reads git objects directly, diffs, parses with built-in
   grammars, and indexes. The UI is a thin web client that draws what the daemon computed.
 - Highlighting, go-to-definition and go-to-implementation work with nothing installed and nothing
@@ -65,7 +65,7 @@ flowchart TB
     subgraph daemon["Review Master daemon: one Rust binary"]
         direction TB
         api["API layer<br/>MCP, HTTP, live event stream"]
-        core["Review core<br/>reviews, items, threads, gate, event log"]
+        core["Review core<br/>reviews, items, threads, responses, event log"]
         git["Git snapshot layer<br/>object reads, tree and blob diff"]
         intel["Code intelligence<br/>tree-sitter parse, highlight, symbol index"]
         asst["Assistant loop<br/>read tools, show tools"]
@@ -115,10 +115,10 @@ are the same viewer. See [code-intelligence.md](code-intelligence.md#snapshots-a
 **2. The agent supplies the reading order; the tool guarantees nothing is hidden.** The agent
 submits a list of files and line ranges at high, medium or low priority, each with a note of about
 three sentences. The daemon compares that list against the real diff. Any changed code the agent
-left out still appears, marked *unlisted*, and has to be checked like the rest. The rubric for what high, medium and low mean is shared
+left out still appears, marked *unlisted*, and is counted with what you have not read. The rubric for what high, medium and low mean is shared
 between you and the agents. See [review-model.md](review-model.md).
 
-**3. Feedback is an append-only event log with a cursor.** Each check-off, comment and verdict is
+**3. Feedback is an append-only event log with a cursor.** Each comment and response is
 appended as a numbered event. An agent calls one MCP tool that waits until there is something past
 its cursor, so it hears about your decisions while you are still reviewing. Stored state is the
 source of truth and events are only notifications, so an agent that missed events can always read
@@ -210,7 +210,7 @@ recommendation, and the reasoning is in [decisions.md](decisions.md) under the s
 | [D1](decisions.md#d1-application-shell) | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | A Rust daemon that serves a web client. Open it in a browser tab or an app-mode window first. Decide on a desktop shell at the end of milestone 2, with measurements. |
 | [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | Leaning custom, fed by rows the daemon computes. A spike builds both, and CodeMirror wins a tie. |
 | [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are optional extras. The first spike measures whether the parser-based tier is good enough. |
-| [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for the verdict over MCP, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
+| [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for your response over MCP, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
 | [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A tool call that waits for events. The wait length and the cheapest mechanism per client are settled by a spike. |
 | [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | You pick, in one click, from what is available: a coding agent you already use (run through its own client, on your subscription), the API key in your environment, a local model, or a pasted key. Nothing is used until you pick. The coding-agent option depends on each agent's terms. |
 
@@ -300,7 +300,7 @@ views. Its defaults are conservative.
 
 **Who it defends against.** Web pages and other machines: fully. Other users on the same machine:
 through the token and file permissions. Agents: it assumes agents that are capable and cooperative.
-The few checks on them catch slips, such as merging a commit other than the one approved, and are
+The few checks on them catch slips, such as merging a commit other than the one you gave the go-ahead to, and are
 not a cage. An agent runs as you and could already read your files, so Review Master does not try
 to contain a hostile one. That limit is stated where it matters, in
 [D4](decisions.md#d4-enforcing-a-blocking-review).
@@ -331,7 +331,7 @@ to contain a hostile one. That limit is stated where it matters, in
   ([assistant.md](assistant.md#through-a-coding-agents-client)). Code is sent to a
   provider only when you use the assistant. It cannot post comments. It drafts them, marked as its
   own.
-- **Settings.** An agent can change any setting, including the gate and the rubric, and the change
+- **Settings.** An agent can change any setting, including review policy and the rubric, and the change
   applies at once. This is deliberate. Every change is shown in the UI with who made it and an undo,
   and a review records the rules it was submitted under. Keys can be set but never read back.
 - **Plugins.** Plugin views run in sandboxed frames on a separate origin, under a policy set by the
@@ -365,6 +365,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | Clean, minimal UI with good defaults | [ui.md](ui.md#principles) |
 | No text cursor: point at code and press `c` to comment or `q` to ask the assistant, which answers at once and can move the view | [ui.md](ui.md#pointing-not-a-cursor), [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d15-pointing-not-a-cursor) |
 | Search in the file, search in all files, find a file by name, and a symbols list for the file | [ui.md](ui.md#finding-things) |
+| The answers a review offers are set by the submission, not fixed as accept or reject. Items are checked off as read, not judged | [review-model.md](review-model.md#responding), [decisions.md](decisions.md#d18-the-submission-sets-the-response-options) |
 | Guidance and interfaces for agents that stay right as agents get better: goals and reasons, not rules written out of fear | [mcp-api.md](mcp-api.md#written-for-capable-agents), [decisions.md](decisions.md#d17-agent-facing-guidance-assumes-capable-agents) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |
 | Exploring an unfamiliar code base, in a way that works well with an LLM | [assistant.md](assistant.md#exploring-a-code-base-you-do-not-know) |

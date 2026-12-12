@@ -120,7 +120,7 @@ works the same way.
 ## Who may change what
 
 Anyone who can reach the daemon can change any setting, and the change applies at once. That
-includes coding agents, and it includes the settings that govern reviews: the gate, the rubric,
+includes coding agents, and it includes the settings that govern reviews: review policy, the rubric,
 which changes need a blocking review, the model and speech providers. There is no confirmation
 step. Asking an agent to change something and then having to approve it would defeat the purpose.
 
@@ -131,10 +131,10 @@ What stands in for a confirmation is that nothing changes out of sight:
 
 - Every change raises a notice in the UI saying what changed and who changed it, with an undo.
 - Every change is in the log, and `rvw config undo` reverts it.
-- A review records the gate and rubric it was submitted under. Its header says so when they
+- A review records the policy and rubric it was submitted under. Its header says so when they
   differ from the defaults, from the repository's own policy or from what they are now, and names
   who changed them and when. So rules loosened just before a submission show on that review, and
-  you can always see what rules a given approval was given under.
+  you can always see what rules a given response was given under.
 
 **Keys are write-only.** A provider key is a setting like any other and an agent can set it. But
 its value is never returned, by any path: not by `find_settings`, not by `rvw config get`, not by

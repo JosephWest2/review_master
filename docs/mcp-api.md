@@ -48,7 +48,7 @@ as sensible to an agent far better than today's. The rule and its reasons are in
 - **A workaround for a weakness goes in the guidance text, not in the schema.** Text is cheap to
   delete. A required field or an extra call is not.
 
-What this does not relax: the reader sees every changed line whatever the agent listed, the verdict
+What this does not relax: the reader sees every changed line whatever the agent listed, the response
 is yours, and text from a repository is treated as untrusted input. Those are about what a review
 is for and about hostile input. They are not doubts about the agent.
 
@@ -78,11 +78,11 @@ and `session` fields in `submit_review` are labels for the UI on top of that.
 
 | Tool | Purpose |
 | --- | --- |
-| `get_guidelines` | Returns the priority rubric, the suggested note length and the gate rules for a repository. Worth reading once per repository. Not required before submitting. |
+| `get_guidelines` | Returns the priority rubric, the suggested note length and the review policy for a repository. Worth reading once per repository. Not required before submitting. |
 | `submit_review` | Submits a code change for review |
 | `amend_review` | Changes the title, summary or items of a review that has no response yet |
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
-| `get_review` | Returns the current state: status, marks, threads, response |
+| `get_review` | Returns the current state: status, how far you have read, threads, response |
 | `wait_for_feedback` | Waits for events past a cursor, on one or more reviews |
 | `reply_to_thread` | Claims a thread, replies to it, or marks it addressed or declined |
 | `withdraw_review` | Takes a review back |
@@ -109,6 +109,10 @@ viewer with the same tools the built-in assistant uses. See
   "head": "HEAD",
   "compare": "merge_base",
   "mode": "blocking",
+  "options": [
+    { "id": "approve", "label": "Approve", "detail": "I will merge this to main.", "go_ahead": true },
+    { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." }
+  ],
   "title": "Move sessions from memory to the database",
   "summary": "Sessions now survive a restart. Expiry is checked on read. All tests pass; the new table has a migration and a rollback.",
   "items": [
@@ -147,6 +151,7 @@ viewer with the same tools the built-in assistant uses. See
 | `base`, `head` | Any git revision, resolved to commit ids on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
+| `options` | Optional. The answers this review offers: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says it lets the work proceed. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
 | `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. |
 | `follows` | Optional. The id of an earlier review that this one follows up on. |
@@ -213,8 +218,8 @@ The call returns as soon as there is a matching event after the cursor, or when 
 - `reviews` takes several ids, so an agent can wait on a code review and a question together.
   `session` can be given instead, meaning everything that session submitted.
 - `until` chooses what wakes the agent. `actionable` (the default) means events the agent may need
-  to act on: a thread or comment from you, an item marked needs changes, a response. It skips the
-  agent's own actions, `review.opened` and plain accepts. `response` wakes only on a response or the
+  to act on: a thread or comment from you, or a response. It skips the
+  agent's own actions and `review.opened`. `response` wakes only on a response or the
   end of the review. `any` wakes on everything.
 - Events that arrive close together are returned together.
 - **The daemon chooses how long to wait**, staying under the limit of the client and transport in
@@ -243,7 +248,7 @@ The call returns as soon as there is a matching event after the cursor, or when 
     }
   ],
   "cursor": 1043,
-  "reviews": { "rv_7f3a": { "status": "pending", "outcome": null, "marks": { "accepted": 2, "needs_changes": 0, "unreviewed": 4 } } },
+  "reviews": { "rv_7f3a": { "status": "pending", "response": null, "items": { "read": 2, "unread": 4 } } },
   "timed_out": false
 }
 ```
@@ -289,7 +294,7 @@ Claiming a thread tells other agents working in the repository that it is taken.
 
 `base` is optional and only needed after a rebase. `items` is optional: without it, the existing
 items are carried onto the new head. `addresses` moves the listed threads to *addressed* and ties
-them to this revision. The response has the same shape as `submit_review` and lists which marks
+them to this revision. The response has the same shape as `submit_review` and lists which check-offs
 carried over.
 
 ## How feedback reaches the agent
@@ -341,22 +346,22 @@ sequenceDiagram
 
     loop until a response
         A->>D: wait_for_feedback(cursor)
-        H->>D: accepts an item
+        H->>D: checks off an item
         H->>D: must-fix comment on session.rs 61-64
         D-->>A: the thread event, new cursor
         A->>D: reply_to_thread(claim)
         A->>A: starts the fix
     end
 
-    H->>D: verdict: changes requested
+    H->>D: chooses Request changes
     D-->>A: response.set, after the undo window
     A->>D: submit_revision(new head, addresses th_9)
-    D-->>A: which marks carried over
+    D-->>A: which check-offs carried over
 
     loop until a response
         A->>D: wait_for_feedback(cursor)
-        H->>D: resolves the thread, accepts the item
-        H->>D: verdict: approved
+        H->>D: resolves the thread
+        H->>D: chooses Approve
         D-->>A: response.set
     end
     A->>A: merges
@@ -390,12 +395,14 @@ instructions. They are short, and each point comes with its reason
 
 - The guidelines hold this repository's rubric, which the owner may have changed. They are worth
   reading before the first submission there.
+- The agent sets the options the review offers, because it knows what it is asking and what it
+  will do with each answer. Leaving them out gives the defaults.
 - A blocking review means the owner wants to see the work before it goes further, so merging or
-  building on it waits for `approved`. An approval covers the revision it was given on, because
-  that is what the owner read.
+  building on it waits for a response that lets the work go ahead. A response covers the revision
+  it was given on, because that is what the owner read.
 - Feedback may arrive before the response. Starting on it at once is fine. A revision is the way to
   send fixes, as soon as there is something worth re-reading.
-- A revision keeps the owner's marks and threads, and a withdrawn review loses them. So fixes go in
+- A revision keeps the owner's check-offs and threads, and a withdrawn review loses them. So fixes go in
   a revision, and withdrawing is for work that is being abandoned.
 
 How the agent orders its work, when it revises and what it puts in a note are its own judgement.
@@ -418,7 +425,7 @@ most is the shortest one: `rvw .` in a project directory.
 | `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
 | `rvw status <review>` | Prints the current state as JSON |
 | `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
-| `rvw gate <commit>` | Exits 0 only if the commit's tree is the approved head of a blocking review. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
+| `rvw gate <commit>` | Exits 0 only if the commit's tree is the head of a revision whose response lets the work go ahead. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 

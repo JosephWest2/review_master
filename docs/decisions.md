@@ -23,6 +23,7 @@ here. The table gives the state of each.
 | D15 | Pointing, not a cursor | Working design, from the owner 2026-12-11 (additions proposed) |
 | D16 | Who answers a question | Under consideration |
 | D17 | Agent-facing guidance assumes capable agents | Accepted 2026-12-11 |
+| D18 | The submission sets the response options | Working design, from the owner 2026-12-11 (additions proposed) |
 
 ## D1: Application shell
 
@@ -111,8 +112,9 @@ languages miss it, the tiers are reordered: attached index first, parser as the 
 
 ## D4: Enforcing a blocking review
 
-**Question.** A blocking review means the agent should not merge until it is approved. What makes
-that true?
+**Question.** A blocking review means the agent should not merge until you choose an option that
+lets the work go ahead ([D18](#d18-the-submission-sets-the-response-options)). What makes that
+true? Below, "approval" means such a response, whatever its option is called.
 
 | Option | For | Against |
 | --- | --- | --- |
@@ -125,8 +127,8 @@ repositories that want a hard stop a way to have one. Leave the hosting integrat
 need for it.
 
 **What the gate checks.** An approval covers one exact tree: the head of the revision you approved.
-`rvw gate <commit>` exits 0 only if that commit's tree id equals the head tree of an approved
-revision that is still the review's latest. A commit that is in no review fails. So does anything
+`rvw gate <commit>` exits 0 only if that commit's tree id equals the head tree of a revision whose
+response is a go-ahead option, and that revision is still the review's latest. A commit that is in no review fails. So does anything
 added, amended or rebased after approval, unless the result has the same tree. Comparing trees and
 not commit ids means a rebase or squash that changes nothing passes. A response still inside its
 undo window does not count. A review of uncommitted work approves the snapshot's tree, so the commit
@@ -342,7 +344,7 @@ cooperative, which is the same assumption the rest of the tool makes
 ([D4](#d4-enforcing-a-blocking-review)).
 
 **What is kept instead.** Visibility, not permission: every change raises a notice with who made it
-and an undo, every change is logged, and a review records the gate and rubric it was submitted
+and an undo, every change is logged, and a review records the policy and rubric it was submitted
 under. Keys can be set by an agent but are never returned by any path.
 
 **What would change it.** An agent being seen to loosen review rules in order to get its own work
@@ -614,7 +616,7 @@ Master writes into a repository's agent instructions.
 - **Facts.** A commit that does not exist or a path that is not in the tree is refused, because
   there is nothing sensible to do with it.
 - **What a review is for.** The reader sees every changed line whatever the agent listed. The
-  verdict is the reader's. These hold for a perfect agent too.
+  response is the reader's. These hold for a perfect agent too.
 - **Hostile input.** Text from a repository is untrusted wherever it reaches a model. That is
   about the text, not about the agent.
 - **Things outside the agent's control.** Idempotency keys exist because responses get lost. Wait
@@ -636,3 +638,52 @@ The guidance should get shorter over time.
 **What would change it.** Nothing foreseen. If agents in general became less trustworthy, the
 answer would be boundaries outside the agent, as in D4's hosting option, and not longer
 instructions.
+
+## D18: The submission sets the response options
+
+**Status.** Raised by the owner on 2026-12-11 and adopted as the working design. The parts added
+while writing it down are marked as proposed.
+
+**Question.** What can you answer to a review, and who decides?
+
+**What it replaced.** The first design fixed the answer to a code review as a verdict, approved or
+changes requested, declared by the kind. Each item was marked accepted or needs changes, and a gate
+made approval depend on those marks. The owner's objection: that backs the tool into a corner. A
+review sent only to show you something needs one answer, *Seen*. Another needs accept and reject.
+Another needs three alternatives. And even with accept and reject, the natural thing is to comment
+where you have something to say and then answer the whole, not to put a yes or no on every file.
+
+**Decision.**
+
+- **The submission sets the options.** The agent that submits a review says what answers it
+  offers. An option is an id, a label and an optional line saying what the agent will do with it.
+- **A response is the option chosen, plus a note.** Comments carry the detail.
+- **Nothing is fixed as accept or reject.** They are one set of options. No part of the core is
+  built around them.
+- **No verdict on each item.** Items are checked off as read. A check-off is a reading aid and not
+  a judgement.
+
+**Why it belongs in the core.** It makes a question's choices and a code review's answers the same
+thing, so the `question` kind needs nothing the core does not already have, and a plugin kind gets
+its answers without declaring a response type. It is also what [D17](#d17-agent-facing-guidance-assumes-capable-agents)
+asks for: the agent knows what it is asking and decides what to offer.
+
+**What was added in writing it down (proposed).**
+
+| Addition | Why |
+| --- | --- |
+| **Defaults.** No options sent means *Approve* and *Request changes* for a blocking review, and *Seen* for a non-blocking one. | Nothing to think about in the common cases, and no required field. |
+| **A go-ahead flag on an option.** | `rvw gate` and closing a review on merge need to know which answer lets the work proceed. It is the only meaning the daemon gives an option. |
+| **No gate inside the UI.** Every option is available from the start. Unread items, unlisted items and open must-fix threads are shown beside the options. A repository can require everything read before a go-ahead. | The owner's point that marking every file is not the natural way to review. "Nothing is hidden" stays as something you can see, not something you must click through. |
+| **Check-offs are not events.** The agent sees how far you have read as counts, and is not woken by them. | A check-off is not something an agent acts on. |
+| **`r` opens the options**, and a number picks one. | The key that marked an item "needs changes" is free. |
+
+**Not settled.**
+
+- The owner's sentence began "either the agent that is submitting sets what the options are" and
+  did not finish the alternative. Whether you should be able to add or change a review's options
+  yourself, in the UI, is open.
+- Whether an option can ask for more than a note, for example a number or a choice of its own. A
+  kind can already carry extra data in a response, so this can wait for a case that needs it.
+- Whether more than one option may be chosen. A question can allow it with `pick`. Nothing else
+  uses it yet.

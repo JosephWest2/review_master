@@ -211,7 +211,7 @@ and whether an agent started from the viewer may change code is a separate quest
   disk, with one exception: your Review Master settings, when you ask. It uses the same two tools
   as outside agents, and every change it makes is shown with an undo. See
   [configuration.md](configuration.md#who-may-change-what).
-- **It does not decide for you.** It cannot mark items, resolve threads, or give a verdict. It can
+- **It does not decide for you.** It cannot check items off, resolve threads, or respond to a review. It can
   draft a comment, which you post yourself.
 - **It moves your view only when you asked.** A request such as "take me to" navigates. Otherwise it
   offers locations and you choose. Every jump it makes goes into the jump history, so one key takes

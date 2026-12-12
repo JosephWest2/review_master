@@ -15,11 +15,11 @@ Every review, whatever it is about, follows the same loop:
 1. An agent submits something and says whether it will wait.
 2. It appears in your inbox.
 3. You look at it, in a view suited to what it is.
-4. You respond: marks, comments anchored to parts of it, and a final answer.
+4. You respond: comments anchored to parts of it, and one of the answers the review offers.
 5. The response flows back to the agent as events.
 
-The **review core** implements that loop and nothing else. It stores reviews, items, marks, threads,
-responses and events, runs the gate, and delivers feedback. It does not know what a diff is.
+The **review core** implements that loop and nothing else. It stores reviews, items, check-offs, threads,
+options, responses and events, and delivers feedback. It does not know what a diff is.
 
 A **kind** supplies everything specific to one type of subject.
 
@@ -27,9 +27,8 @@ A **kind** supplies everything specific to one type of subject.
 flowchart TB
     subgraph core["Review core: the same for every kind"]
         inbox["Inbox and queue"]
-        loop["Modes, marks, threads, responses"]
+        loop["Modes, check-offs, threads, options, responses"]
         events["Event log and delivery to agents"]
-        gate["Gate"]
         store["Storage and attachments"]
     end
 
@@ -55,22 +54,22 @@ flowchart TB
 | **Payload**: what the agent submits | Repository, head, and an optional base and compare mode | The question text, optional choices, optional context |
 | **Item target**: what a reading-list item points at | A file and line ranges | Nothing; a question has no items |
 | **Anchor**: what a comment attaches to | Side, path, lines, columns | A span of the question text, or nothing |
-| **Response**: the shape of your final answer | Approved or changes requested | The chosen options, free text, or both |
+| **Default options**: the answers offered when a submission names none | *Approve* and *Request changes* when blocking, *Seen* when not | None. A question always brings its own. |
 | **Completeness rule** | Every changed hunk is covered by an item, when there is a base | None |
-| **Carry-forward**: what survives a new revision | Items, marks and threads, by content | Not applicable |
+| **Carry-forward**: what survives a new revision | Items, check-offs and threads, by content | Not applicable |
 | **Renderer**: how you see it | The code viewer | Text, choices, an answer box |
 | **Agent guidance**: when and how to use it | The priority rubric | When to ask instead of deciding |
 | **Assistant tools**: what the built-in assistant can read | Files, diffs, definitions, references | The question and its context |
 
 The table rows are the interface the core calls a kind through. In full, a kind provides:
 
-- schemas for its payload, its item targets, its anchors and its response, including the list of
-  **outcomes** a response can have;
+- schemas for its payload, its item targets and its anchors, and for any data a response carries
+  besides the chosen option;
 - validation of a submission, and any preparation it needs (for code: resolving and pinning commits,
   computing the diff);
 - the completeness rule, which may add items;
-- the default gate: which outcomes need which marks;
-- carry-forward of items, marks and threads to a new revision;
+- the default options, for a submission that names none;
+- carry-forward of items, check-offs and threads to a new revision;
 - a text summary for any anchor, so that an agent can read a comment's position without the view;
 - clean-up when a review is archived (for code: removing pinned refs);
 - its renderer, its agent guidance, and its tools for the built-in assistant.
@@ -92,8 +91,9 @@ erDiagram
     REVIEW ||--o{ ITEM : lists
     REVIEW ||--o{ THREAD : has
     REVIEW ||--o{ EVENT : emits
+    REVISION ||--|{ OPTION : offers
     REVISION ||--o| RESPONSE : "answered by"
-    ITEM ||--o| MARK : receives
+    ITEM ||--o| CHECK_OFF : receives
     THREAD ||--|{ COMMENT : contains
     REVIEW ||--o{ ATTACHMENT : references
 
@@ -119,9 +119,14 @@ erDiagram
         string note
         json target "validated by the kind"
     }
-    MARK {
-        string state
+    CHECK_OFF {
         int revision
+    }
+    OPTION {
+        string id
+        string label
+        string detail "optional"
+        bool go_ahead
     }
     THREAD {
         string intent
@@ -132,8 +137,9 @@ erDiagram
         json anchor_data "validated by the kind"
     }
     RESPONSE {
-        string outcome "one of the kind's outcomes"
-        json body "validated by the kind"
+        string options "chosen from those offered"
+        string note "optional"
+        json data "optional, validated by the kind"
     }
     EVENT {
         int seq
@@ -146,8 +152,9 @@ erDiagram
 usually a repository, and every submission names one, a question included.
 
 **Status** is the core's and has four values for every kind: `pending` (waiting for you),
-`responded`, `withdrawn` and `closed`. What you answered is the **outcome**, which the kind
-declares: `approved` or `changes_requested` for a code change, `answered` for a question. The full
+`responded`, `withdrawn` and `closed`. What you answered is the **option** you chose, from
+the set the submission offered. The core does not know what an option means, except whether it
+lets the work go ahead. Accept and reject are one set of options, not a built-in. The full
 table of transitions is in [review-model.md](review-model.md#status).
 
 **Events** have one envelope. Anything positional is an anchor with a text summary and kind-defined
@@ -161,8 +168,8 @@ data:
   "kind": "question",
   "by": "human",
   "response": {
-    "outcome": "answered",
-    "body": { "choices": ["stream"], "text": "Stream, but cap the export at a million rows." }
+    "options": ["stream"],
+    "note": "Stream, but cap the export at a million rows."
   }
 }
 ```
@@ -182,17 +189,20 @@ it, and the agent can wait on it or carry on.
 {
   "repo": "/home/me/dev/app",
   "question": "The export endpoint can stream rows or build the file in memory. Which do you want?",
-  "choices": [
+  "options": [
     { "id": "stream", "label": "Stream", "detail": "Constant memory. Errors after the first byte cannot change the status code." },
     { "id": "buffer", "label": "Buffer", "detail": "Simple error handling. Memory grows with the export." }
   ],
   "pick": 1,
-  "allow_text": true,
   "recommended": "stream",
   "mode": "blocking",
   "context": { "review": "rv_7f3a", "path": "src/export.rs", "lines": [12, 40] }
 }
 ```
+
+A question's choices are the same options every review has, and its answer is an ordinary
+response: the option chosen, and a note. `pick` says how many may be chosen, which is one unless
+stated. So a question needs nothing from the core that a code review does not already use.
 
 The optional `context` links a question to a place in a code review, so the question can be shown
 beside the code it is about.
@@ -220,8 +230,9 @@ Two levels of plugin are planned. They differ in how much they can do and how mu
 
 ### Level 1: declarative kinds
 
-A declarative kind is a manifest file. It contains no code. It declares the payload and response
-schemas and lays out the view from blocks the UI already has:
+A declarative kind is a manifest file. It contains no code. It declares the payload schema, the default
+options and the schema of any data a response carries, and lays out the view from blocks the UI
+already has:
 
 - text and markdown
 - single and multiple choice
@@ -259,7 +270,7 @@ from = "payload.launch"
 [[view]]
 block = "checklist"
 from = "payload.checks"
-into = "response.results"
+into = "response.data.results"
 
 [agent]
 guidance = "guidance.md"

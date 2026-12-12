@@ -10,7 +10,7 @@ describes the layout and the interactions. Visual design comes later.
   sprawl. Each control on screen serves reading, deciding or commenting.
 - **It works before you configure anything.** Every option has a default chosen to be right for
   most people. Changing an option is remembered. There is no first-run wizard.
-- **The next thing is always one key away.** The reading list is a queue. Accepting an item moves
+- **The next thing is always one key away.** The reading list is a queue. Checking an item off moves
   to the next.
 - **Point, then press.** Whatever is under the mouse pointer is what a key acts on. There is no
   cursor to move there first.
@@ -45,8 +45,9 @@ describes the layout and the interactions. Visual design comes later.
 +------------------------+--------------------------------------------------+------------------+
 ```
 
-- **Header.** Title, mode, progress per priority, whether an agent is listening, and the verdict
-  buttons. In a blocking review, Approve is enabled when the gate is satisfied.
+- **Header.** Title, mode, how much is read per priority, whether an agent is listening, and the
+  review's response options. The options are whatever the submission set, so the two in the
+  picture are an example and not a fixture. See [Responding](#responding).
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer.
@@ -86,9 +87,9 @@ Opening a directory with no review, `rvw .`, starts with the working tree compar
 It is meant to be as habitual as opening an editor in a directory. A directory that is not in a git
 repository opens the same way: it is a snapshot of the files on disk, with everything except
 comparisons. Opening a review starts with the review's head compared with its base, and adds the
-reading list, marks and threads. In a review you can still change the comparison to look around.
+reading list, check-offs and threads. In a review you can still change the comparison to look around.
 The review itself stays tied to the comparison it was submitted with, and that is one click away.
-Marks and the verdict always belong to that comparison, whatever is on screen. A comment made
+Check-offs and your response always belong to that comparison, whatever is on screen. A comment made
 while looking at something else is anchored to the review's head or base when its line is in one
 of them, which is the usual case. Otherwise it is attached to the file, with the line quoted.
 
@@ -99,11 +100,25 @@ comparison is optional.
 
 Items grouped by priority, in the agent's order, then the unlisted items: changed files the agent
 did not list, and the rest of files it listed only in part. Each row shows the file name, the line
-ranges, the mark, and a count of open threads. Selecting a row opens the file at the
-first range.
+ranges, whether you have checked it off, and a count of open threads. Selecting a row opens the
+file at the first range.
+
+`x` checks the current item off and moves to the next. A check-off means you have read the item.
+It says nothing about what you thought of it: that goes in a comment.
 
 The rubric is one click away from the list, so you can see what the agent was told high, medium and
 low mean.
+
+## Responding
+
+The header shows the answers this review offers, as buttons. The submitting agent chose them, so
+one review may offer only *Seen*, another *Approve* and *Reject*, another three alternatives. Each
+can carry a line saying what the agent will do if you choose it.
+
+`r` opens them from the keyboard: a number picks an option, and there is a field for a note. Beside
+the options the header shows how many items are unread, how many of those the agent did not list,
+and how many must-fix threads are open. Nothing stops you answering with things unread. You can
+see that you are. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 
@@ -304,12 +319,9 @@ Commenting has to be as cheap as thinking the thought.
 - Comments can also be left on a whole file or on the review.
 
 A comment is for the agent that submitted the review. It reaches that agent with the rest of your
-feedback, as you go or held until your verdict, as
+feedback, as you go or held until you respond, as
 [review-model.md](review-model.md#feedback-as-you-go) describes. It is not answered on the spot.
 For an answer now, ask the assistant with `q`.
-
-In a blocking review, marking an item *needs changes* opens the blurb if the item has no thread
-yet.
 
 Outside a review there is no agent waiting for comments. What `c` should do there is an
 [open question](roadmap.md#open-questions).
@@ -361,7 +373,7 @@ particular place. What matters for the UI:
   stop shown beside the code.
 - Every reference to code in an answer is a link to a location that has been checked against the
   snapshot.
-- It never marks, resolves or approves. It can draft a comment for you to post.
+- It never checks items off, resolves threads or responds for you. It can draft a comment for you to post.
 
 ## Voice
 
@@ -401,8 +413,8 @@ the command palette lists every action with its current key.
 | Next / previous entry in the location list | `F8` / `Shift-F8` |
 | Next / previous item in the reading list | `j` / `k` |
 | Return to the current item | `b` |
-| Accept the item and move to the next | `x` |
-| Mark the item needs changes | `r` |
+| Check the item off and move to the next | `x` |
+| Respond to the review | `r`, then the option's number |
 | Open the assistant chat | `a` |
 | Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
 | Search in all files | `Ctrl-Shift-f` |

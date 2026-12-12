@@ -13,6 +13,9 @@ is no code yet. Start with `docs/overview.md`.
   `docs/review-model.md`, `docs/mcp-api.md` and `docs/extensibility.md`.
 - The unit is a snapshot of the code, and a comparison is optional. Nothing in the viewer, the
   index or the assistant may assume a diff exists. See D13 in `docs/decisions.md`.
+- The answers a review offers are set by its submission. Do not build anything around a fixed
+  pair such as accept and reject, or around a verdict on each file. See D18 in
+  `docs/decisions.md`.
 - The review core must stay independent of any one kind of review. See the rules at the end of
   `docs/extensibility.md`.
 - Everything works with no configuration. A change that adds a required setting, a required

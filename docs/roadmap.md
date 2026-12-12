@@ -137,13 +137,14 @@ in each candidate.
 
 ### M3: blocking reviews
 
-- Marks, the gate, verdicts with the undo window, live feedback and held drafts.
-- Revisions: `submit_revision`, carrying items, marks and threads forward by content, interdiff.
+- Check-offs and the unread counts. Response options set by the submission, with their defaults.
+  Responses with the undo window, live feedback and held drafts.
+- Revisions: `submit_revision`, carrying items, check-offs and threads forward by content, interdiff.
 - `amend_review`, `withdraw_review`, `rvw gate`.
 - Repository rubric and policy under `.review-master/`, read from the default branch. The record
   in a review's header of the rules it was submitted under.
 
-**Done when** a change goes from submission through requested changes to approval with the agent
+**Done when** a change goes from submission through a request for changes to a go-ahead with the agent
 waiting the whole time and no manual relay.
 
 ### M4: questions

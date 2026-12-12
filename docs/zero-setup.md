@@ -62,7 +62,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | **Exploring** | `rvw .` opens the current directory, the way `code .` does, with nothing prepared and no agent involved. It works on any directory, in a git repository or not. | |
 | **Uncommitted work** | An agent can submit a dirty working tree. Nothing has to be committed first. | |
 | **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
-| **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
+| **Priority rubric, response options and review policy** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
 | **Appearance and keys** | A light and a dark theme following the system setting. Nothing to learn before starting: pointing and scrolling work as on a web page, and `?` lists the keys. | Themes. Rebinding any key. |
 | **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. It does not start using a key or a login by itself. See below. | Any provider and model. |
 | **Voice** | The best available speech provider for the platform is chosen automatically. See [voice.md](voice.md). | Any provider, microphone, language and clean-up behaviour. |
