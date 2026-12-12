@@ -84,8 +84,24 @@ queue. Answered, closed and withdrawn reviews are folded under **Resolved** at t
 Unfold them to see what you chose and reopen a review as you left it. You can resolve a
 review yourself by closing it. A new revision returns the review to the queue. See
 [D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes) and
-[queue and history](review-model.md#queue-and-history). A blocking review
-triggers a desktop notification.
+[queue and history](review-model.md#queue-and-history). A new blocking review or
+revision gives you an in-window notice with an Open button. Browsers with notification
+permission also show a desktop notification. The viewer never asks for that permission.
+
+### The review client
+
+The same client runs at the paired browser origin and inside the desktop window.
+`l` opens the launcher. The repositories column filters reviews. Directory exploration,
+branch and tag navigation and content search come with the exploration tools. The review
+pickers show saved revisions, the submitted comparison, earlier revisions and **None**.
+Changing a comparison leaves the review and its reading requirements intact. When a newer
+revision arrives you can open it from the header or continue where you are. A live update
+leaves a response you are typing, code focus and scroll position alone.
+
+`[` toggles the left panel. At widths up to 57 rem the panel starts closed, opens over the
+code and closes when you choose a file or item, press Escape or click the backdrop.
+`?` opens the commands and keys. The footer has the same command. Use the browser's
+zoom controls for the whole interface.
 
 ### One viewer, with or without a diff
 
@@ -181,7 +197,11 @@ uncheck. If the item changed or disappeared, refresh the list, checkboxes and pr
 count. Explain the change and leave the next action to the reader. This also applies to
 `x`, which advances only after a successful check.
 
-The rubric is one click away from the list so you can see the guidance the agent received.
+The book beside the list shows the rubric, the saved rules, policy changes and warnings.
+The plus button adds a path and optional line ranges, section and note. You can remove
+your additions. A missing target stays on the list with its original path and ranges.
+Choose an earlier revision to inspect it. The missing item has its own checkbox and
+`x` works there too.
 
 ## Responding
 
@@ -190,8 +210,9 @@ one review may offer only *Seen*, another *Approve* and *Reject*, another three 
 can carry a line saying what the agent will do if you choose it.
 
 `r` opens them from the keyboard: a number picks an option, and there is a field for a note.
-Nothing stops you answering with things unread, and the reading list shows how many you have
-read. See [review-model.md](review-model.md#responding).
+The option's gate indicator always comes from its saved go-ahead flag. By default
+you can answer at any time. With required reading, a go-ahead waits for a check on every
+listed item, including missing ones. Other answers remain available. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 
@@ -258,6 +279,10 @@ lines in red in the place they were removed from, changed words marked inside ch
 the unified view of a normal git diff, except that the whole file is there, so you read the change
 in its context and can scroll anywhere.
 
+On a pair of changed lines a stronger shade marks the words that differ. The marks stay
+on the same words when you switch to split view. A line added or removed on its own,
+or too long for the [word comparison](viewer-api.md#file_rows), keeps its line colour.
+
 Toggles, each a named command. Split and changes-only have keys by default. The others are in
 the command palette and can be given keys:
 
@@ -269,7 +294,24 @@ the command palette and can be given keys:
 | Fold unchanged | Fold functions the change did not touch |
 | Wrap | Wrap long lines |
 
-The choices are remembered as your defaults.
+The review client opens each review with `viewer.default_layout` from the settings
+registry (unified by default). Changes to split and changes-only apply as you move between
+files in that review. `y` toggles wrapping and the browser remembers that preference.
+Whitespace and folding are future commands.
+
+The source is a virtual list. Focus stays on the list as the active row changes, and rows
+announce the side, line number, change and text. Up and Down move one row. Page Up and
+Page Down move by a screen, Home and End reach the ends, and Left and Right in split
+view choose a side. Hold Shift as you move to select whole lines. Drag for precise
+endpoints, double-click a word, or use Ctrl-A (Cmd-A on macOS) to select all on one
+side. Ctrl-C or Cmd-C copies that side from the saved source, with the original line
+endings, including unmounted rows and context between changes. The operating system
+may normalize line endings on the clipboard. Soft wraps and the gutter add no text.
+
+The green track beside the scrollbar marks changes and the amber track marks requested
+ranges. Their positions follow display rows across the file, with mark heights limited
+to 3–24 pixels for legibility. Both the marks and the next item's first page come from
+the [viewer API](viewer-api.md). The explorer loads in pages after the file opens.
 
 In the gutter and margins:
 
@@ -302,7 +344,9 @@ is the block under the pointer, and `c` and `q` act on it. A comment made on a r
 is anchored to its lines in the file, so the agent receives it like any other comment. With a
 comparison on, blocks that changed carry a bar in the margin. *(Proposed.)*
 
-Both defaults are settings. Everything agents write to you (summaries, notes, replies, answers) is
+The review client uses the defaults above. Documents larger than 1 MiB can be read in
+Source. Comments on rendered blocks and configurable Markdown defaults are future work.
+Everything agents write to you (summaries, notes, replies, answers) is
 rendered the same way. What the renderer supports is in
 [code-intelligence.md](code-intelligence.md#markdown).
 
@@ -613,7 +657,7 @@ the command palette lists every action with its current key.
 | Scroll | The wheel, `PageUp` `PageDown`, `Home` `End`, and the arrow keys (which move the target instead once a jump has set one) |
 | Select text | Drag, or double-click a word |
 | Copy the selection | `Ctrl-c` |
-| Command palette | `p`, or `Ctrl-Shift-p`, or the button in the header |
+| Command palette | `p`, `?`, `Ctrl-Shift-p`, or Commands in the footer |
 | Dictate (hold or tap) | `Ctrl-Space` |
 | Settings | `Ctrl-,` |
 | Show all keys | `?` |
@@ -686,3 +730,19 @@ jump history cover what the motions were wanted for.
 - The next item in the reading list is fetched before you ask for it.
 - Recently viewed files stay in memory, so back and forward are instant.
 - Payloads are compact and compressed. Live updates come over one event stream.
+
+
+## Measuring the review client
+
+Run `RVW_MEASURE_CLIENT=1 make desktop-test` in the isolated test environment described
+in [AGENTS.md](../AGENTS.md). The optional benchmark uses the installed binary, a paired
+headless Chromium tab and a 50,000-path snapshot. It tags the first visible source text
+with Element Timing and reports paint and presentation from navigation start or an item
+click. It waits for the prefetched reply and checks the cold file was never requested.
+
+On a 20,000-line file it scrolls 180 pixels per frame for 240 frames. The trace reports
+the union of main-thread event dispatch, style, layout, pre-paint and paint spans between
+scrolls. It records blank samples and animation frame intervals separately. A 60 Hz
+display has nominal 16.67 ms intervals even with little processing. The trace excludes GPU
+work. Timing is diagnostic and depends on the machine. CI runs the behavioural tests
+without a wall-clock threshold.

@@ -1,0 +1,60 @@
+import { OwnerError, request } from "./api";
+
+export interface Notice {
+  id: number;
+  name: string;
+  by: string;
+  changes?: { key: string; scope: string; after: unknown }[];
+  repo?: string;
+  warnings?: unknown[];
+}
+interface Update {
+  version: number;
+  after: number;
+  events: Notice[];
+}
+
+// No outstanding second poll, including while restoring state after a
+// disconnect. Advance both positions only after applying the update.
+export async function stream(
+  signal: AbortSignal,
+  refresh: () => Promise<void>,
+  notice: (n: Notice) => void,
+  connection: (message: string) => void,
+) {
+  let version: number | undefined;
+  const cursor = sessionStorage.getItem("rvw.after");
+  let after = cursor === null ? undefined : Number(cursor);
+  let retry = 250;
+  while (!signal.aborted) {
+    try {
+      const data: Update = await request<Update>(
+        "events",
+        { version, after },
+        signal,
+      );
+      if (signal.aborted) return;
+      if (version !== data.version || retry > 250) await refresh();
+      for (const event of data.events) notice(event);
+      after = data.after;
+      sessionStorage.setItem("rvw.after", String(after));
+      connection("");
+      retry = 250;
+      if (version === data.version)
+        await new Promise((r) => setTimeout(r, 250));
+      version = data.version;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (
+        (error instanceof OwnerError && error.status === 401) ||
+        !localStorage.getItem("rvw.browser")
+      ) {
+        connection("Run rvw open --browser to pair this browser.");
+        return;
+      }
+      connection("Connection lost. Reconnecting…");
+      await new Promise((r) => setTimeout(r, retry));
+      retry = Math.min(5000, retry * 2);
+    }
+  }
+}

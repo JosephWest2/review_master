@@ -2,7 +2,7 @@ use super::*;
 use rvw_git::{Budgets, Entry, FileRows, Notice, Row, SplitRow, Status};
 use rvw_intelligence::{Grammar, Limit, QUERY_VERSION, Styles, Token};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -288,6 +288,12 @@ impl Cache {
             });
         }
         let next = offset + rows.len();
+        if file.comparison && base.lines > 0 && head.lines > 0 && rows.iter().any(|r| r.changed) {
+            match req.layout {
+                Layout::Split => mark_words(&mut rows, &layout[offset..next]),
+                Layout::Unified => mark_words(&mut rows, &data.split()),
+            }
+        }
         json(Page {
             path: &file.path,
             previous: file.previous.as_deref(),
@@ -304,6 +310,39 @@ impl Cache {
             rows,
             marks,
         })
+    }
+}
+
+// In unified view the matching addition or removal can be on a different
+// page. Use the full split alignment, but only diff pairs visible on this page.
+fn mark_words(rows: &mut [DisplayRow<'_>], pairs: &[SplitRow<'_>]) {
+    let (mut base, mut head) = (HashMap::new(), HashMap::new());
+    for row in rows.iter_mut().filter(|r| r.changed) {
+        if let Some(cell) = &mut row.base {
+            base.insert(cell.line, cell);
+        }
+        if let Some(cell) = &mut row.head {
+            head.insert(cell.line, cell);
+        }
+    }
+    for pair in pairs {
+        if base.is_empty() && head.is_empty() {
+            break;
+        }
+        let (Some(left), Some(right)) = (pair.left, pair.right) else {
+            continue;
+        };
+        let a = base.remove(&left.base.unwrap());
+        let b = head.remove(&right.head.unwrap());
+        if a.is_some() || b.is_some() {
+            let [before, after] = pair.changed_words();
+            if let Some(cell) = a {
+                cell.words = before;
+            }
+            if let Some(cell) = b {
+                cell.words = after;
+            }
+        }
     }
 }
 
@@ -355,6 +394,7 @@ impl Side {
             selected,
             text: &r.text,
             ending: &r.ending,
+            words: vec![],
             tokens: self
                 .styles
                 .as_ref()
@@ -370,6 +410,8 @@ struct Cell<'a> {
     text: &'a str,
     ending: &'a str,
     tokens: Vec<Token>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    words: Vec<[usize; 2]>,
 }
 #[derive(Serialize)]
 struct DisplayRow<'a> {

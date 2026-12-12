@@ -152,6 +152,41 @@ fn rendered_markdown_keeps_original_source_available() {
 }
 
 #[test]
+fn word_marks_follow_the_split_alignment_across_page_boundaries() {
+    let h = Home::repo();
+    let path = h.root.path().join("repo/example.rs");
+    fs::write(&path, "fn first() {}\nlet fruit = 2;\nlet café = 3;\n").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "before"]);
+    fs::write(
+        &path,
+        "fn first() {}\nlet pears = 4;\nlet café = 30;\nextra();\n",
+    )
+    .unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE", "--base", "HEAD"]);
+    let row = |layout: &str, offset: usize| {
+        let page = h.owner(
+            "file_rows",
+            json!({
+                "review_id":receipt["review_id"],"revision":1,"path":"example.rs",
+                "layout":layout,"offset":offset,"limit":1,"changes_only":true
+            }),
+        );
+        page["rows"][0].clone()
+    };
+    let first = row("split", 1);
+    assert_eq!(first["base"]["words"], json!([[5, 9], [13, 13]]));
+    assert_eq!(first["head"]["words"], first["base"]["words"]);
+    assert_eq!(row("unified", 1)["base"], first["base"]);
+    assert_eq!(row("unified", 3)["head"], first["head"]);
+    assert_eq!(row("unified", 2)["base"]["words"], json!([[12, 12]]));
+    assert_eq!(row("unified", 4)["head"]["words"], json!([[12, 13]]));
+    for (layout, offset) in [("split", 0), ("unified", 5), ("split", 3)] {
+        assert!(row(layout, offset)["head"].get("words").is_none());
+    }
+}
+
+#[test]
 fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");

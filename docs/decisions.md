@@ -119,6 +119,10 @@ text cursor ([D15](#d15-pointing-not-a-cursor)), the code stays solid with boxes
 daemon in pages, and unified and split view share one row model. An editor core wants the whole
 document in the client and brings a cursor model that is not used.
 
+The daemon compares words on the lines paired by the split view. It sends the same
+column ranges in both layouts. A page can then show exactly what changed even when
+the other side of an edit is on a different page.
+
 **What it has to build that an editor core gives for free.** Selection and copy across rows that
 are not rendered, search in the file, wrapped lines, and use with a screen reader and with the
 keyboard alone. It also has to map the pointer to a token and a line, on every kind of row, in the

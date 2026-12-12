@@ -3406,3 +3406,58 @@ fn sections_through_cli_and_mcp() {
         assert_eq!(kept["items"][0]["id"], "mine");
     }
 }
+
+#[test]
+fn owner_inbox_actions_and_removal_on_both_lists() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    let mut agent = Agent {
+        home: &home,
+        mcp: None,
+        pending: None,
+    };
+    let items = json!([{"id":"theirs","path":"f"}]);
+    let review = agent.call(
+        "submit_review",
+        json!({"repo":repo,"head":"HEAD","items":items}),
+    );
+    let id = &review["review_id"];
+    agent.call(
+        "set_reading_list",
+        json!({"repo":repo,"title":"List","items":items}),
+    );
+    let inbox = || home.owner("inbox", json!({}));
+    assert_eq!(inbox()["queue"][0]["review"]["id"], *id);
+    home.owner("opened", json!({"review_id":id}));
+    for (operation, mut input) in [
+        ("get_review", json!({"review_id":id,"revision":1})),
+        ("get_reading_list", json!({"repo":repo})),
+    ] {
+        input["item"] = json!("theirs");
+        home.owner_status("remove_own_item", input.clone(), 400);
+        input["items"] = json!([{"path":"f","id":"mine"}]);
+        let added = home.owner("add_items", input.clone());
+        input["item"] = json!("mine");
+        input["target"] = added["items"][0]["target"].clone();
+        input["read"] = json!(true);
+        let cursor = home.owner("events", json!({}));
+        home.owner("check_item", input.clone());
+        assert_ne!(
+            home.owner("events", cursor.clone())["version"],
+            cursor["version"]
+        );
+        assert!(home.owner(operation, input.clone())["checks"]["mine"].is_object());
+        home.owner("remove_own_item", input.clone());
+        assert_eq!(home.owner(operation, input)["checks"], json!({}));
+    }
+    let mut answer = json!({"review_id":id,"revision":1,"option":review["options"][0]["id"],"displayed":review["options"][0]});
+    answer["displayed"]["label"] = json!("Different");
+    home.owner_status("respond", answer.clone(), 400);
+    answer["displayed"] = review["options"][0].clone();
+    home.owner("respond", answer);
+    assert!(inbox()["history"][0]["held"]["due"].is_number());
+    home.owner("undo_response", json!({"review_id":id}));
+    assert!(inbox()["queue"][0]["held"].is_null());
+    home.owner("close_review", json!({"review_id":id}));
+    assert_eq!(inbox()["history"][0]["review"]["status"], "closed");
+}

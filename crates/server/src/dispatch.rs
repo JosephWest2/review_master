@@ -539,7 +539,27 @@ impl Api {
                 .settings_operation(op, format!("browser:{}", browser.id()), v)
                 .await;
         }
-        if matches!(action, "add_items" | "check_item" | "get_reading_list") {
+        if action == "inbox" {
+            let (queue, history) = self.store.inbox().await?;
+            return Ok(
+                json!({"queue":queue,"history":history,"repositories":self.store.repositories().await?}),
+            );
+        }
+        if action == "events" {
+            let hold = self.settings.snapshot().number("server.wait_ms") as u64;
+            return self
+                .store
+                .owner_events(
+                    decode(v["version"].take())?,
+                    decode(v["after"].take())?,
+                    std::time::Duration::from_millis(hold),
+                )
+                .await;
+        }
+        if matches!(
+            action,
+            "add_items" | "check_item" | "remove_own_item" | "get_reading_list"
+        ) {
             let target = if let Some(repo) = v.get("repo") {
                 if v.get("review_id").is_some() || v.get("revision").is_some() {
                     return Err(invalid("Give repo or both review_id and revision"));
@@ -572,6 +592,12 @@ impl Api {
                     .await?;
                 return Ok(json!({"items":added}));
             }
+            if action == "remove_own_item" {
+                self.store
+                    .remove_own_item(decode(v["key"].take())?, target, decode(v["item"].take())?)
+                    .await?;
+                return Ok(json!({"received":true}));
+            }
             if action == "check_item" {
                 let item = decode(v["item"].take())?;
                 let read = decode(v["read"].take())?;
@@ -585,6 +611,14 @@ impl Api {
             return Err(invalid("Supply a repository path"));
         }
         let id = review(&v["review_id"])?;
+        if matches!(action, "opened" | "close_review" | "undo_response") {
+            match action {
+                "opened" => self.store.opened(id).await?,
+                "close_review" => self.store.close(id).await?,
+                _ => self.store.undo(id).await?,
+            }
+            return Ok(json!({"received":true}));
+        }
         if action == "get_review" {
             return Ok(json!(
                 self.store.view(id, decode(v["revision"].take())?).await?
@@ -614,7 +648,7 @@ impl Api {
                         Some(browser),
                         id,
                         revision,
-                        decode(v["option"].take())?,
+                        (decode(v["option"].take())?, decode(v["displayed"].take())?),
                         decode(v["note"].take())?,
                         Value::Null,
                     )

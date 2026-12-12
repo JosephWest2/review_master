@@ -28,7 +28,16 @@ function webURL(raw) {
 
 function restrict(contents, origin) {
   const session = contents.session;
-  session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+  // Async selection copy can span several pages. Permit plain clipboard
+  // writes from the local viewer only. Reads keep the default denial.
+  session.setPermissionRequestHandler((source, permission, answer, details) => {
+    answer(
+      permission === "clipboard-sanitized-write" &&
+        source === contents &&
+        details.isMainFrame &&
+        webURL(details.requestingUrl)?.origin === origin,
+    );
+  });
   session.setPermissionCheckHandler(() => false);
   session.on("will-download", (event) => event.preventDefault());
   session.webRequest.onBeforeRequest(({ url }, answer) => {

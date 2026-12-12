@@ -1,0 +1,44 @@
+import { createSignal, For } from "solid-js";
+import type { Command } from "./commands";
+import { Overlay } from "./Overlay";
+export function Palette(props: { commands: Command[]; close: () => void }) {
+  const [search, setSearch] = createSignal("");
+  const matches = () =>
+    props.commands.filter(
+      (c) =>
+        c.enabled !== false &&
+        c.name.toLowerCase().includes(search().toLowerCase()),
+    );
+  function run(command?: Command) {
+    if (command) {
+      props.close();
+      command.run();
+    }
+  }
+  return (
+    <Overlay title="Commands and keys" close={props.close}>
+      <input
+        type="search"
+        data-first
+        aria-label="Find a command"
+        onInput={(e) => setSearch(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.isComposing) run(matches()[0]);
+        }}
+      />
+      <For each={matches()}>
+        {(c) => (
+          <button type="button" class="option" onClick={() => run(c)}>
+            {c.name}
+            <kbd>{c.key}</kbd>
+          </button>
+        )}
+      </For>
+      <p class="hint">
+        Use arrows, Page Up, Page Down, Home and End to read. Hold Shift to
+        select lines. Drag to select text or double-click a word. Ctrl or Cmd +
+        C copies the selection.
+      </p>
+    </Overlay>
+  );
+}

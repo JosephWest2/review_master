@@ -43,7 +43,7 @@ PREFIX ?= $(HOME)/Applications
 else
 DESKTOP := desktop/dist/lib/review-master/review-master
 PREFIX ?= $(HOME)/.local
-HEADLESS := xvfb-run -a --server-args="-screen 0 1600x1000x24 -nolisten tcp"
+HEADLESS := xvfb-run -a --server-args="-screen 0 1600x1000x24 -nolisten tcp" env RVW_TEST_XVFB=1
 endif
 
 desktop: desktop-build

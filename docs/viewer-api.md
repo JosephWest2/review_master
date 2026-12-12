@@ -73,6 +73,13 @@ character. In JavaScript use scalar iteration, not UTF-16 indexing. Classes are
 tree-sitter capture names such as `keyword`, `function.method` and `string`.
 Use text nodes for all source, including unstyled gaps.
 
+On changed lines the optional `words` field lists `[first,last]` ranges for
+stronger emphasis within the line. It uses the same scalar columns as tokens.
+Both layouts compare the lines paired in split view, even across page
+boundaries. Identifiers, whitespace runs and individual punctuation marks
+are compared separately. Unpaired lines and pairs over 8 KiB or 512 tokens
+combined keep line-level highlighting only. Text and line endings stay intact.
+
 ## markdown
 
 Send `{"text":"A **note**"}` for agent-authored text. The response is `{events:[...]}`.

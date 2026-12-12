@@ -9,6 +9,7 @@ mod effects;
 mod kind;
 mod lists;
 mod model;
+mod owner;
 mod reviews;
 mod threads;
 mod wait;
@@ -347,7 +348,7 @@ fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
 #[derive(Clone)]
 pub struct Store {
     jobs: Arc<mpsc::Sender<Job>>,
-    changed: watch::Receiver<()>,
+    changed: watch::Receiver<u64>,
 }
 
 struct Db {
@@ -359,7 +360,7 @@ struct Db {
     deliveries: BTreeMap<Id, Backoff>,
     claim_retry: Backoff,
     browser_retry: Backoff,
-    notify: watch::Sender<()>,
+    notify: watch::Sender<u64>,
     changed: Cell<bool>,
     #[cfg(test)]
     panic_on_expire: Cell<bool>,
@@ -418,7 +419,12 @@ impl Store {
         let (jobs, rx) = mpsc::channel::<Job>();
         let jobs = Arc::new(jobs);
         let callbacks = Arc::downgrade(&jobs);
-        let (notify, changed) = watch::channel(());
+        let (notify, changed) = watch::channel(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros() as u64,
+        );
         let (ready, start) = oneshot::channel();
         std::thread::Builder::new()
             .name("review-store".into())
@@ -825,7 +831,7 @@ impl Db {
         let result = f(self)?;
         tx.commit()?;
         if self.changed.get() {
-            self.notify.send_replace(());
+            self.notify.send_modify(|version| *version += 1);
         }
         Ok(result)
     }

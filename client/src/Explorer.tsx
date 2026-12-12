@@ -1,0 +1,440 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+  untrack,
+} from "solid-js";
+import { basename, type Comparison, request } from "./api";
+import { Icon } from "./Icon";
+import type { FileInfo } from "./viewer/rows";
+
+interface File extends FileInfo {
+  items: string[];
+}
+interface Page {
+  total: number;
+  next: number | null;
+  files: File[];
+  omitted: { head: { count: number }; base: { count: number } };
+  notices: string[];
+}
+interface Branch {
+  name: string;
+  path: string;
+  depth: number;
+  children: Map<string, Branch>;
+  count: number;
+  file?: File;
+}
+function branch(path: string, depth: number): Branch {
+  return { name: basename(path), path, depth, children: new Map(), count: 0 };
+}
+function append(root: Branch, file: File) {
+  let parent = root;
+  const names = file.path.split("/");
+  for (const [i, name] of names.entries()) {
+    if (file.status) parent.count++;
+    const leaf = i === names.length - 1;
+    const key = leaf ? name : `${name}/`;
+    let node = parent.children.get(key);
+    if (!node) {
+      node = branch(names.slice(0, i + 1).join("/"), i + 1);
+      parent.children.set(key, node);
+    }
+    parent = node;
+  }
+  parent.file = file;
+}
+
+export interface ExplorerActions {
+  reveal: () => void;
+  filter: () => void;
+}
+export function Explorer(props: {
+  snapshot: Comparison;
+  scope: string;
+  defer: boolean;
+  path?: string;
+  comparison: boolean;
+  membership: string;
+  open: (path: string) => void;
+  bind: (actions: ExplorerActions) => void;
+  first: (path: string) => void;
+}) {
+  let tree!: HTMLDivElement, includeField!: HTMLInputElement;
+  const [expanded, setExpanded] = createSignal(true);
+  const [panel, setPanel] = createSignal(false);
+  const [include, setInclude] = createSignal("");
+  const [exclude, setExclude] = createSignal("");
+  const [changed, setChanged] = createSignal(false);
+  const [errors, setErrors] = createSignal<Record<string, string>>({});
+  const [failure, setFailure] = createSignal("");
+  const [count, setCount] = createSignal(0);
+  const [total, setTotal] = createSignal(0);
+  const [loaded, setLoaded] = createSignal(0);
+  const [more, setMore] = createSignal(false);
+  const [root, setRoot] = createSignal(branch("", 0), { equals: false });
+  const [toggles, setToggles] = createSignal(new Map<string, boolean>());
+  const [cursor, setCursor] = createSignal(0);
+  const [start, setStart] = createSignal(0);
+  const [size, setSize] = createSignal(21);
+  const [height, setHeight] = createSignal(400);
+  const [warning, setWarning] = createSignal("");
+  const filtered = () => count() > 0;
+  const opened = (node: Branch) =>
+    toggles().get(node.path) ?? (node.depth === 0 || filtered());
+  const flat = createMemo(() => {
+    const result: Branch[] = [];
+    function visit(node: Branch) {
+      result.push(node);
+      if (!node.file && opened(node))
+        for (const child of node.children.values()) visit(child);
+    }
+    visit(root());
+    return result;
+  });
+  function scroll(i: number) {
+    if (i < 0 || i >= flat().length) return;
+    setCursor(i);
+    const y = i * size();
+    if (y < tree.scrollTop || y + size() > tree.scrollTop + tree.clientHeight)
+      tree.scrollTop = Math.max(0, y - tree.clientHeight / 2);
+    setStart(Math.floor(tree.scrollTop / size()));
+  }
+  function toggle(node: Branch) {
+    if (node.file) {
+      props.open(node.path);
+      return;
+    }
+    setToggles(new Map(toggles()).set(node.path, !opened(node)));
+  }
+  let revealed: string | undefined;
+  function reveal(path?: string) {
+    if (!path) return;
+    const toggled = new Map(toggles());
+    const names = path.split("/");
+    let parent = root();
+    for (const name of names.slice(0, -1)) {
+      toggled.set(parent.path, true);
+      const next = parent.children.get(`${name}/`);
+      if (!next) return;
+      parent = next;
+    }
+    if (!parent.children.has(names.at(-1) ?? "")) return;
+    toggled.set(parent.path, true);
+    setToggles(toggled);
+    revealed = path;
+    queueMicrotask(() =>
+      scroll(
+        flat().findIndex(
+          (n) => n.file?.path === path || n.file?.previous === path,
+        ),
+      ),
+    );
+  }
+  createEffect(() => {
+    const path = props.path;
+    root();
+    untrack(() => {
+      if (revealed !== path) reveal(path);
+    });
+  });
+  onMount(() => {
+    const observer = new ResizeObserver(() => {
+      setHeight(tree.clientHeight);
+      setSize(parseFloat(getComputedStyle(tree).lineHeight));
+    });
+    observer.observe(tree);
+    onCleanup(() => observer.disconnect());
+    props.bind({
+      reveal: () => {
+        setExpanded(true);
+        requestAnimationFrame(() => {
+          reveal(props.path);
+          tree.focus();
+        });
+      },
+      filter: () => {
+        setExpanded(true);
+        setPanel(true);
+        includeField.focus();
+      },
+    });
+  });
+  createEffect(() => {
+    if (props.defer) return;
+    const snapshot = props.snapshot,
+      scope = props.scope;
+    const filters = {
+      include: include(),
+      exclude: exclude(),
+      changed_only: props.comparison && changed(),
+    };
+    // Membership is independent of check-offs and notes.
+    const membership = props.membership;
+    const stop = new AbortController();
+    const { signal } = stop;
+    async function read() {
+      const invalid: Record<string, string> = {};
+      const rootNode = branch("", 0);
+      rootNode.name = basename(scope);
+      let offset: number | null = 0;
+      while (offset !== null && !signal.aborted) {
+        let page: Page;
+        try {
+          page = await request<Page>(
+            "file_tree",
+            { ...snapshot, ...filters, limit: 4096, offset },
+            signal,
+          );
+        } catch (error) {
+          const field = (["include", "exclude"] as const).find(
+            (key) =>
+              filters[key] &&
+              error instanceof Error &&
+              error.message.startsWith(key),
+          );
+          if (!field) throw error;
+          invalid[field] =
+            String(error).split("\n").at(-1) ?? "Invalid expression";
+          filters[field] = "";
+          continue;
+        }
+        if (signal.aborted) return;
+        if (!offset) {
+          revealed = undefined;
+          setToggles(new Map());
+          setCursor(0);
+          tree.scrollTop = 0;
+          setStart(0);
+          const active = Object.values(filters).filter(Boolean).length;
+          setErrors(invalid);
+          setCount(active);
+          setFailure("");
+          if (!active) setTotal(page.total);
+          const omitted = page.omitted.head.count + page.omitted.base.count;
+          setWarning(
+            [omitted ? `${omitted} paths omitted` : "", ...page.notices]
+              .filter(Boolean)
+              .join(" · "),
+          );
+        }
+        for (const file of page.files) append(rootNode, file);
+        setRoot(rootNode);
+        setLoaded(page.total);
+        setMore(page.next !== null);
+        if (!offset && page.files.length) props.first(page.files[0].path);
+        offset = page.next;
+      }
+    }
+    const delay = setTimeout(
+      () =>
+        read().catch((e) => {
+          if (!signal.aborted) setFailure(String(e));
+        }),
+      filters.include || filters.exclude ? 150 : 0,
+    );
+    onCleanup(() => {
+      clearTimeout(delay);
+      stop.abort();
+    });
+    void membership;
+  });
+  function key(e: KeyboardEvent) {
+    const i = cursor(),
+      node = flat()[i];
+    if (!node || e.altKey) return;
+    switch (e.key) {
+      case "Enter":
+      case " ":
+        toggle(node);
+        break;
+      case "Home":
+        scroll(0);
+        break;
+      case "End":
+        scroll(flat().length - 1);
+        break;
+      case "ArrowUp":
+        scroll(i - 1);
+        break;
+      case "ArrowDown":
+        scroll(i + 1);
+        break;
+      case "ArrowRight":
+        if (!node.file && !opened(node)) toggle(node);
+        else scroll(i + 1);
+        break;
+      case "ArrowLeft":
+        if (!node.file && opened(node)) toggle(node);
+        else {
+          let j = i - 1;
+          while (j > 0 && flat()[j].depth >= node.depth) j--;
+          scroll(j);
+        }
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+  }
+  const offset = () => Math.max(0, start() - 4);
+  const windowed = createMemo(() =>
+    flat().slice(offset(), start() + Math.ceil(height() / size()) + 5),
+  );
+  return (
+    <section class="files">
+      <div class="cap">
+        <button
+          type="button"
+          aria-expanded={expanded()}
+          onClick={() => setExpanded(!expanded())}
+        >
+          Files
+        </button>
+        <button
+          type="button"
+          class="filter"
+          aria-expanded={panel()}
+          onClick={() => {
+            setExpanded(true);
+            setPanel(!panel());
+            if (panel()) includeField.focus();
+          }}
+        >
+          <Icon name="filter" />
+          Filter{" "}
+          <Show when={count()}>
+            <b>{count()}</b>
+          </Show>
+        </button>
+      </div>
+      <div class="filters" hidden={!expanded() || !panel()}>
+        <label>
+          Include
+          <input
+            ref={includeField}
+            aria-invalid={!!errors().include}
+            value={include()}
+            onInput={(e) => setInclude(e.currentTarget.value)}
+          />
+        </label>
+        <Show when={errors().include}>
+          <small role="alert">{errors().include}</small>
+        </Show>
+        <label>
+          Exclude
+          <input
+            aria-invalid={!!errors().exclude}
+            value={exclude()}
+            onInput={(e) => setExclude(e.currentTarget.value)}
+          />
+        </label>
+        <Show when={errors().exclude}>
+          <small role="alert">{errors().exclude}</small>
+        </Show>
+        <div>
+          <label>
+            <input
+              type="checkbox"
+              checked={changed() && props.comparison}
+              disabled={!props.comparison}
+              onChange={(e) => setChanged(e.currentTarget.checked)}
+            />
+            Changed only
+          </label>
+          <button
+            type="button"
+            onClick={() => {
+              setInclude("");
+              setExclude("");
+              setChanged(false);
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      </div>
+      <Show
+        when={expanded() && (filtered() || more() || warning() || failure())}
+      >
+        <div class="hint">
+          {failure() ||
+            `${loaded()}${filtered() && total() ? ` of ${total()}` : ""} files${more() ? " · Loading…" : ""} ${warning()}`}
+        </div>
+      </Show>
+      <div
+        ref={tree}
+        role="tree"
+        class="tree"
+        aria-label="Files"
+        tabindex="0"
+        hidden={!expanded()}
+        onKeyDown={key}
+        aria-activedescendant={`file-${cursor()}`}
+        onScroll={() => setStart(Math.floor(tree.scrollTop / size()))}
+      >
+        <div
+          style={{
+            height: `${size() * flat().length}px`,
+          }}
+        >
+          <For each={windowed()}>
+            {(node, index) => {
+              const row = () => offset() + index();
+              const here = () =>
+                node.file &&
+                (node.path === props.path || node.file.previous === props.path);
+              const status = node.file?.status;
+              return (
+                <button
+                  type="button"
+                  role="treeitem"
+                  tabindex="-1"
+                  id={`file-${row()}`}
+                  class="file"
+                  data-path={node.path}
+                  data-status={status}
+                  classList={{ current: !!here(), cursor: row() === cursor() }}
+                  aria-level={node.depth + 1}
+                  aria-expanded={node.file ? undefined : opened(node)}
+                  aria-selected={!!here()}
+                  title={node.path || props.scope}
+                  style={{
+                    top: `${size() * row()}px`,
+                    "padding-left": `${0.8 + Math.min(node.depth, 10) * 0.9}rem`,
+                  }}
+                  onClick={() => {
+                    tree.focus({ preventScroll: true });
+                    setCursor(row());
+                    toggle(node);
+                  }}
+                >
+                  <Show when={!node.file} fallback={<span class="spacer" />}>
+                    <Icon name={opened(node) ? "down" : "right"} />
+                  </Show>
+                  <span class="cut">{node.name}</span>
+                  <Show when={node.file?.items.length}>
+                    <span role="img" class="dot" aria-label="On reading list" />
+                  </Show>
+                  <Show when={status}>
+                    <b role="img" aria-label={status ?? ""}>
+                      {status?.[0]}
+                    </b>
+                  </Show>
+                  <Show when={!node.file && root() && node.count}>
+                    <span class="count">{root() && node.count}</span>
+                  </Show>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </div>
+    </section>
+  );
+}

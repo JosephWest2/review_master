@@ -2,6 +2,8 @@ use super::*;
 use gix_imara_diff::{Algorithm, Diff, InternedInput};
 use std::collections::HashMap;
 
+mod words;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Status {
     Added,

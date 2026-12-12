@@ -437,6 +437,7 @@ impl Store {
         read: bool,
     ) -> Result<()> {
         self.run(move |db| {
+            db.changed.set(true);
             lists::require_item(&db.revision(id, n)?.items, &item, expected.as_ref())?;
             if read {
                 db.sql.execute(
@@ -462,7 +463,8 @@ impl Store {
         note: Option<String>,
         data: Value,
     ) -> Result<()> {
-        self.respond_from(None, id, n, option, note, data).await
+        self.respond_from(None, id, n, (option, None), note, data)
+            .await
     }
 
     pub async fn respond_from(
@@ -470,7 +472,7 @@ impl Store {
         browser: Option<Browser>,
         id: Id,
         n: u32,
-        option: String,
+        (option, displayed): (String, Option<Choice>),
         note: Option<String>,
         data: Value,
     ) -> Result<()> {
@@ -483,6 +485,11 @@ impl Store {
                 .iter()
                 .find(|o| o.id == option)
                 .ok_or(Error::Missing(Missing::Option))?;
+            if displayed.as_ref().is_some_and(|seen| seen != choice) {
+                return Err(Error::Invalid(
+                    "The answer changed. Check the current choices.".into(),
+                ));
+            }
             if db.answer(id, n)?.is_some() {
                 return Err(Conflict::Answered.into());
             }
@@ -550,7 +557,10 @@ impl Store {
         f: impl FnOnce(&Db) -> Result<()> + Send + 'static,
     ) -> Result<()> {
         self.dispatch(move |db| {
-            db.transaction(f)?;
+            db.transaction(|db| {
+                db.changed.set(true);
+                f(db)
+            })?;
             db.end_delivery_retry(id, outcome);
             Ok(())
         })
@@ -626,8 +636,13 @@ impl Store {
             {
                 db.event(id, "human", "review.opened", json!({}))?;
             }
-            db.sql
-                .execute("UPDATE reviews SET new_activity=0 WHERE id=?", [id])?;
+            if db.sql.execute(
+                "UPDATE reviews SET new_activity=0 WHERE id=? AND new_activity=1",
+                [id],
+            )? > 0
+            {
+                db.changed.set(true);
+            }
             Ok(())
         })
         .await
