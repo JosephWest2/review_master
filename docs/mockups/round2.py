@@ -236,7 +236,7 @@ aside{background:var(--panel);overflow:hidden}.left{border-right:1px solid var(-
 main{overflow:hidden;display:flex;flex-direction:column;min-width:0}
 .bar{display:flex;align-items:center;gap:12px;padding:0 14px;height:38px;flex:none;border-bottom:1px solid var(--line);font-size:12px;color:var(--mut)}.bar b{color:var(--fg);font-weight:500}.bar .sel{border:1px solid var(--line);padding:2px 8px;border-radius:5px;background:var(--panel)}.bar .seg{margin-left:auto}
 .codewrap{flex:1;padding:6px 0;font-size:12.5px;position:relative;overflow:hidden}
-.row{display:grid;grid-template-columns:44px 44px 24px 16px 1fr;height:20px;line-height:20px;position:relative}.m.rg{position:absolute;right:84px;top:2.5px}.ln{color:#4b5366;text-align:right;padding-right:10px;font:11.5px "JetBrains Mono",ui-monospace,monospace;line-height:20px}.sg{color:var(--mut);text-align:center;font-family:ui-monospace,monospace}.mk{display:grid;place-items:center}.c{white-space:nowrap}
+.row{display:grid;grid-template-columns:30px 30px 20px 12px 1fr;height:20px;line-height:20px;position:relative}.m.rg{position:absolute;right:84px;top:2.5px}.ln{color:#4b5366;text-align:right;padding-right:5px;font:11px "JetBrains Mono",ui-monospace,monospace;line-height:20px}.sg{color:var(--mut);text-align:center;font-family:ui-monospace,monospace}.mk{display:grid;place-items:center}.c{white-space:nowrap}
 .row.add{background:var(--add)}.row.add .ln{background:var(--addg);color:#9bd4a8}.row.del{background:var(--del)}.row.del .ln{background:var(--delg);color:#e8a2a2}
 .row.target .c{background:linear-gradient(90deg,rgba(122,162,247,.20),transparent 70%)}.row.target .mk{box-shadow:inset 3px 0 var(--accent)}
 .row.rng .mk{box-shadow:inset -2px 0 #ff8a80}.row.rng.open .c{background:rgba(255,138,128,.10)}
@@ -258,7 +258,7 @@ main{overflow:hidden;display:flex;flex-direction:column;min-width:0}
 .mini{position:absolute;z-index:3;right:0;top:0;bottom:0;width:72px;border-left:1px solid var(--line);background:#0c0e12;overflow:hidden}
 .mini i{position:absolute;height:2px;background:#353c4c;border-radius:1px}.mini .ad{background:#3c8a56}.mini .rm{left:0;width:3px;height:4px;background:#f05a5a;border-radius:0}
 .mini .vp{left:0;right:0;height:auto;background:rgba(124,133,151,.12);border-top:1px solid #3a4152;border-bottom:1px solid #3a4152;border-radius:0}
-.mini b{position:absolute;right:4px;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 2px #0c0e12}.mini .an{background:#b38cff}.mini .com{background:#ffcb6b}.mini .fix{background:#ff8a80}.mini .q{background:#4fd6be}.mini .done{background:#566077}.mini .draft{border:1.5px dashed #ffcb6b}.nodiff .row{grid-template-columns:52px 24px 16px 1fr}.nodiff .row.rng .mk{box-shadow:inset -2px 0 #5d7cc4}.an-src{font-size:10.5px;color:#c9a9ff}.pop.hover code{color:#ffcb6b}
+.mini b{position:absolute;right:4px;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 2px #0c0e12}.mini .an{background:#b38cff}.mini .com{background:#ffcb6b}.mini .fix{background:#ff8a80}.mini .q{background:#4fd6be}.mini .done{background:#566077}.mini .draft{border:1.5px dashed #ffcb6b}.nodiff .row{grid-template-columns:34px 20px 12px 1fr}.nodiff .row.rng .mk{box-shadow:inset -2px 0 #5d7cc4}.an-src{font-size:10.5px;color:#c9a9ff}.pop.hover code{color:#ffcb6b}
 .cursor{position:absolute;z-index:9;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))}
 footer{display:flex;gap:16px;align-items:center;padding:0 14px;background:var(--panel);border-top:1px solid var(--line);font-size:11px;color:var(--mut)}footer .r{margin-left:auto}
 .rv{display:flex;gap:9px;align-items:flex-start;padding:7px 12px 7px 14px;border-radius:0}.rv .tx{flex:1;min-width:0}.rv b{display:block;font-weight:500;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rv small{display:block;color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -287,9 +287,9 @@ def left1(tab, second="This review", inner=None, cur="review"):
     return f'<aside class="left">{tabs}{inner}</aside>'
 HEAD = f'<header><span class="logo">rvw</span>{TITLE}{BTNS}</header>'
 page("a1-sidebar-tabs", CSS1, f"""<div class="app">{HEAD}{left1("review")}
-<main>{BAR}<div class="codewrap">{code("gutter", open_line=60)}{thread_pop(f"top:{y(63)+4}px;left:88px;width:452px")}{minimap()}</div></main>{FOOT}</div>""")
+<main>{BAR}<div class="codewrap">{code("gutter", open_line=60)}{thread_pop(f"top:{y(63)+4}px;left:58px;width:452px")}{minimap()}</div></main>{FOOT}</div>""")
 page("a1-sidebar-tabs-reviews", CSS1, f"""<div class="app">{HEAD}{left1("reviews")}
-<main>{BAR}<div class="codewrap">{code("gutter", hover_line=56)}{hover_pop(f"top:{y(56)+22}px;left:112px")}{CURSOR.format(f"top:{y(56)+8}px;left:96px")}{minimap()}</div></main>{FOOT}</div>""")
+<main>{BAR}<div class="codewrap">{code("gutter", hover_line=56)}{hover_pop(f"top:{y(56)+22}px;left:82px")}{CURSOR.format(f"top:{y(56)+8}px;left:67px")}{minimap()}</div></main>{FOOT}</div>""")
 
 # ---------- A2: reviews always listed in a rail; note as a strip above the code; marks at the end of the line ----------
 CSS2 = """
@@ -334,5 +334,5 @@ MARKS4 = {56: ("an", "i", ""), 60: ("com", "1", "")}
 MINI4 = [(31, "com"), (56, "an"), (60, "com"), (150, "an")]
 page("a4-exploring", CSS4, f"""<div class="app"><header><span class="logo">rvw</span><h1>app</h1><span class="hsub">main · no review open</span><span class="grow"></span><span class="hsub">Comments here go to the next agent that works in this repository.</span></header>
 {left1("repo", second="app", inner=tour() + f'<div class="filesbox">{files(status=False)}</div>', cur="repo")}
-<main>{BAR4}<div class="codewrap nodiff">{code("gutter", hover_line=60, diff=False, marks=MARKS4)}{hover_pop(f"top:{y(60)-PAD-200+22+206}px;left:68px", src="You · note · lines 60–62 · 2 days ago · not picked up yet", text="Expired rows are never deleted. Worth a cleanup job at some point.", cls="rep")}{CURSOR.format(f"top:{y(60)-200+208}px;left:60px")}{minimap(diff=False, marks=MINI4)}</div></main>{FOOT4}</div>""")
+<main>{BAR4}<div class="codewrap nodiff">{code("gutter", hover_line=60, diff=False, marks=MARKS4)}{hover_pop(f"top:{y(60)-PAD-200+22+206}px;left:52px", src="You · note · lines 60–62 · 2 days ago · not picked up yet", text="Expired rows are never deleted. Worth a cleanup job at some point.", cls="rep")}{CURSOR.format(f"top:{y(60)-200+208}px;left:42px")}{minimap(diff=False, marks=MINI4)}</div></main>{FOOT4}</div>""")
 print("ok")
