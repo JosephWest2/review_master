@@ -1601,10 +1601,24 @@ fn settings_file_reload_and_authenticated_notices() {
         h.refused(&["config", "set", "review.undo_ms=1", "--caller", "another"])["code"],
         "invalid"
     );
-    fs::write(h.config_file(), "review.undo_ms=42").unwrap();
+    // A truncate before the write would expose a valid reset to the watcher.
+    let replace_config = |text: &str| {
+        let config = h.config_file();
+        let tmp = config.with_extension("tmp");
+        fs::write(&tmp, text).unwrap();
+        fs::rename(tmp, config).unwrap();
+    };
+    replace_config("review.undo_ms=42");
     let events = h.owner("settings_events", json!({"after":owner["id"]}));
     assert_eq!(events["events"][0]["by"], "file");
-    fs::write(h.config_file(), "review.undo_ms=-1").unwrap();
+    assert!(
+        events["events"][0]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["key"] == "review.undo_ms" && c["after"] == 42)
+    );
+    replace_config("review.undo_ms=-1");
     let retained = h.rvw(&["config", "get", "review.undo_ms"]);
     assert!(retained["file_error"].is_string());
     assert_eq!(retained["settings"][0]["value"], 42);
@@ -1612,6 +1626,28 @@ fn settings_file_reload_and_authenticated_notices() {
         h.refused(&["config", "set", "review.undo_ms=3"])["code"],
         "invalid"
     );
+}
+
+#[test]
+fn settings_file_empty_reset_and_in_place_edit() {
+    let h = Home::repo();
+    let get = || h.rvw(&["config", "get", "review.undo_ms"]);
+    h.rvw(&["config", "set", "review.undo_ms=42"]);
+    assert_eq!(get()["settings"][0]["value"], 42);
+
+    // A settings request reloads the empty file before the next edit.
+    fs::write(h.config_file(), "").unwrap();
+    let reset = get();
+    assert!(reset.get("file_error").is_none());
+    let setting = &reset["settings"][0];
+    assert_eq!(setting["layer"], "default");
+    assert_eq!(setting["value"], setting["default"]);
+
+    fs::write(h.config_file(), "review.undo_ms=73").unwrap();
+    let edited = get();
+    assert!(edited.get("file_error").is_none());
+    assert_eq!(edited["settings"][0]["layer"], "user");
+    assert_eq!(edited["settings"][0]["value"], 73);
 }
 
 #[test]
