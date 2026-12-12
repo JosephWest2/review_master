@@ -90,7 +90,7 @@ impl Symbols {
             let global = text.starts_with("global using ");
             let mut scope = 0..u32::MAX;
             let mut local = false;
-            let mut class_suite_end = None;
+            let mut class = None;
             let mut parent = node.parent();
             while let Some(p) = parent {
                 // Python control-flow suites do not create lexical scopes.
@@ -105,9 +105,16 @@ impl Symbols {
                             | "compound_statement"
                     )
                 {
-                    scope = p.start_byte() as u32..p.end_byte() as u32;
+                    scope = extract::scope_range(self.grammar, p);
                     if self.grammar == Grammar::Python && p.kind() == "class_definition" {
-                        class_suite_end = node.parent().map(|suite| suite.end_byte() as u32);
+                        let depth = std::iter::successors(p.parent(), |a| a.parent())
+                            .take(256)
+                            .count();
+                        let depth = u8::try_from(depth).map_err(|_| Limit::Captures)?;
+                        class = node.parent().map(|suite| ClassBinding {
+                            depth,
+                            suite_end: suite.end_byte() as u32,
+                        });
                     }
                     local = matches!(
                         (self.grammar, p.kind()),
@@ -136,7 +143,7 @@ impl Symbols {
                         statement: text.chars().take(240).collect(),
                         global,
                         local,
-                        class_suite_end,
+                        class,
                         scope: scope.clone(),
                     });
                 }

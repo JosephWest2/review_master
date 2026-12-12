@@ -24,7 +24,18 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | "ref_pattern"
                 | "mut_pattern"
                 | "reference_declarator" => true,
-                "list_splat_pattern" if g == Grammar::Python => true,
+                "list_splat_pattern"
+                | "dictionary_splat_pattern"
+                | "as_pattern_target"
+                | "tuple"
+                | "list"
+                | "list_splat"
+                | "parenthesized_expression"
+                    if g == Grammar::Python =>
+                {
+                    true
+                }
+                "as_pattern" if g == Grammar::Python => field == "alias",
                 "tuple_struct_pattern" | "struct_pattern" if g == Grammar::Rust => field != "type",
                 "field_pattern" if g == Grammar::Rust => {
                     field == "pattern" || self.node.kind() == "shorthand_field_identifier"
@@ -132,7 +143,20 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
                 Variable
             }
-            ("for_in_clause", "left") if g == Grammar::Python => Variable,
+            ("for_in_clause", "left") | ("with_item" | "except_clause", "alias")
+                if g == Grammar::Python =>
+            {
+                Variable
+            }
+            ("with_item" | "except_clause", "value")
+                if g == Grammar::Python
+                    && self
+                        .ancestors
+                        .get(i + 1)
+                        .is_some_and(|e| e.node.kind() == "as_pattern") =>
+            {
+                Variable
+            }
             ("let_declaration" | "for_expression", "pattern")
             | ("var_spec" | "variable_declarator", "name")
             | (
@@ -210,7 +234,8 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut local = false;
         let mut inside_fn = false;
         let mut scoped = false;
-        for e in outer.iter().rev() {
+        let mut class = None;
+        for (depth, e) in outer.iter().enumerate().rev() {
             let block = e.node.kind();
             if function(block) {
                 inside_fn = true;
@@ -218,13 +243,20 @@ impl<'t, 's> Site<'_, 't, 's> {
                     || matches!(kind, Parameter | Label)
                     || matches!(g, Grammar::Python | Grammar::Php)
                 {
-                    scope = range(e.node);
+                    scope = scope_range(g, e.node);
                 }
                 local = true;
                 break;
             }
             if ty(block) || block == "impl_item" {
-                scope = range(e.node);
+                scope = scope_range(g, e.node);
+                if g == Grammar::Python {
+                    let suite = outer.iter().rev().find(|e| e.node.kind() == "block")?;
+                    class = Some(ClassBinding {
+                        depth: depth as u8,
+                        suite_end: suite.node.end_byte() as u32,
+                    });
+                }
                 break;
             }
             if block == "namespace_declaration" {
@@ -329,6 +361,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             _ => None,
         };
         if pattern_scope.is_some() {
+            class = None;
             local = true;
         } else if owner.is_some() && !inside_fn {
             if kind == Function {
@@ -366,7 +399,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             .map(simple)
             .filter(|s| !s.is_empty() && *s != "var")
             .map(|s| intern(pool, s));
-        let mut loop_body_end = 0;
+        let exception_alias = g == Grammar::Python && k == "except_clause";
+        let mut suite_end = 0;
         let hidden = if let Some((region, gap)) = pattern_scope {
             scope = region;
             gap
@@ -374,8 +408,31 @@ impl<'t, 's> Site<'_, 't, 's> {
             // The iterable is evaluated before the first assignment. A normal
             // for target, unlike a comprehension target, stays in this scope.
             let body = range(p.child_by_field_name("body")?);
-            loop_body_end = body.end;
+            suite_end = body.end;
+            if let Some(class) = &mut class {
+                class.suite_end = body.end;
+            }
             0..body.start
+        } else if g == Grammar::Python && k == "with_item" {
+            // Earlier context managers are already bound in later items.
+            let statement = outer
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() == "with_statement")?;
+            suite_end = statement.node.end_byte() as u32;
+            0..p.end_byte() as u32
+        } else if exception_alias {
+            // A closure can already exist when the handler runs. Python
+            // clears the alias on leaving the handler.
+            let block = p
+                .named_children(&mut p.walk())
+                .find(|child| child.kind() == "block")?;
+            suite_end = block.end_byte() as u32;
+            local = true;
+            kind = Variable;
+            0..block.start_byte() as u32
+        } else if g == Grammar::Python && !local {
+            0..p.end_byte() as u32
         } else if matches!(g, Grammar::C | Grammar::Cpp) && kind == Variable && k == "declaration" {
             // The name becomes visible after its own declarator, including
             // array bounds, but before its initializer or the next declarator.
@@ -392,7 +449,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 Grammar::Javascript | Grammar::Typescript | Grammar::Jsx | Grammar::Tsx
             )
         {
-            0..n.byte
+            // A lexical binding shadows the whole block, including closures
+            // written before its initializer. var is also hoisted.
+            0..0
         } else if kind == Variable
             && !matches!(g, Grammar::Python | Grammar::Php)
             && !matches!(
@@ -438,7 +497,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             pos: 0,
             scope,
             hidden,
-            loop_body_end,
+            suite_end,
+            exception_alias,
+            class,
             owner,
             hint,
             signature,

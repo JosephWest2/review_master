@@ -108,7 +108,8 @@ impl Grammar {
                         name,
                         span,
                         byte: node.start_byte() as u32,
-                        python_scope: 0,
+                        python_class: 0,
+                        python_closure: 0,
                         role: Role::Read,
                         receiver: None,
                         definition: false,
@@ -150,6 +151,16 @@ fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
 }
 fn range(node: Node<'_>) -> std::ops::Range<u32> {
     node.start_byte() as u32..node.end_byte() as u32
+}
+// Python parameters, locals and imports belong to the body. Defaults and
+// annotations in the header are evaluated in the surrounding scope.
+pub(super) fn scope_range(g: Grammar, node: Node<'_>) -> std::ops::Range<u32> {
+    if g == Grammar::Python
+        && let Some(body) = node.child_by_field_name("body")
+    {
+        return range(body);
+    }
+    range(node)
 }
 fn is_name(k: &str) -> bool {
     matches!(
@@ -256,13 +267,19 @@ impl<'t, 's> Site<'_, 't, 's> {
     // A method's defaults run in the class body, but the method itself
     // does not close over that body. Only a comprehension's first iterable
     // runs in the surrounding scope.
-    fn python_scope(&self) -> u32 {
+    fn python_scopes(&self, n: &mut Occurrence) {
         let mut field = self.field;
+        let mut class_visible = true;
         for (i, edge) in self.ancestors.iter().enumerate().rev() {
             let node = edge.node;
             match node.kind() {
-                "function_definition" | "class_definition" | "lambda" if field == "body" => {
-                    return node.start_byte() as u32;
+                "function_definition" | "lambda" if field == "body" => {
+                    n.python_closure = scope_range(self.grammar, node).start;
+                    return;
+                }
+                "class_definition" if field == "body" && class_visible => {
+                    n.python_class = i as u8;
+                    class_visible = false;
                 }
                 "list_comprehension"
                 | "dictionary_comprehension"
@@ -276,19 +293,22 @@ impl<'t, 's> Site<'_, 't, 's> {
                                 == Some(child.node)
                     });
                     if !first_iterable {
-                        return node.start_byte() as u32;
+                        if node.kind() == "generator_expression" {
+                            n.python_closure = node.start_byte() as u32 + 1;
+                            return;
+                        }
+                        class_visible = false;
                     }
                 }
                 _ => {}
             }
             field = edge.field;
         }
-        0
     }
 
     fn usage(&self, n: &mut Occurrence, pool: &mut Pool<'s>) {
         if self.grammar == Grammar::Python {
-            n.python_scope = self.python_scope();
+            self.python_scopes(n);
         }
         // Generic member names sit one or two edges below the access. Follow
         // only the name, never identifiers within its type arguments.

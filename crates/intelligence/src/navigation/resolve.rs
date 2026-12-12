@@ -198,14 +198,16 @@ impl Index {
             if g == CSharp && !d.local {
                 continue;
             }
-            if !d.scope.contains(&n.byte)
-                || (d.hidden_at(n) && f.symbols.names[d.pos as usize].byte != n.byte)
+            let own = f.symbols.names[d.pos as usize].byte == n.byte;
+            if !(d.scope.contains(&n.byte) || g == Python && own)
+                || (d.hidden_at(n) && !own)
                 || !accepts(n.role, d.kind)
             {
                 continue;
             }
             if !d.local
                 && d.owner.is_some()
+                && d.class.is_none()
                 && (d.owner.as_deref() != f.owner(n)
                     || matches!(
                         g,
@@ -215,11 +217,14 @@ impl Index {
                 continue;
             }
             if d.scope.len() < depth {
-                scoped.clear();
+                // A conditional class assignment can still fall back to a global.
+                if !d.conditional_at(n) {
+                    scoped.clear();
+                }
                 depth = d.scope.len()
             }
             if d.scope.len() == depth {
-                if (d.hidden.end..d.loop_body_end).contains(&n.byte) {
+                if (d.hidden.end..d.suite_end).contains(&n.byte) {
                     scoped.clear();
                 }
                 scoped.push((f, d))
@@ -264,7 +269,7 @@ impl Index {
                     && i.alias == name
                     && match g {
                         Rust => i.local,
-                        _ => i.byte <= n.byte || n.python_scope > i.scope.start,
+                        _ => i.byte <= n.byte || n.python_closure > i.scope.start,
                     }
             });
             if let Some(inner) = local.clone().min_by_key(|i| i.scope.len())
@@ -275,22 +280,9 @@ impl Index {
                 // paths. Rust lets hide an item in the same block.
                 let local = local.filter(|i| i.scope == inner.scope);
                 if inner.scope.len() < depth
-                    && (inner.class_suite_end.is_none()
-                        || !local.clone().any(|i| i.conditional_at(n)))
+                    && (inner.class.is_none() || !local.clone().any(|i| i.conditional_at(n)))
                 {
                     scoped.clear();
-                }
-                if inner.class_suite_end.is_some() {
-                    // Class attributes normally stay out of lexical lookup.
-                    // A competing assignment here can rebind the import.
-                    scoped.extend(
-                        f.named(name)
-                            .filter(|d| {
-                                d.scope == inner.scope
-                                    && f.symbols.names[d.pos as usize].byte < n.byte
-                            })
-                            .map(|d| (f, d)),
-                    );
                 }
                 return self.resolve_imports(f, n, None, local.map(|i| (f, i)), scoped);
             }
@@ -301,7 +293,15 @@ impl Index {
                     .iter()
                     .any(|(_, d)| d.local || n.role == Role::Qualifier && d.kind == Kind::Field))
         {
-            return Some(answer(scoped, Badge::Scoped));
+            let conditional = scoped.iter().any(|(_, d)| d.conditional_at(n));
+            return Some(answer(
+                scoped,
+                if conditional {
+                    Badge::BestMatches
+                } else {
+                    Badge::Scoped
+                },
+            ));
         }
         // A single-type import binds the simple name even if its target is
         // missing. Neither a sibling nor a wildcard can fill in for it.

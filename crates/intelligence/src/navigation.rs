@@ -50,13 +50,24 @@ struct Occurrence {
     name: Name,
     span: Span,
     byte: u32,
-    // Start of the Python scope evaluating this expression.
-    python_scope: u32,
+    // Within a containing byte range the class's tree depth identifies it
+    // uniquely. Zero is the module. The walk allows at most 256 ancestors.
+    python_class: u8,
+    // Function body starts are distinct from zero, even at the first statement.
+    python_closure: u32,
     role: Role,
     // Some("") for complex receivers. These must never fall through to locals.
     receiver: Option<Name>,
     definition: bool,
     qualified: bool,
+}
+
+// A class suite runs immediately inside its enclosing closure. After a
+// conditional suite ends the name can still refer to an outer binding.
+#[derive(Clone, Copy)]
+struct ClassBinding {
+    depth: u8,
+    suite_end: u32,
 }
 
 struct Definition {
@@ -66,9 +77,11 @@ struct Definition {
     // Usually the prefix before a declaration takes effect. A Python
     // comprehension also has a visible result expression before this gap.
     hidden: std::ops::Range<u32>,
-    // A Python loop binds its target on entry to the body. After the
-    // body an earlier binding can still apply if there were no iterations.
-    loop_body_end: u32,
+    // Python for, with and except targets shadow earlier bindings in the suite.
+    suite_end: u32,
+    exception_alias: bool,
+    // Only class bindings participate in class-body lookup.
+    class: Option<ClassBinding>,
     owner: Option<Name>,
     hint: Option<Name>,
     signature: Name,
@@ -77,11 +90,21 @@ struct Definition {
 }
 
 impl Definition {
+    fn conditional_at(&self, n: &Occurrence) -> bool {
+        self.class.is_some_and(|class| n.byte >= class.suite_end)
+    }
+
     fn hidden_at(&self, n: &Occurrence) -> bool {
-        // A closure can read an enclosing loop target even if its body
-        // appears before the loop. A comprehension's own gap still applies.
+        if self.exception_alias && n.byte >= self.suite_end {
+            return true;
+        }
+        if let Some(class) = self.class {
+            return n.python_class != class.depth || self.hidden.contains(&n.byte);
+        }
+        // A closure can run after a later enclosing assignment. A
+        // comprehension's own gap still applies.
         self.hidden.contains(&n.byte)
-            && !(self.loop_body_end != 0 && n.python_scope > self.scope.start)
+            && !(self.hidden.start == 0 && n.python_closure > self.scope.start)
     }
 
     fn visible_at(&self, n: &Occurrence) -> bool {
@@ -101,19 +124,20 @@ struct Import {
     local: bool,
     // Beyond a conditional class import's suite, lookup might still reach
     // an outer binding.
-    class_suite_end: Option<u32>,
+    class: Option<ClassBinding>,
     scope: std::ops::Range<u32>,
 }
 
 impl Import {
     fn conditional_at(&self, n: &Occurrence) -> bool {
-        self.class_suite_end.is_some_and(|end| n.byte >= end)
+        self.class.is_some_and(|class| n.byte >= class.suite_end)
     }
 
     fn visible_at(&self, n: &Occurrence) -> bool {
         self.scope.contains(&n.byte)
-            && (self.class_suite_end.is_none()
-                || n.python_scope == self.scope.start && self.byte <= n.byte)
+            && self
+                .class
+                .is_none_or(|class| n.python_class == class.depth && self.byte <= n.byte)
     }
 }
 

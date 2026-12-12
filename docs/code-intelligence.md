@@ -469,6 +469,16 @@ In Python, a comprehension evaluates its first iterable in the enclosing scope. 
 the key and the value of a dictionary comprehension. These names stay inside the
 comprehension.
 
+Python defaults use the scope that defines the function. A class body sees earlier
+class bindings, including in method defaults. Methods themselves skip that scope.
+A closure can see later assignments and imports in an enclosing function or module.
+When several bindings could apply, navigation lists them. A `with` target stays in
+the surrounding scope, while an `except` alias is cleared when the handler ends.
+
+In JavaScript and TypeScript, a `let` or `const` declaration shadows the outer name
+throughout its block. A closure written before that declaration can use the binding
+when it runs.
+
 Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
 constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of
 the things the first spike measures.
