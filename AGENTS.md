@@ -22,6 +22,47 @@ for behaviour. Start with `docs/overview.md`.
 - Keep machine names, user names and home directory paths out of commits, issues and pull
   requests.
 
+## Keeping the machine you work on untouched
+
+The tool being built installs itself into agent clients, listens on a port and stores keys. An
+agent building or reviewing it is usually running on a machine where the same tool, or the agent's
+own client, is in real use. So nothing from this project may touch the real environment:
+
+- Never run `rvw install`, `rvw uninstall`, `rvw open`, `rvw config`, the daemon, the desktop
+  shell or any test or probe against the real home directory or on port 4810.
+- Every run gets a temporary `HOME`, every XDG directory (including `XDG_RUNTIME_DIR`), every
+  client home override (`CODEX_HOME`, `GEMINI_CLI_HOME`, `CLAUDE_CONFIG_DIR` and Antigravity's), an
+  unused `RVW_PORT`, and a fake `xdg-open` and `open` first on `PATH`. Keep temporary homes on
+  short paths, because a Unix socket path has a length limit.
+- The system keyring must not be read or written. The daemon stores provider keys there. A process
+  that could set a key runs with a cleared environment and no `DBUS_SESSION_BUS_ADDRESS` or real
+  `XDG_RUNTIME_DIR`, or against a private session bus with a throwaway keyring.
+- Anything that needs the default port runs in a private network namespace.
+- The desktop shell is tested headless, with its user data directory in a temporary directory.
+  Desktop entries, URL handlers and icons are written under a temporary prefix.
+- Stop every process you start, and do not launch real agent clients.
+- Leave a shared compiler cache server alone. For an isolated build, set `RUSTC_WRAPPER=` (empty).
+- Before and after a round of work, check that the real agent client configuration files have no
+  entry for this tool, that no `rvw` process is running, that nothing listens on 4810, and that
+  the keyring has no entry for the service `review-master`.
+
+## How a pull request gets merged
+
+- One agent implements an issue. A different agent, started fresh and given the pull request, what
+  was asked and any earlier findings (not the implementer's own summary), reviews it by reading and
+  running the code in its own clone. It tries the cases the issue names, removes guards to see
+  whether a test fails, and runs the suite several times.
+- A finding is a **blocker** when it lets the wrong party act or read, exposes a key, loses or
+  corrupts data or configuration, gives a wrong answer silently, fails a "Done when" item of the
+  issue, or fails in ordinary use on Linux or macOS. Everything else is a follow-up.
+- A fix round fixes blockers and nothing else. Follow-ups go into an issue named for the pull
+  request. Bundling small improvements into a fix round has repeatedly produced new regressions,
+  and each round's new mechanism is what the next review should look at hardest.
+- A pull request merges, squashed, when a review finds no blockers, `make build test lint` passes
+  on the head, and CI is green on Linux and macOS. macOS is only exercised in CI, so read its
+  result.
+- Changes to the documents alone go straight to `main`.
+
 ## Development
 
 Run these commands at the repository root on Linux or macOS. Use GNU Make, rustup and
