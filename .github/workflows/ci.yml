@@ -17,11 +17,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          lfs: true
       - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: client/package-lock.json
+          cache-dependency-path: |
+            client/package-lock.json
+            desktop/package-lock.json
       - run: rustc --version
       - run: make lint
       - run: make test
@@ -41,3 +45,4 @@ jobs:
           cargo test --locked -p rvw-git
       - run: make build
       - run: make notices
+      - run: make desktop-test

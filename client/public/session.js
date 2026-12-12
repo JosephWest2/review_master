@@ -12,12 +12,16 @@ export async function pair() {
   });
   if (!response.ok) throw Error("Pairing failed");
   localStorage.setItem(storageKey, (await response.json()).session);
+  if (/^explore=[a-z0-9%]+$/i.test(review)) {
+    location.replace(`/#${review}`);
+    return;
+  }
   location.replace(/^rv_[0-9a-f]+$/.test(review) ? `/r/${review}` : "/");
 }
 
 export async function owner(action, input) {
   const session = localStorage.getItem(storageKey);
-  if (!session) throw Error("Run rvw open to pair this browser.");
+  if (!session) throw Error("Run rvw open --browser to pair this browser.");
   const response = await fetch(`/owner/${encodeURIComponent(action)}`, {
     method: "POST",
     mode: "same-origin",

@@ -1,0 +1,295 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { _electron, chromium } from "playwright-core";
+
+const mac = process.platform === "darwin";
+const flags = ["--password-store=basic", "--use-mock-keychain"];
+if (!mac) flags.push("--ozone-platform=x11");
+
+test("installed Review Master", { timeout: 90000 }, async (t) => {
+  const root = realpathSync(mkdtempSync("/tmp/rvw-"));
+  const prefix = join(root, "Local Apps");
+  const env = { PATH: `${root}:${process.env.PATH}`, RVW_PORT: "0", TMPDIR: root };
+  for (const name of ["DISPLAY", "XAUTHORITY", "LANG"]) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  for (const name of [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CONFIG_DIRS",
+    "XDG_DATA_DIRS",
+    "CODEX_HOME",
+    "GEMINI_CLI_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "ANTIGRAVITY_HOME",
+    "ANTIGRAVITY_CONFIG_DIR",
+    "GEMINI_HOME",
+  ]) {
+    env[name] = join(root, name);
+    mkdirSync(env[name], { mode: 0o700 });
+  }
+  if (!mac) env.XDG_DATA_DIRS += ":/usr/local/share:/usr/share";
+  for (const opener of ["xdg-open", "open"]) {
+    writeFileSync(join(root, opener), '#!/bin/sh\nprintf "%s" "$1" > "$HOME/launch"\n', {
+      mode: 0o700,
+    });
+  }
+  const runtime = join(prefix, mac ? "Review Master.app/Contents" : "lib/review-master");
+  const executablePath = join(runtime, mac ? "MacOS/Electron" : "review-master");
+  const resources = join(runtime, mac ? "Resources" : "resources");
+  const rvw = join(resources, "rvw");
+  const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: root });
+  let app, browser;
+  t.after(async () => {
+    try {
+      await Promise.all([browser?.close(), app?.close()]);
+    } finally {
+      if (existsSync(rvw)) cli("stop");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  execFileSync(process.execPath, ["desktop/package.mjs", prefix]);
+  assert.equal(readFileSync(rvw).equals(readFileSync("target/release/rvw")), true);
+  assert.match(readFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), "utf8"), /Electron 45.7.0/);
+  if (mac) {
+    const plist = join(runtime, "Info.plist");
+    const field = (name) =>
+      execFileSync("plutil", ["-extract", name, "raw", plist], { encoding: "utf8" }).trim();
+    assert.equal(field("CFBundleDisplayName"), "Review Master");
+    assert.equal(field("CFBundleExecutable"), "Electron");
+    assert.ok(existsSync(join(resources, field("CFBundleIconFile"))));
+  } else {
+    const entry = join(prefix, "share/applications/review-master.desktop");
+    const desktop = readFileSync(entry, "utf8");
+    assert.ok(desktop.includes(`Exec="${executablePath}" %u`));
+    assert.match(desktop, /Name=Review Master\n/);
+    assert.match(desktop, /StartupWMClass=review-master\n/);
+    assert.match(desktop, /Icon=review-master\n/);
+    assert.ok(
+      readFileSync(join(prefix, "share/icons/hicolor/256x256/apps/review-master.png")).equals(
+        readFileSync("desktop/review-master.png"),
+      ),
+    );
+  }
+
+  const launch = async () => {
+    app = await _electron.launch({
+      executablePath,
+      env,
+      args: flags,
+      chromiumSandbox: true,
+      timeout: 15000,
+    });
+    assert.ok(!app.process().spawnargs.includes("--no-sandbox"));
+    assert.ok(!app.process().spawnargs.some((arg) => /rvwt_|rvwb_/.test(arg)));
+    const page = await app.firstWindow({ timeout: 10000 });
+    page.setDefaultTimeout(5000);
+    await page.locator("#root > *").first().waitFor();
+    assert.equal(app.windows().length, 1);
+    return page;
+  };
+  const start = performance.now();
+  const page = await launch();
+  const cold = performance.now() - start;
+  const origin = new URL(page.url()).origin;
+  const data = JSON.parse(cli("desktop"));
+  assert.ok(data.startsWith(root));
+  if (!mac) {
+    const handle = await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].getNativeWindowHandle().readUInt32LE(),
+    );
+    const properties = execFileSync("xprop", ["-id", String(handle), "WM_CLASS", "_NET_WM_ICON"], {
+      env,
+      encoding: "utf8",
+    });
+    assert.match(properties, /WM_CLASS.*"review-master"/i);
+    assert.match(properties, /_NET_WM_ICON\(CARDINAL\)/);
+  }
+  const metrics = await app.evaluate(({ app }) =>
+    app.getAppMetrics().map((m) => m.memory.workingSetSize),
+  );
+  t.diagnostic(
+    `Cold start ${cold.toFixed(0)} ms, ${metrics.length} Electron processes, summed working sets ${(metrics.reduce((a, b) => a + b) / 1024).toFixed(1)} MiB`,
+  );
+  assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.deepEqual(await page.evaluate(() => [typeof require, typeof process, typeof Buffer]), [
+    "undefined",
+    "undefined",
+    "undefined",
+  ]);
+  const sessions = () => JSON.parse(cli("sessions"));
+  assert.equal(sessions().length, 1);
+  const id = sessions()[0].id;
+  const owner = (page) =>
+    page.evaluate(async () => {
+      const { owner } = await import("/session.js");
+      return (await owner("get_setting", { setting: "server.port" })).status;
+    });
+  assert.equal(await owner(page), 200);
+  const window = await app.browserWindow(page);
+  const prefs = await window.evaluate((w) => w.webContents.getLastWebPreferences());
+  assert.equal(prefs.sandbox, true);
+  assert.equal(prefs.contextIsolation, true);
+  assert.equal(prefs.nodeIntegration, false);
+  assert.ok((await app.evaluate(({ app }) => app.getPath("userData"))).startsWith(root));
+  assert.ok(!existsSync(join(env.HOME, "launch")));
+  await window.evaluate((w) => w.hide());
+  const review = `${origin}/r/rv_ab/it_1`;
+  await promisify(execFile)(executablePath, [...flags, review], { env, timeout: 10000 });
+  await page.waitForURL(review);
+  assert.equal(await window.evaluate((w) => w.isVisible()), true);
+  assert.equal(app.windows().length, 1);
+  assert.match(cli("open", "rv_1"), /window/);
+  await page.waitForURL(`${origin}/r/rv_1`);
+  assert.match(cli("."), /window/);
+  await page.waitForURL((url) => url.hash.startsWith("#explore="));
+  assert.equal(decodeURIComponent(new URL(page.url()).hash.slice(9)), root);
+  assert.match(cli("open"), /window/);
+  await page.waitForURL(`${origin}/`);
+
+  // Navigation can finish before the newly raised renderer has input focus.
+  await page.locator("#root > *").first().click();
+  await page.waitForFunction(() => document.hasFocus());
+  await page.evaluate(() => {
+    window.keys = [];
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "Shift" || event.key === "Control") return;
+      window.keys.push([event.ctrlKey, event.shiftKey, event.code]);
+    });
+  });
+  for (const key of ["Control+p", "Control+Shift+p", "Control+Shift+f", "F12"]) {
+    await page.keyboard.press(key);
+  }
+  assert.deepEqual(await page.evaluate(() => window.keys), [
+    [true, false, "KeyP"],
+    [true, true, "KeyP"],
+    [true, true, "KeyF"],
+    [false, false, "F12"],
+  ]);
+  assert.equal(await page.evaluate(() => Notification.requestPermission()), "denied");
+  await app.evaluate(({ shell }) => {
+    globalThis.links = [];
+    shell.openExternal = async (url) => {
+      globalThis.links.push(url);
+    };
+  });
+  const click = (href, target) =>
+    page.evaluate(
+      ({ href, target }) => {
+        const link = document.createElement("a");
+        Object.assign(link, { href, target });
+        document.body.append(link);
+        link.click();
+      },
+      { href, target },
+    );
+  await click("https://example.org/test", "_self");
+  await click("http://example.org/", "_blank");
+  await click("file:///etc/hosts", "_blank");
+  await click("mailto:nobody@example.org", "_self");
+  await click("data:text/html,bad", "_blank");
+  await click("custom:action", "_blank");
+  await click(`${origin}/r/rv_2`, "_blank");
+  await page.waitForURL(`${origin}/r/rv_2`);
+  assert.deepEqual(await app.evaluate(() => globalThis.links), [
+    "https://example.org/test",
+    "http://example.org/",
+  ]);
+  assert.equal(app.windows().length, 1);
+  assert.equal(await owner(page), 200);
+
+  // A browser has its own session. Cross-site GETs never raise a window.
+  browser = await chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args: flags });
+  const tab = await browser.newPage();
+  tab.setDefaultTimeout(5000);
+  const pairBrowser = async () => {
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    assert.ok(file.startsWith(data) && !file.includes("rvwt_"));
+    await tab.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+  };
+  const headers = {
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Dest": "document",
+  };
+  assert.equal((await tab.request.get(review, { headers })).status(), 403);
+  assert.equal(
+    (await tab.request.get(review, { headers: { ...headers, "Sec-Fetch-User": "?1" } })).status(),
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(`${origin}/owner/open_link`, {
+        method: "POST",
+        headers: { Origin: origin },
+        body: JSON.stringify({ path: "/r/rv_3" }),
+      })
+    ).status,
+    401,
+  );
+  await tab.goto(review, { waitUntil: "commit" });
+  await tab.locator("#root > *").first().waitFor();
+  assert.equal(page.url(), `${origin}/r/rv_2`);
+  cli("open", "--browser", "rv_f");
+  await pairBrowser();
+  await tab.waitForURL(`${origin}/r/rv_f`);
+  await tab.locator("#root > *").first().waitFor();
+  assert.equal(page.url(), `${origin}/r/rv_2`);
+  assert.equal(await owner(tab), 200);
+  assert.equal(sessions().length, 2);
+  await tab.goto(`data:text/html,<a href='${review}'>Review</a>`);
+  await window.evaluate((w) => w.hide());
+  const handoff = performance.now();
+  await tab.getByText("Review").click();
+  await tab.getByText(/Opened in the Review Master window/).waitFor();
+  await page.waitForURL(review);
+  await page.locator("#root > *").first().waitFor();
+  t.diagnostic(
+    `Chat link to visible client and tab acknowledgement ${(performance.now() - handoff).toFixed(0)} ms`,
+  );
+  assert.equal(await window.evaluate((w) => w.isVisible()), true);
+  assert.equal(app.windows().length, 1);
+  assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
+  await app.close();
+  app = null;
+
+  // With the window closed the link and the CLI work in the browser alone.
+  const browserStart = performance.now();
+  await tab.goto(review);
+  await tab.locator("#root > *").first().waitFor();
+  t.diagnostic(
+    `Browser-only link to visible client ${(performance.now() - browserStart).toFixed(0)} ms`,
+  );
+  assert.equal(tab.url(), review);
+  cli(".");
+  await pairBrowser();
+  await tab.waitForURL((url) => url.hash.startsWith("#explore="));
+  assert.equal(decodeURIComponent(new URL(tab.url()).hash.slice(9)), root);
+  const before = sessions().length;
+  env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
+  const reopened = await launch();
+  assert.equal(reopened.url(), `${origin}/`);
+  assert.equal(sessions().length, before);
+  assert.equal(await owner(reopened), 200);
+  cli("sessions", "revoke", String(id));
+  assert.equal(await owner(reopened), 401);
+  assert.equal(await owner(tab), 200);
+});

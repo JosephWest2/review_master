@@ -23,7 +23,7 @@ use tokio::time::Instant;
 struct Grant {
     ticket: String,
     expires: Instant,
-    _file: tempfile::TempPath,
+    _file: Option<tempfile::TempPath>,
 }
 
 fn random_key() -> Result<String> {
@@ -42,6 +42,8 @@ pub struct Api {
     agent: Arc<str>,
     directory: PathBuf,
     grant: Arc<Mutex<Option<Grant>>>,
+    window_grant: Arc<Mutex<Option<Grant>>>,
+    pub(super) desktop: desktop::Desktop,
 }
 
 impl Api {
@@ -74,6 +76,8 @@ impl Api {
             origin: format!("http://{}", address(port)),
             wait_limit: None,
             grant: Default::default(),
+            window_grant: Default::default(),
+            desktop: Default::default(),
         })
     }
 
@@ -85,6 +89,9 @@ impl Api {
     pub fn grant(&self, review: &str) -> Result<String> {
         anyhow::ensure!(
             review.is_empty()
+                || review.strip_prefix("explore=").is_some_and(|path| path
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'%'))
                 || review
                     .strip_prefix("rv_")
                     .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())),
@@ -102,14 +109,30 @@ impl Api {
         )?;
         let file = file.into_temp_path();
         let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+        self.remember(&self.grant, ticket, Some(file));
+        Ok(name)
+    }
+
+    pub(super) fn desktop_ticket(&self) -> Result<String> {
+        let ticket = format!("rvwt_{}", random_key()?);
+        self.remember(&self.window_grant, ticket.clone(), None);
+        Ok(ticket)
+    }
+
+    fn remember(
+        &self,
+        slot: &Arc<Mutex<Option<Grant>>>,
+        ticket: String,
+        file: Option<tempfile::TempPath>,
+    ) {
         let expires = Instant::now()
             + Duration::from_secs(self.settings.snapshot().number("browser.ticket_seconds") as u64);
-        *self.grant.lock().unwrap() = Some(Grant {
+        *slot.lock().unwrap() = Some(Grant {
             ticket,
             expires,
             _file: file,
         });
-        let grant = Arc::downgrade(&self.grant);
+        let grant = Arc::downgrade(slot);
         tokio::spawn(async move {
             tokio::time::sleep_until(expires).await;
             if let Some(grant) = grant.upgrade() {
@@ -119,15 +142,17 @@ impl Api {
                     .take_if(|g| g.expires <= Instant::now());
             }
         });
-        Ok(name)
     }
 
     fn consume(&self, body: &[u8]) -> bool {
-        self.grant
-            .lock()
-            .unwrap()
-            .take_if(|g| Instant::now() < g.expires && constant_time_eq(g.ticket.as_bytes(), body))
-            .is_some()
+        [&self.grant, &self.window_grant].iter().any(|slot| {
+            slot.lock()
+                .unwrap()
+                .take_if(|g| {
+                    Instant::now() < g.expires && constant_time_eq(g.ticket.as_bytes(), body)
+                })
+                .is_some()
+        })
     }
 
     pub async fn sessions(&self) -> Result<String> {
@@ -139,6 +164,7 @@ impl Api {
     pub async fn revoke(&self, id: Option<i64>) -> Result<String> {
         if id.is_none() {
             self.grant.lock().unwrap().take();
+            self.window_grant.lock().unwrap().take();
         }
         Ok(json!({"revoked":self.store.revoke_browsers(id).await?}).to_string())
     }
@@ -365,6 +391,17 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };
+    if name == "open_link" {
+        let path = input["path"].as_str().unwrap_or_default();
+        if !desktop::review_link(path) {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "Expected a review or item link",
+            );
+        }
+        return api.respond(Ok(json!({"opened": api.desktop.show(path).await})));
+    }
     if name == "settings_events" {
         let Some(after) = input["after"].as_i64().filter(|&id| id >= 0) else {
             return failure(
@@ -415,7 +452,24 @@ async fn pair(State(api): State<Api>, headers: HeaderMap, body: Body) -> Respons
     )
 }
 
-async fn review() -> Response {
+async fn review(State(api): State<Api>, uri: Uri, headers: HeaderMap) -> Response {
+    if api.desktop.connected()
+        && desktop::review_link(uri.path())
+        && uri.query() != Some("browser")
+        && !headers.contains_key("x-rvw-window")
+        // A programmatic same-origin redirect (including browser pairing)
+        // stays in that tab. A direct navigation or a clicked link can move.
+        && (headers.get("sec-fetch-site").is_some_and(|v| v == "none")
+            || headers.get("sec-fetch-user").is_some_and(|v| v == "?1"))
+        && headers
+            .get("sec-fetch-mode")
+            .is_some_and(|v| v == "navigate")
+        && headers
+            .get("sec-fetch-dest")
+            .is_some_and(|v| v == "document")
+    {
+        return axum::response::Html(r#"<!doctype html><title>Review Master</title><script type="module" src="/handoff.js"></script>Opening review…"#).into_response();
+    }
     asset(Uri::from_static("/")).await
 }
 
@@ -424,6 +478,7 @@ pub(super) fn routes(api: Api) -> Router {
         .route("/api/{name}",post(agent))
         .route("/owner/{name}",post(owner))
         .route("/pair",post(pair).get(async || axum::response::Html(r#"<!doctype html><title>Review Master</title><script type="module" src="/pair.js"></script>Pairing…"#)))
+        .route("/handoff.js", get(async || ([(header::CONTENT_TYPE,"text/javascript")], include_str!("handoff.js"))))
         .route("/r/{*path}",get(review))
         .with_state(api)
 }
@@ -437,6 +492,23 @@ mod tests {
         net::TcpStream,
         time::{sleep, timeout},
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn independent_single_use_desktop_tickets() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let path = dir.path().join(api.grant("").unwrap());
+        let ticket = api.desktop_ticket().unwrap();
+        assert!(api.consume(ticket.as_bytes()));
+        assert!(!api.consume(ticket.as_bytes()));
+        assert!(path.exists());
+        let ticket = api.desktop_ticket().unwrap();
+        api.revoke(None).await.unwrap();
+        assert!(!api.consume(ticket.as_bytes()));
+        let ticket = api.desktop_ticket().unwrap();
+        sleep(Duration::from_secs(61)).await;
+        assert!(!api.consume(ticket.as_bytes()));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn expired_grant_is_rejected_even_before_cleanup() {
