@@ -4,8 +4,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use libc::{MAP_FAILED, c_int, c_void, off_t};
-use rusqlite::{Connection, ffi};
+use rusqlite::{Connection, config::DbConfig, ffi};
 use rvw_core::{Settings, Store};
+use serde_json::json;
 
 static MAPPING_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 
@@ -33,6 +34,30 @@ async fn failed_shared_memory_mapping_leaves_the_store_writable_across_restarts(
     store.register_scope("before".into()).await.unwrap();
     store.shutdown().await;
 
+    // A bad settings file makes the launcher read the saved port before
+    // Store::open. On interruption the last choice exists only in the WAL.
+    let moved = [
+        (dir.path().join("clean"), false),
+        (dir.path().join("interrupted"), true),
+    ];
+    for (path, interrupted) in &moved {
+        let store = Store::open(path, vec![], Settings::default())
+            .await
+            .unwrap();
+        let db = Connection::open(path).unwrap();
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, *interrupted)
+            .unwrap();
+        let data = json!({"changes":[{"scope":"","key":"server.port","new":0}]});
+        store
+            .apply_settings(Settings::default(), Some(("agent".into(), data)))
+            .await
+            .unwrap();
+        store.shutdown().await;
+    }
+    assert!(!dir.path().join("clean-wal").exists());
+    assert!(dir.path().join("interrupted-wal").exists());
+
     // SAFETY: No SQLite connections are open. The VFS takes a generic function
     // pointer and casts it back to mmap's C signature before calling it.
     unsafe {
@@ -41,6 +66,23 @@ async fn failed_shared_memory_mapping_leaves_the_store_writable_across_restarts(
         let set = (*vfs).xSetSystemCall.unwrap();
         let fail = std::mem::transmute::<*const (), unsafe extern "C" fn()>(fail_mmap as *const ());
         assert_eq!(set(vfs, c"mmap".as_ptr(), Some(fail)), ffi::SQLITE_OK);
+    }
+
+    for (path, _) in &moved {
+        let before = std::fs::read(path).unwrap();
+        assert_eq!(Store::saved_global_setting(path, "server.port").unwrap(), 0);
+        assert!(MAPPING_ATTEMPTED.swap(false, Ordering::Relaxed));
+        // The launcher leaves checkpointing and journal changes to the daemon.
+        assert!(std::fs::read(path).unwrap() == before);
+        let store = Store::open(path, vec![], Settings::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.settings_changes().await.unwrap()[0]["changes"][0]["new"],
+            0
+        );
+        store.shutdown().await;
+        assert!(MAPPING_ATTEMPTED.swap(false, Ordering::Relaxed));
     }
 
     for scope in ["after", "restart"] {

@@ -27,7 +27,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, config::DbConfig, ffi, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, TransactionBehavior, config::DbConfig, ffi, params,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, from_value, json};
 use tokio::sync::{oneshot, watch};
@@ -592,16 +594,31 @@ impl Store {
         if !path.try_exists()? {
             return Ok(Value::Null);
         }
-        let sql = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let saved = sql
-            .query_row(
+        let read = |sql: &Connection| {
+            sql.query_row(
                 "SELECT c.value->'new' FROM events e, json_each(e.data, '$.changes') c
-             WHERE e.name='settings.changed' AND c.value->>'scope'='' AND c.value->>'key'=?
-             ORDER BY e.seq DESC LIMIT 1",
+                 WHERE e.name='settings.changed' AND c.value->>'scope'='' AND c.value->>'key'=?
+                 ORDER BY e.seq DESC LIMIT 1",
                 [key],
                 |row| row.get::<_, Value>(0),
             )
-            .optional()?;
+            .optional()
+        };
+        let sql = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let saved = match read(&sql) {
+            Err(e) if wal_unavailable(&e) => {
+                drop(sql);
+                // As in recover_wal, SQLite needs a writable descriptor for
+                // the exclusive lock that lets it read the WAL without mmap.
+                // Leave migration and checkpointing to the daemon.
+                let sql = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                sql.busy_timeout(BUSY_TIMEOUT)?;
+                sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+                sql.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA query_only=ON")?;
+                read(&sql)?
+            }
+            result => result?,
+        };
         Ok(saved.unwrap_or_default())
     }
 
