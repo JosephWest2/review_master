@@ -115,8 +115,25 @@ mod vault;
 pub use vault::keyring_helper;
 use vault::{Keyring, Vault};
 
-type Pending = BTreeSet<String>;
+#[derive(Default)]
+struct Pending {
+    reserved: BTreeSet<String>,
+    // A mixed batch must fit on disk before it can replace a credential.
+    // Independent writers keep this unpublished file up to date.
+    staged: Option<(Vec<Value>, tempfile::NamedTempFile)>,
+}
 type Writer<'a> = tokio::sync::MutexGuard<'a, Pending>;
+
+fn apply_changes(user: &mut User, changes: &[Value]) {
+    for c in changes {
+        put(
+            user,
+            c["scope"].as_str().unwrap(),
+            c["key"].as_str().unwrap(),
+            c["new"].clone(),
+        );
+    }
+}
 
 fn put(user: &mut User, scope: &str, key: &str, value: Value) {
     let values = user.0.entry(scope.to_owned()).or_default();
@@ -145,14 +162,7 @@ impl Manager {
         let mut saved = Snapshot::default();
         for event in store.settings_changes().await? {
             saved.record(&event["changes"], event["id"].as_i64().unwrap());
-            for c in event["changes"].as_array().unwrap() {
-                put(
-                    &mut saved.0,
-                    c["scope"].as_str().unwrap(),
-                    c["key"].as_str().unwrap(),
-                    c["new"].clone(),
-                );
-            }
+            apply_changes(&mut saved.0, event["changes"].as_array().unwrap());
         }
         *current.write().unwrap() = saved;
         let keyring = Arc::new(Keyring(
@@ -272,47 +282,51 @@ impl Manager {
         let mut reserved = changes
             .iter()
             .map(|c| c["key"].as_str().unwrap().to_owned())
-            .collect::<Pending>();
+            .collect::<BTreeSet<_>>();
         if reserved.iter().any(|k| k.starts_with("options.")) {
             reserved.insert("options".into());
         }
         if keyring {
             reserved.insert(ADDRESS.into());
         }
-        if !reserved.is_disjoint(&lock) {
+        if !reserved.is_disjoint(&lock.reserved) {
             return Err(Error::SettingsConflict(
                 "A keyring update is already changing these settings".into(),
             ));
         }
+        let write_file = by != "file" && write;
+        let mut staged = if write_file {
+            Some(self.stage(next.clone()).await?)
+        } else {
+            None
+        };
+        let mut merged = None;
         if keyring {
-            *lock = reserved;
+            lock.reserved = reserved;
+            lock.staged = staged.take().map(|file| (changes.clone(), file));
             drop(lock);
             let result = self
                 .keyring
                 .replace(secret.as_deref().map(|k| (address.as_str().unwrap(), k)))
                 .await;
             lock = self.writer.lock().await;
-            lock.clear();
+            lock.reserved.clear();
+            staged = lock.staged.take().map(|(_, file)| file);
             result?;
             // Preserve independent writes completed while the prompt was open.
             next = self.snapshot().0;
-            for c in &changes {
-                put(
-                    &mut next,
-                    c["scope"].as_str().unwrap(),
-                    c["key"].as_str().unwrap(),
-                    c["new"].clone(),
-                );
-            }
+            apply_changes(&mut next, &changes);
+        } else if let Some((pending, _)) = &lock.staged {
+            let mut combined = next.clone();
+            apply_changes(&mut combined, pending);
+            merged = Some(self.stage(combined).await?);
         }
-        if by != "file" && write {
-            let dir = self.dir.clone();
-            next = tokio::task::spawn_blocking(move || {
-                next.write(&dir)?;
-                Ok::<_, Error>(next)
-            })
-            .await
-            .map_err(|_| Error::Panic)??;
+        if let Some(file) = staged {
+            file.persist(self.dir.join("config.toml"))
+                .map_err(|e| e.error)?;
+        }
+        if let (Some((_, file)), Some(merged)) = (&mut lock.staged, merged) {
+            *file = merged;
         }
         let mut next = Snapshot(next, self.snapshot().1);
         let mut data = json!({"changes":changes,"restart":restart,"undo_of":undo});
@@ -328,6 +342,13 @@ impl Manager {
         }
         data["id"] = json!(id);
         Ok(data)
+    }
+
+    async fn stage(&self, user: User) -> Result<tempfile::NamedTempFile> {
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || user.stage(&dir))
+            .await
+            .map_err(|_| Error::Panic)?
     }
 
     async fn undo(&self, lock: Writer<'_>, by: String, id: Option<i64>) -> Result<Value> {

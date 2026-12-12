@@ -100,7 +100,7 @@ impl User {
         }
         Ok(())
     }
-    pub fn write(&self, dir: &Path) -> Result<()> {
+    pub fn stage(&self, dir: &Path) -> Result<tempfile::NamedTempFile> {
         use std::io::Write;
         fs::create_dir_all(dir)?;
         let mut root = json!({});
@@ -144,8 +144,7 @@ impl User {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(text.as_bytes())?;
         tmp.as_file().sync_all()?;
-        tmp.persist(dir.join("config.toml")).map_err(|e| e.error)?;
-        Ok(())
+        Ok(tmp)
     }
 }
 

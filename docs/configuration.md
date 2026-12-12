@@ -158,6 +158,9 @@ the command line.
 The proposed key is `assistant.api_key`. Set `assistant.address` first or in the same
 batch. Use `rvw config set assistant.api_key=-` with standard input. A set key appears
 as true and an absent key as null. The system keyring holds the address and key together.
+When a batch also changes the settings file, the daemon prepares the file before changing
+the key. If the new settings do not fit, the current key stays in place. An independent
+change made while the keyring is busy also goes into the prepared file.
 The daemon gives the keyring helper five seconds, including time spent waiting for an
 unlock prompt. On timeout it stops the helper, reports the failure and leaves the batch out
 of the settings file and log. If the system service received a request without replying,
