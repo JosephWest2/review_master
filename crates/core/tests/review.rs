@@ -86,6 +86,7 @@ impl Kind for Sample {
         Ok(Prepared {
             payload,
             rules: json!({"edition":request.number}),
+            settings_warnings: vec![],
             require_blocking: identity == "strict",
             require_read: identity == "strict",
             identity: Some(identity),

@@ -40,7 +40,7 @@ pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<V
             return Ok(serde_json::json!({"error":{"code":"invalid","message":e.to_string()}}));
         }
     };
-    let value = request(op.name, args, &session).await?;
+    let value = request(op.name, args, Some(&session)).await?;
     if op.action == Action::Wait
         && let Some(ms) = value["retry_after_ms"].as_u64()
     {
@@ -55,7 +55,7 @@ pub async fn discovery() -> Result<&'static Value> {
     static SCHEMA: OnceCell<Value> = OnceCell::const_new();
     SCHEMA
         .get_or_try_init(|| async {
-            let schema = request("schema", serde_json::json!({}), "mcp discovery").await?;
+            let schema = request("schema", serde_json::json!({}), Some("mcp discovery")).await?;
             ensure!(
                 schema["instructions"].is_string() && schema["operations"].is_array(),
                 "Missing daemon schema"
@@ -65,13 +65,26 @@ pub async fn discovery() -> Result<&'static Value> {
         .await
 }
 
-async fn request(name: &str, args: Value, session: &str) -> Result<Value> {
-    STARTED.get_or_try_init(daemon::ensure_running).await?;
+pub async fn command_line(op: &Operation, args: Value) -> Result<Value> {
+    request(op.name, args, None).await
+}
+
+async fn request(name: &str, args: Value, session: Option<&str>) -> Result<Value> {
+    let repair = (name == "change_settings")
+        .then(|| {
+            let change = args["changes"]
+                .as_array()?
+                .iter()
+                .find(|c| c["key"] == "server.port")?;
+            u16::try_from(change["value"].as_u64()?).ok()
+        })
+        .flatten();
+    STARTED.get_or_try_init(|| daemon::start(repair)).await?;
     let dir = data::directory()?;
     let (port, stream) = match control::http(&dir).await {
         Ok(endpoint) => endpoint,
         Err(_) => {
-            daemon::ensure_running().await?;
+            daemon::start(repair).await?;
             control::http(&dir).await?
         }
     };
@@ -79,10 +92,13 @@ async fn request(name: &str, args: Value, session: &str) -> Result<Value> {
     let token = fs::read_to_string(dir.join("token"))?;
     let request = Request::post(format!("/api/{name}"))
         .header("host", address.to_string())
-        .header("authorization", format!("Bearer {token}"))
-        .header("x-rvw-session", session)
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
+        .header("authorization", format!("Bearer {token}"));
+    let request = match session {
+        Some(session) => request.header("x-rvw-session", session),
+        None => request.header("x-rvw-command-line", "1"),
+    }
+    .header("content-type", "application/json")
+    .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
     let value: Value = timeout(Duration::from_secs(95), async {
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         let mut tasks = tokio::task::JoinSet::new();

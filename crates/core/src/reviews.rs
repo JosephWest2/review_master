@@ -96,12 +96,14 @@ impl Store {
             };
             let mut revision = Revision {
                 number: 1,
+                repository_options: sets.repository_options(mode, input.options.as_ref()),
                 title: std::mem::take(&mut input.title),
                 summary: std::mem::take(&mut input.summary),
                 options,
                 default_options,
                 payload: prepared.payload,
                 rules: prepared.rules,
+                warnings: prepared.settings_warnings,
                 ..Revision::default()
             };
             let mut items = std::mem::take(&mut input.items);
@@ -142,7 +144,7 @@ impl Store {
                 )?;
                 attribute(&mut revision.items, &[], &call.author());
                 db.insert_revision(id, &revision, &storage)?;
-                revision.warnings = warnings;
+                revision.warnings.extend(warnings);
                 db.event(
                     id,
                     &call.actor(),
@@ -228,9 +230,17 @@ impl Store {
             };
             let revision = Revision {
                 number,
+                repository_options: if input.options.is_some()
+                    || (default_options && mode != base.review.mode)
+                {
+                    sets.repository_options(mode, input.options.as_ref())
+                } else {
+                    base.revision.repository_options
+                },
                 notes: input.notes,
                 payload: prepared.payload,
                 rules: prepared.rules,
+                warnings: prepared.settings_warnings,
                 options,
                 default_options,
                 title: base.revision.title.clone(),
@@ -481,6 +491,7 @@ impl Store {
                 browser_session: browser.map(|b| b.id()),
                 revision: n,
                 option: choice.clone(),
+                repository_options: revision.repository_options,
                 note,
                 data,
                 at: db.now,
@@ -578,10 +589,9 @@ impl Store {
             if review.mode != mode {
                 let mut revision = db.revision(id, review.latest_revision)?;
                 if revision.default_options {
-                    revision.options = db
-                        .kind(&review.kind)?
-                        .options(&review.scope)
-                        .resolve(mode, None)?;
+                    let sets = db.kind(&review.kind)?.options(&review.scope);
+                    revision.options = sets.resolve(mode, None)?;
+                    revision.repository_options = sets.repository_options(mode, None);
                     db.replace_revision(id, &revision)?;
                 }
                 db.sql.execute(
@@ -755,9 +765,11 @@ impl Store {
 
 // Kind advice belongs to the submitting caller. Pin status is shared.
 fn retain_resource_warnings(revision: &mut Revision) {
-    revision
-        .warnings
-        .retain(|w| w["code"] == "pin_failed" || w["code"] == "pin_abandoned");
+    revision.warnings.retain(|w| {
+        w["code"] == "pin_failed"
+            || w["code"] == "pin_abandoned"
+            || w["code"] == "repository_settings"
+    });
 }
 
 pub(super) fn reader_items(items: &[Item]) -> Vec<Item> {
@@ -945,7 +957,7 @@ impl RevisionPlan {
             )?;
         }
         db.insert_revision(id, &revision, &storage)?;
-        revision.warnings = warnings;
+        revision.warnings.extend(warnings);
         let mut carried = vec![];
         let checks = db.checks(id, review.latest_revision)?;
         for item in &revision.items {
@@ -1035,6 +1047,12 @@ impl Db {
                 storage.require_read
             ],
         )?;
+        if !revision.warnings.is_empty() {
+            self.settings_warning(json!({
+                "review_id":review_id::format(id), "revision":revision.number,
+                "warnings":revision.warnings
+            }))?;
+        }
         Ok(())
     }
 

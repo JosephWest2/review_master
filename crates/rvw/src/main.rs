@@ -281,6 +281,13 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
 }
 
 async fn run() -> Result<ExitCode> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--keyring-helper")) {
+        return Ok(if rvw_server::settings::keyring_helper() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     let matches = cli().get_matches();
     let session = matches.get_one::<String>("identity").cloned().or_else(|| {
         env::var("RVW_SESSION")
@@ -330,7 +337,12 @@ async fn run() -> Result<ExitCode> {
                 println!("{}", data::settings().tool(op));
                 return Ok(ExitCode::SUCCESS);
             }
-            let value = client::call(op, arguments(op, m)?, session.as_deref()).await?;
+            let args = arguments(op, m)?;
+            let value = if op.settings() && session.is_none() && args.get("caller").is_none() {
+                client::command_line(op, args).await?
+            } else {
+                client::call(op, args, session.as_deref()).await?
+            };
             println!("{value}");
             if value.get("error").is_some() {
                 return Ok(ExitCode::from(2));

@@ -8,9 +8,9 @@ use std::sync::LazyLock;
 pub struct Declaration {
     pub key: String,
     #[serde(rename = "type")]
-    kind: &'static str,
+    pub(super) kind: &'static str,
     pub default: Value,
-    accepted: Value,
+    pub(super) accepted: Value,
     pub description: String,
     pub aliases: &'static str,
     pub scope: &'static str,
@@ -18,6 +18,8 @@ pub struct Declaration {
     pub secret: bool,
     pub restart: bool,
 }
+pub const PATHS: &str = "review.blocking_paths";
+pub const BRANCH: &str = "repository.default_branch";
 pub const SET: &str = "options.sets.";
 pub const SECRET: &str = "assistant.api_key";
 pub const ADDRESS: &str = "assistant.address";
@@ -114,7 +116,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         4810,
         0,
         65535,
-        "Loopback port. Zero selects a free port. RVW_PORT overrides this.",
+        "Loopback port. Zero selects a free port. An explicit setting takes precedence over RVW_PORT.",
         true
     );
     number!(
@@ -355,7 +357,9 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "review.blocking_paths",
         "array",
         json!([]),
-        json!("relative file or directory names"),
+        json!(
+            "up to 1024 relative paths of 1–4096 bytes without control characters or dot segments"
+        ),
         "Paths requiring a blocking review, including their descendants.",
         "policy",
         BOTH,
@@ -577,11 +581,16 @@ impl Declaration {
                 _ => true,
             }),
             "array" => v.as_array().is_some_and(|a| {
-                a.iter().all(|p| {
-                    p.as_str().is_some_and(|p| {
-                        !p.contains('\0') && p.split('/').all(|s| !matches!(s, "" | "." | ".."))
+                a.len() <= 1024
+                    && a.iter().all(|p| {
+                        p.as_str().is_some_and(|p| {
+                            p.len() <= 4096
+                                && !p
+                                    .chars()
+                                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                                && p.split('/').all(|s| !matches!(s, "" | "." | ".."))
+                        })
                     })
-                })
             }),
             "object" => v.as_object().is_some_and(|o| match self.key.as_str() {
                 RUBRIC => {

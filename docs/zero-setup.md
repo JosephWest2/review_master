@@ -137,12 +137,15 @@ Private connections serve one request and get 500 ms each for headers and body b
 The blocked-write timer is five seconds. Waiting for feedback or the next event does
 not start that timer.
 
-A newer command replaces an older daemon. At the same version a changed executable or a
-different requested port also triggers replacement. A command reuses a matching or newer
-daemon, and an explicit `rvw serve` reports that it is already running in that case.
+A newer command replaces an older daemon. At the same version only a changed executable
+triggers replacement. Before stopping the old daemon the launcher checks whether it can
+bind a different requested port. A command reuses a matching or newer daemon at the port
+reported on the private socket. An explicit `rvw serve` reports that it is already running.
 
 The default address is `http://127.0.0.1:4810`. The client is at `/` and `GET /health` returns
-`ok`. Set `server.port` or override it with `RVW_PORT` to select a port. If it is occupied, the command reports the conflict.
+`ok`. An explicit `server.port` takes precedence over `RVW_PORT` at the next start.
+If the port is occupied, the command reports the conflict. Use `rvw config set server.port=0`
+to recover on an available port.
 Tests explicitly request port zero to let the OS choose a free port. Each user has a private
 `review-master` directory under XDG data home on Linux or Application Support on macOS. It
 holds the lock, socket and a random 32-byte agent token stored as hex with mode `0600`.

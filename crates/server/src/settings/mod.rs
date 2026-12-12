@@ -19,10 +19,23 @@ fn invalid(message: impl Into<String>) -> Error {
 }
 
 #[derive(Clone, Default)]
-pub struct Snapshot(User);
+pub struct Snapshot(User, BTreeMap<String, BTreeMap<String, i64>>);
 impl Snapshot {
     pub fn read(dir: &Path) -> Result<Self> {
-        Ok(Self(User::read(dir)?))
+        Ok(Self(User::read(dir)?, Default::default()))
+    }
+    pub fn configured_port(&self) -> Option<u16> {
+        at(&self.0, "", "server.port").as_u64().map(|p| p as u16)
+    }
+    fn record(&mut self, changes: &Value, id: i64) {
+        for change in changes.as_array().unwrap() {
+            let scope = change["scope"].as_str().unwrap();
+            let key = change["key"].as_str().unwrap();
+            self.1
+                .entry(scope.into())
+                .or_default()
+                .insert(key.into(), id);
+        }
     }
     fn view(&self) -> View<'_> {
         View::new(&self.0, "")
@@ -66,7 +79,7 @@ pub struct Manager {
     dir: PathBuf,
     current: Arc<RwLock<Snapshot>>,
     // One writer covers file reloads, compare-and-undo and the durable event.
-    writer: tokio::sync::Mutex<()>,
+    writer: tokio::sync::Mutex<Pending>,
     keyring: Arc<dyn Vault>,
     store: Store,
 }
@@ -94,30 +107,16 @@ impl Configuration for Live {
     fn policy(&self, reader: &Reader) -> Result<Policy> {
         let s = self.0.read().unwrap().clone();
         let project = Project::load(reader, &s.0)?;
-        View::project(&s.0, &project).policy()
+        project.policy(reader, &s)
     }
 }
 
-trait Vault: Send + Sync {
-    fn replace(&self, credential: Option<(&str, &str)>) -> Result<()>;
-}
-struct Keyring(String);
-impl Vault for Keyring {
-    fn replace(&self, credential: Option<(&str, &str)>) -> Result<()> {
-        let unavailable =
-            |_| invalid("Cannot update the system keyring. Check that it is unlocked.");
-        let entry = keyring::Entry::new("review-master", &self.0).map_err(unavailable)?;
-        match credential {
-            Some((address, key)) => entry
-                .set_password(&json!({"address":address,"key":key}).to_string())
-                .map_err(unavailable),
-            None => match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(e) => Err(unavailable(e)),
-            },
-        }
-    }
-}
+mod vault;
+pub use vault::keyring_helper;
+use vault::{Keyring, Vault};
+
+type Pending = BTreeSet<String>;
+type Writer<'a> = tokio::sync::MutexGuard<'a, Pending>;
 
 fn put(user: &mut User, scope: &str, key: &str, value: Value) {
     let values = user.0.entry(scope.to_owned()).or_default();
@@ -143,18 +142,19 @@ impl Manager {
         store: Store,
         current: Arc<RwLock<Snapshot>>,
     ) -> Result<Arc<Self>> {
-        let mut saved = User::default();
-        for event in store.settings_events(0, Duration::ZERO).await? {
+        let mut saved = Snapshot::default();
+        for event in store.settings_changes().await? {
+            saved.record(&event["changes"], event["id"].as_i64().unwrap());
             for c in event["changes"].as_array().unwrap() {
                 put(
-                    &mut saved,
+                    &mut saved.0,
                     c["scope"].as_str().unwrap(),
                     c["key"].as_str().unwrap(),
                     c["new"].clone(),
                 );
             }
         }
-        *current.write().unwrap() = Snapshot(saved);
+        *current.write().unwrap() = saved;
         let keyring = Arc::new(Keyring(
             blake3::hash(dir.as_os_str().as_encoded_bytes()).to_string(),
         ));
@@ -175,7 +175,7 @@ impl Manager {
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let Some(manager) = weak.upgrade() else { break };
-                let _ = manager.reload().await;
+                let _ = manager.refresh(manager.writer.lock().await, true).await;
             }
         });
         Ok(manager)
@@ -184,10 +184,11 @@ impl Manager {
         self.current.read().unwrap().clone()
     }
     pub async fn reload(&self) -> Result<()> {
-        let _lock = self.writer.lock().await;
-        self.refresh().await
+        self.refresh(self.writer.lock().await, false)
+            .await
+            .map(drop)
     }
-    async fn refresh(&self) -> Result<()> {
+    async fn refresh<'a>(&'a self, lock: Writer<'a>, background: bool) -> Result<Writer<'a>> {
         let dir = self.dir.clone();
         let mut file = tokio::task::spawn_blocking(move || User::read(&dir))
             .await
@@ -195,16 +196,29 @@ impl Manager {
         let old = self.snapshot().0;
         put(&mut file, "", SECRET, at(&old, "", SECRET).clone());
         if old != file {
-            self.commit("file".into(), file, None, None, None).await?;
+            // An external address edit can require a keyring deletion. Only
+            // the file watcher may wait for it. Other calls keep the last snapshot.
+            if !background
+                && !at(&old, "", SECRET).is_null()
+                && View::new(&file, "").value(ADDRESS) != View::new(&old, "").value(ADDRESS)
+            {
+                return Err(Error::SettingsConflict(
+                    "A file edit is waiting for a keyring update".into(),
+                ));
+            }
+            self.commit(lock, "file".into(), file, None, None, None)
+                .await?;
+            return Ok(self.writer.lock().await);
         }
-        Ok(())
+        Ok(lock)
     }
     async fn commit(
         &self,
+        mut lock: Writer<'_>,
         by: String,
         mut next: User,
         secret: Option<String>,
-        project: Option<Project>,
+        project: Option<&Project>,
         undo: Option<i64>,
     ) -> Result<Value> {
         let old = self.snapshot().0;
@@ -217,9 +231,7 @@ impl Manager {
             put(&mut next, "", SECRET, Value::Null)
         }
         next.validate()?;
-        if let Some(p) = &project {
-            View::project(&next, p).policy()?;
-        }
+
         let mut changes = vec![];
         let mut restart = false;
         let mut keyring = false;
@@ -248,52 +260,78 @@ impl Manager {
                 } else {
                     View::new(u, scope)
                 };
-                let (value, source) = view.resolve(key);
-                if source == "repository"
-                    && (key == GUIDELINES || key == RUBRIC || key.starts_with(SET))
-                {
-                    Value::Null
-                } else {
-                    value
-                }
+                view.public_value(key).0
             };
             changes.push(json!({"scope":scope,"key":key,"old":previous,"new":new,"before":effective(&old),"after":effective(&next),"restart":d.restart}));
         }
         if changes.is_empty() {
             return Ok(json!({"id":0,"changes":[],"restart":false}));
         }
-        let dir = self.dir.clone();
-        let vault = self.keyring.clone();
-        let edit_file = by != "file" && write;
-        let next = tokio::task::spawn_blocking(move || {
-            if edit_file {
-                next.write(&dir)?
+        // A vault operation reserves just its batch and dependent keys.
+        // Never hold the settings writer while waiting on the system service.
+        let mut reserved = changes
+            .iter()
+            .map(|c| c["key"].as_str().unwrap().to_owned())
+            .collect::<Pending>();
+        if reserved.iter().any(|k| k.starts_with("options.")) {
+            reserved.insert("options".into());
+        }
+        if keyring {
+            reserved.insert(ADDRESS.into());
+        }
+        if !reserved.is_disjoint(&lock) {
+            return Err(Error::SettingsConflict(
+                "A keyring update is already changing these settings".into(),
+            ));
+        }
+        if keyring {
+            *lock = reserved;
+            drop(lock);
+            let result = self
+                .keyring
+                .replace(secret.as_deref().map(|k| (address.as_str().unwrap(), k)))
+                .await;
+            lock = self.writer.lock().await;
+            lock.clear();
+            result?;
+            // Preserve independent writes completed while the prompt was open.
+            next = self.snapshot().0;
+            for c in &changes {
+                put(
+                    &mut next,
+                    c["scope"].as_str().unwrap(),
+                    c["key"].as_str().unwrap(),
+                    c["new"].clone(),
+                );
             }
-            if keyring
-                && let Err(e) =
-                    vault.replace(secret.as_deref().map(|k| (address.as_str().unwrap(), k)))
-            {
-                if edit_file {
-                    old.write(&dir)?
-                }
-                return Err(e);
-            }
-            Ok::<_, Error>(Snapshot(next))
-        })
-        .await
-        .map_err(|_| Error::Panic)??;
+        }
+        if by != "file" && write {
+            let dir = self.dir.clone();
+            next = tokio::task::spawn_blocking(move || {
+                next.write(&dir)?;
+                Ok::<_, Error>(next)
+            })
+            .await
+            .map_err(|_| Error::Panic)??;
+        }
+        let mut next = Snapshot(next, self.snapshot().1);
         let mut data = json!({"changes":changes,"restart":restart,"undo_of":undo});
         let id = self
             .store
             .apply_settings(next.runtime(), Some((by, data.clone())))
             .await?;
+        next.record(&data["changes"], id);
         *self.current.write().unwrap() = next;
+        if restart {
+            data["message"] =
+                json!("Changes marked for restart take effect the next time the daemon starts.");
+        }
         data["id"] = json!(id);
         Ok(data)
     }
 
-    async fn undo(&self, by: String, id: Option<i64>) -> Result<Value> {
-        let log = self.store.settings_events(0, Duration::ZERO).await?;
+    async fn undo(&self, lock: Writer<'_>, by: String, id: Option<i64>) -> Result<Value> {
+        let log = self.store.settings_changes().await?;
         let index = log
             .iter()
             .rposition(|e| id.is_none_or(|n| e["id"] == n))
@@ -324,7 +362,7 @@ impl Manager {
                 },
             );
         }
-        self.commit(by, next, None, None, log[index]["id"].as_i64())
+        self.commit(lock, by, next, None, None, log[index]["id"].as_i64())
             .await
     }
 
@@ -349,17 +387,10 @@ impl Manager {
         mut input: Value,
     ) -> Result<Value> {
         use Action::*;
-        let _lock = self.writer.lock().await;
-        let error = self.refresh().await.err();
-        if matches!(action, Change | Undo | Unset)
-            && let Some(e) = error
-        {
-            return Err(e);
-        }
+        let error = self.reload().await.err();
         let snapshot = self.snapshot();
-        let mut user = snapshot.0.clone();
         let project = if let Some(reader) = reader {
-            let copy = user.clone();
+            let copy = snapshot.0.clone();
             Some(
                 tokio::task::spawn_blocking(move || Project::load(&reader, &copy))
                     .await
@@ -368,10 +399,18 @@ impl Manager {
         } else {
             None
         };
+        if let Some(p) = &project
+            && !p.warnings.is_empty()
+        {
+            self.store
+                .settings_warning(json!({"repo":p.scope,"warnings":p.warnings}))
+                .await?;
+        }
+        let user = &snapshot.0;
         let scope = project.as_ref().map_or("", |p| p.scope.as_str());
         let view = project
             .as_ref()
-            .map_or_else(|| View::new(&user, ""), |p| View::project(&user, p));
+            .map_or_else(|| View::new(user, ""), |p| View::project(user, p));
         let mut result = match action {
             Schema => {
                 let mut entries = REGISTRY.clone();
@@ -386,9 +425,22 @@ impl Manager {
             Guidance => {
                 json!({"instructions":snapshot.instructions(),"tools":operations::OPERATIONS.iter().filter(|o|o.mcp()).map(|o|(o.name,snapshot.description(o))).collect::<BTreeMap<_,_>>(),"guidelines":view.guidelines()?})
             }
-            Log => json!({"events":self.store.settings_events(0,Duration::ZERO).await?}),
-            Undo => return self.undo(by, input["id"].as_i64()).await,
+            Log => json!({"events":self.store.settings_changes().await?}),
+            Undo => {
+                let lock = self.refresh(self.writer.lock().await, false).await?;
+                return self.undo(lock, by, input["id"].as_i64()).await;
+            }
             Change | Unset => {
+                let lock = self.refresh(self.writer.lock().await, false).await?;
+                let mut user = self.snapshot().0;
+                if project.is_some()
+                    && View::new(&user, scope).value(BRANCH)
+                        != View::new(&snapshot.0, scope).value(BRANCH)
+                {
+                    return Err(Error::SettingsConflict(
+                        "Default branch changed during repository read. Retry.".into(),
+                    ));
+                }
                 if action == Unset {
                     input["changes"] = json!([{"key":input["setting"]}])
                 }
@@ -424,11 +476,12 @@ impl Manager {
                         put(&mut user, scope, key, value)
                     }
                 }
-                return self.commit(by, user, secret, project, None).await;
+                self.commit(lock, by, user, secret, project.as_ref(), None)
+                    .await?
             }
             Find | GetSetting | SettingsList => {
                 let words = input["query"].as_str().unwrap_or("").to_lowercase();
-                let mut keys = view.keys();
+                let mut keys = view.searchable_keys();
                 if let Some(k) = input["setting"].as_str() {
                     keys = BTreeSet::from([k]);
                 }
@@ -445,15 +498,10 @@ impl Manager {
                     if !words.split_whitespace().all(|w| text.contains(w)) {
                         continue;
                     }
-                    let (mut value, layer) = view.resolve(key);
-                    if input["modified"] == true && value == d.default {
+                    if input["modified"] == true && view.value(key) == d.default {
                         continue;
                     }
-                    if layer == "repository"
-                        && (key == GUIDELINES || key == RUBRIC || key.starts_with(SET))
-                    {
-                        value = Value::Null;
-                    }
+                    let (value, layer) = view.public_value(key);
                     let mut row = serde_json::to_value(d)?;
                     row["value"] = value;
                     row["layer"] = json!(layer);
@@ -463,8 +511,17 @@ impl Manager {
             }
             _ => return Err(invalid("Unknown settings operation")),
         };
-        if error.is_some() && !matches!(action, Guidance | Guidelines) {
-            result["file_error"] = json!("Invalid settings file. Keeping the last valid settings.")
+        if let Some(p) = project
+            && !p.warnings.is_empty()
+            && action != Guidance
+        {
+            result["warnings"] = json!(p.warnings);
+        }
+        if error.is_some() && !matches!(action, Guidance | Guidelines | Change | Unset) {
+            result["file_error"] = json!(match error {
+                Some(Error::SettingsConflict(message)) => message,
+                _ => "Invalid settings file. Keeping the last valid settings.".into(),
+            })
         }
         Ok(result)
     }

@@ -386,7 +386,19 @@ impl Store {
         .await
     }
 
+    pub async fn settings_warning(&self, data: Value) -> Result<()> {
+        self.run(move |db| db.settings_warning(data)).await
+    }
+
     pub async fn settings_events(&self, after: Id, wait: Duration) -> Result<Vec<Value>> {
+        self.settings_log(after, wait, true).await
+    }
+
+    pub async fn settings_changes(&self) -> Result<Vec<Value>> {
+        self.settings_log(0, Duration::ZERO, false).await
+    }
+
+    async fn settings_log(&self, after: Id, wait: Duration, notices: bool) -> Result<Vec<Value>> {
         let mut changed = self.changed.clone();
         let deadline = tokio::time::Instant::now() + wait;
         loop {
@@ -394,15 +406,15 @@ impl Store {
             let events = self
                 .run(move |db| {
                     let mut query = db.sql.prepare(
-                        "SELECT seq,actor,at,data FROM events
-                     WHERE name='settings.changed' AND seq>? ORDER BY seq",
+                        "SELECT seq,actor,at,data,name FROM events
+                     WHERE seq>? AND (name='settings.changed' OR (? AND name='settings.warning')) ORDER BY seq",
                     )?;
-                    let rows = query.query_map([after], |row| {
+                    let rows = query.query_map(params![after, notices], |row| {
                         let mut data: Value = row.get(3)?;
                         data["id"] = json!(row.get::<_, Id>(0)?);
                         data["by"] = json!(row.get::<_, String>(1)?);
                         data["at"] = json!(row.get::<_, Time>(2)?);
-                        data["name"] = json!("settings.changed");
+                        data["name"] = json!(row.get::<_,String>(4)?);
                         Ok(data)
                     })?;
                     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -423,6 +435,18 @@ impl Store {
     /// Call for session activity outside the keyed operations (including reads).
     pub async fn heartbeat(&self, session: String) -> Result<()> {
         self.run(move |db| db.touch(&session)).await
+    }
+}
+
+impl Db {
+    fn settings_warning(&self, data: Value) -> Result<()> {
+        self.sql.execute(
+            "INSERT INTO events(scope,kind,actor,at,name,data)
+             VALUES('','settings','system',?,'settings.warning',?)",
+            params![self.now, data],
+        )?;
+        self.changed.set(true);
+        Ok(())
     }
 }
 

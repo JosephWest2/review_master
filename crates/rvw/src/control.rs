@@ -21,7 +21,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Build {
     version: Version,
     hash: String,
-    pub port: u16,
+    pub port: std::sync::OnceLock<u16>,
+    pub repair: Option<u16>,
 }
 
 impl Build {
@@ -30,24 +31,46 @@ impl Build {
         Self {
             version: version.parse().unwrap(),
             hash: hash.into(),
-            port: 0,
+            port: 0.into(),
+            repair: None,
         }
     }
 
-    pub fn current() -> Result<Self> {
-        let port = match env::var("RVW_PORT") {
-            Ok(value) => value
-                .parse()
-                .context("RVW_PORT must be a port number (0-65535)")?,
-            Err(env::VarError::NotPresent) => crate::data::settings().number("server.port") as u16,
-            Err(e) => return Err(e.into()),
+    // Resolve a startup port only after checking for a reusable daemon.
+    pub fn port(&self) -> Result<u16> {
+        if let Some(&port) = self.port.get() {
+            return Ok(port);
+        }
+        let settings = crate::data::settings();
+        let mut port = if let Some(port) = settings.configured_port() {
+            port
+        } else {
+            match env::var("RVW_PORT") {
+                Ok(value) => value
+                    .parse()
+                    .context("RVW_PORT must be a port number (0-65535)")?,
+                Err(env::VarError::NotPresent) => settings.number("server.port") as u16,
+                Err(e) => return Err(e.into()),
+            }
         };
+        // A saved port can become busy after shutdown. Only a deliberate
+        // config set server.port may bootstrap with a replacement.
+        if let Some(repair) = self.repair
+            && std::net::TcpListener::bind(rvw_server::address(port)).is_err()
+        {
+            port = repair;
+        }
+        Ok(*self.port.get_or_init(|| port))
+    }
+
+    pub fn current() -> Result<Self> {
         let mut hasher = blake3::Hasher::new();
         hasher.update_reader(File::open(env::current_exe()?)?)?;
         Ok(Self {
             version: env!("CARGO_PKG_VERSION").parse()?,
             hash: hasher.finalize().to_string(),
-            port,
+            port: Default::default(),
+            repair: None,
         })
     }
 
@@ -60,17 +83,20 @@ impl Build {
         match daemon.cmp_precedence(&self.version) {
             Ordering::Greater => true,
             Ordering::Less => false,
-            Ordering::Equal => {
-                daemon
-                    .build
-                    .as_str()
-                    .rsplit_once('.')
-                    .is_some_and(|(hash, port)| {
-                        hash == self.hash && (self.port == 0 || port.parse() == Ok(self.port))
-                    })
-            }
+            Ordering::Equal => daemon
+                .build
+                .as_str()
+                .rsplit_once('.')
+                .is_some_and(|(hash, port)| hash == self.hash && port.parse::<u16>().is_ok()),
         }
     }
+}
+
+pub fn port_error(port: u16) -> String {
+    format!(
+        "Cannot listen on {}. Choose a free port with rvw config set server.port=<port>.",
+        rvw_server::address(port)
+    )
 }
 
 // Hold the startup lock across this exchange. None requests an explicit stop.
@@ -89,8 +115,21 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
             Err(e) => return Err(e.into()),
         };
         let daemon = Version::parse(line(&mut stream).await?.trim_end())?;
-        if desired.is_some_and(|build| build.can_reuse(&daemon)) {
-            return Ok(true);
+        if let Some(build) = desired {
+            if build.can_reuse(&daemon) {
+                return Ok(true);
+            }
+            let port = build.port()?;
+            let bound = daemon
+                .build
+                .as_str()
+                .rsplit_once('.')
+                .and_then(|(_, p)| p.parse::<u16>().ok());
+            if bound != Some(port) {
+                rvw_server::bind(port)
+                    .await
+                    .with_context(|| port_error(port))?;
+            }
         }
         stream.write_all(b"stop\n").await?;
         ensure!(

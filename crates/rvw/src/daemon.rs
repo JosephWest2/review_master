@@ -26,18 +26,25 @@ pub async fn stop() -> Result<()> {
 }
 
 pub async fn ensure_running() -> Result<()> {
+    start(None).await
+}
+
+pub async fn start(repair: Option<u16>) -> Result<()> {
     let dir = data::directory()?;
-    let build = Build::current()?;
+    let mut build = Build::current()?;
     let lock = data::startup_lock(&dir)?;
     data::ensure_token(&dir)?;
     let socket = dir.join("daemon.sock");
+    build.repair = repair;
     if control::running(&socket, Some(&build)).await? {
         return Ok(());
     }
 
+    let port = build.port()?;
     let mut command = crate::daemon_command(env::current_exe()?);
     command
         .args(["serve", "--detached"])
+        .env("RVW_START_PORT", port.to_string())
         .current_dir(&dir)
         // The child keeps the lock until it binds, even if the launcher dies.
         .stdin(lock.try_clone()?)
@@ -50,8 +57,9 @@ pub async fn ensure_running() -> Result<()> {
         loop {
             if let Some(status) = child.try_wait()? {
                 bail!(
-                    "rvw serve exited ({status}). Check whether {} is in use and see {} for details",
-                    rvw_server::address(build.port), dir.join("daemon.log").display()
+                    "rvw serve exited ({status}). {} See {} for details",
+                    control::port_error(port),
+                    dir.join("daemon.log").display()
                 );
             }
             if control::running(&socket, Some(&build)).await? {
@@ -59,7 +67,8 @@ pub async fn ensure_running() -> Result<()> {
             }
             sleep(Duration::from_millis(10)).await;
         }
-    }).await;
+    })
+    .await;
     if matches!(ready, Ok(Ok(()))) {
         // Long-lived launchers (such as the MCP shim) must reap their child.
         thread::spawn(move || child.wait());
@@ -112,7 +121,12 @@ pub async fn serve(detached: bool) -> Result<()> {
         return run(&dir, false, Build::current()?).await;
     }
     let log = Log::start(&dir)?;
-    let result = async { run(&dir, true, Build::current()?).await }.await;
+    let result = async {
+        let mut build = Build::current()?;
+        build.port = env::var("RVW_START_PORT")?.parse::<u16>()?.into();
+        run(&dir, true, build).await
+    }
+    .await;
     if let Err(error) = &result {
         eprintln!("rvw serve: {error:#}");
     }
@@ -137,7 +151,10 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
 
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
-    let http = rvw_server::bind(build.port).await?;
+    let port = build.port()?;
+    let http = rvw_server::bind(port)
+        .await
+        .with_context(|| control::port_error(port))?;
     let address = http.local_addr()?;
     let api = rvw_server::Api::configured(
         dir,
@@ -215,6 +232,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn occupied_replacement_port_keeps_the_previous_daemon() -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let socket = dir.path().join("daemon.sock");
+        let path = dir.path().to_owned();
+        let old =
+            tokio::spawn(async move { run(&path, false, Build::fixture("0.0.1", "old")).await });
+        let greeting = ready(&socket).await?;
+        let busy = rvw_server::bind(0).await?;
+        let mut build = Build::fixture("0.1.0", "new");
+        build.port = busy.local_addr()?.port().into();
+        let error = control::running(&socket, Some(&build))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("config set") && error.contains(&busy.local_addr()?.port().to_string())
+        );
+        assert_eq!(ready(&socket).await?, greeting);
+        control::running(&socket, None).await?;
+        old.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn replace_older_version_and_different_build_on_the_same_port() -> Result<()> {
         for version in ["0.0.1", "0.1.0"] {
             let dir = tempfile::tempdir_in("/tmp")?;
@@ -227,8 +268,9 @@ mod tests {
             let old = start(Build::fixture(version, "before"));
             let greeting = ready(&socket).await?;
             let mut new = Build::fixture("0.1.0", "after");
-            new.port = greeting.trim_end().rsplit_once('.').unwrap().1.parse()?;
-            let expected = new.greeting(new.port);
+            let port: u16 = greeting.trim_end().rsplit_once('.').unwrap().1.parse()?;
+            new.port = port.into();
+            let expected = new.greeting(port);
             let replacement = start(new);
             timeout(TIMEOUT, old).await???;
             assert_eq!(ready(&socket).await?, expected);

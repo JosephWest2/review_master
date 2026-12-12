@@ -139,12 +139,35 @@ fn revision(r: &core::Revision, url: &str) -> Value {
     }
     result["revision"] = json!(r.number);
     result["items"] = items(&r.items, Some(url));
-    result["options"] = json!(r.options);
+    if r.repository_options {
+        result["options"] = json!([]);
+        result["repository"] = json!({"source":"repository", "options":r.options});
+    } else {
+        result["options"] = json!(r.options);
+    }
     result["warnings"] = json!(r.warnings);
     result
 }
 
+// Keep the same attribution on a delivered answer, including in wait events.
+fn attribute_answer(answer: &mut Value) {
+    if answer["repository_options"] == true {
+        let option = answer["option"].take();
+        answer["repository"] = json!({"source":"repository","option":option});
+        answer["option"] = json!({"go_ahead":option["go_ahead"]});
+    }
+}
+
 impl Api {
+    pub(super) async fn command_line(&self, op: &Operation, input: Value) -> Result<Value> {
+        validate(op, &input)?;
+        if !op.settings() || input.get("caller").is_some() {
+            return Err(invalid("Supply a caller session"));
+        }
+        self.settings_operation(op, "command_line".into(), input)
+            .await
+    }
+
     fn url(&self, id: Id) -> String {
         format!("{}/r/{}", self.origin, core::review_id::format(id))
     }
@@ -362,7 +385,9 @@ impl Api {
                 let mut rev = revision(&state.revision, &url);
                 rev["notes"] = json!(state.revision.notes);
                 rev["summary"] = json!(state.revision.summary);
-                json!({"review":state.review,"revision":rev,"url":url,"threads":state.threads,"pin_pending":state.pin_pending})
+                let mut summary = json!(state.review);
+                attribute_answer(&mut summary["response"]);
+                json!({"review":summary,"revision":rev,"url":url,"threads":state.threads,"pin_pending":state.pin_pending})
             }
             List => {
                 let mut reviews = db.list(scope.clone()).await?;
@@ -376,7 +401,11 @@ impl Api {
                 if let Some(status) = v.get("status") {
                     reviews.retain(|r| json!(r.status) == *status);
                 }
-                json!({"reviews":reviews,"threads":threads})
+                let mut result = json!({"reviews":reviews,"threads":threads});
+                for review in result["reviews"].as_array_mut().unwrap() {
+                    attribute_answer(&mut review["response"]);
+                }
+                result
             }
             Wait => {
                 let watch = if let Some(ids) = v["reviews"].as_array() {
@@ -405,6 +434,14 @@ impl Api {
                     db.wait(session, watch, decode(v["cursor"].take())?, until, limit)
                         .await?
                 );
+                for review in result["reviews"].as_object_mut().unwrap().values_mut() {
+                    attribute_answer(&mut review["response"]);
+                }
+                for event in result["events"].as_array_mut().unwrap() {
+                    if event["type"] == "response.set" {
+                        attribute_answer(event);
+                    }
+                }
                 if limit.is_zero() && result["timed_out"] == true {
                     result["retry_after_ms"] = json!(settings.number("server.retry_ms"));
                 }
@@ -442,6 +479,19 @@ impl Api {
         actor: String,
         input: Value,
     ) -> Result<Value> {
+        if op.action == Action::Change
+            && let Some(port) = input["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["key"] == "server.port")
+                .and_then(|c| c["value"].as_u64())
+                .and_then(|n| u16::try_from(n).ok())
+            && port != 0
+            && self.origin != format!("http://{}", crate::address(port))
+        {
+            crate::bind(port).await.map_err(|_| invalid(format!("Cannot listen on port {port}. Choose a free port with rvw config set server.port=<port>.")))?;
+        }
         let reader = if let Some(path) = input["repo"].as_str() {
             let scope = self.scope(path, op.action).await?;
             Some(self.code.reader(&scope).map_err(|e| {
@@ -476,6 +526,11 @@ impl Api {
                 .await;
         }
         let id = review(&v["review_id"])?;
+        if action == "get_review" {
+            return Ok(json!(
+                self.store.view(id, decode(v["revision"].take())?).await?
+            ));
+        }
         let revision = decode(v["revision"].take())?;
         match action {
             "comment" => {

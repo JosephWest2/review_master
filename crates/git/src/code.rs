@@ -214,6 +214,7 @@ impl Operation<'_> {
             payload: json!({"head":after,"base":base,"stats":stats}),
             require_blocking,
             require_read: policy.is_some_and(|p| p.require_read),
+            settings_warnings: policy.map(|p| p.warnings.clone()).unwrap_or_default(),
             rules: policy.map(|p| p.rules.clone()).unwrap_or_default(),
         })
     }

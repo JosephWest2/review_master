@@ -65,8 +65,10 @@ An agent needs three things to do this well: to find the setting, to know what v
 to see what happened.
 
 **Find.** A search takes ordinary words and returns matching declarations, their current values
-and the layers that supplied them. As with review operations, identify the session with
-`RVW_SESSION`, `--session` or `caller`. Commands print JSON. For example, `rvw config search
+and the layers that supplied them. The CLI accepts `rvw config` commands and
+`rvw guidance show` without a session. A change then records `command_line` as its
+source (proposed). The terminal alone cannot identify who ran the command. With
+`RVW_SESSION`, `--session` or `caller`, the log names the agent session. Commands print JSON. For example, `rvw config search
 "side by side"` finds both the layout and the scrolling setting.
 
 **Change.** `rvw config set viewer.default_layout=split notify.non_blocking=false` changes
@@ -79,11 +81,15 @@ standard input. The ordinary `--input` form accepts a JSON object too.
 The whole batch is validated before applying it. A refused value comes with the accepted
 values. New operations see changes immediately. Holds already issued keep their deadlines.
 Changes to the port and connection budgets take effect on daemon restart. The declaration
-and change result mark these with `restart: true`. The command that next requests a
-different port can itself replace the daemon. `RVW_PORT` overrides the saved port.
+and change result mark these with `restart: true`. Clients find the running daemon
+through its private socket and use the port it reports. At startup, an explicit
+`server.port` takes precedence over `RVW_PORT`, then the built-in default applies.
+An old MCP entry with a pinned port cannot move a running daemon. Setting an occupied
+port reports the conflict. If another program takes the port after shutdown, use
+`rvw config set server.port=0` to recover on a free port, or choose a specific free port.
 
-**See and undo.** Every change is logged with who made it (which agent session, the settings page,
-or the file), when, and the old and new values. The planned UI shows a brief notice, "2 settings changed by
+**See and undo.** Every change records its source (agent session, command line, settings page
+or file), when, and the old and new values. The planned UI shows a brief notice, "2 settings changed by
 claude-code", with an undo. `rvw config log` lists changes, each with an id. `rvw config undo`
 reverts the most recent one, or the one whose id is given, which is what to use when several
 agents are changing things. Undoing a change puts the old value back only if the setting still has
@@ -152,8 +158,12 @@ the command line.
 The proposed key is `assistant.api_key`. Set `assistant.address` first or in the same
 batch. Use `rvw config set assistant.api_key=-` with standard input. A set key appears
 as true and an absent key as null. The system keyring holds the address and key together.
-A keyring failure is reported to the caller. There is no plaintext fallback or automatic
-import from the environment. No model connection is made.
+The daemon gives the keyring helper five seconds, including time spent waiting for an
+unlock prompt. On timeout it stops the helper, reports the failure and leaves the batch out
+of the settings file and log. If the system service received a request without replying,
+unlock it and repeat the change to confirm the credential. Other repositories and settings
+remain usable. There is no plaintext fallback or automatic import from the environment.
+No model connection is made.
 
 ## Layers
 
@@ -165,8 +175,8 @@ A setting's value comes from the first of these that has one:
 2. **Your setting for one repository.**
 3. **Your setting for everything.**
 4. **The repository's own file**, `.review-master/config.toml`, for the settings a project may set
-   for everyone who reviews it. It is read from the default branch, never from a change under
-   review. It may set review policy and view defaults: the rubric, which paths need a
+   for everyone who reviews it. It is read from the default branch, which a setting
+   can override independently of the change under review. It may set review policy and view defaults: the rubric, which paths need a
    blocking review, a suggested layout. It may also carry guidance and option sets, which reach
    agents only in the way described under
    [What agents are told](#what-agents-are-told-is-configuration-too). It cannot set anything that runs a tool, names a
@@ -179,7 +189,12 @@ For policy that a repository sets to be stricter (for example, paths that always
 review), the stricter value wins whatever the order. Required blocking and required reading win
 over false. Blocking paths combine with the user layer. A path matches an exact name
 or its descendants. Deletions count, and an incomplete listing is treated as a match.
-A submission saves its policy and rubric. A revision uses the rules at revision time.
+A submission saves its policy and rubric. Each revision records the rules in effect at
+revision time. The owner can see the selected branch and commit, whether a configuration
+file was present, and whether a branch override was used. When the branch was overridden,
+the daemon also reads the ordinary default branch for comparison. The record includes the
+original source, built-in and repository values for comparison, and the relevant settings
+change ids for looking up who made a change and when. Missing sources are recorded as null.
 
 `rvw config get` says which layer a value came from.
 
@@ -272,10 +287,23 @@ back to local `main` then `master`. A user can select a local branch with
 `repository.default_branch`. Without a conventional branch there is no project layer.
 `guidance.md` and `rubric.md` take precedence over the corresponding project TOML
 values. Only declarations marked `repository_file` are allowed in project TOML.
-An invalid file fails the policy read, including submission, with no partial application.
-Project text is withheld from settings search and the log. Read it in the repository
-section of the guidelines. Project option names there have a `repository:` prefix. *(Proposed, after an outside review on 2026-12-11.)* They reach an
-agent in one place only:
+
+**Proposed, pending owner confirmation.** A bad repository file never stops a review.
+Unknown, forbidden or invalid entries are skipped individually. A file that cannot be
+parsed or read contributes nothing. Other valid files still apply. Symlinks, directories,
+non-UTF-8 text and files over 256 KiB are refused. A missing configured branch supplies
+no repository settings. Each problem appears in `warnings` on guidelines, scoped settings
+commands, submissions and revisions. Warnings identify the key or file and the reason.
+They are saved with the revision and sent to the owner as `settings.warning` events.
+They do not count as changes for undo.
+
+Project text is withheld from settings search and the log. The marked `repository`
+section of the guidelines carries project guidance, rubric, blocking paths, option sets
+and their default names. Top-level paths are local. Both lists count for enforcement.
+Each list allows up to 1,024 relative paths of at most 4,096 bytes each, without control
+characters, line breaks, empty components or dot segments. Project option names in the
+guidelines have a `repository:` prefix. The same attribution follows selected options
+in receipts and answers.
 
 - **`get_guidelines` returns a repository's guidance in a part of its result marked as coming from
   the repository.** It is never put into the server's instructions, a tool description or the

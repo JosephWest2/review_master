@@ -4,9 +4,14 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct MemoryVault(Mutex<Option<(String, String)>>);
 impl Vault for MemoryVault {
-    fn replace(&self, c: Option<(&str, &str)>) -> Result<()> {
-        *self.0.lock().unwrap() = c.map(|(address, key)| (address.into(), key.into()));
-        Ok(())
+    fn replace<'a>(
+        &'a self,
+        c: Option<(&'a str, &'a str)>,
+    ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            *self.0.lock().unwrap() = c.map(|(address, key)| (address.into(), key.into()));
+            Ok(())
+        })
     }
 }
 

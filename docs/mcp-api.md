@@ -118,12 +118,17 @@ returns 400 and missing credentials return 401. The shared host and origin check
 403 before dispatch. File descriptor exhaustion during Git work returns 503 with
 `exhausted` so a caller can retry or raise the file limit.
 
-Settings operations use these checks and the same caller as review operations. A paired
+MCP settings operations use the same caller as review operations. The authenticated private
+CLI may omit the session for `config` and `guidance show`. Its changes then record
+`command_line` as the actor. A paired
 browser can post the settings operations to `/owner/<name>` with the usual session and
 origin checks. Its public session number identifies the change. The client event stream
 long polls `POST /owner/settings_events` with `{"after":0}` or the last delivered change
 id. It receives `settings.changed` entries from the durable log, including id, time,
-author and changes. This stream is independent of review feedback cursors.
+author and changes. It also carries `settings.warning` events for repository settings
+problems, with the repository or the affected review id and revision. A paired browser
+can request `/owner/get_review` with `review_id` and optional `revision` to read the
+saved rules and warnings. This stream is independent of review feedback cursors.
 
 MCP and HTTP require absolute repository paths. The MCP shim may run outside the
 project. The CLI resolves relative paths from the calling directory. A directory
@@ -177,7 +182,13 @@ transaction system" in your Review Master window. The built-in assistant uses th
 The title defaults to the requested head, the agent to the caller, the mode to blocking,
 the summary to empty and the list to no items. An item needs a path and priority. Omit
 its id to have one assigned, or use ASCII letters, digits, underscores and dashes.
-The guidelines suggest 60 words by default and include the configured rubric, option sets and policy. Repository guidance and sets appear in the marked `repository` section.
+The guidelines suggest 60 words by default and include the configured rubric, option sets and policy. Repository guidance, rubric, blocking paths, named sets and default option names appear
+in the marked `repository` section. A repository default leaves the corresponding
+top-level name null. `warnings` reports skipped entries and files, with the key or path
+under `repository.key`. Search withholds repository text and names of repository-only sets.
+When a review uses project answers, its receipt and status carry them in
+`repository.options` and leave `options` empty. In summaries and feedback the complete
+choice is in `repository.option` and `option.go_ahead` remains available.
 
 ```json
 {
@@ -382,7 +393,8 @@ note shown and the file revealed in the explorer.
 Four things make a link dependable:
 
 - **The port is fixed.** If it is taken, the daemon says so and does not start on another one,
-  because a moved port would break every link already pasted. The MVP uses `RVW_PORT` until the port setting is available.
+  because a moved port would break every link already pasted. An explicit `server.port` takes precedence over `RVW_PORT` at startup. The CLI
+  can recover from a port conflict with `rvw config set server.port=0`.
 - **Browser sessions (proposed).** Links and the public shell contain no secret.
   `rvw open` pairs the browser. Its session lives in storage scoped to the daemon's
   origin and expires after 30 idle days. See [pairing](zero-setup.md#installation-and-browser-pairing-proposed).

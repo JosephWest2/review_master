@@ -15,6 +15,7 @@ pub struct Prepare<'a> {
 pub struct Prepared {
     pub payload: Value,
     pub rules: Value,
+    pub settings_warnings: Vec<Value>,
     /// Exact identity eligible for gate checks, absent for unrelated subjects.
     pub identity: Option<String>,
     pub require_blocking: bool,

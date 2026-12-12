@@ -240,6 +240,10 @@ async fn agent(
     {
         return refuse(request.into_body()).await;
     }
+    // Only the authenticated private CLI transport can omit the session.
+    let command_line = waits.is_some()
+        && !headers.contains_key("x-rvw-session")
+        && headers.get("x-rvw-command-line").is_some_and(|v| v == "1");
     let mut sessions = headers.get_all("x-rvw-session").iter();
     let session = sessions
         .next()
@@ -250,10 +254,10 @@ async fn agent(
         discard(request.into_body()).await;
         return failure(StatusCode::BAD_REQUEST, "invalid", CREDENTIAL);
     }
-    let Some(session) = rvw_core::AgentSession::new(session.to_owned())
+    let session = rvw_core::AgentSession::new(session.to_owned())
         .ok()
-        .filter(|_| sessions.next().is_none())
-    else {
+        .filter(|_| sessions.next().is_none());
+    if session.is_none() && !command_line {
         discard(request.into_body()).await;
         return failure(
             StatusCode::BAD_REQUEST,
@@ -293,7 +297,11 @@ async fn agent(
     } else {
         None
     };
-    api.respond(api.dispatch(op, session, input).await)
+    if let Some(session) = session {
+        api.respond(api.dispatch(op, session, input).await)
+    } else {
+        api.respond(api.command_line(op, input).await)
+    }
 }
 
 const CREDENTIAL: &str =

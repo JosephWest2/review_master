@@ -43,6 +43,7 @@ impl Default for Budgets {
 pub struct Policy {
     pub sets: OptionSets,
     pub rules: Value,
+    pub warnings: Vec<Value>,
     pub default_mode: Mode,
     pub require_blocking: bool,
     pub require_read: bool,
@@ -100,9 +101,9 @@ impl Reader {
             .to_owned())
     }
 
-    pub fn project_files(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+    pub fn project_files(&self, branch: &str) -> Result<ProjectFiles> {
         let mut op = self.operation();
-        let mut files = BTreeMap::new();
+        let mut files = ProjectFiles::default();
         let explicit = format!("refs/heads/{branch}");
         let names = if branch.is_empty() {
             vec![
@@ -113,40 +114,89 @@ impl Reader {
         } else {
             vec![explicit.as_str()]
         };
-        let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+        let mut args = vec![
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+        ];
         args.extend_from_slice(&names);
         let refs = op.text(&args)?;
-        let Some(id) = names.iter().find_map(|name| {
-            refs.lines()
-                .filter_map(|line| line.split_once(' '))
-                .find(|(r, _)| r == name)
-                .map(|(_, id)| id)
+        let Some((name, id, target)) = names.iter().find_map(|name| {
+            refs.lines().find_map(|line| {
+                let mut fields = line.split_whitespace();
+                (fields.next()? == *name).then(|| (*name, fields.next(), fields.next()))
+            })
         }) else {
-            ensure!(branch.is_empty(), "Configured default branch is missing");
+            if !branch.is_empty() {
+                files
+                    .errors
+                    .push(("repository.default_branch", "configured branch is missing"));
+            }
             return Ok(files);
         };
+        let id = id.context("Missing default branch commit")?;
         check_id(id)?;
+        files.branch = Some(target.unwrap_or(name).into());
+        files.commit = Some(id.into());
         let paths = [
             ".review-master/config.toml",
             ".review-master/rubric.md",
             ".review-master/guidance.md",
         ];
-        let mut args = vec!["ls-tree", "-z", id, "--"];
+        let mut args = vec!["ls-tree", "-lz", id, "--"];
         args.extend(paths);
         let listing = String::from_utf8(op.git(&args, &[], 4096)?)?;
         for entry in listing.split_terminator('\0') {
             let (header, path) = entry.split_once('\t').context("Invalid settings entry")?;
-            let mut fields = header.split(' ');
-            ensure!(
-                matches!(fields.next(), Some("100644" | "100755"))
-                    && fields.next() == Some("blob")
-                    && paths.contains(&path),
-                "Expected a regular settings file"
-            );
+            let path = paths
+                .into_iter()
+                .find(|p| *p == path)
+                .context("Unexpected settings entry")?;
+            let mut fields = header.split_whitespace();
+            let mode = fields.next();
+            if !matches!(mode, Some("100644" | "100755")) || fields.next() != Some("blob") {
+                files.errors.push((
+                    path,
+                    match mode {
+                        Some("120000") => "symlinks are not allowed",
+                        Some("040000") => "expected a file, found a directory",
+                        _ => "expected a regular file",
+                    },
+                ));
+                continue;
+            }
             let id = fields.next().context("Missing settings object")?.to_owned();
-            let bytes = op.batch(&[id], "blob", 256 * 1024)?.remove(0);
-            files.insert(path.into(), String::from_utf8(bytes)?);
+            const LIMIT: usize = 256 * 1024;
+            if fields
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .is_some_and(|n| n > LIMIT)
+            {
+                files.errors.push((path, "file exceeds 256 KiB"));
+                continue;
+            }
+            // Allow room for the batch header even at the exact size limit.
+            match op.batch(&[id], "blob", LIMIT + 128) {
+                Err(e) if exhausted(&e) => return Err(e),
+                Err(_) => files.errors.push((path, "cannot read Git blob")),
+                Ok(mut blobs) => match String::from_utf8(blobs.remove(0)) {
+                    Err(_) => files.errors.push((path, "file is not UTF-8")),
+                    Ok(text) if text.len() > LIMIT => {
+                        files.errors.push((path, "file exceeds 256 KiB"))
+                    }
+                    Ok(text) => {
+                        files.contents.insert(path, text);
+                    }
+                },
+            }
         }
         Ok(files)
     }
+}
+
+#[derive(Default)]
+pub struct ProjectFiles {
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub contents: BTreeMap<&'static str, String>,
+    pub errors: Vec<(&'static str, &'static str)>,
 }
