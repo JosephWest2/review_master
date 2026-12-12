@@ -223,7 +223,8 @@ chose, what else it considered, and why. You accept it or override it. It is usu
 Over time the accepted decisions for a repository become a record of how it should be worked on.
 
 **`plan`** is a markdown document reviewed before work starts, with comments anchored to text and
-revisions as the agent reworks it.
+revisions as the agent reworks it. It is shown by the built-in Markdown renderer, whose blocks map
+back to source lines ([code-intelligence.md](code-intelligence.md#markdown)).
 
 `decision` and `plan` ship with Review Master and have their own tools. Where possible they are
 written as declarative kinds (below), which tests that mechanism on real use.

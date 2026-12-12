@@ -141,6 +141,41 @@ The same parse tree also yields:
 
 A file in a language with no grammar is shown as plain text.
 
+## Markdown
+
+Markdown is everywhere in this tool's work: the READMEs and design documents in the repositories
+you read, and the summaries, notes, comments and answers that agents write. So a Markdown parser is
+built in, and Markdown is shown rendered: headings, lists, tables, task lists, links, images and
+code blocks, laid out to be read.
+
+The daemon parses it, as it does code, and the client draws what it is sent. One renderer serves
+every place Markdown appears. *(Proposed: a CommonMark parser with the GitHub extensions, such as
+`pulldown-cmark` or `comrak`.)*
+
+- **Every rendered block knows its source lines.** The parser records where each heading,
+  paragraph, list item and table row came from. That is what lets you point at a rendered
+  paragraph and comment on it or ask about it: the target is the block, and the anchor is its
+  lines in the file. The `plan` kind needs the same thing.
+- **Code blocks are highlighted** by the same grammars as code files, from the language named on
+  the fence.
+- **Links go somewhere useful.** A relative link to a file in the repository opens it in the
+  viewer, at the same snapshot. A link to a heading scrolls to it. A link out of the repository
+  shows where it goes and opens in the browser.
+- **Images in the repository are shown**, read from the snapshot like any other file. Remote
+  images are not loaded. They appear as links.
+- **The headings are the file's symbols**, so the symbols list is its table of contents.
+- **Diagrams.** *(Proposed.)* A fenced block in a diagram language, Mermaid first, is drawn as a
+  diagram. The library for it is loaded only when a document has one. Mathematics is left for
+  later.
+- **Embedded HTML is not run.** A file in a repository is untrusted. A few harmless tags that
+  READMEs commonly use are kept (line breaks, `details`, keyboard keys, images from the
+  repository). Everything else is shown as text. Scripts, styles and frames never reach the page.
+
+Text written by agents (titles, notes, replies, answers) goes through the same renderer with a
+tighter setting: no HTML at all and no images.
+
+How it looks in the viewer is in [ui.md](ui.md#markdown).
+
 ## Go to definition, in tiers
 
 The diagram shows how an answer is decided. It does not show when the work is done, and almost none
@@ -386,8 +421,9 @@ Proposed for the first release:
 - **First class:** Rust, TypeScript and JavaScript (with JSX), Python, Go, C and C++, Java, C#,
   PHP.
 - **Navigate:** Kotlin, Swift, Ruby, Zig, Lua.
-- **Highlight:** Markdown, JSON, TOML, YAML, HTML, CSS, SQL, shell and other config and markup
-  formats.
+- **Highlight:** JSON, TOML, YAML, HTML, CSS, SQL, shell and other config and markup formats.
+- **Rendered:** Markdown, which is highlighted as source and also shown as a document. See
+  [Markdown](#markdown).
 
 C# and PHP are first class at the owner's request (2026-12-11). Each has something its resolver
 must handle that the other first-class languages do not:

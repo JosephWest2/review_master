@@ -223,6 +223,7 @@ recommendation, and the reasoning is in [decisions.md](decisions.md) under the s
 | Daemon | Rust, async HTTP server (axum on tokio) | One binary: daemon, CLI and MCP stdio shim |
 | Git access | gitoxide (`gix`) | Reads objects, diffs trees with rename tracking, diffs blobs. Falls back to the `git` binary where it lacks a feature. |
 | Parsing | tree-sitter, with grammars compiled into the binary | One parse per file version serves highlighting, symbols, folding and the changed-symbol outline. Nothing to install per language. |
+| Markdown | A CommonMark parser in the daemon, with source positions for every block | Rendered views of Markdown files and of everything agents write. Blocks map back to lines, so comments work on rendered text. |
 | MCP | `rmcp`, the official Rust SDK | A stdio shim by default, streamable HTTP as well. Client behaviour is confirmed in a spike. |
 | Storage | SQLite for review state, a blob-keyed cache for derived data | Cache format to be settled in the first spike |
 | Assistant | A tool-use loop in the daemon over a provider interface, or a coding agent's own client given the same tools | You pick which. Optional: everything else works without it. |
@@ -246,6 +247,7 @@ milestone keeps a benchmark for the ones it touches.
 | Mark the code under the pointer as it moves | painted in the next frame, with no request |
 | Open a comment or question blurb at the pointer | painted in the next frame |
 | Search in the open file, 20,000 lines | matches marked within 50 ms of a keystroke |
+| Open a rendered Markdown file, 2,000 lines | 150 ms to paint |
 | Open a link from a chat window, client not yet loaded | 500 ms to paint |
 | Go to definition in an open file | no request: the answer arrived with the file. Navigation starts in the next frame. |
 | Go to definition when the answer has to be fetched | 50 ms at the 95th percentile |
@@ -368,6 +370,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | No text cursor: point at code and press `c` to comment or `q` to ask the assistant, which answers at once and can move the view | [ui.md](ui.md#pointing-not-a-cursor), [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d15-pointing-not-a-cursor) |
 | Search in the file, search in all files, find a file by name, and a symbols list for the file | [ui.md](ui.md#finding-things) |
 | The answers a review offers are set by the submission, not fixed as accept or reject. Items are checked off as read, not judged | [review-model.md](review-model.md#responding), [decisions.md](decisions.md#d18-the-submission-sets-the-response-options) |
+| A Markdown parser and a rendered display of Markdown, built in | [code-intelligence.md](code-intelligence.md#markdown), [ui.md](ui.md#markdown) |
 | Built like a shell: fixed mechanisms, with option sets and the guidance given to agents configurable by the person using it | [configuration.md](configuration.md#what-agents-are-told-is-configuration-too), [decisions.md](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration) |
 | Guidance and interfaces for agents that stay right as agents get better: goals and reasons, not rules written out of fear | [mcp-api.md](mcp-api.md#written-for-capable-agents), [decisions.md](decisions.md#d17-agent-facing-guidance-assumes-capable-agents) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |

@@ -166,6 +166,26 @@ Files that are not part of the change open in the same viewer, at the snapshot y
 head, unless you followed a name from the base side), with a banner saying so. That is where
 go-to-definition usually lands.
 
+### Markdown
+
+A Markdown file can be shown two ways, and `m` switches between them:
+
+- **Rendered**, laid out as a document. This is the default when there is no comparison, which is
+  the usual case when exploring: a README or a design document opens looking like one. A Markdown
+  file that is entirely new in a change opens rendered too, since there is nothing to compare it
+  with.
+- **Source**, as text with highlighting. This is the default when the file has changes to compare,
+  because a diff is about exact lines.
+
+The rendered view is not a dead end for review. Pointing works there as it does in code: the target
+is the block under the pointer, and `c` and `q` act on it. A comment made on a rendered paragraph
+is anchored to its lines in the file, so the agent receives it like any other comment. With a
+comparison on, blocks that changed carry a bar in the margin. *(Proposed.)*
+
+Both defaults are settings. Everything agents write to you (summaries, notes, replies, answers) is
+rendered the same way. What the renderer supports is in
+[code-intelligence.md](code-intelligence.md#markdown).
+
 ### Pointing, not a cursor
 
 An editor has a text cursor because text is typed at it. Nothing is typed into the code here, so
@@ -425,6 +445,7 @@ the command palette lists every action with its current key.
 | Turn the comparison off / on | `d` |
 | Choose what to compare with | `Shift-d` |
 | Changes only / whole file | `z` |
+| Markdown: rendered / source | `m` |
 | Show the explorer and reveal the current file | `e` |
 | Scroll | The wheel, `PageUp` `PageDown`, `Home` `End`, and the arrow keys (which move the target instead once a jump has set one) |
 | Select text | Drag, or double-click a word |
@@ -496,6 +517,8 @@ jump history cover what the motions were wanted for.
   combining marks are measured, since arithmetic on a fixed width is wrong for them.
 - Opening a link from cold has its own budget, because a click in a chat window opens a new tab
   each time.
+- A rendered Markdown document is drawn block by block through the same list, so a long document
+  costs what is on screen.
 - The next item in the reading list is fetched before you ask for it.
 - Recently viewed files stay in memory, so back and forward are instant.
 - Payloads are compact and compressed. Live updates come over one event stream.

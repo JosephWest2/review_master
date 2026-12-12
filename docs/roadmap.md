@@ -94,6 +94,8 @@ A non-blocking review, end to end.
 - The snapshot as the unit everything is built on, with the comparison optional from the first
   commit. Tree and blob diff, the row model, hunk coverage and unlisted items, the degraded cases.
 - Highlighting for the first language set, with grammars built in.
+- The Markdown renderer, used from the start for what agents write (summaries and notes) and for
+  Markdown files opened in the viewer.
 - `rvw .` and `rvw <path>`: any directory, in a git repository or not, with no review and no
   agent. Exploring is available from the first milestone, since it is the viewer without a
   comparison.
@@ -119,6 +121,7 @@ tool.
 - The parser tier: definitions, implementations, references, peek, jump history, the ambiguity list.
 - Background indexing of the whole snapshot.
 - Search in the file, search in all files, and the symbols list.
+- Targets in rendered Markdown, so comments can be made on a rendered document.
 - The location list, filled by where-used and search in all files.
 - The *at* and *compared with* selectors.
 - The comment blurb on `c`. Threads with anchors, intents and claims. `wait_for_feedback`,

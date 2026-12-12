@@ -206,6 +206,10 @@ tree-sitter queries for each language, which vary.
 **Alternative.** A client-side highlighter such as Shiki, with TextMate grammars. Often better
 looking out of the box, but a second parser and a larger client.
 
+**Markdown follows the same rule.** It is parsed in the daemon and the client draws the blocks it
+is sent ([code-intelligence.md](code-intelligence.md#markdown)). The one exception proposed is
+diagram blocks, whose drawing library runs in the client and is loaded only when needed.
+
 ## D8: Plugin mechanism
 
 **Question.** How do users add kinds of review?
