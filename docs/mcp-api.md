@@ -438,7 +438,6 @@ wait, and the rule for an agent is one line: pass back the cursor from your last
       "by": "human",
       "thread": {
         "id": "th_9",
-        "intent": "must_fix",
         "anchor": {
           "summary": "src/auth/session.rs lines 61-64 (head)",
           "quote": "if session.expires_at < now {\n    return None;\n}",
@@ -677,7 +676,7 @@ sequenceDiagram
     loop until a response
         A->>D: wait_for_feedback(cursor)
         H->>D: checks off an item
-        H->>D: must-fix comment on session.rs 61-64
+        H->>D: asks to delete the expired row at session.rs 61-64
         D-->>A: the thread event and a cursor
         A->>D: reply_to_thread(claim)
         A->>A: starts the fix
@@ -849,6 +848,11 @@ The client uses same-origin fetch with cookies omitted and redirects disabled.
 `anchor`, and returns `thread_id`. `/owner/respond` takes `review_id`, `revision`, the
 `option` id and an optional `note`. A receipt acknowledges the held answer. Delivery
 still waits for the undo window. Review and item links serve the public bundled shell. The viewer comes later.
+
+The current `intent` parameter is temporary. [Issue #9](https://github.com/JosephWest2/review_master/issues/9)
+removes it for new comments. The thread example above shows the MVP format. Older threads
+can still carry a label. The model interprets the words of the comment
+([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
 
 The planned web client uses an HTTP API on the same daemon, backed by the same core operations as the MCP
 tools and the commands, and one event stream for live updates. It adds the read paths that agents do not need: file

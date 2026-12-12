@@ -82,7 +82,6 @@ erDiagram
     }
     THREAD {
         int revision "the revision it was made on"
-        string intent "must_fix, suggestion, question or note"
         string state
         string anchor "summary, quote and data"
         string claimed_by
@@ -526,14 +525,11 @@ you selected text inside a line, it also records the columns. It stores the quot
 the thread still makes sense after the code moves. A thread can also be anchored to a whole file or
 to the review, with no lines.
 
-**Intent.** You choose one when you comment. It tells the agent how much weight the comment carries.
-
-| Intent | Meaning |
-| --- | --- |
-| Must fix | The work is not acceptable until this is addressed. Open must-fix threads are counted beside the response options. |
-| Suggestion | Do it unless there is a reason not to |
-| Question | Answer it; a fix may follow |
-| Note | For information; no reply needed |
+**Comment text.** Write what you want the agent to know. The model decides how to
+act on your words. The comment box, tools and prompts leave that interpretation to
+the model. New threads have no intent field. Older threads remain readable, including
+any label they already carried. See
+[D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes).
 
 **State.**
 
@@ -570,8 +566,8 @@ between you and the assistant. It is not a thread, it produces no events, and th
 does not receive it. It enters the review only if you turn it into a comment and post it
 ([assistant.md](assistant.md#asking-in-place)).
 
-**What the agent receives** for each thread: the path, the line range at the current head, the
-quoted code, the intent, and the comments. That is enough to make the fix.
+**What the agent receives.** Each line thread includes the path, the line range at the
+current head, the quoted code and the conversation.
 
 **Suggested changes.** There is no editing, but a comment can carry a replacement for the anchored
 lines. The agent applies it. This is planned for after the first version.
@@ -580,8 +576,8 @@ lines. The agent applies it. This is planned for after the first version.
 
 *(Proposed. See [D22](decisions.md#d22-exploring-and-reviewing-are-one-system).)*
 
-A comment made while exploring, with no review open, belongs to the repository. It is a thread like
-any other: anchored to a snapshot, a path and the quoted text, with an intent and the same states.
+A comment made while exploring, with no review open, belongs to the repository. Its anchor records
+the snapshot, the path and the quoted text. It has the same states as a review thread.
 No agent submitted anything, so it is for whichever agent next works in that repository. An agent
 finds it where it finds comments left on a non-blocking review: in the repository's open threads.
 It claims the thread, replies, and marks it addressed, as it would on a review.
@@ -647,7 +643,7 @@ Your work carries forward by content, not by position:
 | Step | What is stored afterwards |
 | --- | --- |
 | The agent submits a blocking review. It lists `it_1`, high, `session.rs` lines 41 to 97, and `it_2`, low, `time.rs`. | Revision 1 with two items, the options *Approve* and *Request changes*, and the rules in force. Status `pending`. In the queue. |
-| You check off `it_2`, and comment on lines 61 to 64 of `session.rs`: thread `th_9`, must fix. | A check-off on revision 1's `it_2`. `th_9`, made on revision 1, with its quoted text. One event. |
+| You check off `it_2` and ask the agent to delete the expired row on lines 61 to 64 of `session.rs`. | A check-off on revision 1's `it_2`. `th_9`, made on revision 1, with its quoted text. One event. |
 | You choose *Approve*. | A held response for revision 1, due in 15 seconds. Agents see no change. |
 | Five seconds later the agent submits a new head that addresses `th_9`. | Revision 2 with its own copy of both items. `it_1` covers lines that changed, so it is unread and marked as changed. `it_2` is the same, so its check-off is carried. `th_9` is addressed. |
 | The 15 seconds pass. | The response is delivered for revision 1. Status stays `pending`, because revision 2 has no response. The review stays in the queue, and the header says your answer was to revision 1. |
