@@ -22,7 +22,7 @@ describes the layout and the interactions. Visual design comes later.
 
 ```
 +----------------------------------------------------------------------------------------------+
-| Move sessions to the database    BLOCKING                     [Request changes]  [Approve]   |
+| Move sessions to the database    BLOCKING           [Summary] [Request changes]  [Approve]   |
 +------------------------+------------------------------------------------------------------+--+
 | READING LIST           | src / auth / session.rs                             Unified  ... |  |
 | HIGH                   |------------------------------------------------------------------|= |
@@ -42,10 +42,19 @@ describes the layout and the interactions. Visual design comes later.
 +------------------------+------------------------------------------------------------------+--+
 ```
 
-- **Header.** The title, whether the review is blocking, and the review's response options. The
-  options are whatever the submission set, so the two in the picture are an example and not a
-  fixture. See [Responding](#responding). There are no counters in the header and no sign of
-  whether an agent is listening.
+- **Header.** The title, whether the review is blocking, a *Summary* button, and the review's
+  response options. The options are whatever the submission set, so the two in the picture are
+  an example and not a fixture. See [Responding](#responding). There are no counters in the
+  header and no sign of whether an agent is listening.
+- **Summary.** The *Summary* button, beside the response options, shows and hides the summary of
+  the whole review. It opens as a box at the top right, under the header and over everything
+  else there, the assistant included. The box is big enough to read a real summary, with
+  headings and lists, and scrolls if the summary is longer. It is not a card over the code
+  ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
+  wrote, or the pull request's description when the review was opened from a pull request
+  ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)).
+- **Note bar.** One line above the code carries the note for the open item, with its priority
+  and its place in the list ("HIGH, 1 of 5"). It opens to the whole note.
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
@@ -54,19 +63,15 @@ describes the layout and the interactions. Visual design comes later.
 - **Marks strip.** At the right edge, the whole file zoomed out, with a coloured mark where each
   annotation, comment and question is. Clicking a mark goes to it.
 - **Right panel.** It can be put away, and so can the left panel. It is where you talk to the
-  assistant, including asking it to write a reading list. The note for the open file and the
-  summary of the whole review need a place too, in the panel or elsewhere
-  ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
-  wrote, or the pull request's description when the review was opened from a pull request
-  ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)). It holds no list of the threads
+  assistant, including asking it to write a reading list
+  ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). It holds no list of the threads
   or annotations in a file. The [symbols list](#finding-things) opens here when asked for.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
   find-references, a search in all files, or the assistant.
 
 You move between reviews and repositories with a launcher: a button at the top left opens it
 over the whole window, with reviews (open, then resolved) beside repositories. This is the working
-reference, chosen from the [mockups](mockups/README.md) over a rail and over sidebar tabs. Where
-the note and the summary sit is still being settled there. The rest of this section follows the owner's feedback on them
+reference, chosen from the [mockups](mockups/README.md) over a rail and over sidebar tabs. The rest of this section follows the owner's feedback on them
 ([D24](decisions.md#d24-solid-code-a-plain-header-and-a-curated-reading-list)).
 
 Above all reviews sit two lists, across repositories and agents. The **queue** is everything
@@ -588,6 +593,7 @@ the command palette lists every action with its current key.
 | Changes only / whole file | `z` |
 | Markdown: rendered / source | `m` |
 | Show the explorer and reveal the current file | `e` |
+| Show or hide the summary of the review | `i` (proposed) |
 | Filter the files in the explorer | `Shift-e` (proposed) |
 | Show or hide annotations | `n` |
 | Scroll | The wheel, `PageUp` `PageDown`, `Home` `End`, and the arrow keys (which move the target instead once a jump has set one) |

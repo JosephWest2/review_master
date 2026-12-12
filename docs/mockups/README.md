@@ -14,7 +14,7 @@ summary of the whole review. Each screen puts them somewhere different.
 | --- | --- | --- | --- |
 | C1 | Top of the panel | In the panel | In the panel |
 | C2 | Drops from the title, with what each answer does | Under the open item in the reading list | The whole panel |
-| C3 | A card over the code, which can be hidden | One line above the code | Panel put away |
+| C3 | First a card over the code, which the owner rejected. Now behind a *Summary* button in the header (C8) | One line above the code, kept by the owner | Panel put away |
 | C4 (exploring) | None: there is no review | In the panel | In the panel |
 
 ### C1. Everything in the panel
@@ -67,6 +67,17 @@ place is a *Filter* button, shown here open with all four filters on
 ![C7](c7-file-filters-open.png)
 
 [Open the page](c7-file-filters-open.html)
+
+### C8. The summary, open
+
+A *Summary* button beside the answers shows and hides the summary. It opens at the top right,
+over the assistant and part of the code, and leaves the header alone
+([D26](../decisions.md#d26-a-right-panel-that-can-be-put-away)). C3 and the screens after it
+carry the button and no longer have the card over the code.
+
+![C8](c8-summary-open.png)
+
+[Open the page](c8-summary-open.html)
 
 ### C4. Exploring, with the assistant
 

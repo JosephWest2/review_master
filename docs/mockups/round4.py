@@ -264,6 +264,9 @@ footer{display:flex;gap:16px;align-items:center;padding:0 14px;background:var(--
 FOOT = '<footer><span><kbd>c</kbd> comment</span><span><kbd>q</kbd> ask</span><span><kbd>g</kbd> definition</span><span><kbd>w</kbd> where used</span><span><kbd>x</kbd> check off and next</span><span><kbd>n</kbd> annotations</span><span><kbd>e</kbd> explorer</span><span><kbd>?</kbd> all keys</span><span class="r">Rust · revision 1 · target: <span class="mono">Session::from_row</span>, line 57</span></footer>'
 CMP = '<span class="cmp"><b>sessions-to-db</b><small>▾</small></span><span class="vs">vs</span><span class="cmp"><b>main</b><small>▾</small></span>'
 BAR = f'<div class="bar"><b>src / auth / session.rs</b>{CMP}<div class="seg"><i class="on">Unified</i><i>Split</i><i>Changes only</i></div></div>'
+SBTN = '<button class="btn sum">Summary</button>'
+BTNS_ONLY = '<button class="btn">Request changes <kbd>r 1</kbd></button><button class="btn go">Approve <kbd>r 2</kbd></button>'
+BTNS_S = '<span class="grow"></span>' + SBTN + BTNS_ONLY
 BTNS = '<span class="grow"></span><button class="btn">Request changes <kbd>r 1</kbd></button><button class="btn go">Approve <kbd>r 2</kbd></button>'
 TITLE = '<h1>Move sessions to the database</h1><span class="badge">BLOCKING</span>'
 
@@ -317,6 +320,7 @@ CSSR = """
 .qi.old b{color:#8f98aa;font-weight:400}.rsec{margin:10px 12px 4px;padding-top:10px;border-top:1px solid var(--line);font-size:11px;color:var(--mut);letter-spacing:.03em}
 .strip{display:flex;gap:10px;align-items:center;height:30px;flex:none;padding:0 14px;border-bottom:1px solid var(--line);background:#121722;font-size:12px;color:#b9c0cf}.strip .tag{font-size:10px;font-weight:700;letter-spacing:.08em;color:#ff8a80;flex:none}.strip .tx{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.strip .more{margin-left:auto;flex:none;color:var(--mut);font-size:11px}
 .btn.quiet{background:transparent;color:var(--mut)}
+.btn.sum{background:transparent;color:#b9c0cf;margin-right:6px}.btn.sum.open{border-color:var(--accent);color:#fff;background:#1a2238}
 .tourhead{padding:2px 14px 8px}.tourhead b{display:block;font-weight:600}.tourhead small{color:var(--mut);font-size:11px}.it-note b{color:#fff;font-weight:500}.ask{margin:8px 14px 2px;padding:6px 10px;border:1px dashed #39425a;border-radius:7px;color:var(--mut);font-size:12px}
 """
 def side(note_inline, flt=False): return f'<aside class="left">{reading_list(note_inline=note_inline)}<div class="filesbox">{files(flt=flt)}</div></aside>'
@@ -368,10 +372,10 @@ C3 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/40px 1fr 40px}header,foot
 .ic{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--mut);font-size:13px;position:relative}.ic em{position:absolute;top:-3px;right:-4px;font-style:normal;background:#ffb454;color:#2b1c05;border-radius:99px;font-size:9px;font-weight:700;padding:0 4px}
 .notecard{position:absolute;z-index:4;top:12px;right:88px;width:330px;background:#171c28;border:1px solid #2f3850;border-radius:10px;padding:10px 13px 12px;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:12.5px;line-height:1.6}
 .notecard h3{margin:0 0 5px;font-size:10px;letter-spacing:.09em;color:var(--mut);display:flex;justify-content:space-between}.notecard h3 span:last-child{letter-spacing:0;font-weight:400;font-size:11px}.notecard small{display:block;color:var(--mut);font-size:11px;margin-top:4px}"""
-page("c3-both-sides-put-away", C3, f"""<div class="app"><header><span class="tg l"></span>{LBTN}{TITLE}{BTNS}<span class="tg"></span></header>
+page("c3-both-sides-put-away", C3, f"""<div class="app"><header><span class="tg l"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg"></span></header>
 <div class="thin l"><span class="ic">☰</span><span class="ic">✓</span><span class="ic">▤</span></div>
 <main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
-<div class="codewrap">{code("gutter")}{minimap()}<div class="notecard"><h3><span>SUMMARY · FROM CLAUDE-CODE</span><span>hide ▴</span></h3>{SUMMARY}<small>21 files · +1,840 −312 · revision 1</small></div></div></main>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <div class="thin r"><span class="ic">i</span><span class="ic">✦</span></div>{FOOT}</div>""")
 
 # C4: exploring; the assistant has just written the reading list; the panel holds the file's note and the chat
@@ -394,9 +398,9 @@ page("c4-exploring-with-the-assistant", C4, f"""<div class="app"><header><span c
 C5 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/280px 1fr 320px}header,footer{grid-column:1/4}
 .notecard{position:absolute;z-index:4;top:12px;right:88px;width:330px;background:#171c28;border:1px solid #2f3850;border-radius:10px;padding:10px 13px 12px;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:12.5px;line-height:1.6}
 .notecard h3{margin:0 0 5px;font-size:10px;letter-spacing:.09em;color:var(--mut);display:flex;justify-content:space-between}.notecard h3 span:last-child{letter-spacing:0;font-weight:400;font-size:11px}.notecard small{display:block;color:var(--mut);font-size:11px;margin-top:4px}"""
-page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False)}
+page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False)}
 <main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
-<div class="codewrap">{code("gutter")}{minimap()}<div class="notecard"><h3><span>SUMMARY · FROM CLAUDE-CODE</span><span>hide ▴</span></h3>{SUMMARY}<small>21 files · +1,840 −312 · revision 1</small></div></div></main>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 
 # C6: the comparison control open
@@ -405,15 +409,39 @@ C6 = C5 + """.cmpmenu{top:36px;left:306px;width:260px;z-index:9;padding-bottom:6
 .cmpmenu .srch{margin:4px 12px 6px;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:#11141a;color:#5f687a;font-size:12.5px}"""
 def opt(on, name, sub, key=""):
     return f'<div class="o{" on" if on else ""}"><i></i><span>{name} <small>{sub}</small></span><span>{key}</span></div>'
-page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False)}
+page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False)}
 <main style="position:relative">{BAR.replace('<span class="vs">vs</span><span class="cmp">', '<span class="vs">vs</span><span class="cmp open">')}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div>
 <div class="pop cmpmenu" style="--ax:28px"><i class="arrow"></i>
 <h4>COMPARE WITH</h4><div class="srch">Search…</div>{opt(False, "None", "").replace('class="o"', 'class="o none"')}{opt(True, "main", "")}{opt(False, "sessions-to-db", "")}{opt(False, "fix-login-test", "")}{opt(False, "rate-limit-per-token", "")}{opt(False, "release-1.4", "")}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 # C7: the file filters open
-page("c7-file-filters-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False, flt=True)}
+page("c7-file-filters-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False, flt=True)}
 <main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
+# C8: the summary open, from its button in the header
+SUMBODY = """<h2>Move sessions to the database</h2>
+<p>Sessions move from an in-memory map to a database table, so they survive a restart. Expiry is checked when a session is read, and the sweeper is removed.</p>
+<h4>What changed</h4><ul>
+<li><code>SessionStore</code> reads and writes the <code>sessions</code> table. The migration is <code>0042_sessions.sql</code>, with a rollback.</li>
+<li><code>load</code> checks <code>expires_at</code> as it reads. An expired row is treated as missing.</li>
+<li>The sweeper task and <code>expiry.rs</code> are deleted.</li>
+<li>The middleware and the login and logout handlers go through the store as before.</li></ul>
+<h4>Where to look first</h4><ul>
+<li><u>src/auth/session.rs</u>, <code>load</code> and <code>touch</code>: the new queries.</li>
+<li><u>src/auth/middleware.rs:44</u>: the one caller that still held the old map.</li></ul>
+<h4>Not done</h4><ul>
+<li>Expired rows are never deleted. A clean-up job is a follow-up.</li></ul>
+<h4>Checks</h4><ul>
+<li>All tests pass. New: <code>expired_session_is_missing</code>, and the migration up and down.</li></ul>"""
+C8 = C5 + """.app{position:relative}.sumbox{position:absolute;z-index:30;top:56px;right:12px;width:600px;max-height:700px;overflow:hidden;background:#171c28;border:1px solid #39425a;border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,.65),0 2px 8px rgba(0,0,0,.4);display:flex;flex-direction:column}
+.sumbox .sh{display:flex;justify-content:space-between;align-items:center;padding:11px 18px 10px;border-bottom:1px solid var(--line);font-size:10.5px;letter-spacing:.09em;color:var(--mut)}.sumbox .sh span:last-child{letter-spacing:0;font-size:11.5px}
+.sumbox .sb{padding:14px 20px 6px;font-size:13.5px;line-height:1.62;color:#cfd4de}.sumbox h2{margin:0 0 8px;font-size:17px;color:#fff;font-weight:600}.sumbox h4{margin:14px 0 4px;font-size:13.5px;color:#fff;font-weight:600}.sumbox ul{margin:0;padding-left:20px}.sumbox li{margin:2px 0}.sumbox code{font-size:12.5px;background:#11141a;border:1px solid var(--line);border-radius:4px;padding:0 4px;white-space:normal}.sumbox u{color:#9db8f5;text-underline-offset:3px}
+.sumbox .sf{padding:10px 20px 12px;font-size:11.5px;color:var(--mut)}"""
+page("c8-summary-open", C8, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}<span class="grow"></span>{SBTN.replace('btn sum', 'btn sum open')}{BTNS_ONLY}<span class="tg on"></span></header>{side(False)}
+<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
+<aside class="panel">{chat(CHAT1)}</aside>{FOOT}
+<div class="sumbox"><div class="sh"><span>SUMMARY · FROM CLAUDE-CODE</span><span><kbd>Esc</kbd> close</span></div><div class="sb">{SUMBODY}</div><div class="sf">21 files · +1,840 −312 · revision 1</div></div></div>""")
 print("ok")
