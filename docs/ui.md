@@ -394,6 +394,10 @@ particular place. What matters for the UI:
 - It opens with your current context attached: the file, the visible lines, the selection, the
   target.
 - Questions asked in place appear in it too, each with a link back to where it was asked.
+- If you have added any [selectors](assistant.md#selectors-your-own-switches-for-how-it-answers),
+  they sit above the message box and in question blurbs: small controls of your own making, such
+  as *Simple* or *Detailed*, each adding its text to what the assistant is asked. There are none
+  until you add one.
 - Its answers do things in the viewer. A list of related files arrives as a location list. "Take me
   to" opens the place and highlights it. A walkthrough arrives as a tour, with the narration for each
   stop shown beside the code.

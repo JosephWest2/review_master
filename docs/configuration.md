@@ -255,6 +255,10 @@ Two notes on how this behaves:
 - Replacing a default text means later improvements to the default do not reach you. The settings
   page shows which texts differ from the defaults, and each can be reset.
 
+**Selectors** are a third case. They are switches you define yourself for how the built-in
+assistant answers, each option carrying its own piece of prompt. There are none by default. See
+[assistant.md](assistant.md#selectors-your-own-switches-for-how-it-answers).
+
 **What is not configurable.** The mechanisms: the tools' names and fields, the events, the stored
 model of reviews, threads and responses. Those are the contract that agents, plugins and the UI
 share, and they change by version, not by setting. The line between the two is in

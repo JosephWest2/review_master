@@ -177,6 +177,7 @@ answer.
   one started session.
 - The built-in assistant's loop, on the viewer tools from M2, plus the read tools with handles.
 - Asking in place with `q`, the chat panel, view context, highlights and tours.
+- Selectors: switches a person defines, whose options add text to what the assistant is asked.
 - A set of test questions with known answers on a real review, to measure the correctness of
   locations and the time to the first visible action for each model.
 - Voice: the speech provider interface, the per-platform defaults

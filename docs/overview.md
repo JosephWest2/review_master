@@ -373,6 +373,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | The answers a review offers are set by the submission, not fixed as accept or reject. Items are checked off as read, not judged | [review-model.md](review-model.md#responding), [decisions.md](decisions.md#d18-the-submission-sets-the-response-options) |
 | Any agent, including one started separately, can work with your open window: open files, post a list of places with commentary | [assistant.md](assistant.md#any-agent-can-drive-the-viewer), [decisions.md](decisions.md#d20-the-viewers-tools-are-open-to-any-agent) |
 | Annotations: notes an agent leaves on sections of code, opened from a marker beside the lines | [assistant.md](assistant.md#annotations) |
+| Switches you add yourself for how the built-in agent answers, each option with its own prompt (for example simple or detailed explanations) | [assistant.md](assistant.md#selectors-your-own-switches-for-how-it-answers) |
 | A built-in agent as an option, for quick questions, on the same tools | [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d16-who-answers-a-question) |
 | A Markdown parser and a rendered display of Markdown, built in | [code-intelligence.md](code-intelligence.md#markdown), [ui.md](ui.md#markdown) |
 | Built like a shell: fixed mechanisms, with option sets and the guidance given to agents configurable by the person using it | [configuration.md](configuration.md#what-agents-are-told-is-configuration-too), [decisions.md](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration) |

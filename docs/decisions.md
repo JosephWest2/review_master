@@ -722,6 +722,15 @@ is data, with good defaults, that the person using the tool can change. The owne
   server's instructions, the tool descriptions, the guidelines) can be changed by the person
   using it.
 
+A third example came from the owner later the same day:
+
+- **Selectors.** A person can add a switch of their own to the built-in assistant, with a prompt
+  for each option: for example a level of explanation, *Simple* or *Detailed*. It is free-form
+  and not there by default, because what people want from an answer differs and will change
+  ([assistant.md](assistant.md#selectors-your-own-switches-for-how-it-answers)). This one shows
+  the pattern at its plainest: the tool provides the mechanism, a choice whose options carry
+  text, and gives it no meaning of its own.
+
 **Why.** A default written today encodes today's way of working. If it is compiled in, the tool
 is right until habits change and then it is in the way. If it is configuration, a person whose
 habits have moved can move the tool with them, and so can a plugin or a repository. It also

@@ -275,6 +275,47 @@ Asking in place does not change what the assistant may do. It is still read-only
 and whether an agent started from the viewer may change code is a separate question
 ([D14](decisions.md#d14-changing-code-from-inside-review-master)).
 
+## Selectors: your own switches for how it answers
+
+People want different kinds of answer at different times: a two-line summary while skimming, the
+full detail when something matters. What the useful kinds are differs from person to person and
+will change as models do. So this is not a fixed feature. It is a thing you can add.
+
+A **selector** is a named choice that you define, shown as a small control in the chat panel and in
+question blurbs. Each of its options carries a piece of prompt. Whichever option is selected, its
+prompt goes to the built-in assistant with every question you ask.
+
+```toml
+[assistant.selectors.explanation]
+label = "Explanation"
+default = "detailed"
+options = [
+  { id = "simple", label = "Simple", prompt = "Explain at a very high level. Keep it concise." },
+  { id = "detailed", label = "Detailed", prompt = "" },
+]
+```
+
+That is the owner's example: a level of explanation with two settings. The second option's prompt
+is empty, which is allowed. It means "say nothing extra", and with models as wordy as they are
+now, that may be all a detailed setting needs.
+
+- **It is free-form.** A selector is a name, some options, and text for each. It could be the
+  level of detail, the reader it should write for, the language to answer in, or whether to point
+  out risks. Review Master does not know or care what a selector means.
+- **None exist by default.** You add one when you want it, by asking an agent ("add a selector for
+  explanation level, simple and detailed") or by editing the settings. The example above is in the
+  documentation, ready to copy.
+- **Any number can be added**, and their prompts are sent together.
+- **The choice sticks.** It is remembered until you change it, and a change applies from your
+  next question. An answer already given can be asked again under the new choice in one action.
+  *(Proposed.)*
+- **Each option is a command**, so it is in the palette and can be given a key.
+- **Outside agents can see the choices.** *(Proposed.)* `get_context` includes the selected
+  options and their prompts, so an agent you are talking to in another window can follow them if
+  it wishes. Nothing makes it.
+
+The name "selector" is a working name. The owner has not settled what to call this.
+
 ## What the built-in assistant may and may not do
 
 - **It is read-only towards your code.** It cannot change code, the repository, or anything on
