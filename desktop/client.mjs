@@ -42,7 +42,11 @@ export async function exerciseClient(page, rvw, root, env) {
   put("extra", `Before\n${context}Before\n`);
   put("keep", "Keep\n");
   const oldSide = Array.from({ length: 1200 }, (_, i) => `Original line ${i + 1}\n`).join("");
-  const newSide = oldSide.replace("Original line 400\n", "New content on line 400\n");
+  const newSide =
+    "Added first\n" +
+    oldSide
+      .replace("Original line 400\n", "New content on line 400\n")
+      .replace("Original line 1200\n", "");
   put("src/compare.txt", oldSide);
   const base = commit();
   git("switch", "-qc", "change");
@@ -449,39 +453,79 @@ Count all three.`,
     head,
     title: "Fast keyboard selections",
     mode: "non_blocking",
-    items: [{ id: "jump", path: "src/compare.txt", lines: [[850, 852]] }],
+    items: [{ id: "jump", path: "src/compare.txt", base_lines: [[400, 400]] }],
   });
-  // Hold the first source page until after the user's copy gesture.
-  // Neither a missing row nor repeated jumps may switch the selection side.
-  for (const side of ["unified", "base", "head"]) {
+  // The middle deletion precedes its replacement. Jump from the deletion to
+  // an unloaded addition or vice versa, then copy before the anchor arrives.
+  for (const [split, keys, expected] of [
+    [false, ["Home", "Shift+End"], newSide],
+    [false, ["ArrowDown", "End", "Shift+Home"], oldSide],
+    [false, ["Home", "ArrowDown", "Home", "Shift+ArrowDown", "Shift+End"], newSide],
+    [false, ["Home", "Control+a"], newSide],
+    [true, ["Home", "ArrowLeft", "ArrowDown", "Home", "Control+a"], oldSide],
+    [true, ["Home", "ArrowRight", "ArrowDown", "Home", "Control+a"], newSide],
+  ]) {
     await page.goto(comparison.url);
-    await find(".code:focus .range").first().waitFor();
-    if (side !== "unified") {
+    await find(".code:focus .active .base.range").waitFor();
+    if (split) {
       await press("s");
       await find(".code:focus.split .range").first().waitFor();
     }
     const pending = Promise.withResolvers();
     const match = "**/owner/file_rows";
     const pause = async (route) => {
-      if (route.request().postDataJSON().offset === 0) await pending.promise;
+      const { offset } = route.request().postDataJSON();
+      if (offset === 0 || offset > 1000) await pending.promise;
       await route.continue();
     };
     await page.route(match, pause);
     try {
-      await press("Home");
-      if (side !== "unified") await press(side === "head" ? "ArrowRight" : "ArrowLeft");
-      await press("ArrowDown");
-      await press("Home");
+      for (const key of keys) await press(key);
       assert.equal(await find("#row-0").count(), 0);
-      await press(side === "unified" ? "Shift+End" : "Control+a");
       await press("Control+c");
     } finally {
       pending.resolve();
     }
     await page.waitForFunction(() => typeof window.copied === "string");
-    assert.equal(await page.evaluate(() => window.copied), side === "base" ? oldSide : newSide);
+    assert.equal(await page.evaluate(() => window.copied), expected, keys.join(" "));
     await page.unroute(match, pause);
   }
+  // A has already been opened so reopening it won't generate an opened
+  // event to rescue a stale reply. Let the stream update B and the launcher
+  // before the original get_review for A reaches the client.
+  const entry = (title) => find(".entry button").filter({ hasText: title }).first();
+  for (const change of ["amend", "revise"]) {
+    await button("Launcher").click();
+    await entry("Plain snapshot").click();
+    await find(".top h1").filter({ hasText: "Plain snapshot" }).waitFor();
+    await button("Launcher").click();
+    const match = "**/owner/get_review";
+    const pause = async (route) => {
+      const { review_id, revision: requested } = route.request().postDataJSON();
+      if (review_id !== comparison.review_id || requested !== undefined) return route.continue();
+      const response = await route.fetch();
+      assert.ok(response.ok());
+      if (change === "amend") {
+        agent("amend", { review_id, revision: 1, title: "Amended selections" });
+        await entry("Amended selections").waitFor();
+      } else {
+        agent("revise", { review_id, head: revision, notes: "Check again" });
+        await entry("Amended selections").filter({ hasText: "Revision 2" }).waitFor();
+      }
+      await route.fulfill({ response });
+    };
+    await page.route(match, pause);
+    await entry(change === "amend" ? "Fast keyboard selections" : "Amended selections").click();
+    await find(".top h1").filter({ hasText: "Amended selections" }).waitFor();
+    await page.unroute(match, pause);
+  }
+  const picker = page.getByLabel("Revision", { exact: true });
+  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  assert.equal(await picker.inputValue(), "1");
+  assert.equal(await picker.locator("option").count(), 2);
+  await press("r");
+  await find("dialog .warning").filter({ hasText: "newer revision" }).waitFor();
+  await press("Escape");
   // A policy warning and a blocking submission arrive while another
   // review is on screen. Neither one can take over the open review.
   git("switch", "-q", "main");
@@ -491,7 +535,7 @@ Count all three.`,
   agent("submit", { repo, head: revision, mode: "blocking", title: "Waiting for review" });
   await find(".messages").filter({ hasText: "Blocking review · Waiting for review" }).waitFor();
   await find(".messages").filter({ hasText: "Policy warning" }).waitFor();
-  assert.equal(await find(".top h1").textContent(), "Fast keyboard selections");
+  assert.equal(await find(".top h1").textContent(), "Amended selections");
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });

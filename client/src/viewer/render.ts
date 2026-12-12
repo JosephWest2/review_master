@@ -65,7 +65,7 @@ export function renderCode(
       };
   }
   function selected() {
-    if (!selection) return;
+    if (!selection || selection.pendingSide) return;
     const [first, last] = ordered(selection);
     if (active >= first.row && active <= last.row && side === first.side)
       return selection;
@@ -84,9 +84,7 @@ export function renderCode(
   }
   function announce() {
     const data = rows.data.get(active);
-    // A pending row says nothing about its side. Rapid Home, Shift-End
-    // and copy can capture the anchor before the first page comes back.
-    // A blank split cell also leaves the chosen column intact.
+    // A blank split cell leaves the chosen column intact.
     if (data && !selection && !split) side = data.head ? "head" : "base";
     const node = lines.get(active);
     const spoken = data?.[side] ? side : data?.head ? "head" : "base";
@@ -194,19 +192,49 @@ export function renderCode(
     }
     announce();
   }
+  function selectLines(anchor: Point, end: number) {
+    // Shift extends from the anchor. Select all starts at row zero but
+    // takes its side from the active row, just like a settled jump.
+    let pendingSide = selection?.pendingSide;
+    if (!split && !selection) {
+      const row = active;
+      const data = rows.data.get(row);
+      if (data) anchor.side = data.head ? "head" : "base";
+      else
+        pendingSide = rows.ensure(row, row + 1).then(() => {
+          const loaded = rows.data.get(row);
+          if (!loaded) throw Error("Cannot locate the selection row.");
+          return loaded.head ? "head" : "base";
+        });
+    }
+    const next: Selection = {
+      anchor,
+      focus: { row: end, column: 1, side: anchor.side },
+      whole: true,
+      pendingSide,
+    };
+    selection = next;
+    pendingSide?.then((resolved) => {
+      if (signal.aborted || selection !== next) return;
+      side = resolved;
+      selection = {
+        anchor: { ...anchor, side },
+        focus: { ...next.focus, side },
+        whole: true,
+      };
+      shade(rows, lines, selection);
+      announce();
+    }, options.fail);
+  }
   function jump(row: number, which: Side = "head", extend = false) {
     pointer = undefined;
     const to = Math.max(0, Math.min(total - 1, row));
     if (extend) {
       const anchor = selection?.anchor ?? { row: active, column: 1, side };
-      selection = {
-        anchor,
-        focus: { row: to, column: 1, side: anchor.side },
-        whole: true,
-      };
+      selectLines(anchor, to);
     } else selection = undefined;
     active = to;
-    side = which;
+    side = selection?.anchor.side ?? which;
     column = 1;
     const start = heights.top(active);
     if (
@@ -327,11 +355,7 @@ export function renderCode(
       };
       if (Object.hasOwn(moves, e.key)) jump(moves[e.key], side, e.shiftKey);
       else if (modifier && e.key.toLowerCase() === "a") {
-        selection = {
-          anchor: { row: 0, side, column: 1 },
-          focus: { row: total - 1, side, column: 1 },
-          whole: true,
-        };
+        selectLines({ row: 0, side, column: 1 }, total - 1);
         shade(rows, lines, selection);
       } else if (modifier && e.key.toLowerCase() === "c" && selection)
         copy(rows, selection, options.fail);

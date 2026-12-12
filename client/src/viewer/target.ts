@@ -13,6 +13,8 @@ export interface Selection {
   anchor: Point;
   focus: Point;
   whole: boolean;
+  // A unified keyboard selection can start on a row still in flight.
+  pendingSide?: Promise<Side>;
 }
 export interface CodeTarget extends Point {
   cell: Cell;
@@ -48,7 +50,7 @@ export async function selectedText(
   selection: Selection,
 ): Promise<string> {
   const [first, last] = ordered(selection);
-  const side = selection.anchor.side;
+  const side = (await selection.pendingSide) ?? selection.anchor.side;
   await rows.ensure(first.row, last.row + 1);
   // Changes only hides context between hunks. Map the two endpoints back
   // to the continuous layout on the same side before copying that span.

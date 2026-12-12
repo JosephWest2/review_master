@@ -304,12 +304,12 @@ export function App() {
       return;
     }
     try {
-      const data = await request<View>("get_review", {
+      let observed = refreshId;
+      let data = await request<View>("get_review", {
         review_id: route.review_id,
         revision: route.revision,
       });
       if (navigation !== id) return;
-      const revision = data.revision;
       let initial: string | undefined;
       if (review()?.id !== route.review_id) {
         try {
@@ -324,6 +324,17 @@ export function App() {
         }
         if (navigation !== id) return;
       }
+      // A refresh during either request read the previously open review.
+      // Re-read the chosen revision before publishing a possibly stale view.
+      while (observed !== refreshId) {
+        observed = refreshId;
+        data = await request<View>("get_review", {
+          review_id: route.review_id,
+          revision: data.revision.revision,
+        });
+        if (navigation !== id) return;
+      }
+      const revision = data.revision;
       const snapshot = {
         review_id: route.review_id,
         revision: revision.revision,

@@ -69,7 +69,7 @@ export function shade(
 ) {
   const layer = new Highlight();
   CSS.highlights.set("selection", layer);
-  if (!selection) return;
+  if (!selection || selection.pendingSide) return;
   const [a, b] = ordered(selection);
   const side = selection.anchor.side;
   for (const [i, line] of lines) {
