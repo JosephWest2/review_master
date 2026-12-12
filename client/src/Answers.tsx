@@ -1,0 +1,278 @@
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { type Choice, checked, type Entry, request, type View } from "./api";
+import { Markdown } from "./Markdown";
+import { Overlay } from "./Overlay";
+
+export function Gate(props: { option: Choice }) {
+  return (
+    <span class="gate" classList={{ allowed: props.option.go_ahead }}>
+      {props.option.go_ahead ? "Allows gate" : "No go-ahead"}
+    </span>
+  );
+}
+export function required(view: View) {
+  return (
+    view.revision.rules.policy?.require_read &&
+    view.revision.items.some((item) => !checked(view.checks, item))
+  );
+}
+export function AnswerButtons(props: {
+  view: View;
+  choose: (option: Choice) => void;
+}) {
+  return (
+    <For each={props.view.revision.options}>
+      {(option) => (
+        <button
+          type="button"
+          class="btn answer"
+          classList={{ go: option.go_ahead }}
+          title={option.detail ?? option.label}
+          onClick={() => props.choose(option)}
+        >
+          <bdi class="cut">{option.label}</bdi>
+          <Gate option={option} />
+        </button>
+      )}
+    </For>
+  );
+}
+export function Hold(props: { entry: Entry; undo: () => void }) {
+  const [now, setNow] = createSignal(Date.now());
+  const timer = setInterval(() => setNow(Date.now()), 250);
+  onCleanup(() => clearInterval(timer));
+  const held = () => props.entry.held;
+  const left = () => Math.ceil(((held()?.due ?? 0) - now()) / 1000);
+  return (
+    <div class="hold">
+      <span class="cut">
+        <Show when={held()}>
+          {(h) => (
+            <>
+              {h().response.option.label} <Gate option={h().response.option} />{" "}
+              · r{h().response.revision}
+            </>
+          )}
+        </Show>
+      </span>
+      <Show when={held()?.due} fallback={<span>Unsent</span>}>
+        <Show when={left() > 0} fallback={<span>Awaiting delivery</span>}>
+          <button type="button" class="link" onClick={props.undo}>
+            Undo · {left()}s
+          </button>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+export function Respond(props: {
+  view: View;
+  option?: Choice;
+  close: () => void;
+  sent: () => void;
+}) {
+  const [choice, setChoice] = createSignal(props.option);
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const selected = () =>
+    props.view.revision.options.find(
+      (o) =>
+        o.id === choice()?.id &&
+        o.go_ahead === choice()?.go_ahead &&
+        o.label === choice()?.label &&
+        o.detail === choice()?.detail,
+    );
+  let note!: HTMLTextAreaElement;
+  function key(e: KeyboardEvent) {
+    if (e.isComposing || e.target === note || !/^\d$/.test(e.key)) return;
+    const option = props.view.revision.options[Number(e.key) - 1];
+    if (option) {
+      e.preventDefault();
+      setChoice(option);
+      note.focus();
+    }
+  }
+  onMount(() => document.addEventListener("keydown", key));
+  onCleanup(() => document.removeEventListener("keydown", key));
+  async function send(e: SubmitEvent) {
+    e.preventDefault();
+    const option = selected();
+    if (!option || busy()) return;
+    setBusy(true);
+    try {
+      await request("respond", {
+        review_id: props.view.entry.review.id,
+        revision: props.view.revision.revision,
+        option: option.id,
+        displayed: option,
+        note: note.value || null,
+      });
+      props.sent();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Overlay
+      title={`Respond to revision ${props.view.revision.revision}`}
+      close={props.close}
+    >
+      <form onSubmit={send}>
+        <Show
+          when={
+            props.view.entry.review.latest_revision !==
+            props.view.revision.revision
+          }
+        >
+          <div class="warning">
+            A newer revision is waiting. This answer applies only to revision{" "}
+            {props.view.revision.revision}.
+          </div>
+        </Show>
+        <Show when={required(props.view)}>
+          <div class="warning">
+            Read every listed item before giving a go-ahead.
+          </div>
+        </Show>
+        <Show when={props.view.entry.held}>
+          <div class="warning">
+            Sending replaces your held answer to revision{" "}
+            {props.view.entry.held?.response.revision}.
+          </div>
+        </Show>
+        <For each={props.view.revision.options}>
+          {(option, index) => (
+            <button
+              type="button"
+              class="option"
+              aria-pressed={selected() === option}
+              onClick={() => setChoice(option)}
+            >
+              <kbd>{index() + 1}</kbd>
+              <span>
+                <bdi>{option.label}</bdi>
+                <Show when={option.detail}>
+                  <Markdown text={option.detail ?? ""} />
+                </Show>
+              </span>
+              <Gate option={option} />
+            </button>
+          )}
+        </For>
+        <label>
+          Note (optional)
+          <textarea data-first={props.option ? true : undefined} ref={note} />
+        </label>
+        <div role="alert">{error()}</div>
+        <button
+          type="submit"
+          class="btn primary"
+          disabled={
+            busy() ||
+            !selected() ||
+            !!(required(props.view) && selected()?.go_ahead)
+          }
+        >
+          Send response
+        </button>
+      </form>
+    </Overlay>
+  );
+}
+
+export function Summary(props: { view: View; close: () => void }) {
+  const revision = () => props.view.revision;
+  return (
+    <section class="summary" aria-label="Review summary">
+      <div class="cap">
+        <span class="cut">Summary · From {props.view.entry.review.agent}</span>
+        <button type="button" onClick={props.close}>
+          <kbd>Esc</kbd> Close
+        </button>
+      </div>
+      <div class="contents">
+        <h2>{revision().title}</h2>
+        <Markdown text={revision().summary} />
+        <Show when={revision().notes}>
+          <h3>Revision {revision().revision}</h3>
+          <Markdown text={revision().notes} />
+        </Show>
+        <h3>
+          {revision().repository_options ? "Repository answers" : "Answers"}
+        </h3>
+        <For each={revision().options}>
+          {(option) => (
+            <div class="option">
+              <span>
+                <bdi>{option.label}</bdi>
+                <Markdown text={option.detail ?? ""} />
+              </span>
+              <Gate option={option} />
+            </div>
+          )}
+        </For>
+        <Show when={props.view.response}>
+          {(answer) => (
+            <>
+              <h3>
+                Your response · {answer().option.label}{" "}
+                <Gate option={answer().option} />
+              </h3>
+              <Markdown text={answer().note ?? ""} />
+            </>
+          )}
+        </Show>
+        <small>
+          <Show when={revision().payload.stats}>
+            {(stats) => (
+              <>
+                {stats().files} files · +{stats().added ?? "?"} −
+                {stats().removed ?? "?"} ·{" "}
+              </>
+            )}
+          </Show>
+          Revision {revision().revision}
+        </small>
+      </div>
+    </section>
+  );
+}
+export function Policy(props: { view: View; close: () => void }) {
+  const rev = () => props.view.revision;
+  return (
+    <Overlay title="Rubric and policy" close={props.close}>
+      <Show when={rev().payload.policy_notice}>
+        {(notice) => (
+          <div class="warning">
+            Repository policy files changed
+            <pre>{notice().paths.join("\n")}</pre>
+          </div>
+        )}
+      </Show>
+      <Show when={rev().rules.rubric}>
+        <Markdown text={rev().rules.rubric ?? ""} />
+      </Show>
+      <Show when={rev().rules.repository_rubric}>
+        <h3>Repository rubric</h3>
+        <Markdown text={rev().rules.repository_rubric ?? ""} />
+      </Show>
+      <h3>Rules at submission · Revision {rev().revision}</h3>
+      <pre>
+        {JSON.stringify(
+          {
+            ...rev().rules,
+            rubric: undefined,
+            repository_rubric: undefined,
+            warnings: rev().warnings,
+            untracked: rev().payload.head.untracked,
+          },
+          null,
+          2,
+        )}
+      </pre>
+    </Overlay>
+  );
+}

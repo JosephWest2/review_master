@@ -351,7 +351,7 @@ fn parse(api: &Api, body: &Bytes) -> Result<Value, &'static str> {
 async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
     // Browser streams use the public listener. A paired local program
     // cannot turn a short private command slot into another long poll.
-    if name == "settings_events"
+    if matches!(name.as_str(), "settings_events" | "events")
         && request
             .extensions()
             .get::<Arc<tokio::sync::Semaphore>>()

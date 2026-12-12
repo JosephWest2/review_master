@@ -14,6 +14,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
+import { exerciseClient } from "./client.mjs";
 
 const mac = process.platform === "darwin";
 const flags = ["--password-store=basic", "--use-mock-keychain"];
@@ -144,6 +145,24 @@ test("installed Review Master", { timeout: 90000 }, async (t) => {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
+  if (!mac && process.env.RVW_TEST_XVFB === "1") {
+    // Exercise Electron's permission policy on the private X server only.
+    const sample = "Line 1 · 🍐\nLine 2";
+    await page.evaluate(
+      (text) =>
+        navigator.clipboard.write([
+          new ClipboardItem({
+            "text/plain": Promise.resolve(new Blob([text], { type: "text/plain" })),
+          }),
+        ]),
+      sample,
+    );
+    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), sample);
+    await assert.rejects(
+      page.evaluate(() => navigator.clipboard.readText()),
+      /denied|NotAllowedError/i,
+    );
+  }
   const window = await app.browserWindow(page);
   const prefs = await window.evaluate((w) => w.webContents.getLastWebPreferences());
   assert.equal(prefs.sandbox, true);
@@ -209,7 +228,14 @@ test("installed Review Master", { timeout: 90000 }, async (t) => {
   await click("mailto:nobody@example.org", "_self");
   await click("data:text/html,bad", "_blank");
   await click("custom:action", "_blank");
-  await click(`${origin}/r/rv_2`, "_blank");
+  // The local link unloads this renderer. Start navigation after the
+  // evaluate call so it can return before its execution context disappears.
+  await page.evaluate((href) => {
+    const link = document.createElement("a");
+    Object.assign(link, { href, target: "_blank" });
+    document.body.append(link);
+    requestAnimationFrame(() => link.click());
+  }, `${origin}/r/rv_2`);
   await page.waitForURL(`${origin}/r/rv_2`);
   assert.deepEqual(await app.evaluate(() => globalThis.links), [
     "https://example.org/test",
@@ -294,4 +320,8 @@ test("installed Review Master", { timeout: 90000 }, async (t) => {
   cli("sessions", "revoke", String(id));
   assert.equal(await owner(reopened), 401);
   assert.equal(await owner(tab), 200);
+  await app.close();
+  app = null;
+  env.RVW_PORT = "0";
+  await exerciseClient(tab, rvw, root, env);
 });

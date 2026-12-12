@@ -1831,6 +1831,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "unicode-ident",
 ]
 
 [[package]]
