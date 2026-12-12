@@ -114,11 +114,10 @@ go-to-definition work with no checkout and no build. Comparing a snapshot with a
 diff. Comparing it with nothing is just as valid, so exploring a code base and reviewing a change
 are the same viewer. See [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons).
 
-**2. The agent supplies the reading order; the tool guarantees nothing is hidden.** The agent
-submits a list of files and line ranges at high, medium or low priority, each with a note of about
-three sentences. The daemon compares that list against the real diff. Any changed code the agent
-left out still appears, marked *unlisted*, and is counted with what you have not read. The rubric for what high, medium and low mean is shared
-between you and the agents. See [review-model.md](review-model.md).
+**2. You and agents choose the reading list.** An agent lists files and line ranges at high,
+medium or low priority, each with a short note. You or any agent can add to the list. The file
+explorer marks all changes, including those outside the list. You can also ask for a reading
+list while exploring a repository. See [review-model.md](review-model.md).
 
 **3. Feedback is an append-only event log with a cursor.** Each comment and response is
 appended as a numbered event. An agent makes one call that waits until there is something past
@@ -187,9 +186,9 @@ to it. Exploring asks nothing of you, so it has no status and is never in the qu
 second lifecycle. It is the same system with no request in it. Giving it a status of its own would
 add states that mean nothing.
 
-**What a review adds to the viewer** is small: the comparison it was submitted with, a reading
-list with priorities and check-offs, a check that the list leaves no changed code out, and the
-options to answer with. Everything else on screen was already there.
+**What a review adds to the viewer** is the submitted comparison, a reading list for each
+revision and the options to answer with. While exploring, a repository can have its own
+reading list with the same priorities, notes and check-offs.
 
 **Where the two were not yet joined**, and what is proposed
 ([D22](decisions.md#d22-exploring-and-reviewing-are-one-system)):
@@ -211,7 +210,7 @@ sequenceDiagram
 
     A->>D: submit_review(repo, base, head, mode, items)
     D->>G: resolve both commits, diff the two trees
-    D->>D: validate items against the diff, add unlisted items
+    D->>D: validate the submitted items and prepare any warnings
     D->>D: parse changed files (highlight, symbols)
     D-->>A: review id, links, warnings
     D-)D: index the rest of the snapshot in the background
@@ -428,7 +427,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | Links that open the file in a unified diff, split view as a toggle | [ui.md](ui.md#code-viewer), [mcp-api.md](mcp-api.md#links) |
 | Reveal the file in the explorer | [ui.md](ui.md#file-explorer) |
 | Go-to-definition and highlighting with no checkout or compile, language servers optional | [code-intelligence.md](code-intelligence.md) |
-| Blocking and non-blocking reviews, checking off files and changes | [review-model.md](review-model.md#modes), [review-model.md](review-model.md#nothing-is-hidden) |
+| Blocking and non-blocking reviews, checking off files and changes | [review-model.md](review-model.md#modes), [review-model.md](review-model.md#check-offs) |
 | Results sent back to agents as the review proceeds | [mcp-api.md](mcp-api.md#how-feedback-reaches-the-agent) |
 | Comments on code that agents can act on | [review-model.md](review-model.md#threads-and-comments), [ui.md](ui.md#commenting) |
 | Fast, with editing out of scope | Performance budgets and Scope, above |

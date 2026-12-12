@@ -5,6 +5,7 @@
 //! All public operations complete after commit. A wait never occupies the worker.
 mod effects;
 mod kind;
+mod lists;
 mod model;
 mod reviews;
 mod threads;
@@ -72,6 +73,8 @@ pub enum Missing {
     Revision,
     #[error("kind")]
     Kind,
+    #[error("reading list")]
+    ReadingList,
     #[error("item")]
     Item,
     #[error("option")]
@@ -162,7 +165,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 
 fn connect(path: &Path) -> Result<Connection> {
     let mut sql = Connection::open(path)?;
@@ -176,7 +179,7 @@ fn connect(path: &Path) -> Result<Connection> {
             .exists([])?
     {
         tx.execute_batch(include_str!("schema.sql"))?;
-    } else if found != SCHEMA {
+    } else if found != 1 && found != SCHEMA {
         return Err(Error::Schema {
             found,
             supported: SCHEMA,
@@ -198,6 +201,14 @@ fn connect(path: &Path) -> Result<Connection> {
         if !tx.table_exists(Some("main"), table)? {
             return Err(Error::MissingTable(table));
         }
+    }
+    if found == 1 {
+        tx.execute_batch(include_str!("migrate_lists.sql"))?;
+    }
+    if found < SCHEMA {
+        tx.execute_batch(include_str!("lists.sql"))?;
+    } else if !tx.table_exists(Some("main"), "reading_lists")? {
+        return Err(Error::MissingTable("reading_lists"));
     }
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
@@ -352,6 +363,12 @@ impl Call {
             key,
             input,
         })
+    }
+
+    fn author(&self) -> Author {
+        Author::Agent {
+            session: self.session.clone(),
+        }
     }
 
     fn actor(&self) -> String {

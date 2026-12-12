@@ -1,7 +1,7 @@
 //! SQLite holds the durable intent. The store worker owns retry times and
 //! serializes callbacks for one review, including a pin followed by removal.
 use super::*;
-use std::{ops::ControlFlow, sync::Weak};
+use std::sync::Weak;
 
 // Bound thread creation when recovering a large backlog at startup.
 const MAX_CALLBACKS: usize = 32;
@@ -127,28 +127,18 @@ impl Store {
         .await?;
         recv.await.map_err(|_| Error::Stopped)
     }
+}
 
+impl Db {
     /// Register the first attempt in the same worker job as the commit, even
     /// if the client disconnects. A replay joins it without starting another.
-    pub(super) async fn commit_subject(
-        &self,
-        commit: impl FnOnce(&Db) -> Result<ControlFlow<Receipt, Receipt>> + Send + 'static,
-    ) -> Result<Receipt> {
-        self.dispatch(move |db| {
-            let receipt = match db.transaction(commit)? {
-                ControlFlow::Break(replay) => return Ok(db.effects.replay(replay)),
-                ControlFlow::Continue(receipt) => receipt,
-            };
-            let key = Effect {
-                id: receipt.review,
-                revision: Some(receipt.revision.number),
-            };
-            db.enqueue(key);
-            Ok(db.effects.replay(receipt))
-        })
-        .await?
-        .finish()
-        .await
+    pub(super) fn pin_subject(&mut self, receipt: Receipt) -> PinResult {
+        let key = Effect {
+            id: receipt.review,
+            revision: Some(receipt.revision.number),
+        };
+        self.enqueue(key);
+        self.effects.replay(receipt)
     }
 }
 

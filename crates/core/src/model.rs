@@ -158,15 +158,32 @@ pub enum Priority {
     High,
     Medium,
     Low,
-    Unlisted,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(default)]
     pub id: String,
+    /// Set by the store. Older records may have no attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<Author>,
     pub priority: Priority,
     pub note: String,
     pub target: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadingList {
+    pub scope: String,
+    pub kind: String,
+    pub title: String,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ListView {
+    pub list: ReadingList,
+    pub checks: BTreeMap<String, CheckOff>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,7 +275,6 @@ pub struct Response {
 pub struct Progress {
     pub read: usize,
     pub unread: usize,
-    pub unread_unlisted: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -357,7 +373,7 @@ pub enum Target {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Author {
     Human {
