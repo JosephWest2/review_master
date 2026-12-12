@@ -39,7 +39,7 @@ impl Build {
             Ok(value) => value
                 .parse()
                 .context("RVW_PORT must be a port number (0-65535)")?,
-            Err(env::VarError::NotPresent) => 4810,
+            Err(env::VarError::NotPresent) => crate::data::settings().number("server.port") as u16,
             Err(e) => return Err(e.into()),
         };
         let mut hasher = blake3::Hasher::new();

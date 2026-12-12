@@ -256,8 +256,8 @@ files, snapshots, boilerplate, fixtures.
 - Choose the files and ranges that will help the reader understand the change.
 - When in doubt between two levels, choose the higher.
 
-The current daemon provides the built-in rubric and option sets. It checks coverage
-and ranges on submission. Configurable policy and rubric warnings come with settings.
+The daemon uses the configured rubric, policy and option sets and checks coverage
+and ranges on submission. The high-priority share warning is planned.
 
 ### Changing the rules
 

@@ -35,6 +35,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("The daemon ran out of file descriptors. Retry or raise the open file limit.")]
+    Descriptors,
+    #[error("{0}")]
+    SettingsConflict(String),
     #[error("{0}")]
     Invalid(String),
     /// A resource callback cannot succeed on retry.
@@ -122,6 +126,7 @@ pub enum Conflict {
 
 #[derive(Clone)]
 pub struct Settings {
+    pub browser_idle_ms: Time,
     pub undo_ms: u32,
     /// Maximum wait for pin or cleanup, including earlier work on this review.
     pub effect_timeout_ms: u32,
@@ -134,6 +139,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            browser_idle_ms: 30 * 86_400_000,
             undo_ms: 15_000,
             effect_timeout_ms: 10_000,
             claim_ms: 1_800_000,
@@ -336,19 +342,82 @@ impl Store {
 
     /// Keep the store clock. Existing holds keep their original deadlines.
     pub async fn update_settings(&self, settings: Settings) -> Result<()> {
+        self.apply_settings(settings, None).await.map(|_| ())
+    }
+
+    /// Record an already redacted batch and update timers on the same worker turn.
+    pub async fn apply_settings(
+        &self,
+        settings: Settings,
+        event: Option<(String, Value)>,
+    ) -> Result<Id> {
         self.dispatch(move |db| {
-            let delta = i64::from(settings.claim_ms) - i64::from(db.settings.claim_ms);
-            db.sql.execute(
-                "UPDATE threads SET expires=expires+? WHERE expires IS NOT NULL",
-                [delta],
-            )?;
+            let seq = db.transaction(|db| {
+                let delta = i64::from(settings.claim_ms) - i64::from(db.settings.claim_ms);
+                if delta != 0 {
+                    db.sql.execute(
+                        "UPDATE threads SET expires=expires+? WHERE expires IS NOT NULL",
+                        [delta],
+                    )?;
+                }
+                if settings.browser_idle_ms != db.settings.browser_idle_ms {
+                    db.sql.execute(
+                        "UPDATE browsers SET expires=last_used+?",
+                        [settings.browser_idle_ms],
+                    )?;
+                }
+                let Some((actor, data)) = event else {
+                    return Ok(0);
+                };
+                db.sql.execute(
+                    "INSERT INTO events(scope,kind,actor,at,name,data)
+                     VALUES('','settings',?,?,'settings.changed',?)",
+                    params![actor, db.now, data],
+                )?;
+                db.changed.set(true);
+                Ok(db.sql.last_insert_rowid())
+            })?;
             db.settings = Settings {
                 clock: db.settings.clock.clone(),
                 ..settings
             };
-            Ok(())
+            Ok(seq)
         })
         .await
+    }
+
+    pub async fn settings_events(&self, after: Id, wait: Duration) -> Result<Vec<Value>> {
+        let mut changed = self.changed.clone();
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            changed.borrow_and_update();
+            let events = self
+                .run(move |db| {
+                    let mut query = db.sql.prepare(
+                        "SELECT seq,actor,at,data FROM events
+                     WHERE name='settings.changed' AND seq>? ORDER BY seq",
+                    )?;
+                    let rows = query.query_map([after], |row| {
+                        let mut data: Value = row.get(3)?;
+                        data["id"] = json!(row.get::<_, Id>(0)?);
+                        data["by"] = json!(row.get::<_, String>(1)?);
+                        data["at"] = json!(row.get::<_, Time>(2)?);
+                        data["name"] = json!("settings.changed");
+                        Ok(data)
+                    })?;
+                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                })
+                .await?;
+            if !events.is_empty()
+                || wait.is_zero()
+                || !matches!(
+                    tokio::time::timeout_at(deadline, changed.changed()).await,
+                    Ok(Ok(()))
+                )
+            {
+                return Ok(events);
+            }
+        }
     }
 
     /// Call for session activity outside the keyed operations (including reads).

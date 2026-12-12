@@ -74,7 +74,7 @@ is for and about hostile input. They are not doubts about the agent.
 
 **The review loop runs over stdio** with `rvw mcp`. The shim starts the daemon on demand
 and reads the agent token locally. Client configuration needs only the command and arguments.
-The viewer, settings tools, session-start hooks and Streamable HTTP transport are later work.
+The viewer, session-start hooks and Streamable HTTP transport are later work.
 
 *(proposed)* The shim speaks [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
 with per-request metadata, `server/discover`, `tools/list`, `tools/call`, ping and cancellation.
@@ -106,16 +106,24 @@ exactly one of `reviews`, `session` or `repo` for a wait and either `repo` or th
 
 Post the JSON object to `/api/<tool_name>` with `Authorization: Bearer <agent-token>`
 and `X-Rvw-Session: <name>`. The header is required even when the object names a caller.
-`POST /api/schema` lists all agent contracts including the command-only `gate`. The service
+`POST /api/schema` lists all agent contracts including command-only operations such as `gate`. The service
 accepts the bound loopback host and rejects foreign origins. Agent requests carry no cookies.
-Headers have a five-second deadline. Requests are limited to 2 MiB and 90 seconds. A wait holds for at most 45 seconds pending
+Public headers have a five-second deadline. A private connection serves one request, with 500 ms each by default for its headers and its body. Requests are limited to 2 MiB and 90 seconds. A wait holds for up to 45 seconds by default pending
 the client measurements in [D6](decisions.md#d6-feedback-delivery). Disconnecting releases
 the wait. A timeout on a write can leave its outcome unknown, so the original key matters.
 
 Each successful response is an object. Operation errors have `error.code` and `error.message`.
 Missing resources return 404, stale state and conflicting keys return 409, invalid input
 returns 400 and missing credentials return 401. The shared host and origin check returns
-403 before dispatch.
+403 before dispatch. File descriptor exhaustion during Git work returns 503 with
+`exhausted` so a caller can retry or raise the file limit.
+
+Settings operations use these checks and the same caller as review operations. A paired
+browser can post the settings operations to `/owner/<name>` with the usual session and
+origin checks. Its public session number identifies the change. The client event stream
+long polls `POST /owner/settings_events` with `{"after":0}` or the last delivered change
+id. It receives `settings.changed` entries from the durable log, including id, time,
+author and changes. This stream is independent of review feedback cursors.
 
 MCP and HTTP require absolute repository paths. The MCP shim may run outside the
 project. The CLI resolves relative paths from the calling directory. A directory
@@ -144,8 +152,7 @@ filesystem root and the home directory itself are refused.
 | `withdraw_review` | Takes a review back |
 | `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
 
-Two planned tools read and change settings, so that you can adjust Review Master by asking an agent:
-`find_settings` and `change_settings`. See
+The settings tools are `find_settings` and `change_settings`. See
 [configuration.md](configuration.md#the-mcp-tools).
 
 Planned with other kinds of review, and described in
@@ -170,8 +177,7 @@ transaction system" in your Review Master window. The built-in assistant uses th
 The title defaults to the requested head, the agent to the caller, the mode to blocking,
 the summary to empty and the list to no items. An item needs a path and priority. Omit
 its id to have one assigned, or use ASCII letters, digits, underscores and dashes.
-The default guidelines suggest 60 words for a note. They expose the built-in rubric,
-option sets and policy until the settings registry is available.
+The guidelines suggest 60 words by default and include the configured rubric, option sets and policy. Repository guidance and sets appear in the marked `repository` section.
 
 ```json
 {
@@ -408,7 +414,10 @@ wait runs out.
   there are more it says `more: true`, and calling again at once returns the rest.
 - **The daemon chooses how long to wait**, staying under the limit of the client and transport in
   use. When the wait runs out, the tool returns `timed_out: true` with the same cursor, and the
-  agent calls again.
+  agent calls again. When every private wait slot is occupied, the daemon checks for
+  available events immediately. An empty poll includes `retry_after_ms` (500 by default).
+  The CLI and stdio shim wait that long before returning, leaving the socket free for
+  short commands. Direct clients should delay the next call by the same interval.
 
 **The cursor** *(proposed, after an outside review on 2026-12-11)*. A cursor comes only from a
 wait, and the rule for an agent is one line: pass back the cursor from your last wait.
@@ -790,7 +799,7 @@ renews claims.
 
 The table includes planned commands. Bare `rvw` currently starts the daemon and prints
 help. Use `rvw open` for the browser. Opening arbitrary paths, the viewer operations,
-settings, guidance, assistant and index commands are future work.
+assistant and index commands are future work.
 
 | Command | Does |
 | --- | --- |
@@ -818,14 +827,14 @@ settings, guidance, assistant and index commands are future work.
 | `rvw guidance show` | Prints everything an agent is told |
 | `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
 | `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review that has a go-ahead, and no blocking review of that tree is still pending. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
-| `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
+| `rvw config search`, `get`, `set`, `unset`, `list`, `schema`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 
 The command is `rvw`. `rvm` was considered and rejected because it is Ruby Version Manager's command.
 
 ### Which operations are where
 
-The review loop, reading lists, gate and daemon commands are available now. Other rows
+The review loop, reading lists, settings, guidance, gate and daemon commands are available now. Other rows
 describe the intended interfaces as those features arrive.
 
 | Operations | MCP tool | Command |
@@ -833,7 +842,7 @@ describe the intended interfaces as those features arrive.
 | The review loop: guidelines, submit, amend, revise, status, wait, reply, withdraw, list | Yes | Yes |
 | Add to a review or repository reading list | `add_items` | `rvw add-items` |
 | Write, replace, read or remove a repository list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
-| Settings: find and change | Yes | Yes |
+| Settings search, get, list, set and unset | `find_settings`, `change_settings` | `rvw config search`, `get`, `list`, `set`, `unset` |
 | The viewer: context, show, annotate | Yes | Yes |
 | Reading code at a snapshot (the read tools in [assistant.md](assistant.md#how-it-works)) | Yes, when the set is turned on | `rvw code <operation>`, for example `rvw code search` |
 | Settings history and undo, the settings schema, `rvw guidance show` | No | Yes |

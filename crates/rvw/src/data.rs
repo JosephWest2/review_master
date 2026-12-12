@@ -91,3 +91,16 @@ pub fn ensure_token(dir: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+pub fn config_dir() -> Result<PathBuf> {
+    Ok(dirs::config_dir()
+        .context("Cannot locate the configuration directory")?
+        .join("review-master"))
+}
+
+pub fn settings() -> rvw_server::settings::Snapshot {
+    config_dir()
+        .ok()
+        .and_then(|dir| rvw_server::settings::Snapshot::read(&dir).ok())
+        .unwrap_or_default()
+}

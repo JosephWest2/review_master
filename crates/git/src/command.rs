@@ -124,7 +124,7 @@ impl Operation<'_> {
         let mut command = self.command()?;
         command.args(args);
         self.run(command, input, limit)
-            .map_err(|error| anyhow!("git {} failed: {error:#}", args[0]))
+            .with_context(|| format!("git {} failed", args[0]))
     }
 
     pub(super) fn text(&mut self, args: &[&str]) -> Result<String> {
@@ -151,7 +151,8 @@ impl Operation<'_> {
     ) -> Result<T> {
         self.check()?;
         ensure!(input.len() <= MAX_OUTPUT, "git input too large");
-        let budget = MAX_BYTES - self.bytes;
+        let budget = self.reader.budgets.bytes - self.bytes;
+        let _permit = Permit::acquire(self.deadline)?;
         if input.is_empty() {
             cmd.stdin(Stdio::null());
         } else {
@@ -215,6 +216,55 @@ impl Operation<'_> {
         }
         result
     }
+}
+
+// The daemon accounts for both ends of pipes, stdin and spawn bookkeeping.
+// Acquire before opening even the anonymous input file. Library-only readers
+// without a daemon have no socket budget to share.
+struct Pool {
+    free: std::sync::Mutex<usize>,
+    ready: std::sync::Condvar,
+}
+static POOL: OnceLock<Pool> = OnceLock::new();
+pub fn limit_children(count: usize) {
+    POOL.get_or_init(|| Pool {
+        free: std::sync::Mutex::new(count.max(1)),
+        ready: Default::default(),
+    });
+}
+struct Permit(&'static Pool);
+impl Permit {
+    fn acquire(deadline: Instant) -> Result<Option<Self>> {
+        let Some(pool) = POOL.get() else {
+            return Ok(None);
+        };
+        let (mut free, _) = pool
+            .ready
+            .wait_timeout_while(
+                pool.free.lock().unwrap(),
+                deadline.saturating_duration_since(Instant::now()),
+                |n| *n == 0,
+            )
+            .unwrap();
+        ensure!(*free > 0, "git timed out waiting for a child slot");
+        *free -= 1;
+        Ok(Some(Self(pool)))
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        *self.0.free.lock().unwrap() += 1;
+        self.0.ready.notify_one();
+    }
+}
+
+pub fn exhausted(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| matches!(e.raw_os_error(), Some(23 | 24)))
+            || cause.to_string().contains("Too many open files")
+    })
 }
 
 #[cfg(test)]

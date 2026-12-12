@@ -124,24 +124,25 @@ semantic version, executable hash, listening port and shutdown requests. CLI and
 MCP requests use HTTP over this same socket with the usual token and request checks.
 The daemon tries to raise its open-file limit and needs at least 80. It sets aside
 32 descriptors for local work, 16 for control connections, four for queued commands
-and 12 for short private requests. Half the remainder (rounded down, at most 512)
-is for loopback connections. Excess loopback connections close immediately. The rest
-allows up to 4,096 held private waits. When all those waits are occupied, another
-wait checks for events immediately and returns the usual timeout with its cursor
-if there are none. This leaves room for commands such as `rvw gate` even when the
-browser listener is full.
+and by default 12 for short private requests. It budgets ten descriptors per concurrent
+Git child, allowing one child per 20 remaining descriptors, with a minimum of one and
+a maximum of 32. Half of what remains (rounded down, capped at 512 by default) is for
+loopback connections. Excess loopback connections close immediately. The rest allows up
+to 4,096 held private waits by default. At capacity a private wait still checks for events.
+The CLI and shim honour the retry delay on an empty poll. Short requests can still queue
+behind other commands or Git work. The reserve separates them from held waits.
 
-The HTTP buffer for request headers is 16 KiB. Idle connections, including keep-alive,
-get five seconds to send the next request headers. The daemon drops a connection after
-five seconds without progress on a blocked write. Waiting for feedback or for the next
-event does not start that timer.
+The HTTP header buffer is 16 KiB. Public connections get five seconds to send headers.
+Private connections serve one request and get 500 ms each for headers and body by default.
+The blocked-write timer is five seconds. Waiting for feedback or the next event does
+not start that timer.
 
 A newer command replaces an older daemon. At the same version a changed executable or a
 different requested port also triggers replacement. A command reuses a matching or newer
 daemon, and an explicit `rvw serve` reports that it is already running in that case.
 
 The default address is `http://127.0.0.1:4810`. The client is at `/` and `GET /health` returns
-`ok`. Set `RVW_PORT` to select a port. If it is occupied, the command reports the conflict.
+`ok`. Set `server.port` or override it with `RVW_PORT` to select a port. If it is occupied, the command reports the conflict.
 Tests explicitly request port zero to let the OS choose a free port. Each user has a private
 `review-master` directory under XDG data home on Linux or Application Support on macOS. It
 holds the lock, socket and a random 32-byte agent token stored as hex with mode `0600`.
@@ -198,12 +199,12 @@ option is the setup.
 The connection is a setting like any other, so it can also be set from the command line or by an
 agent ([configuration.md](configuration.md#who-may-change-what)).
 
-**How the list is built.** Three quick checks: whether the two environment variables are set
+**How the planned list is built.** Three quick checks: whether the two environment variables are set
 (only that they exist; a value is read when you pick that option), whether the agent commands
 are on the `PATH`, and whether a local model server answers on its default port. It does not go
 looking anywhere else for keys.
 
-**Keys from the shell.** The daemon runs as a service and usually does not see variables
+**Keys from the shell (planned).** The daemon runs as a service and usually does not see variables
 exported in a shell profile. The `rvw` command does, because you run it in your shell. So when
 `rvw` opens a window it tells the daemon which of the two names are set, without their values,
 and the option appears in the list. If you pick it and the daemon cannot see the variable

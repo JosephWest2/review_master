@@ -8,7 +8,7 @@ mod mcp;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use rvw_server::operations::{Action, GUIDANCE, OPERATIONS, Operation};
+use rvw_server::operations::{Action, OPERATIONS, Operation};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -31,6 +31,8 @@ fn daemon_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command
         "LOGNAME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
     ] {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
@@ -43,10 +45,14 @@ fn flag(name: &'static str) -> Arg {
     Arg::new(name).long(name).action(ArgAction::SetTrue)
 }
 
-fn operation(op: &Operation, name: &'static str) -> Command {
+fn operation(
+    op: &Operation,
+    name: &'static str,
+    settings: &rvw_server::settings::Snapshot,
+) -> Command {
     let mut cmd = Command::new(name)
-        .about(op.description)
-        .after_help(GUIDANCE)
+        .about(settings.description(op))
+        .after_help(settings.instructions())
         .arg(
             Arg::new("input")
                 .long("input")
@@ -88,6 +94,21 @@ fn operation(op: &Operation, name: &'static str) -> Command {
     ) {
         cmd = cmd.arg(Arg::new("target"));
     }
+    if matches!(
+        op.action,
+        Action::Find | Action::Change | Action::GetSetting | Action::Unset | Action::Undo
+    ) {
+        cmd = cmd.arg(
+            Arg::new("values")
+                .num_args(1..)
+                .value_name(match op.action {
+                    Action::Change => "KEY=VALUE",
+                    Action::Find => "WORDS",
+                    Action::Undo => "ID",
+                    _ => "KEY",
+                }),
+        );
+    }
     if op.action == Action::Wait {
         cmd = cmd.arg(flag("response"));
     }
@@ -95,10 +116,11 @@ fn operation(op: &Operation, name: &'static str) -> Command {
 }
 
 fn cli() -> Command {
+    let settings = data::settings();
     let mut app = Command::new("rvw")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Review Master")
-        .after_help(GUIDANCE)
+        .after_help(settings.instructions())
         .arg(
             Arg::new("identity")
                 .long("session")
@@ -140,14 +162,22 @@ fn cli() -> Command {
     let mut list = Command::new("reading-list")
         .subcommand_required(true)
         .about("Manage the repository reading list");
+    let mut config = Command::new("config")
+        .subcommand_required(true)
+        .about("Find and change settings");
+    let mut guidance = Command::new("guidance").subcommand_required(true);
     for op in OPERATIONS {
         if let Some(name) = op.command.strip_prefix("reading-list ") {
-            list = list.subcommand(operation(op, name));
+            list = list.subcommand(operation(op, name, &settings));
+        } else if let Some(name) = op.command.strip_prefix("config ") {
+            config = config.subcommand(operation(op, name, &settings));
+        } else if let Some(name) = op.command.strip_prefix("guidance ") {
+            guidance = guidance.subcommand(operation(op, name, &settings));
         } else {
-            app = app.subcommand(operation(op, op.command));
+            app = app.subcommand(operation(op, op.command, &settings));
         }
     }
-    app.subcommand(list)
+    app.subcommand(list).subcommand(config).subcommand(guidance)
 }
 
 fn read(path: &str) -> Result<Value> {
@@ -175,14 +205,14 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         if m.value_source(name) != Some(clap::parser::ValueSource::CommandLine) {
             continue;
         }
-        let value = if matches!(name, "open_threads" | "claim") {
+        let value = if matches!(name, "open_threads" | "claim" | "modified") {
             json!(true)
         } else {
             let s = m.get_one::<String>(name).unwrap();
             match name {
                 "items" if !s.trim_start().starts_with('[') => read(s)?,
                 "base" if s == "null" => Value::Null,
-                "revision" | "items" => serde_json::from_str(s)?,
+                "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?
                 }
@@ -191,6 +221,40 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             }
         };
         fields.insert(name.into(), value);
+    }
+    if let Ok(Some(values)) = m.try_get_many::<String>("values") {
+        let values = values.collect::<Vec<_>>();
+        let (field, value) = match op.action {
+            Action::Find => (
+                "query",
+                json!(values.into_iter().cloned().collect::<Vec<_>>().join(" ")),
+            ),
+            Action::Change => {
+                let mut changes = vec![];
+                for pair in values {
+                    let (key, raw) = pair.split_once('=').context("Expected key=value")?;
+                    let value = if raw == "-" {
+                        let mut text = String::new();
+                        io::stdin().take((2 << 20) + 1).read_to_string(&mut text)?;
+                        ensure!(text.len() <= 2 << 20, "Input exceeds 2 MiB");
+                        json!(text.trim_end_matches(['\r', '\n']))
+                    } else {
+                        serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
+                    };
+                    changes.push(json!({"key":key,"value":value}));
+                }
+                ("changes", json!(changes))
+            }
+            _ => {
+                ensure!(values.len() == 1, "Expected one argument");
+                if op.action == Action::Undo {
+                    ("id", json!(values[0].parse::<i64>()?))
+                } else {
+                    ("setting", json!(values[0]))
+                }
+            }
+        };
+        fields.insert(field.into(), value);
     }
     if let Ok(Some(target)) = m.try_get_one::<String>("target") {
         let (name, value) = match op.action {
@@ -255,7 +319,7 @@ async fn run() -> Result<ExitCode> {
         }
         Some(("open", m)) => install::open(m.get_one::<String>("review")).await?,
         Some((name, m)) => {
-            let (name, m) = if name == "reading-list" {
+            let (name, m) = if matches!(name, "reading-list" | "config" | "guidance") {
                 let (sub, m) = m.subcommand().unwrap();
                 (format!("{name} {sub}"), m)
             } else {
@@ -263,7 +327,7 @@ async fn run() -> Result<ExitCode> {
             };
             let op = OPERATIONS.iter().find(|o| o.command == name).unwrap();
             if m.get_flag("schema") {
-                println!("{}", op.tool());
+                println!("{}", data::settings().tool(op));
                 return Ok(ExitCode::SUCCESS);
             }
             let value = client::call(op, arguments(op, m)?, session.as_deref()).await?;

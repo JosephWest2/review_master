@@ -5,7 +5,9 @@ use axum::{
     http::HeaderMap,
     routing::post,
 };
-use rvw_core::{Error, Settings, Store};
+#[cfg(test)]
+use rvw_core::Settings;
+use rvw_core::{Error, Store};
 use rvw_git::{Code, DirectoryStore};
 use serde_json::{Value, json};
 use std::{
@@ -33,34 +35,46 @@ fn random_key() -> Result<String> {
 #[derive(Clone)]
 pub struct Api {
     pub(super) store: Store,
-    pub(super) objects: Arc<DirectoryStore>,
     pub(super) code: Arc<Code>,
     pub(super) origin: String,
-    pub(super) wait_limit: Duration,
+    pub(super) wait_limit: Option<Duration>,
+    pub(super) settings: Arc<settings::Manager>,
     agent: Arc<str>,
     directory: PathBuf,
     grant: Arc<Mutex<Option<Grant>>>,
 }
 
 impl Api {
+    #[cfg(test)]
     pub async fn open(dir: &std::path::Path, port: u16, agent: String) -> Result<Self> {
+        Self::configured(dir, dir.join("config"), port, agent).await
+    }
+    pub async fn configured(
+        dir: &std::path::Path,
+        config: PathBuf,
+        port: u16,
+        agent: String,
+    ) -> Result<Self> {
         anyhow::ensure!(agent.len() == 64, "Invalid daemon credentials");
-        let objects = Arc::new(DirectoryStore::new(dir.join("objects"))?);
-        let code = Arc::new(Code::new(objects.clone()));
-        let store = Store::open(
-            dir.join("reviews.sqlite"),
-            vec![code.clone()],
-            Settings::default(),
-        )
-        .await?;
+
+        let current = Arc::new(std::sync::RwLock::new(
+            settings::Snapshot::read(&config).unwrap_or_default(),
+        ));
+        let live = Arc::new(settings::Live(current.clone()));
+        let objects =
+            Arc::new(DirectoryStore::new(dir.join("objects"))?.with_configuration(live.clone()));
+        let code = Arc::new(Code::new(objects).with_configuration(live));
+        let runtime = current.read().unwrap().runtime();
+        let store = Store::open(dir.join("reviews.sqlite"), vec![code.clone()], runtime).await?;
+        let settings = settings::Manager::open(config, store.clone(), current).await?;
         Ok(Self {
             store,
+            settings,
             code,
-            objects,
             agent: agent.into(),
             directory: dir.to_owned(),
             origin: format!("http://{}", address(port)),
-            wait_limit: Duration::from_secs(45),
+            wait_limit: None,
             grant: Default::default(),
         })
     }
@@ -86,7 +100,8 @@ impl Api {
         )?;
         let file = file.into_temp_path();
         let name = file.file_name().unwrap().to_str().unwrap().to_owned();
-        let expires = Instant::now() + Duration::from_secs(60);
+        let expires = Instant::now()
+            + Duration::from_secs(self.settings.snapshot().number("browser.ticket_seconds") as u64);
         *self.grant.lock().unwrap() = Some(Grant {
             ticket,
             expires,
@@ -151,7 +166,9 @@ impl Api {
         };
         let (status, code) = match err {
             Error::Missing(_) | Error::Removed => (StatusCode::NOT_FOUND, "missing"),
-            Error::Conflict(_)
+            Error::Descriptors => (StatusCode::SERVICE_UNAVAILABLE, "exhausted"),
+            Error::SettingsConflict(_)
+            | Error::Conflict(_)
             | Error::Claimed(_)
             | Error::KeyConflict
             | Error::Precondition(_) => (StatusCode::CONFLICT, "conflict"),
@@ -249,9 +266,11 @@ async fn agent(
         Err(error) => return error.into_response(),
     };
     if name == "schema" {
+        let _ = api.settings.reload().await;
+        let snapshot = api.settings.snapshot();
         return json_response(
             StatusCode::OK,
-            json!({"operations":operations::OPERATIONS.iter().map(|op|op.tool()).collect::<Vec<_>>()}),
+            json!({"instructions":snapshot.instructions(),"operations":operations::OPERATIONS.iter().map(|op|snapshot.tool(op)).collect::<Vec<_>>()}),
         );
     }
     let Some(op) = operations::OPERATIONS.iter().find(|op| op.name == name) else {
@@ -268,7 +287,7 @@ async fn agent(
     {
         let permit = waits.try_acquire_owned().ok();
         if permit.is_none() {
-            api.wait_limit = Duration::ZERO;
+            api.wait_limit = Some(Duration::ZERO);
         }
         permit
     } else {
@@ -292,6 +311,16 @@ fn parse(api: &Api, body: &Bytes) -> Result<Value, &'static str> {
 }
 
 async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
+    // Browser streams use the public listener. A paired local program
+    // cannot turn a short private command slot into another long poll.
+    if name == "settings_events"
+        && request
+            .extensions()
+            .get::<Arc<tokio::sync::Semaphore>>()
+            .is_some()
+    {
+        return refuse(request.into_body()).await;
+    }
     let headers = request.headers();
     if !same_origin(&api, headers) {
         return refuse(request.into_body()).await;
@@ -326,6 +355,22 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };
+    if name == "settings_events" {
+        let Some(after) = input["after"].as_i64().filter(|&id| id >= 0) else {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "Supply a nonnegative event position",
+            );
+        };
+        let hold = Duration::from_millis(api.settings.snapshot().number("server.wait_ms") as u64);
+        return api.respond(
+            api.store
+                .settings_events(after, hold)
+                .await
+                .map(|events| json!({"events":events})),
+        );
+    }
     api.respond(api.owner(browser, &name, input).await)
 }
 
@@ -457,7 +502,7 @@ mod tests {
         let listener = bind(0).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let mut api = Api::open(tmp.path(), port, "a".repeat(64)).await.unwrap();
-        api.wait_limit = Duration::from_millis(50);
+        api.wait_limit = Some(Duration::from_millis(50));
         let short = tokio::spawn(serve(
             listener,
             api.clone(),
@@ -478,14 +523,14 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(
-            start.elapsed() >= api.wait_limit && response.contains("\"timed_out\":true"),
+            start.elapsed() >= api.wait_limit.unwrap() && response.contains("\"timed_out\":true"),
             "{response}"
         );
         short.abort();
 
         let listener = bind(0).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        api.wait_limit = Duration::from_secs(30);
+        api.wait_limit = Some(Duration::from_secs(30));
         let store = api.store.clone();
         store
             .update_settings(Settings {

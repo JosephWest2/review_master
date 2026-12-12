@@ -339,11 +339,14 @@ fn location(name: &str) -> Option<PathBuf> {
 pub async fn install(dry: bool, remove: bool) -> Result<()> {
     let home = dirs::home_dir().context("Cannot find home directory")?;
     let base = dirs::data_local_dir().context("Cannot find data directory")?;
-    let port = env::var("RVW_PORT")
-        .unwrap_or_else(|_| "4810".into())
-        .parse::<u16>()?;
     let exe = env::current_exe()?;
-    let server = json!({"command":exe,"args":["mcp"],"env":{"HOME":home,"XDG_DATA_HOME":base,"RVW_PORT":port.to_string()}});
+    let mut server = json!({"command":exe,"args":["mcp"],"env":{"HOME":home,"XDG_DATA_HOME":base}});
+    if let Ok(port) = env::var("RVW_PORT") {
+        server["env"]["RVW_PORT"] = json!(port.parse::<u16>()?.to_string());
+    }
+    if let Some(dir) = env::var_os("XDG_CONFIG_HOME") {
+        server["env"]["XDG_CONFIG_HOME"] = json!(PathBuf::from(dir));
+    }
     let codex = location("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
     let gemini = location("GEMINI_CLI_HOME")
         .unwrap_or_else(|| home.clone())

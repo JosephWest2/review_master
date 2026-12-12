@@ -20,7 +20,10 @@ pub trait SymbolResolver: Send + Sync {
     ) -> Result<[usize; 2]>;
 }
 
+#[derive(Clone)]
 pub struct Code {
+    config: Option<Arc<dyn Configuration>>,
+    policy: Option<Policy>,
     symbols: Option<Arc<dyn SymbolResolver>>,
     store: Arc<dyn SnapshotStore>,
 }
@@ -29,14 +32,24 @@ impl Code {
         Self {
             store,
             symbols: None,
+            config: None,
+            policy: None,
         }
     }
     pub fn with_symbols(mut self, symbols: Arc<dyn SymbolResolver>) -> Self {
         self.symbols = Some(symbols);
         self
     }
-    fn reader(&self, scope: &str) -> Result<Reader> {
-        Reader::new(scope, self.store.clone())
+    pub fn with_configuration(mut self, config: Arc<dyn Configuration>) -> Self {
+        self.config = Some(config);
+        self
+    }
+    pub fn reader(&self, scope: &str) -> Result<Reader> {
+        let reader = Reader::new(scope, self.store.clone())?;
+        Ok(match &self.config {
+            Some(c) => reader.with_budgets(c.budgets()),
+            None => reader,
+        })
     }
     pub fn snapshots(
         &self,
@@ -66,6 +79,9 @@ struct Request {
 }
 
 fn invalid(e: anyhow::Error) -> core::Error {
+    if exhausted(&e) {
+        return core::Error::Descriptors;
+    }
     let message = e.to_string();
     if message.starts_with("git ") {
         return core::Error::Invalid(
@@ -121,20 +137,20 @@ impl Operation<'_> {
         let view = Comparison::build(&mut op, head, Some(base))?;
         let files = view.changes.len();
         let partial = json!({"files":files,"added":null,"removed":null});
-        if files > 256 {
+        if files > self.reader.budgets.stats_files {
             return Ok(partial);
         }
         let mut size = 0;
         for path in view.changes.keys() {
             let (a, b) = view.entries(path);
             for entry in a.into_iter().chain(b) {
-                if entry.unavailable() || entry.size > MAX_DIFF as u64 {
+                if entry.unavailable() || entry.size > self.reader.budgets.diff_bytes as u64 {
                     return Ok(partial);
                 }
                 size += entry.size;
             }
         }
-        if size > (8 << 20) {
+        if size > self.reader.budgets.batch_bytes as u64 {
             return Ok(partial);
         }
         let mut count = || -> Result<Value> {
@@ -151,7 +167,7 @@ impl Operation<'_> {
         };
         Ok(count().unwrap_or(partial))
     }
-    fn prepare(&mut self, payload: Value) -> Result<Prepared> {
+    fn prepare(&mut self, payload: Value, policy: Option<&Policy>) -> Result<Prepared> {
         let req: Request = serde_json::from_value(payload)?;
         let head = if req.head == "WORKTREE" {
             self.worktree()?
@@ -159,6 +175,7 @@ impl Operation<'_> {
             let id = self.resolve(&req.head)?;
             self.commit(&id)?
         };
+        let mut require_blocking = policy.is_some_and(|p| p.blocks(&head, None));
         let mut base = Value::Null;
         let mut stats = Value::Null;
         if let Some(name) = req.base {
@@ -174,6 +191,7 @@ impl Operation<'_> {
             };
             let before = self.commit(&effective)?;
             ensure!(before.files != head.files, "no changes between snapshots");
+            require_blocking = policy.is_some_and(|p| p.blocks(&head, Some(&before)));
             base = self.save(&before, &name)?;
             stats = self.stats(&head, &before)?;
             base["requested_commit"] = json!(requested);
@@ -194,7 +212,9 @@ impl Operation<'_> {
                 && head.raw_filters.is_empty())
             .then_some(head.tree),
             payload: json!({"head":after,"base":base,"stats":stats}),
-            ..Default::default()
+            require_blocking,
+            require_read: policy.is_some_and(|p| p.require_read),
+            rules: policy.map(|p| p.rules.clone()).unwrap_or_default(),
         })
     }
 }
@@ -213,27 +233,24 @@ impl Kind for Code {
             response: json!({"type":"null"}),
         }
     }
-    fn options(&self, _: &str) -> OptionSets {
-        let choice = |id: &str, label: &str, go_ahead| Choice {
-            id: id.into(),
-            label: label.into(),
-            detail: None,
-            go_ahead,
+    fn configured(&self, scope: &str) -> core::Result<Option<Arc<dyn Kind>>> {
+        let Some(config) = &self.config else {
+            return Ok(None);
         };
-        OptionSets {
-            blocking: "approve_or_reject".into(),
-            non_blocking: "seen".into(),
-            sets: BTreeMap::from([
-                (
-                    "approve_or_reject".into(),
-                    vec![
-                        choice("approve", "Approve", true),
-                        choice("reject", "Request changes", false),
-                    ],
-                ),
-                ("seen".into(), vec![choice("seen", "Seen", false)]),
-            ]),
+        let mut code = self.clone();
+        code.policy = Some(config.policy(&self.reader(scope).map_err(invalid)?)?);
+        Ok(Some(Arc::new(code)))
+    }
+    fn default_mode(&self) -> core::Mode {
+        self.policy
+            .as_ref()
+            .map_or(core::Mode::Blocking, |p| p.default_mode)
+    }
+    fn options(&self, _: &str) -> OptionSets {
+        if let Some(p) = &self.policy {
+            return p.sets.clone();
         }
+        Self::default_options()
     }
     fn prepare(&self, request: Prepare<'_>) -> core::Result<Prepared> {
         let mut payload = request.payload;
@@ -251,7 +268,7 @@ impl Kind for Code {
                 .or_insert_with(|| base["compare"].clone());
         }
         self.reader(request.scope)
-            .and_then(|reader| reader.operation().prepare(payload))
+            .and_then(|reader| reader.operation().prepare(payload, self.policy.as_ref()))
             .map_err(invalid)
     }
     fn prepare_items(
@@ -353,5 +370,30 @@ impl Kind for Code {
         self.reader(scope)
             .and_then(|r| r.operation().update_refs(review, None))
             .map_err(invalid)
+    }
+}
+
+impl Code {
+    pub fn default_options() -> OptionSets {
+        let choice = |id: &str, label: &str, go_ahead| Choice {
+            id: id.into(),
+            label: label.into(),
+            detail: None,
+            go_ahead,
+        };
+        OptionSets {
+            blocking: "approve_or_reject".into(),
+            non_blocking: "seen".into(),
+            sets: BTreeMap::from([
+                (
+                    "approve_or_reject".into(),
+                    vec![
+                        choice("approve", "Approve", true),
+                        choice("reject", "Request changes", false),
+                    ],
+                ),
+                ("seen".into(), vec![choice("seen", "Seen", false)]),
+            ]),
+        }
     }
 }

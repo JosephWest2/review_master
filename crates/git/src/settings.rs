@@ -1,0 +1,152 @@
+//! Configuration is read from raw, size-bounded objects, never a checkout.
+use super::*;
+use rvw_core::{Mode, OptionSets};
+use serde_json::Value;
+
+#[derive(Clone)]
+pub struct Budgets {
+    pub timeout_ms: usize,
+    pub bytes: usize,
+    pub files: usize,
+    pub diff_bytes: usize,
+    pub diff_lines: usize,
+    pub file_bytes: usize,
+    pub cache_days: usize,
+    pub untracked: usize,
+    pub extra_bytes: usize,
+    pub stats_files: usize,
+    pub batch_bytes: usize,
+    pub rename_pairs: usize,
+    pub similarity: usize,
+}
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            timeout_ms: 8000,
+            bytes: MAX_BYTES,
+            files: MAX_FILES,
+            diff_bytes: 2 << 20,
+            diff_lines: 100_000,
+            file_bytes: MAX_FILE,
+            cache_days: 30,
+            untracked: 1000,
+            extra_bytes: 1 << 20,
+            stats_files: 256,
+            batch_bytes: 8 << 20,
+            rename_pairs: 1024,
+            similarity: 50,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Policy {
+    pub sets: OptionSets,
+    pub rules: Value,
+    pub default_mode: Mode,
+    pub require_blocking: bool,
+    pub require_read: bool,
+    pub blocking_paths: BTreeSet<String>,
+}
+impl Policy {
+    pub(super) fn blocks(&self, head: &Snapshot, base: Option<&Snapshot>) -> bool {
+        if self.require_blocking || self.blocking_paths.is_empty() {
+            return self.require_blocking;
+        }
+        // Omitted paths cannot establish that a stricter policy doesn't apply.
+        if head.omitted_count > 0 || base.is_some_and(|b| b.omitted_count > 0) {
+            return true;
+        }
+        let matches = |path: &str| {
+            std::iter::once(path)
+                .chain(path.match_indices('/').map(|(i, _)| &path[..i]))
+                .any(|p| self.blocking_paths.contains(p))
+        };
+        head.files.iter().any(|(path, e)| {
+            matches(path) && (e.unavailable() || base.and_then(|b| b.files.get(path)) != Some(e))
+        }) || base.is_some_and(|b| {
+            b.files
+                .keys()
+                .any(|p| !head.files.contains_key(p) && matches(p))
+        })
+    }
+}
+
+pub trait Configuration: Send + Sync {
+    fn budgets(&self) -> Budgets;
+    fn policy(&self, reader: &Reader) -> rvw_core::Result<Policy>;
+}
+
+impl Reader {
+    pub fn with_budgets(mut self, budgets: Budgets) -> Self {
+        self.timeout = Duration::from_millis(budgets.timeout_ms as u64);
+        self.budgets = budgets;
+        self
+    }
+
+    pub fn main_worktree(&self) -> Result<PathBuf> {
+        if self.root.join(".git").is_dir() {
+            return Ok(self.root.clone());
+        }
+        let common = PathBuf::from(self.operation().text(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ])?)
+        .canonicalize()?;
+        Ok(common
+            .parent()
+            .context("Missing main working tree")?
+            .to_owned())
+    }
+
+    pub fn project_files(&self, branch: &str) -> Result<BTreeMap<String, String>> {
+        let mut op = self.operation();
+        let mut files = BTreeMap::new();
+        let explicit = format!("refs/heads/{branch}");
+        let names = if branch.is_empty() {
+            vec![
+                "refs/remotes/origin/HEAD",
+                "refs/heads/main",
+                "refs/heads/master",
+            ]
+        } else {
+            vec![explicit.as_str()]
+        };
+        let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+        args.extend_from_slice(&names);
+        let refs = op.text(&args)?;
+        let Some(id) = names.iter().find_map(|name| {
+            refs.lines()
+                .filter_map(|line| line.split_once(' '))
+                .find(|(r, _)| r == name)
+                .map(|(_, id)| id)
+        }) else {
+            ensure!(branch.is_empty(), "Configured default branch is missing");
+            return Ok(files);
+        };
+        check_id(id)?;
+        let paths = [
+            ".review-master/config.toml",
+            ".review-master/rubric.md",
+            ".review-master/guidance.md",
+        ];
+        let mut args = vec!["ls-tree", "-z", id, "--"];
+        args.extend(paths);
+        let listing = String::from_utf8(op.git(&args, &[], 4096)?)?;
+        for entry in listing.split_terminator('\0') {
+            let (header, path) = entry.split_once('\t').context("Invalid settings entry")?;
+            let mut fields = header.split(' ');
+            ensure!(
+                matches!(fields.next(), Some("100644" | "100755"))
+                    && fields.next() == Some("blob")
+                    && paths.contains(&path),
+                "Expected a regular settings file"
+            );
+            let id = fields.next().context("Missing settings object")?.to_owned();
+            let bytes = op.batch(&[id], "blob", 256 * 1024)?.remove(0);
+            files.insert(path.into(), String::from_utf8(bytes)?);
+        }
+        Ok(files)
+    }
+}

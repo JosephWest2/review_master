@@ -19,12 +19,13 @@ const RUBRIC: &[(Priority, &str)] = &[
     ),
 ];
 
-pub fn guidelines(sets: rvw_core::OptionSets) -> Value {
-    json!({"rubric":RUBRIC.iter().copied().collect::<std::collections::BTreeMap<_,_>>(),
-        "suggested_note_words":60,"option_sets":sets.sets,
-        "policy":{"default_mode":"blocking","require_blocking":false,
-            "default_options":{"blocking":sets.blocking,"non_blocking":sets.non_blocking}},
-        "guidance":GUIDANCE})
+pub fn rubric() -> Value {
+    json!(
+        RUBRIC
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeMap<_, _>>()
+    )
 }
 
 pub struct Operation {
@@ -51,6 +52,7 @@ const RECEIPT: &[&str] = &[
     "stats",
 ];
 pub const ERRORS: &[&str] = &[
+    "exhausted",
     "invalid",
     "unauthorized",
     "forbidden",
@@ -73,6 +75,17 @@ macro_rules! operations {
 }
 
 operations! {
+    Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",
+        &[], &["query","keys","repo","modified"], &["settings"];
+    Change, "change_settings", "config set", "Apply a batch of settings together. Omit value to unset a key.",
+        &["changes"], &["repo"], &["id","changes"];
+    GetSetting, "get_setting", "config get", "Show a setting and its source.", &["setting"], &["repo"], &["settings"];
+    Unset, "unset_setting", "config unset", "Remove a setting from this layer.", &["setting"], &["repo"], &["id","changes"];
+    SettingsList, "list_settings", "config list", "List settings and their sources.", &[], &["repo","modified"], &["settings"];
+    Schema, "settings_schema", "config schema", "Print the settings registry.", &[], &[], &["settings"];
+    Log, "settings_log", "config log", "Read settings changes and their authors.", &[], &[], &["events"];
+    Undo, "undo_settings", "config undo", "Undo a settings change by id or undo the latest.", &[], &["id"], &["id","changes"];
+    Guidance, "show_guidance", "guidance show", "Show the instructions, tool descriptions and guidelines an agent receives.", &[], &["repo"], &["instructions","tools","guidelines"];
     Guidelines, "get_guidelines", "guidelines", "Read the repository's rubric, review policy and default answers.",
         &["repo"], &[], &["rubric","suggested_note_words","policy","option_sets","guidance"];
     Submit, "submit_review", "submit", "Ask for a reading of a snapshot or comparison. Offer answers that explain what happens next.",
@@ -108,6 +121,12 @@ fn field(name: &str) -> Value {
         "repo" => {
             json!({"type":"string","description":"Absolute path inside the working tree or exploration directory."})
         }
+        "changes" => {
+            json!({"type":"array","minItems":1,"items":{"type":"object","required":["key"],"additionalProperties":false,"properties":{"key":{"type":"string"},"value":{}}}})
+        }
+        "keys" => json!({"type":"array","items":{"type":"string"}}),
+        "id" => json!({"type":"integer","minimum":1}),
+        "modified" => json!({"type":"boolean"}),
         "mode" => json!({"enum":["blocking","non_blocking"]}),
         "compare" => json!({"enum":["direct","merge_base"]}),
         "base" => json!({"type":["string","null"]}),
@@ -138,6 +157,22 @@ fn field(name: &str) -> Value {
 }
 
 impl Operation {
+    pub fn mcp(&self) -> bool {
+        !matches!(
+            self.action,
+            Action::Gate
+                | Action::GetSetting
+                | Action::Unset
+                | Action::SettingsList
+                | Action::Schema
+                | Action::Log
+                | Action::Undo
+                | Action::Guidance
+        )
+    }
+    pub fn settings(&self) -> bool {
+        self.command.starts_with("config ") || self.action == Action::Guidance
+    }
     pub fn fields(&self) -> impl Iterator<Item = &'static str> {
         self.required
             .iter()
@@ -160,6 +195,9 @@ impl Operation {
         let mut schema = json!({"type":"object","required":self.result,"properties":{}});
         for key in self.result {
             let ty = match (*key, self.action) {
+                ("id", _) => json!("integer"),
+                ("settings" | "changes", _) => json!("array"),
+                ("tools" | "guidelines", _) => json!("object"),
                 ("base" | "stats", _) => json!(["object", "null"]),
                 ("cursor", _) => json!(["string", "null"]),
                 ("revision", Action::Status) | ("reviews", Action::Wait) => json!("object"),

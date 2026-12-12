@@ -3,8 +3,8 @@ use crate::{
     Api,
     operations::{self, Action, Operation},
 };
-use rvw_core::{self as core, Error, Id, Kind, Result, Target};
-use rvw_git::Reader;
+use rvw_core::{self as core, Error, Id, Result, Target};
+
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -39,9 +39,14 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
             values.contains(value)
         } else {
             match rule["type"].as_str() {
-                Some("integer") => value
-                    .as_u64()
-                    .is_some_and(|n| n > 0 && u32::try_from(n).is_ok()),
+                Some("integer") => value.as_u64().is_some_and(|n| {
+                    n > 0
+                        && if name == "id" {
+                            i64::try_from(n).is_ok()
+                        } else {
+                            u32::try_from(n).is_ok()
+                        }
+                }),
                 Some("array") => value.is_array(),
                 Some("boolean") => value.is_boolean(),
                 _ => {
@@ -146,6 +151,17 @@ impl Api {
     fn receipt(&self, receipt: core::Receipt) -> Value {
         let url = self.url(receipt.review);
         let mut result = revision(&receipt.revision, &url);
+        if let Some(warnings) = result["warnings"].as_array_mut() {
+            let settings = self.settings.snapshot();
+            for warning in warnings {
+                if let Some(code) = warning["code"].as_str() {
+                    let message = settings.text(&format!("guidance.warnings.{code}"));
+                    if !message.is_empty() {
+                        warning["message"] = json!(message)
+                    }
+                }
+            }
+        }
         result["url"] = json!(url);
         result["review_id"] = json!(core::review_id::format(receipt.review));
         result["mode"] = json!(receipt.mode);
@@ -158,7 +174,7 @@ impl Api {
         if !path.is_absolute() {
             return Err(invalid("Send an absolute repository path to the daemon"));
         }
-        let objects = self.objects.clone();
+        let code = self.code.clone();
         let name = tokio::task::spawn_blocking(move || {
             let path = path
                 .canonicalize()
@@ -186,10 +202,16 @@ impl Api {
                     continue;
                 }
                 if forbidden(root)
-                    || !Reader::new(root, objects)
+                    || !code
+                        .reader(
+                            root.to_str()
+                                .ok_or_else(|| invalid("Expected a UTF-8 path"))?,
+                        )
                         .and_then(|reader| reader.is_worktree_root())
                         .map_err(|error| {
-                            if format!("{error:#}").contains("timed out") {
+                            if rvw_git::exhausted(&error) {
+                                Error::Descriptors
+                            } else if format!("{error:#}").contains("timed out") {
                                 invalid("Git timed out checking the working tree")
                             } else {
                                 invalid("Git failed to check the working tree")
@@ -235,6 +257,15 @@ impl Api {
         {
             return Err(invalid("Use the caller session for this request"));
         }
+        if op.settings() || op.action == Guidelines {
+            self.store.heartbeat(session.clone()).await?;
+            return self
+                .settings_operation(op, format!("agent:{session}"), v)
+                .await;
+        }
+        if matches!(op.action, Submit | Revise) {
+            let _ = self.settings.reload().await;
+        }
         unpack_items(&mut v)?;
         let db = &self.store;
         let key = decode(v["key"].clone())?;
@@ -242,12 +273,13 @@ impl Api {
             Some(path) => self.scope(path, op.action).await?,
             None => String::new(),
         };
-        if matches!(op.action, Guidelines | List | GetList | Status) {
+        if matches!(op.action, List | GetList | Status) {
             db.heartbeat(session.clone()).await?;
         }
         let kind = "code".to_owned();
         Ok(match op.action {
-            Guidelines => operations::guidelines(self.code.options(&scope)),
+            Guidelines | Find | Change | GetSetting | SettingsList | Unset | Log | Undo
+            | Schema | Guidance => unreachable!(),
             Submit | Revise => {
                 let mut payload = json!({});
                 for k in ["head", "base", "compare"] {
@@ -259,16 +291,20 @@ impl Api {
                 if op.action == Submit {
                     v["kind"] = json!(kind);
                     v["scope"] = json!(scope);
+                    let use_default = v.get("mode").is_none();
                     for (k, default) in [
                         ("title", json!(v["payload"]["head"])),
                         ("agent", json!(session)),
-                        ("mode", json!("blocking")),
+                        ("mode", crate::settings::Snapshot::builtin_mode()),
                         ("items", json!([])),
                         ("summary", json!("")),
                     ] {
                         v.as_object_mut().unwrap().entry(k).or_insert(default);
                     }
-                    self.receipt(db.submit(session, key, decode(v)?).await?)
+                    self.receipt(
+                        db.submit_with_mode(session, key, decode(v)?, use_default)
+                            .await?,
+                    )
                 } else {
                     v.as_object_mut()
                         .unwrap()
@@ -361,16 +397,18 @@ impl Api {
                     Some("any") => core::Until::Any,
                     _ => core::Until::Actionable,
                 };
-                json!(
-                    db.wait(
-                        session,
-                        watch,
-                        decode(v["cursor"].take())?,
-                        until,
-                        self.wait_limit
-                    )
-                    .await?
-                )
+                let settings = self.settings.snapshot();
+                let limit = self.wait_limit.unwrap_or_else(|| {
+                    std::time::Duration::from_millis(settings.number("server.wait_ms") as u64)
+                });
+                let mut result = json!(
+                    db.wait(session, watch, decode(v["cursor"].take())?, until, limit)
+                        .await?
+                );
+                if limit.is_zero() && result["timed_out"] == true {
+                    result["retry_after_ms"] = json!(settings.number("server.retry_ms"));
+                }
+                result
             }
             Gate => {
                 let commit: String = decode(v["commit"].take())?;
@@ -378,18 +416,45 @@ impl Api {
                     return Err(invalid("Give a commit to check"));
                 }
                 let root = scope.clone();
-                let objects = self.objects.clone();
+                let code = self.code.clone();
                 let tree = tokio::task::spawn_blocking(move || {
-                    Reader::new(root, objects)?
+                    code.reader(&root)?
                         .snapshot(&commit)
                         .map(|s| s.tree().to_owned())
                 })
                 .await
                 .map_err(|_| Error::Panic)?
-                .map_err(|_| invalid("Cannot resolve that commit locally"))?;
+                .map_err(|e| {
+                    if rvw_git::exhausted(&e) {
+                        Error::Descriptors
+                    } else {
+                        invalid("Cannot resolve that commit locally")
+                    }
+                })?;
                 json!({"allowed":!tree.is_empty() && db.gate(scope,tree.clone()).await?,"tree":tree})
             }
         })
+    }
+
+    async fn settings_operation(
+        &self,
+        op: &Operation,
+        actor: String,
+        input: Value,
+    ) -> Result<Value> {
+        let reader = if let Some(path) = input["repo"].as_str() {
+            let scope = self.scope(path, op.action).await?;
+            Some(self.code.reader(&scope).map_err(|e| {
+                if rvw_git::exhausted(&e) {
+                    Error::Descriptors
+                } else {
+                    invalid("Cannot open repository")
+                }
+            })?)
+        } else {
+            None
+        };
+        self.settings.execute(op.action, actor, reader, input).await
     }
 
     pub(super) async fn owner(
@@ -398,6 +463,18 @@ impl Api {
         action: &str,
         mut v: Value,
     ) -> Result<Value> {
+        if let Some(op) = operations::OPERATIONS
+            .iter()
+            .find(|o| o.settings() && o.name == action)
+        {
+            validate(op, &v)?;
+            if v.get("caller").is_some() {
+                return Err(invalid("The browser session identifies this request"));
+            }
+            return self
+                .settings_operation(op, format!("browser:{}", browser.id()), v)
+                .await;
+        }
         let id = review(&v["review_id"])?;
         let revision = decode(v["revision"].take())?;
         match action {

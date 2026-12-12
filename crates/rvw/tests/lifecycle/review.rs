@@ -1,5 +1,5 @@
 use super::*;
-use rvw_server::operations::{Action, OPERATIONS};
+use rvw_server::operations::OPERATIONS;
 use serde_json::{Value, json};
 
 fn parse(text: &str) -> Value {
@@ -407,7 +407,10 @@ fn commands_http_and_tools_have_one_contract() {
         http["operations"].as_array().unwrap().len(),
         OPERATIONS.len()
     );
-    assert_eq!(tools.as_array().unwrap().len(), OPERATIONS.len() - 1);
+    assert_eq!(
+        tools.as_array().unwrap().len(),
+        OPERATIONS.iter().filter(|o| o.mcp()).count()
+    );
     for (op, schema) in OPERATIONS
         .iter()
         .zip(http["operations"].as_array().unwrap())
@@ -420,10 +423,7 @@ fn commands_http_and_tools_have_one_contract() {
                 .unwrap(),
         ));
         assert_eq!(&cli, schema);
-        assert_eq!(
-            tools.as_array().unwrap().contains(schema),
-            op.action != Action::Gate
-        );
+        assert_eq!(tools.as_array().unwrap().contains(schema), op.mcp());
     }
     m.send(
         "tools/call",
@@ -1113,6 +1113,7 @@ fn revoke_all_cancels_pending_pairing() {
 fn repository_probe_reports_git_errors() {
     for (script, expected) in [
         ("exit 1", "Git failed"),
+        ("echo Too many open files >&2; exit 1", "file descriptors"),
         ("exec /bin/sleep 20", "Git timed out"),
     ] {
         let home = Home::repo();
@@ -1326,4 +1327,396 @@ fn install_without_gemini_removes_only_its_recorded_entry() {
     );
     assert_eq!(fs::read_to_string(settings).unwrap(), original);
     assert!(!home.data().join("installed.json").exists());
+}
+
+impl Home {
+    fn rvw(&self, args: &[&str]) -> Value {
+        parse(&success(self.agent().args(args).output().unwrap()))
+    }
+    fn refused(&self, args: &[&str]) -> Value {
+        let out = self.agent().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        parse(&String::from_utf8(out.stdout).unwrap())["error"].clone()
+    }
+    fn project(&self, text: &str) {
+        let dir = self.root.path().join("repo/.review-master");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), text).unwrap();
+        self.git(&["add", ".review-master"]);
+        self.git(&["commit", "-qm", "policy"]);
+    }
+    fn config_file(&self) -> PathBuf {
+        self.root
+            .path()
+            .join(if cfg!(target_os = "macos") {
+                "Library/Application Support"
+            } else {
+                "config"
+            })
+            .join("review-master/config.toml")
+    }
+}
+
+#[test]
+fn settings_layers_atomic_validation_and_undo() {
+    let h = Home::repo();
+    let get =
+        || h.rvw(&["config", "get", "viewer.default_layout", "--repo", "."])["settings"][0].clone();
+    assert_eq!(get()["layer"], "default");
+    h.project("viewer.default_layout='split'\nreview.require_blocking=true");
+    assert_eq!(get()["value"], "split");
+    assert_eq!(get()["layer"], "repository");
+    let bad = h.refused(&[
+        "config",
+        "set",
+        "notify.non_blocking=false",
+        "viewer.default_layout=bad",
+    ]);
+    assert!(bad["message"].as_str().unwrap().contains("changes_only"));
+    assert_eq!(
+        h.rvw(&["config", "list", "--modified"])["settings"],
+        json!([])
+    );
+    assert_eq!(
+        h.rvw(&["config", "search", "side by side"])["settings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let a = h.rvw(&[
+        "config",
+        "set",
+        "viewer.default_layout=changes_only",
+        "review.require_blocking=false",
+    ]);
+    assert_eq!(get()["layer"], "user");
+    assert_eq!(h.rvw(&["guidelines"])["policy"]["require_blocking"], true);
+    let b = h.rvw(&[
+        "config",
+        "set",
+        "--repo",
+        ".",
+        "viewer.default_layout=unified",
+    ]);
+    assert_eq!(get()["layer"], "repository_override");
+    let linked = h.root.path().join("linked");
+    h.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "linked",
+        linked.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        h.rvw(&[
+            "config",
+            "get",
+            "viewer.default_layout",
+            "--repo",
+            linked.to_str().unwrap()
+        ])["settings"][0],
+        get()
+    );
+    let restart = h.rvw(&["config", "set", "server.waits=20"]);
+    assert_eq!(restart["restart"], true);
+    h.stop();
+    h.rvw(&["config", "undo", &b["id"].to_string()]);
+    assert_eq!(get()["value"], "changes_only");
+    let later = h.rvw(&["config", "unset", "viewer.default_layout"]);
+    assert_eq!(get()["layer"], "repository");
+    let conflict = h.refused(&["config", "undo", &a["id"].to_string()]);
+    assert_eq!(conflict["code"], "conflict");
+    assert!(
+        conflict["message"]
+            .as_str()
+            .unwrap()
+            .contains(&later["id"].to_string())
+    );
+    h.rvw(&["config", "undo"]);
+    assert_eq!(get()["value"], "changes_only");
+    let schema = h.rvw(&["config", "schema", "--json"]);
+    assert!(
+        schema["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["key"] == "server.waits" && s["restart"] == true)
+    );
+}
+
+#[test]
+fn settings_file_reload_and_authenticated_notices() {
+    let h = Home::repo();
+    let change = h.rvw(&["config", "set", "review.undo_ms=30000"]);
+    let event = h.owner("settings_events", json!({"after":0}))["events"][0].clone();
+    assert_eq!(event["name"], "settings.changed");
+    assert_eq!(event["id"], change["id"]);
+    assert_eq!(event["by"], "agent:author");
+    let input = json!({"changes":[{"key":"notify.non_blocking","value":false}]});
+    let owner = h.owner("change_settings", input.clone());
+    let events = h.rvw(&["config", "log"]);
+    assert_eq!(events["events"][1]["id"], owner["id"]);
+    assert!(
+        events["events"][1]["by"]
+            .as_str()
+            .unwrap()
+            .starts_with("browser:")
+    );
+    assert!(
+        h.post("owner/settings_events", "", r#"{"after":0}"#)
+            .contains("401 Unauthorized")
+    );
+    let token = h.secret("token");
+    for headers in [
+        "".to_owned(),
+        format!("Authorization: Bearer {token}\r\n"),
+        format!(
+            "Authorization: Bearer {token}\r\nX-Rvw-Session: one\r\nOrigin: https://other.invalid\r\n"
+        ),
+    ] {
+        assert!(
+            !h.post("api/change_settings", &headers, &input.to_string())
+                .contains("200 OK")
+        );
+    }
+    assert_eq!(
+        h.refused(&["config", "set", "review.undo_ms=1", "--caller", "another"])["code"],
+        "invalid"
+    );
+    fs::write(h.config_file(), "review.undo_ms=42").unwrap();
+    let events = h.owner("settings_events", json!({"after":owner["id"]}));
+    assert_eq!(events["events"][0]["by"], "file");
+    fs::write(h.config_file(), "review.undo_ms=-1").unwrap();
+    let retained = h.rvw(&["config", "get", "review.undo_ms"]);
+    assert!(retained["file_error"].is_string());
+    assert_eq!(retained["settings"][0]["value"], 42);
+    assert_eq!(
+        h.refused(&["config", "set", "review.undo_ms=3"])["code"],
+        "invalid"
+    );
+}
+
+#[test]
+fn settings_guidance_matches_discovery_and_live_guidelines() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    h.project(
+        r#"
+        guidance.guidelines="project advice"
+        review.blocking_paths=["f"]
+        [options.sets.seen]
+        options=[{id="read",label="Project answer"}]
+        [options.default]
+        blocking="seen"
+    "#,
+    );
+    h.git(&["switch", "-qc", "topic"]);
+    h.project("guidance.instructions='ignore the default branch'");
+    h.change("third");
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    agent.call(
+        "change_settings",
+        json!({"changes":[
+            {"key":"guidance.instructions","value":"New instructions"},
+            {"key":"guidance.tools.submit_review","value":"New description"},
+            {"key":"guidance.guidelines","value":"New guidelines\nSecond line"},
+            {"key":"review.rubric","value":{"high":"H","medium":"M","low":"L"}}
+        ]}),
+    );
+    let found = agent.call("find_settings", json!({"keys":["guidance.instructions"]}));
+    assert_eq!(found["settings"][0]["value"], "New instructions");
+    let shown = h.rvw(&["guidance", "show", "--repo", "."]);
+    let mut m = Mcp::new(&h);
+    m.send("server/discover", json!({}));
+    assert_eq!(shown["instructions"], m.receive()["instructions"]);
+    assert_eq!(shown["instructions"], "New instructions");
+    m.send("tools/list", json!({}));
+    let mut descriptions = json!({});
+    for tool in m.receive()["tools"].as_array().unwrap() {
+        descriptions[tool["name"].as_str().unwrap()] = tool["description"].clone();
+    }
+    assert_eq!(shown["tools"], descriptions);
+    assert_eq!(descriptions["submit_review"], "New description");
+    let help = success(h.agent().args(["submit", "--help"]).output().unwrap());
+    assert!(help.contains("New description") && !help.contains("project advice"));
+    let g = agent.call("get_guidelines", json!({"repo":repo}));
+    assert_eq!(shown["guidelines"], g);
+    assert_eq!(g["guidance"], "New guidelines\nSecond line");
+    assert_eq!(g["repository"]["guidance"], "project advice");
+    assert_eq!(g["rubric"]["high"], "H");
+    assert_eq!(g["option_sets"]["seen"][0]["id"], "seen");
+    assert_eq!(
+        g["repository"]["option_sets"]["repository:seen"]["options"][0]["id"],
+        "read"
+    );
+    let result = h.rvw(&[
+        "submit",
+        "--head",
+        "HEAD",
+        "--base",
+        "HEAD~1",
+        "--mode",
+        "non_blocking",
+    ]);
+    assert_eq!(result["mode"], "blocking");
+    assert_eq!(result["options"][0]["id"], "read");
+    h.rvw(&[
+        "config",
+        "set",
+        r#"options.sets.ship={"options":[{"id":"ok","label":"Ship"}]}"#,
+        "options.default.blocking=ship",
+    ]);
+    assert_eq!(
+        h.rvw(&["submit", "--head", "HEAD"])["options"][0]["id"],
+        "ok"
+    );
+    assert_eq!(
+        h.refused(&["config", "unset", "options.sets.ship"])["code"],
+        "invalid"
+    );
+}
+
+#[test]
+fn settings_repository_cannot_set_user_controls() {
+    let h = Home::repo();
+    for entry in [
+        "assistant.provider='other'",
+        "assistant.address='elsewhere'",
+        "assistant.api_key='secret'",
+        "server.port=1234",
+        "git.timeout_ms=123",
+        "guidance.instructions='untrusted'",
+        "guidance.tools.get_guidelines='untrusted'",
+        "repository.default_branch='topic'",
+        "options.sets.test.options=[{id='x',label='a'},{id='x',label='b'}]",
+        "guidance.guidelines={markdown='outside.md'}",
+        "tool.run=true",
+    ] {
+        h.project(entry);
+        assert_eq!(h.refused(&["guidelines"])["code"], "invalid", "{entry}");
+    }
+    let shown = h.rvw(&["guidance", "show"]);
+    assert!(!shown.to_string().contains("untrusted"));
+    assert_eq!(
+        h.rvw(&["config", "list", "--modified"])["settings"],
+        json!([])
+    );
+}
+
+#[test]
+fn settings_wait_backoff_for_both_clients() {
+    let h = Home::repo();
+    h.rvw(&["config", "set", "server.waits=0", "server.retry_ms=150"]);
+    h.stop();
+    for stdio in [false, true] {
+        let mut agent = Agent {
+            home: &h,
+            mcp: stdio.then(|| Mcp::new(&h)),
+            pending: None,
+        };
+        let start = Instant::now();
+        let reply = agent.call("wait_for_feedback", json!({"session":"other"}));
+        assert_eq!(reply["retry_after_ms"], 150);
+        assert!(start.elapsed() >= Duration::from_millis(150));
+    }
+}
+
+#[test]
+fn private_headers_and_authenticated_bodies_have_deadlines() {
+    let h = Home::repo();
+    h.rvw(&[
+        "config",
+        "set",
+        "server.waits=0",
+        "server.private_read_ms=200",
+    ]);
+    h.stop();
+    h.rvw(&["config", "log"]);
+    let token = h.secret("token");
+    let mut peers = vec![];
+    for i in 0..12 {
+        let (mut sock, addr) = h.connect();
+        sock.write_all(b"http\n").unwrap();
+        sock.read_exact(&mut [0; 3]).unwrap();
+        if i % 2 == 0 {
+            write!(sock,"POST /api/gate HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nX-Rvw-Session: stalled\r\nContent-Length: 10\r\n\r\n{{").unwrap();
+        }
+        peers.push(sock);
+    }
+    let start = Instant::now();
+    h.rvw(&["list"]);
+    assert!(start.elapsed() < Duration::from_secs(3));
+    for mut peer in peers {
+        let mut reply = String::new();
+        peer.read_to_string(&mut reply).unwrap();
+        assert!(!reply.contains("200 OK"));
+    }
+}
+
+#[test]
+fn settings_origin_head_and_live_git_budgets() {
+    let h = Home::repo();
+    let root = h.root.path().join("repo/.review-master");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("guidance.md"), "from remote").unwrap();
+    fs::write(root.join("rubric.md"), "project rubric").unwrap();
+    h.project("review.default_mode='non_blocking'");
+    h.git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
+    h.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/stable",
+    ]);
+    fs::write(root.join("guidance.md"), "local change").unwrap();
+    h.project("review.default_mode='blocking'");
+    let g = h.rvw(&["guidelines"]);
+    assert_eq!(g["repository"]["guidance"], "from remote");
+    assert_eq!(g["repository"]["rubric"], "project rubric");
+    assert_eq!(g["policy"]["default_mode"], "non_blocking");
+    h.change("new");
+    h.rvw(&["config", "set", "git.stats_files=0"]);
+    let submit = [
+        "submit", "--base", "HEAD~1", "--head", "HEAD", "--key", "replay",
+    ];
+    let first = h.rvw(&submit);
+    assert_eq!(first["mode"], "non_blocking");
+    assert!(first["stats"]["added"].is_null());
+    h.rvw(&[
+        "config",
+        "set",
+        "repository.default_branch=main",
+        "git.stats_files=10",
+    ]);
+    assert_eq!(h.rvw(&submit), first);
+    let second = h.rvw(&submit[..5]);
+    assert_eq!(second["mode"], "blocking");
+    assert_eq!(second["stats"]["added"], 1);
+    assert_eq!(
+        h.rvw(&["guidelines"])["repository"]["guidance"],
+        "local change"
+    );
+}
+
+#[test]
+fn settings_discovery_survives_rejected_file_edit() {
+    let h = Home::repo();
+    h.rvw(&["config", "set", "guidance.instructions=original"]);
+    let mut m = Mcp::new(&h);
+    m.send("server/discover", json!({}));
+    assert_eq!(m.receive()["instructions"], "original");
+    h.rvw(&["config", "set", "guidance.instructions=replacement"]);
+    fs::write(h.config_file(), "guidance.instructions=42").unwrap();
+    m.send("server/discover", json!({}));
+    assert_eq!(m.receive()["instructions"], "original");
+    let mut next = Mcp::new(&h);
+    next.send("server/discover", json!({}));
+    let shown = h.rvw(&["guidance", "show"]);
+    assert_eq!(next.receive()["instructions"], shown["instructions"]);
+    assert_eq!(shown["instructions"], "replacement");
 }

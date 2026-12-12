@@ -32,7 +32,21 @@ impl Store {
         key: Option<String>,
         input: Submission,
     ) -> Result<Receipt> {
-        let call = Call::new(session, "submit_review", key, &input)?;
+        self.submit_with_mode(session, key, input, false).await
+    }
+
+    pub async fn submit_with_mode(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: Submission,
+        use_default: bool,
+    ) -> Result<Receipt> {
+        let call = if use_default {
+            Call::new(session, "submit_review", key, &(&input, "default"))?
+        } else {
+            Call::new(session, "submit_review", key, &input)?
+        };
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
@@ -43,22 +57,26 @@ impl Store {
                     db.summary(id)?;
                 }
                 let kind = db.kind(&input.kind)?;
-                let sets = kind.options(&input.scope);
-                let options = sets.resolve(input.mode, input.options.clone())?;
                 let id: Id = db.sql.query_row(
                     "UPDATE review_ids SET last_id=last_id+1 RETURNING last_id",
                     [],
                     |r| r.get(0),
                 )?;
-                Ok(Continue((id, call, kind, input, sets, options)))
+                Ok(Continue((id, call, kind, input)))
             })
             .await?;
-        let (id, call, kind, input, sets, options) = match plan {
+        let (id, call, kind, input) = match plan {
             Break(result) => return result.finish().await,
             Continue(plan) => plan,
         };
         let (mode, mut revision, storage, warnings, input) = blocking(move || {
             let mut input = input;
+            let kind = kind.configured(&input.scope)?.unwrap_or(kind);
+            if use_default {
+                input.mode = kind.default_mode();
+            }
+            let sets = kind.options(&input.scope);
+            let options = sets.resolve(input.mode, input.options.clone())?;
             let prepared = kind.prepare(Prepare {
                 scope: &input.scope,
                 number: 1,
@@ -170,23 +188,27 @@ impl Store {
                     submitted_items(items)?;
                 }
                 let base = db.snapshot(id)?;
-                let sets = base.kind.options(&base.review.scope);
-                let options = match input.options.clone() {
-                    Some(o) => sets.resolve(base.review.mode, Some(o))?,
-                    None => base.revision.options.clone(),
-                };
                 let threads = db.remap_inputs(&base.review, &input.addresses, call.agent_name())?;
-                Ok(Continue((call, base, sets, options, threads, input)))
+                Ok(Continue((call, base, threads, input)))
             })
             .await?;
-        let (call, base, sets, options, threads, input) = match plan {
+        let (call, base, threads, input) = match plan {
             Break(result) => return result.finish().await,
             Continue(plan) => plan,
         };
         let number = base.revision.number + 1;
         let replacement = input.items;
         let mut plan = blocking(move || {
+            let mut base = base;
             let scope = &base.review.scope;
+            if let Some(kind) = base.kind.configured(scope)? {
+                base.kind = kind;
+            }
+            let sets = base.kind.options(scope);
+            let options = match input.options.clone() {
+                Some(o) => sets.resolve(base.review.mode, Some(o))?,
+                None => base.revision.options.clone(),
+            };
             let prepared = base.kind.prepare(Prepare {
                 scope,
                 number,

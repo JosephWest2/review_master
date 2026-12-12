@@ -123,7 +123,7 @@ pub struct OptionSets {
 }
 
 impl OptionSets {
-    pub(crate) fn resolve(&self, mode: Mode, input: Option<Options>) -> Result<Vec<Choice>> {
+    pub fn resolve(&self, mode: Mode, input: Option<Options>) -> Result<Vec<Choice>> {
         let list = match input {
             Some(Options::Inline(list)) => list,
             other => {

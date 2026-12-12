@@ -40,6 +40,32 @@ pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<V
             return Ok(serde_json::json!({"error":{"code":"invalid","message":e.to_string()}}));
         }
     };
+    let value = request(op.name, args, &session).await?;
+    if op.action == Action::Wait
+        && let Some(ms) = value["retry_after_ms"].as_u64()
+    {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+    Ok(value)
+}
+
+/// Discovery may precede any named tool call. It carries no caller-supplied
+/// fields and cannot invoke an operation or renew a claim.
+pub async fn discovery() -> Result<&'static Value> {
+    static SCHEMA: OnceCell<Value> = OnceCell::const_new();
+    SCHEMA
+        .get_or_try_init(|| async {
+            let schema = request("schema", serde_json::json!({}), "mcp discovery").await?;
+            ensure!(
+                schema["instructions"].is_string() && schema["operations"].is_array(),
+                "Missing daemon schema"
+            );
+            Ok(schema)
+        })
+        .await
+}
+
+async fn request(name: &str, args: Value, session: &str) -> Result<Value> {
     STARTED.get_or_try_init(daemon::ensure_running).await?;
     let dir = data::directory()?;
     let (port, stream) = match control::http(&dir).await {
@@ -51,13 +77,13 @@ pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<V
     };
     let address = rvw_server::address(port);
     let token = fs::read_to_string(dir.join("token"))?;
-    let request = Request::post(format!("/api/{}", op.name))
+    let request = Request::post(format!("/api/{name}"))
         .header("host", address.to_string())
         .header("authorization", format!("Bearer {token}"))
         .header("x-rvw-session", session)
         .header("content-type", "application/json")
         .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
-    timeout(Duration::from_secs(95), async {
+    let value: Value = timeout(Duration::from_secs(95), async {
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(connection);
@@ -70,5 +96,6 @@ pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<V
         serde_json::from_slice(&bytes).context("Expected a JSON response from the daemon")
     })
     .await
-    .context("Daemon request timed out")?
+    .context("Daemon request timed out")??;
+    Ok(value)
 }

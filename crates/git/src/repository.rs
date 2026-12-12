@@ -93,7 +93,12 @@ impl Operation<'_> {
     }
 
     // Only raw objects, never --filters, --textconv or revision:path.
-    fn batch(&mut self, ids: &[String], kind: &str, limit: usize) -> Result<Vec<Vec<u8>>> {
+    pub(super) fn batch(
+        &mut self,
+        ids: &[String],
+        kind: &str,
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
@@ -167,7 +172,10 @@ impl Operation<'_> {
                         continue;
                     }
                     ensure!(seen.insert(path.clone()), "duplicate tree entry");
-                    ensure!(seen.len() <= MAX_FILES, "tree entry limit exceeded");
+                    ensure!(
+                        seen.len() <= self.reader.budgets.files,
+                        "tree entry limit exceeded"
+                    );
                     let oid = entry.oid.to_string();
                     if entry.mode.is_tree() {
                         let directory = format!("{path}/");
@@ -230,14 +238,17 @@ impl Operation<'_> {
         for entry in entries {
             self.check()?;
             if entry.unavailable()
-                || entry.size > MAX_DIFF as u64
+                || entry.size > self.reader.budgets.diff_bytes as u64
                 || entry.mode == 0o160000
                 || self.blobs.contains_key(&entry.id)
             {
                 continue;
             }
             if shot.stored.contains(&entry.id) {
-                let data = self.reader.store.get(&entry.id, MAX_DIFF)?;
+                let data = self
+                    .reader
+                    .store
+                    .get(&entry.id, self.reader.budgets.diff_bytes)?;
                 self.charge(data.len())?;
                 ensure!(
                     hash(&data, hash_kind(&entry.id))? == entry.id,
@@ -246,7 +257,10 @@ impl Operation<'_> {
                 self.blobs.insert(entry.id.clone(), data.into());
             } else if pending.insert(entry.id.clone()) {
                 total += entry.size as usize + 100;
-                ensure!(total <= MAX_BYTES - self.bytes, "blob read budget exceeded");
+                ensure!(
+                    total <= self.reader.budgets.bytes - self.bytes,
+                    "blob read budget exceeded"
+                );
             }
         }
         let ids: Vec<_> = pending.into_iter().collect();
@@ -295,7 +309,10 @@ impl Operation<'_> {
                 return Ok(oid.to_string());
             }
             count += 1;
-            ensure!(count <= MAX_FILES, "tree entry limit exceeded");
+            ensure!(
+                count <= self.reader.budgets.files,
+                "tree entry limit exceeded"
+            );
             let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
             dirs.entry(dir)
                 .or_insert_with(Tree::empty)

@@ -73,6 +73,14 @@ pub trait Kind: Send + Sync + 'static {
     fn schemas(&self) -> Schemas;
     fn options(&self, scope: &str) -> OptionSets;
 
+    /// Freeze settings for a submission off the store thread, after replay.
+    fn configured(&self, _scope: &str) -> Result<Option<std::sync::Arc<dyn Kind>>> {
+        Ok(None)
+    }
+    fn default_mode(&self) -> crate::Mode {
+        crate::Mode::Blocking
+    }
+
     /// Resolve the subject independently of the reading list.
     fn prepare(&self, request: Prepare<'_>) -> Result<Prepared>;
 

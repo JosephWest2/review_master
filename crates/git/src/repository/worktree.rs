@@ -9,8 +9,6 @@ use std::{
 mod verify;
 use verify::{Cache, Content};
 
-const UNTRACKED: usize = 1000;
-const EXTRA_BYTES: usize = 1 << 20;
 const FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
@@ -288,7 +286,7 @@ impl Operation<'_> {
     }
 
     pub(crate) fn worktree(&mut self) -> Result<Snapshot> {
-        self.capture(None, MAX_BYTES)
+        self.capture(None, self.reader.budgets.bytes)
     }
 
     pub(crate) fn standalone(&mut self, paths: &BTreeSet<String>) -> Result<Snapshot> {
@@ -303,7 +301,7 @@ impl Operation<'_> {
             let id = self.resolve("HEAD")?;
             return self.commit_paths(&id, Some(paths));
         }
-        self.capture(Some(paths), MAX_BYTES)
+        self.capture(Some(paths), self.reader.budgets.bytes)
     }
 
     fn index_files(
@@ -349,7 +347,7 @@ impl Operation<'_> {
             );
             check_id(id)?;
             ensure!(
-                seen.insert(path) && seen.len() <= MAX_FILES,
+                seen.insert(path) && seen.len() <= self.reader.budgets.files,
                 "duplicate or excessive index entries"
             );
             let entry = Entry {
@@ -425,7 +423,7 @@ impl Operation<'_> {
             cmd.arg("--").args(paths);
         }
         let limit = if !plain && only.is_none() {
-            UNTRACKED
+            self.reader.budgets.untracked
         } else {
             usize::MAX
         };
@@ -458,12 +456,12 @@ impl Operation<'_> {
             if !wanted(path) {
                 continue;
             }
-            if !plain && only.is_none() && extras >= UNTRACKED {
+            if !plain && only.is_none() && extras >= self.reader.budgets.untracked {
                 shot.omit(path);
                 continue;
             }
             ensure!(
-                shot.files.len() + candidates.len() < MAX_FILES,
+                shot.files.len() + candidates.len() < self.reader.budgets.files,
                 "file count limit exceeded"
             );
             extras += 1;
@@ -492,7 +490,7 @@ impl Operation<'_> {
             if e.mode == 0o160000 || protected.contains(&e.id) || shot.stored.contains(&e.id) {
                 continue;
             }
-            if e.size > (*remaining).min(MAX_FILE) as u64 {
+            if e.size > (*remaining).min(self.reader.budgets.file_bytes) as u64 {
                 shot.fingerprints
                     .insert(path.clone(), std::mem::take(&mut e.id));
                 continue;
@@ -606,7 +604,11 @@ impl Operation<'_> {
             };
             'files: for (i, c) in batch.iter().enumerate() {
                 let path = &c.path;
-                let limit = remaining.min(if c.extra { EXTRA_BYTES } else { MAX_FILE });
+                let limit = remaining.min(if c.extra {
+                    self.reader.budgets.extra_bytes
+                } else {
+                    self.reader.budgets.file_bytes
+                });
                 let mut attempt = 0;
                 let (read, mut entry, bytes, verified) = loop {
                     self.check()?;

@@ -30,3 +30,15 @@ export async function owner(action, input) {
     localStorage.removeItem(storageKey);
   return response;
 }
+
+// Resume from the last delivered id, including after reconnecting a window.
+export async function* settingsEvents(after = 0) {
+  while (true) {
+    const response = await owner("settings_events", { after });
+    if (!response.ok) throw Error("Cannot read settings changes.");
+    for (const event of (await response.json()).events) {
+      after = event.id;
+      yield event;
+    }
+  }
+}

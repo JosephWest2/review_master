@@ -92,10 +92,17 @@ fn connection_limits() -> Result<rvw_server::Limits> {
     // Budget for the runtime, listeners, SQLite, Git pipes and launch file
     // even with every handshake and both HTTP transports occupied.
     let available = files as usize - 32 - control::HANDSHAKES - control::QUEUE;
-    let public = ((available - rvw_server::SHORT_COMMANDS) / 2).min(512);
+    let settings = data::settings();
+    let short = settings.number("server.short_commands");
+    // Per simultaneous spawn: stdin, two pipes, exec error pipe,
+    // worktree directory and transient file opens.
+    let children = ((available - short) / 20).clamp(1, 32);
+    rvw_server::limit_children(children);
+    let slots = available - short - children * 10;
+    let public = (slots / 2).min(settings.number("server.connections"));
     Ok(rvw_server::Limits {
         public,
-        waits: (available - public - rvw_server::SHORT_COMMANDS).min(4096),
+        waits: (slots - public).min(settings.number("server.waits")),
     })
 }
 
@@ -132,8 +139,13 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let http = rvw_server::bind(build.port).await?;
     let address = http.local_addr()?;
-    let api =
-        rvw_server::Api::open(dir, address.port(), fs::read_to_string(dir.join("token"))?).await?;
+    let api = rvw_server::Api::configured(
+        dir,
+        data::config_dir()?,
+        address.port(),
+        fs::read_to_string(dir.join("token"))?,
+    )
+    .await?;
     if socket.try_exists()? {
         fs::remove_file(&socket)?;
     }
