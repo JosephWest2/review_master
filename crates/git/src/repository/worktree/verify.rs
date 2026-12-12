@@ -32,7 +32,16 @@ impl From<&Stat> for Stamp {
 }
 pub(super) fn older(stat: &Stat, time: Time) -> bool {
     let stamp = Stamp::from(stat);
-    stamp.modified < time && stamp.changed < time
+    let cutoff = (time.0.saturating_sub(2), time.1);
+    stamp.modified < cutoff && stamp.changed < cutoff
+}
+
+pub(super) fn predates_index(stat: &Stat, time: Time) -> bool {
+    let stamp = Stamp::from(stat);
+    // A whole-second worktree stamp can cover a later, finer index tick.
+    [stamp.modified, stamp.changed]
+        .into_iter()
+        .all(|t| t < time && (t.1 != 0 || t.0.saturating_add(2) < time.0))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,28 +54,21 @@ struct Verified {
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Cache {
-    before: Time,
+    verified_before: Time,
     entries: BTreeMap<String, Verified>,
     #[serde(skip)]
     changed: bool,
 }
 impl Cache {
-    pub fn open(store: &dyn SnapshotStore, key: &str) -> Self {
-        let Some((written, bytes)) = store.verification(key) else {
-            return Self::default();
-        };
-        let mut cache: Self = serde_json::from_slice(&bytes).unwrap_or_default();
-        // The filesystem clock can tick more slowly than SystemTime.
-        // Reject ambiguous entries even when a later capture saves the cache.
-        let cutoff = cache.before.min(timestamp(written));
-        cache
-            .entries
-            .retain(|_, v| v.stamp.modified < cutoff && v.stamp.changed < cutoff);
-        cache
+    pub fn open(store: &dyn SnapshotStore, root: &Path) -> Self {
+        store
+            .verification(root)
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
     }
-    pub fn save(&self, store: &dyn SnapshotStore, key: &str) -> Result<()> {
+    pub fn save(&self, store: &dyn SnapshotStore, root: &Path) -> Result<()> {
         if self.changed {
-            store.cache_verification(key, &serde_json::to_vec(self)?)?;
+            store.cache_verification(root, &serde_json::to_vec(self)?)?;
         }
         Ok(())
     }
@@ -75,12 +77,16 @@ impl Cache {
     }
     pub fn get(&self, c: &Candidate, stat: &Stat, attr: &Attributes) -> Option<Entry> {
         let v = self.entries.get(&c.path)?;
-        (older(stat, self.before)
+        (older(stat, self.verified_before)
             && v.stamp == Stamp::from(stat)
             && v.index == c.index.as_ref()?.id
             && v.attr == *attr)
             .then(|| v.entry.clone())
     }
+    pub fn discard(&mut self, path: &str) {
+        self.changed |= self.entries.remove(path).is_some();
+    }
+
     pub fn insert(
         &mut self,
         before: Time,
@@ -96,7 +102,7 @@ impl Cache {
                 self.entries.pop_first();
             }
             self.changed = true;
-            self.before = before;
+            self.verified_before = before;
             self.entries.insert(
                 c.path.clone(),
                 Verified {
@@ -110,8 +116,28 @@ impl Cache {
     }
 }
 
+#[derive(Debug)]
+struct Changed;
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("working file changed during capture")
+    }
+}
+impl std::error::Error for Changed {}
+
+// Replacing a leaf can also race openat or readlinkat. Never retry
+// permission errors, storage failures or an expired deadline.
+pub(super) fn changed(e: &anyhow::Error) -> bool {
+    use rustix::io::Errno;
+    e.is::<Changed>()
+        || matches!(
+            e.downcast_ref::<Errno>().copied(),
+            Some(Errno::NOENT | Errno::LOOP | Errno::INVAL)
+        )
+}
+
 enum Source {
-    Link(Cursor<Vec<u8>>),
+    Memory(Cursor<Vec<u8>>),
     File(fs::File),
 }
 
@@ -121,25 +147,59 @@ pub(super) struct Content {
     convert: bool,
 }
 impl Content {
-    pub fn open(parent: &fs::File, name: &str, stat: &Stat) -> Result<Self> {
+    pub fn open(
+        parent: &fs::File,
+        name: &str,
+        stat: &Stat,
+        freeze: bool,
+        op: &Operation<'_>,
+    ) -> Result<Self> {
         let (source, size) = if disk_mode(stat) == Some(0o120000) {
             let link = readlinkat(parent, name, Vec::new())?.into_bytes();
             let len = link.len() as u64;
-            (Source::Link(Cursor::new(link)), len)
+            (Source::Memory(Cursor::new(link)), len)
         } else {
             let file: fs::File = openat(parent, name, FLAGS, Mode::empty())?.into();
-            ensure!(
-                file.metadata()?.is_file()
-                    && Stamp::from(&rustix::fs::fstat(&file)?) == Stamp::from(stat),
-                "working file changed during capture"
-            );
-            (Source::File(file), stat.st_size as u64)
+            ensure!(file.metadata()?.is_file(), Changed);
+            if freeze {
+                // Bound the read at the observed length, even for an
+                // endless append. All conversion passes use this copy.
+                let mut input = file.take(stat.st_size as u64);
+                let mut data = Vec::new();
+                let mut buf = [0; 64 * 1024];
+                loop {
+                    op.check()?;
+                    let n = input.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                }
+                let len = data.len() as u64;
+                (Source::Memory(Cursor::new(data)), len)
+            } else {
+                ensure!(
+                    Stamp::from(&rustix::fs::fstat(&file)?) == Stamp::from(stat),
+                    Changed
+                );
+                (Source::File(file), stat.st_size as u64)
+            }
         };
         Ok(Self {
             source,
             size,
             convert: false,
         })
+    }
+
+    pub fn unchanged(&self, stat: &Stat) -> Result<()> {
+        if let Source::File(file) = &self.source {
+            ensure!(
+                Stamp::from(&rustix::fs::fstat(file)?) == Stamp::from(stat),
+                Changed
+            );
+        }
+        Ok(())
     }
 
     // Hash raw bytes first. A Git blob header includes the canonical length,
@@ -183,25 +243,22 @@ impl Content {
             actual += chunk.len() as u64;
             canonical.update(chunk);
         })?;
-        ensure!(actual == len, "working file changed during capture");
+        ensure!(actual == len, Changed);
         Ok((finish(canonical)?, len))
     }
 
     pub fn bytes(&mut self, op: &mut Operation<'_>, entry: &Entry, kind: Kind) -> Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(entry.size as usize);
         self.stream(op, |chunk| bytes.extend_from_slice(chunk))?;
-        ensure!(
-            hash(&bytes, kind)? == entry.id,
-            "working file changed during capture"
-        );
+        ensure!(hash(&bytes, kind)? == entry.id, Changed);
         Ok(bytes)
     }
 
     fn stream(&mut self, op: &mut Operation<'_>, mut consume: impl FnMut(&[u8])) -> Result<()> {
         let input: &mut dyn Read = match &mut self.source {
-            Source::Link(link) => {
-                link.rewind()?;
-                link
+            Source::Memory(bytes) => {
+                bytes.rewind()?;
+                bytes
             }
             Source::File(file) => {
                 file.rewind()?;
@@ -220,13 +277,15 @@ impl Content {
             if n == 0 {
                 break;
             }
+            remaining = remaining.checked_sub(n as u64).ok_or(Changed)?;
             #[cfg(test)]
             {
                 op.file_bytes += n;
+                if let Some(mut hook) = op.on_read.take() {
+                    hook(op);
+                    op.on_read = Some(hook);
+                }
             }
-            remaining = remaining
-                .checked_sub(n as u64)
-                .context("working file grew during capture")?;
             if !self.convert {
                 consume(&buf[..n]);
                 continue;
@@ -246,7 +305,7 @@ impl Content {
         if carry != 0 {
             consume(b"\r");
         }
-        ensure!(remaining == 0, "working file shrank during capture");
+        ensure!(remaining == 0, Changed);
         Ok(())
     }
 }

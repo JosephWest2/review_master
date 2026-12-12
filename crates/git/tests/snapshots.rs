@@ -24,6 +24,10 @@ fn git(path: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
             "user.name=Test",
             "-c",
             "user.email=test@example.invalid",
@@ -985,6 +989,8 @@ fn large_clean_tree_only_copies_the_modified_file_and_reuses_store_objects() {
     r.file("small", "first");
     r.commit();
     let head = r.shot("HEAD");
+    // Exercise the stable index shortcut even on a fast checkout.
+    std::thread::sleep(Duration::from_millis(2100));
     let cache = r._tmp.path().join("cache");
     assert_eq!(r.shot("WORKTREE").files(), head.files());
     fs::File::open(r.path.join("touched"))
@@ -1024,7 +1030,9 @@ fn duplicate_put_preserves_the_original_object() {
     use std::os::unix::fs::MetadataExt;
     let dir = tempdir().unwrap();
     let store = DirectoryStore::new(dir.path()).unwrap();
-    let id = "a".repeat(40);
+    let id = gix_object::compute_hash(gix_hash::Kind::Sha1, gix_object::Kind::Blob, b"contents")
+        .unwrap()
+        .to_string();
     store.put(&id, b"contents").unwrap();
     let path = dir.path().join(&id);
     let file = fs::File::open(&path).unwrap();
@@ -1427,6 +1435,8 @@ fn only_a_dirty_file_is_read_and_identical_repetition_writes_nothing() {
         r.file(&format!("file{n}"), "unchanged");
     }
     r.commit();
+    // Age the unchanged files beyond the coarse filesystem safety margin.
+    std::thread::sleep(Duration::from_millis(2100));
     r.file("file17", "edited");
     let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
     inotify::add_watch(&fd, &r.path, WatchFlags::ACCESS).unwrap();
@@ -1841,7 +1851,7 @@ fn unknown_large_contents_are_not_equal() {
 }
 
 #[test]
-fn add_between_listings_cannot_hide_a_file() {
+fn index_rewrites_cannot_hide_a_file() {
     if let Ok(path) = std::env::var("TEST_LISTING_RACE") {
         let reader = Reader::new(
             &path,
@@ -1852,7 +1862,7 @@ fn add_between_listings_cannot_hide_a_file() {
         .unwrap();
         let s = reader.snapshot("WORKTREE").unwrap();
         assert!(s.files().contains_key("moving"));
-        assert!(s.untracked().is_empty());
+        assert!(s.files().contains_key("tracked"));
         return;
     }
     let r = Repo::new();
@@ -1871,10 +1881,9 @@ fn add_between_listings_cannot_hide_a_file() {
 case " $* " in
     *" ls-files "*)
         '{0}' "$@" || exit 1
-        if [ ! -e .git/interleaved ]; then
-            : > .git/interleaved
-            '{0}' add moving || exit 1
-        fi
+        : > .git/interleaved
+        echo change >> tracked
+        '{0}' add moving tracked || exit 1
         ;;
     *) exec '{0}' "$@" ;;
 esac
@@ -1886,7 +1895,7 @@ esac
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(
         Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "add_between_listings_cannot_hide_a_file"])
+            .args(["--exact", "index_rewrites_cannot_hide_a_file"])
             .env("TEST_LISTING_RACE", &r.path)
             .env("PATH", r._tmp.path())
             .status()
@@ -1897,7 +1906,6 @@ esac
 }
 
 #[test]
-#[ignore = "creates more than 32 MiB of untracked names"]
 fn untracked_listing_can_exceed_git_output_buffer() {
     let r = Repo::new();
     for i in 0..140_000 {
@@ -1960,4 +1968,61 @@ fn crlf_split_across_buffers_is_normalized_before_comparison() {
         r.shot("WORKTREE").files()["file"].id,
         r.git(&["hash-object", "file"])
     );
+}
+
+#[test]
+fn missing_checkout_still_pins_base() {
+    let r = Repo::new();
+    r.file("f", "base");
+    let base = r.commit();
+    r.file("f", "checkout");
+    let checkout = r.commit();
+    let rev = r
+        .prepare(json!({"head":"WORKTREE","base":base}), 1)
+        .unwrap();
+    r.git(&["reset", "--hard", &base]);
+    prune(&r);
+    for _ in 0..2 {
+        assert!(matches!(r.code().pin(r.scope(), 7, &rev),
+            Err(core::Error::Permanent(message)) if message.contains(&checkout)));
+        assert_eq!(r.git(&["rev-parse", "refs/review-master/7/1-base"]), base);
+    }
+}
+
+#[test]
+fn removed_linked_worktree_registration_is_permanent() {
+    let r = Repo::new();
+    r.file("f", "base");
+    r.commit();
+    let linked = r._tmp.path().join("linked");
+    let scope = linked.to_str().unwrap();
+    r.git(&["worktree", "add", "-q", "--detach", scope]);
+    let rev = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
+    fs::remove_dir_all(r.path.join(".git/worktrees/linked")).unwrap();
+    assert!(matches!(
+        r.code().pin(scope, 7, &rev),
+        Err(core::Error::Permanent(_))
+    ));
+}
+
+#[test]
+fn recapture_repairs_corrupt_objects() {
+    let r = Repo::plain();
+    r.file("f", "content");
+    let rev = r.prepare(json!({"head":"WORKTREE"}), 1).unwrap();
+    let (shot, _) = r.code().snapshots(r.scope(), &rev).unwrap();
+    let dir = r._tmp.path().join("cache");
+    let store = DirectoryStore::new(&dir).unwrap();
+    for id in [
+        &shot.files()["f"].id[..],
+        rev.payload["head"]["manifest"].as_str().unwrap(),
+    ] {
+        let path = dir.join(id);
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, b"").unwrap();
+        assert!(!store.contains(id));
+        assert!(store.get(id, 1024).is_err());
+        r.prepare(json!({"head":"WORKTREE"}), 1).unwrap();
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
 }

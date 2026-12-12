@@ -23,6 +23,7 @@ pub enum Notice {
     Submodule,
     Lfs(u64),
     RawFilter,
+    Changing,
     RenameLimit,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -260,6 +261,11 @@ impl<'a> Comparison<'a> {
             .get(path)
             .and_then(|c| c.previous.as_deref())
             .unwrap_or(path);
+        if self.at.changing.contains(path)
+            || self.base.is_some_and(|s| s.changing.contains(previous))
+        {
+            result.notices.push(Notice::Changing);
+        }
         if self.at.raw_filters.contains(path)
             || self.base.is_some_and(|s| s.raw_filters.contains(previous))
         {

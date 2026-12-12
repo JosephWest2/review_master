@@ -59,7 +59,7 @@ fn cached_stat(input: &mut &[u8]) -> Result<[u32; 9]> {
 
 fn clean(stat: &Stat, cached: [u32; 9], mode: u32, index_time: (i64, i64)) -> bool {
     let [cs, cn, ms, mn, _, ino, uid, gid, size] = cached;
-    verify::older(stat, index_time)
+    verify::predates_index(stat, index_time)
         && cs == stat.st_ctime as u32
         && cn == stat.st_ctime_nsec as u32
         && ms == stat.st_mtime as u32
@@ -109,19 +109,84 @@ struct Attributes {
     auto: bool,
 }
 
-// Keep only the eligible prefix and a bounded sample. Count the remaining
-// NULs in the pipe, without allocating or buffering the rest of the listing.
-fn untracked(mut input: impl BufRead, limit: usize) -> Result<(usize, (Vec<u8>, usize))> {
+// Each attempt starts with a fresh lookup. Charge the budget and
+// publish content only once all passes agree on the same bytes.
+struct FileRead<'a> {
+    candidate: &'a Candidate,
+    attr: Attributes,
+    kind: Kind,
+    limit: usize,
+    stat: Stat,
+    verify_large: bool,
+}
+
+impl FileRead<'_> {
+    fn attributes(&self) -> Attributes {
+        if disk_mode(&self.stat) == Some(0o120000) {
+            Attributes::default()
+        } else {
+            self.attr
+        }
+    }
+
+    fn content(
+        &self,
+        op: &mut Operation<'_>,
+        parent: &fs::File,
+        name: &str,
+        freeze: bool,
+        available: impl Fn(&str) -> bool,
+    ) -> Result<(Entry, Option<Vec<u8>>)> {
+        let mut entry = Entry {
+            mode: disk_mode(&self.stat).unwrap(),
+            size: self.stat.st_size as u64,
+            id: String::new(),
+        };
+        // CRLF conversion can at most halve the raw length.
+        if freeze && entry.size > (2 * MAX_FILE) as u64
+            || !self.verify_large && entry.size > self.limit as u64
+        {
+            return Ok((entry, None));
+        }
+        let mut file = Content::open(parent, name, &self.stat, freeze, op)?;
+        (entry.id, entry.size) = file.verify(
+            op,
+            self.kind,
+            self.attributes(),
+            self.candidate.index.as_ref(),
+        )?;
+        let bytes = if entry.size <= self.limit as u64
+            && !available(&entry.id)
+            && !op.blobs.contains_key(&entry.id)
+        {
+            Some(file.bytes(op, &entry, self.kind)?)
+        } else {
+            None
+        };
+        file.unchanged(&self.stat)?;
+        Ok((entry, bytes))
+    }
+}
+
+// With -t Git emits "? path\0" records before the index. Consume
+// whole records so a path can never be mistaken for a stage or stat.
+fn untracked(input: &mut impl BufRead, limit: usize) -> Result<(Vec<u8>, usize)> {
     let mut bytes = Vec::new();
     let mut eligible = 0;
     let mut omitted = 0;
     let mut extra = 0;
-    while eligible < limit || omitted < 32 {
+    while input.fill_buf()?.first() == Some(&b'?') {
+        let mut tag = [0; 2];
+        input.read_exact(&mut tag)?;
+        ensure!(tag == *b"? ", "invalid untracked record");
+        if eligible >= limit && omitted >= 32 {
+            ensure!(input.skip_until(0)? > 0, "incomplete untracked listing");
+            extra += 1;
+            continue;
+        }
         let start = bytes.len();
         let n = input.by_ref().take(4098).read_until(0, &mut bytes)?;
-        if n == 0 {
-            break;
-        }
+        ensure!(n > 0, "incomplete untracked listing");
         if bytes.last() != Some(&0) {
             ensure!(n == 4098, "incomplete untracked listing");
             input.skip_until(0)?;
@@ -137,17 +202,9 @@ fn untracked(mut input: impl BufRead, limit: usize) -> Result<(usize, (Vec<u8>, 
             bytes.truncate(start);
             extra += 1;
         }
+        ensure!(bytes.len() <= MAX_OUTPUT, "git output limit exceeded");
     }
-    loop {
-        let buf = input.fill_buf()?;
-        if buf.is_empty() {
-            break;
-        }
-        extra += buf.iter().filter(|b| **b == 0).count();
-        let n = buf.len();
-        input.consume(n);
-    }
-    Ok((bytes.len(), (bytes, extra)))
+    Ok((bytes, extra))
 }
 
 type IndexStamp = (u64, u64, i64, i64, i64, i64);
@@ -239,42 +296,17 @@ impl Operation<'_> {
         self.capture(Some(paths), MAX_BYTES)
     }
 
-    // Limit Git's scan too for ordinary lists. Very long lists still use
-    // exact matching below without risking the OS argument size limit.
-    fn list_files(
-        &mut self,
-        mut cmd: std::process::Command,
-        only: Option<&BTreeSet<String>>,
-    ) -> Result<Vec<u8>> {
-        if let Some(paths) = only
-            && paths.iter().map(|p| p.len() + 16).sum::<usize>() < 64 * 1024
-        {
-            cmd.arg("--").args(paths);
-        }
-        self.run(cmd, &[], MAX_OUTPUT)
-    }
-
     fn index_files(
-        &mut self,
+        &self,
+        mut input: &[u8],
         dir: &fs::File,
         index_time: (i64, i64),
+        before: (i64, i64),
         only: Option<&BTreeSet<String>>,
         shot: &mut Snapshot,
-        candidates: &mut Vec<Candidate>,
-    ) -> Result<()> {
-        let root = &self.reader.root;
+    ) -> Result<Vec<Candidate>> {
+        let mut candidates = Vec::new();
         let wanted = |path: &str| only.is_none_or(|paths| paths.contains(path));
-        let mut cmd = self.command()?;
-        cmd.env("GIT_WORK_TREE", root).args([
-            "--literal-pathspecs",
-            "ls-files",
-            "--stage",
-            "-t",
-            "--debug",
-            "-z",
-        ]);
-        let raw = self.list_files(cmd, only)?;
-        let mut input = raw.as_slice();
         let mut seen = BTreeSet::new();
         while !input.is_empty() {
             self.check()?;
@@ -319,7 +351,7 @@ impl Operation<'_> {
                 let Some((_, _, stat)) = locate(dir, path)? else {
                     continue;
                 };
-                if !clean(&stat, cached, mode, index_time) {
+                if !verify::older(&stat, before) || !clean(&stat, cached, mode, index_time) {
                     candidates.push(Candidate {
                         path: path.into(),
                         index: Some(entry),
@@ -330,22 +362,23 @@ impl Operation<'_> {
             }
             shot.files.insert(path.into(), entry);
         }
-        Ok(())
+        Ok(candidates)
     }
 
-    fn other_files(
+    fn listings(
         &mut self,
+        dir: &fs::File,
         plain: bool,
         only: Option<&BTreeSet<String>>,
-        shot: &mut Snapshot,
-        candidates: &mut Vec<Candidate>,
-    ) -> Result<()> {
+        before: (i64, i64),
+    ) -> Result<(Snapshot, Vec<Candidate>)> {
         let root = &self.reader.root;
         let wanted = |path: &str| only.is_none_or(|paths| paths.contains(path));
         // An empty index applies ignore rules to a plain directory without
         // creating .git there. The user excludes file is the only global input.
         let mut cmd = self.command()?;
         let temp;
+        let mut index = None;
         if plain {
             temp = tempfile::tempdir()?;
             for name in ["objects", "refs"] {
@@ -353,30 +386,63 @@ impl Operation<'_> {
             }
             fs::write(temp.path().join("HEAD"), b"ref: refs/heads/main\n")?;
             cmd.env("GIT_DIR", temp.path());
+        } else {
+            index = Some(PathBuf::from(self.text(&[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "index",
+            ])?));
         }
+        // One Git process reads one index for both sets of paths. If
+        // replaced, only its stat shortcut becomes unsafe.
         cmd.env("GIT_WORK_TREE", root)
             .arg("-c")
             .arg(self.excludes()?)
             .args([
                 "--literal-pathspecs",
                 "ls-files",
+                "--stage",
+                "-t",
+                "--debug",
                 "--others",
                 "--exclude-standard",
                 "-z",
             ]);
-        let others = if !plain && only.is_none() {
-            let (bytes, extra) = self.run_with(cmd, &[], |out, _| {
-                untracked(io::BufReader::new(out), UNTRACKED)
-            })?;
-            shot.omitted_count += extra;
-            bytes
+        if let Some(paths) = only
+            && paths.iter().map(|p| p.len() + 16).sum::<usize>() < 64 * 1024
+        {
+            cmd.arg("--").args(paths);
+        }
+        let limit = if !plain && only.is_none() {
+            UNTRACKED
         } else {
-            self.list_files(cmd, only)?
+            usize::MAX
         };
+        let stamp = index.as_deref().map(index_stamp).transpose()?.flatten();
+        let (raw, others, extra) = self.run_with(cmd, &[], move |out, budget| {
+            let mut input = io::BufReader::new(out);
+            let (others, extra) = untracked(&mut input, limit)?;
+            let mut raw = Vec::new();
+            input
+                .take(MAX_OUTPUT.min(budget) as u64 + 1)
+                .read_to_end(&mut raw)?;
+            ensure!(raw.len() <= MAX_OUTPUT, "git output limit exceeded");
+            Ok((raw.len() + others.len(), (raw, others, extra)))
+        })?;
+        let time = match (index, stamp) {
+            (Some(path), Some(stamp)) if index_stamp(&path)? == Some(stamp) => (stamp.2, stamp.3),
+            _ => (0, 0),
+        };
+        let mut shot = Snapshot {
+            omitted_count: extra,
+            ..Default::default()
+        };
+        let mut candidates = self.index_files(&raw, dir, time, before, only, &mut shot)?;
         let mut extras = 0;
         for bytes in others.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             self.check()?;
-            let Some(path) = safe_name(shot, bytes) else {
+            let Some(path) = safe_name(&mut shot, bytes) else {
                 continue;
             };
             if !wanted(path) {
@@ -398,45 +464,8 @@ impl Operation<'_> {
             });
         }
 
-        Ok(())
-    }
-
-    fn listings(
-        &mut self,
-        dir: &fs::File,
-        plain: bool,
-        only: Option<&BTreeSet<String>>,
-    ) -> Result<(Snapshot, Vec<Candidate>)> {
-        let path = if plain {
-            None
-        } else {
-            Some(PathBuf::from(self.text(&[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "index",
-            ])?))
-        };
-        // A concurrent add or reset replaces the index. Discard both
-        // listings together, including any omission count, and try again.
-        for _ in 0..3 {
-            let mut shot = Snapshot::default();
-            let mut candidates = Vec::new();
-            let stamp = path.as_deref().map(index_stamp).transpose()?.flatten();
-            if !plain {
-                let time = stamp.map_or((0, 0), |(_, _, s, n, _, _)| (s, n));
-                self.index_files(dir, time, only, &mut shot, &mut candidates)?;
-            }
-            self.other_files(plain, only, &mut shot, &mut candidates)?;
-            if let Some(path) = &path
-                && index_stamp(path)? != stamp
-            {
-                continue;
-            }
-            self.sizes(&mut shot.files)?;
-            return Ok((shot, candidates));
-        }
-        bail!("index changed repeatedly during capture")
+        self.sizes(&mut shot.files)?;
+        Ok((shot, candidates))
     }
 
     // Only a blob reachable from the captured checkout is protected by
@@ -490,10 +519,33 @@ impl Operation<'_> {
         Ok(())
     }
 
-    fn capture(
+    fn capture(&mut self, only: Option<&BTreeSet<String>>, remaining: usize) -> Result<Snapshot> {
+        self.capture_at(only, remaining, Cache::begin())
+    }
+
+    fn capture_at(
+        &mut self,
+        only: Option<&BTreeSet<String>>,
+        remaining: usize,
+        before: (i64, i64),
+    ) -> Result<Snapshot> {
+        let mut cache = Cache::default();
+        let result = self.collect_files(only, remaining, before, &mut cache);
+        // A timeout discards the snapshot, but completed verifications
+        // remain useful. Preserve the original error if saving also fails.
+        let saved = cache.save(self.reader.store.as_ref(), &self.reader.root);
+        let shot = result?;
+        saved?;
+        self.check()?;
+        Ok(shot)
+    }
+
+    fn collect_files(
         &mut self,
         only: Option<&BTreeSet<String>>,
         mut remaining: usize,
+        before: (i64, i64),
+        cache: &mut Cache,
     ) -> Result<Snapshot> {
         let root = &self.reader.root;
         let plain = !root.join(".git").try_exists()?;
@@ -508,7 +560,7 @@ impl Operation<'_> {
         } else if self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
             kind = Kind::Sha256;
         }
-        let (mut shot, candidates) = self.listings(&dir, plain, only)?;
+        let (mut shot, candidates) = self.listings(&dir, plain, only, before)?;
         let mut protected = BTreeSet::new();
         let mut removed_from_index = BTreeSet::new();
         if !plain && only.is_none() {
@@ -532,52 +584,63 @@ impl Operation<'_> {
             }
             self.preserve_index(&mut shot, &protected, &mut remaining)?;
         }
-        let key = hash(root.as_os_str().as_encoded_bytes(), Kind::Sha256)?;
         let store = &self.reader.store;
-        let mut cache = if only.is_none() && candidates.iter().any(|c| c.index.is_some()) {
-            Cache::open(store.as_ref(), &key)
-        } else {
-            Cache::default()
-        };
-        let before = Cache::begin();
+        if only.is_none() && candidates.iter().any(|c| c.index.is_some()) {
+            *cache = Cache::open(store.as_ref(), root);
+        }
         for batch in candidates.chunks(4096) {
             let attrs = if plain {
                 Vec::new()
             } else {
                 self.attributes(batch)?
             };
-            for (i, c) in batch.iter().enumerate() {
-                self.check()?;
+            'files: for (i, c) in batch.iter().enumerate() {
                 let path = &c.path;
-                let Some((parent, name, stat)) = locate(&dir, path)? else {
-                    continue;
-                };
-                let mode = disk_mode(&stat).unwrap();
-                let attr = if mode == 0o120000 {
-                    Attributes::default()
-                } else {
-                    attrs.get(i).copied().unwrap_or_default()
-                };
                 let limit = remaining.min(if c.extra { EXTRA_BYTES } else { MAX_FILE });
-                let mut entry = Entry {
-                    mode,
-                    id: String::new(),
-                    size: stat.st_size as u64,
+                let mut attempt = 0;
+                let (read, mut entry, bytes, verified) = loop {
+                    self.check()?;
+                    let Some((parent, name, stat)) = locate(&dir, path)? else {
+                        continue 'files;
+                    };
+                    let freeze = attempt == 2;
+                    let read = FileRead {
+                        candidate: c,
+                        attr: attrs.get(i).copied().unwrap_or_default(),
+                        kind,
+                        limit,
+                        stat,
+                        verify_large: c.index.is_some()
+                            || removed_from_index.contains(path.as_str()),
+                    };
+                    if !freeze
+                        && verify::older(&stat, before)
+                        && let Some(hit) = cache
+                            .get(c, &stat, &read.attributes())
+                            .filter(|e| protected.contains(&e.id) || store.contains(&e.id))
+                    {
+                        break (read, hit, None, false);
+                    }
+                    match read.content(self, &parent, name, freeze, |id| {
+                        protected.contains(id) || shot.stored.contains(id)
+                    }) {
+                        Err(e) if verify::changed(&e) => {
+                            if freeze {
+                                continue 'files;
+                            }
+                            cache.discard(path);
+                            attempt += 1;
+                        }
+                        Err(e) => return Err(e),
+                        Ok((entry, bytes)) => {
+                            if freeze {
+                                shot.changing.insert(path.clone());
+                            }
+                            break (read, entry, bytes, !freeze);
+                        }
+                    }
                 };
-                let mut content = None;
-                if let Some(hit) = cache
-                    .get(c, &stat, &attr)
-                    .filter(|e| protected.contains(&e.id) || store.contains(&e.id))
-                {
-                    entry = hit;
-                } else if c.index.is_some()
-                    || removed_from_index.contains(path.as_str())
-                    || entry.size <= limit as u64
-                {
-                    let mut file = Content::open(&parent, name, &stat)?;
-                    (entry.id, entry.size) = file.verify(self, kind, attr, c.index.as_ref())?;
-                    content = Some(file);
-                }
+                let attr = read.attributes();
                 if !entry.unavailable()
                     && !protected.contains(&entry.id)
                     && !shot.stored.contains(&entry.id)
@@ -588,8 +651,7 @@ impl Operation<'_> {
                             .insert(path.clone(), std::mem::take(&mut entry.id));
                     } else {
                         remaining -= entry.size as usize;
-                        if let Some(file) = &mut content {
-                            let bytes = file.bytes(self, &entry, kind)?;
+                        if let Some(bytes) = bytes {
                             if only.is_some() {
                                 self.blobs.insert(entry.id.clone(), bytes.into());
                             } else {
@@ -601,8 +663,8 @@ impl Operation<'_> {
                         }
                     }
                 }
-                if only.is_none() && content.is_some() && !entry.unavailable() {
-                    cache.insert(before, c, &stat, attr, &entry);
+                if only.is_none() && verified && !entry.unavailable() {
+                    cache.insert(before, c, &read.stat, attr, &entry);
                 }
                 if attr.raw && c.index.as_ref().is_none_or(|e| e.id != entry.id) {
                     shot.raw_filters.insert(path.clone());
@@ -615,7 +677,6 @@ impl Operation<'_> {
         }
         if only.is_none() {
             shot.tree = self.tree_id(&shot.files, kind)?;
-            cache.save(store.as_ref(), &key)?;
         }
         self.check()?;
         Ok(shot)

@@ -606,3 +606,19 @@ impl Operation<'_> {
         Ok((anchor.quote == current.quote).then_some(current))
     }
 }
+
+#[test]
+fn history_propagates_timeouts_and_corruption() {
+    for message in [
+        "git timed out",
+        "corrupt stored blob",
+        "corrupt snapshot manifest",
+    ] {
+        assert_eq!(
+            history::<()>(Err(anyhow::anyhow!(message)))
+                .unwrap_err()
+                .to_string(),
+            message
+        );
+    }
+}

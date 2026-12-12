@@ -18,7 +18,7 @@ pub(super) fn path_ok(path: &str) -> Result<()> {
     );
     Ok(())
 }
-fn hash_kind(id: &str) -> Kind {
+pub(super) fn hash_kind(id: &str) -> Kind {
     if id.len() == 40 {
         Kind::Sha1
     } else {
@@ -341,22 +341,29 @@ impl Operation<'_> {
         Ok(common)
     }
 
-    pub(super) fn check_pins(&mut self, refs: &[(&str, String)]) -> rvw_core::Result<()> {
+    pub(super) fn check_pins(
+        &mut self,
+        refs: &mut Vec<(&str, String)>,
+    ) -> rvw_core::Result<Vec<String>> {
         let ids: Vec<_> = refs.iter().map(|(_, id)| id.clone()).collect();
         let input = lines(&ids).map_err(|e| rvw_core::Error::Permanent(e.to_string()))?;
         let response = self
             .git(&["cat-file", "--batch-check"], &input, 4096)
             .map_err(|e| rvw_core::Error::Invalid(diagnostic(&format!("{e:#}"))))?;
         let response = String::from_utf8_lossy(&response);
-        for (id, line) in ids.iter().zip(response.lines()) {
-            if line == format!("{id} missing") {
-                return Err(rvw_core::Error::Permanent(format!(
-                    "missing local commit {id}"
-                )));
-            }
-            header(line, id, "commit").map_err(|e| rvw_core::Error::Invalid(e.to_string()))?;
+        let mut missing = Vec::new();
+        if response.lines().count() != ids.len() {
+            return Err(rvw_core::Error::Invalid("incomplete pin check".into()));
         }
-        Ok(())
+        for (id, line) in ids.into_iter().zip(response.lines()) {
+            if line == format!("{id} missing") {
+                missing.push(id);
+            } else {
+                header(line, &id, "commit").map_err(|e| rvw_core::Error::Invalid(e.to_string()))?;
+            }
+        }
+        refs.retain(|(_, id)| !missing.contains(id));
+        Ok(missing)
     }
 
     pub(super) fn update_refs(

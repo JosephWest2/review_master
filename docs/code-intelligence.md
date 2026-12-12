@@ -78,8 +78,9 @@ promisor remotes. Git 2.45 and newer also receive `--no-lazy-fetch`.
 
 A working snapshot starts with the index, including staged blobs, sparse entries and
 submodule commit ids. The reader checks cached file metadata without refreshing the index.
-If the index changes between the tracked and untracked listings, the reader retries both
-together, up to three attempts. A separate query outside the repository supplies the user's
+One Git process lists tracked and untracked paths against the same index. If the index
+changes during listing, the reader keeps the paths and verifies working content instead
+of relying on index timestamps. A query outside the repository supplies the user's
 `core.excludesFile` or the default Git ignore file in the user's configuration directory.
 A plain directory uses an empty temporary index outside the source for ignore rules.
 Each directory is opened relative to its parent without following links. A link contributes its link text. A missing tracked path counts
@@ -88,9 +89,19 @@ as deleted unless it is outside the sparse checkout. An unmerged index is refuse
 A metadata change alone does not mean the file changed. The reader hashes tracked files
 in fixed-size chunks whenever their metadata needs checking, even above the storage limit.
 It keeps verified ids in a replaceable cache in the daemon's store, keyed by checkout, path,
-file metadata, index id and conversion rules. Both the index and the cache require file
-timestamps older than the record. A timestamp in the same tick could hide an edit, so the
-reader checks the bytes again. If verification runs out of time the capture fails.
+file metadata, index id and conversion rules. The reader trusts metadata only when both
+file timestamps predate the start of capture by more than two seconds. This covers a
+same-size edit in the same filesystem tick. The timestamps must also predate the index
+or the capture that verified the bytes. The daemon store's clock plays no part in this
+decision. A timeout fails the capture but saves completed verifications for the next
+attempt. When a checkout first creates a cache, the store removes caches for missing
+roots and those idle for more than 30 days.
+
+If a file changes during verification, the reader retries that file once. If it changes
+again, the reader takes one copy bounded by its observed length and uses that copy for
+conversion, hashing and storage. The usual storage limits apply. The file gets a
+`Changing` notice and stays out of the cache. The result gives the count and up to 32
+affected paths.
 
 A capture can store up to 128 MiB of distinct working content, 16 MiB per tracked or plain
 file and 1 MiB per untracked file. Checking a file costs none of that allowance. A file
@@ -112,12 +123,16 @@ A working revision records the checkout's `HEAD` at capture time. The daemon reu
 from that commit's tree. It saves other captured content, including staged blobs, sparse
 index entries and intent-to-add files, with the manifest in its own `SnapshotStore`.
 A plain directory or unborn branch has no checkout commit, so all captured bytes go into
-the store. Reclaiming unreachable daemon objects is still open.
+the store. The store publishes complete objects by atomic rename. A later capture
+replaces a corrupt copy when it encounters the same content. Reclaiming unreachable
+daemon objects is still open.
 
 After the review transaction commits, the daemon pins that checkout commit along with the
 revision's other commits. It writes no uncommitted content to Git. A failed pin is visible
 as `pin_failed` while retries are pending. If Git pruned the commit between capture and
-pinning, or the repository is gone, the revision reports `pin_abandoned` and retries stop.
+pinning, the daemon pins the commits still available and reports the missing ones.
+A missing commit, repository or linked worktree registration produces `pin_abandoned`
+and stops retries.
 When an older revision has lost content, a new revision keeps the affected items unread
 and marks ranges it cannot map as missing. A thread without a recoverable anchor stays
 on its original revision.

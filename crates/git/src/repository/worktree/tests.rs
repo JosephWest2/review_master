@@ -9,6 +9,10 @@ fn git(dir: &Path, args: &[&str]) {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args([
                 "-c",
+                "maintenance.auto=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
                 "user.name=Test",
                 "-c",
                 "user.email=test@example.invalid"
@@ -53,7 +57,6 @@ fn same_tick_metadata_is_rechecked_in_index_and_cache() {
     let old = &head.files["f"];
     assert!(clean(&stat, cached, old.mode, (i64::MAX, 0)));
     assert!(!clean(&stat, cached, old.mode, tick));
-    let key = hash(reader.root.as_os_str().as_encoded_bytes(), Kind::Sha256).unwrap();
     let c = Candidate {
         path: "f".into(),
         index: Some(old.clone()),
@@ -62,16 +65,10 @@ fn same_tick_metadata_is_rechecked_in_index_and_cache() {
     let mut cache = Cache::default();
     cache.insert(tick, &c, &stat, Attributes::default(), old);
     assert!(cache.get(&c, &stat, &Attributes::default()).is_none());
-    // Also model a cache written by a clock with lower resolution
-    // than the process clock. Its on-disk timestamp ties the edit.
-    cache.insert((i64::MAX, 0), &c, &stat, Attributes::default(), old);
-    cache.save(store.as_ref(), &key).unwrap();
-    fs::File::open(tmp.path().join("store").join(format!("verified-{key}")))
-        .unwrap()
-        .set_modified(f.metadata().unwrap().modified().unwrap())
-        .unwrap();
+    cache.insert((tick.0 + 1, tick.1), &c, &stat, Attributes::default(), old);
+    cache.save(store.as_ref(), &reader.root).unwrap();
     assert!(
-        Cache::open(store.as_ref(), &key)
+        Cache::open(store.as_ref(), &reader.root)
             .get(&c, &stat, &Attributes::default())
             .is_none()
     );
@@ -93,7 +90,7 @@ fn hashing_timeout_is_explicit() {
     let dir = fs::File::open(tmp.path()).unwrap();
     fs::write(tmp.path().join("f"), "file").unwrap();
     let (_, name, stat) = locate(&dir, "f").unwrap().unwrap();
-    let mut content = Content::open(&dir, name, &stat).unwrap();
+    let mut content = Content::open(&dir, name, &stat, false, &reader.operation()).unwrap();
     let err = content
         .verify(
             &mut reader.operation(),
@@ -150,14 +147,13 @@ fn verified_over_budget_entries_compare_by_content() {
 
 #[test]
 fn untracked_limit_keeps_eligible_paths_and_counts_the_tail() {
-    let mut data = b"nested/\0first\0".to_vec();
+    let mut data = b"? nested/\0? first\0".to_vec();
     for _ in 0..40 {
-        data.extend_from_slice(b"bad/\0");
+        data.extend_from_slice(b"? bad/\0");
     }
-    data.extend_from_slice(b"second\0third\0fourth\0");
-    let (size, (prefix, extra)) =
-        untracked(io::BufReader::with_capacity(3, data.as_slice()), 2).unwrap();
-    assert_eq!(size, prefix.len());
+    data.extend_from_slice(b"? second\0? third\0? fourth\0H ");
+    let (prefix, extra) =
+        untracked(&mut io::BufReader::with_capacity(3, data.as_slice()), 2).unwrap();
     assert!(prefix.ends_with(b"second\0"));
     assert_eq!(extra, 11);
 }
@@ -206,7 +202,7 @@ fn touched_and_copied_files_do_not_consume_storage_budget() {
         for pass in 0..2 {
             let reader = reader();
             let mut op = reader.operation();
-            let s = op.capture(None, 5).unwrap();
+            let s = op.capture_at(None, 5, (i64::MAX, 0)).unwrap();
             assert!(
                 reader
                     .compare(&s, Some(&head))
@@ -268,11 +264,13 @@ fn measure_worktree() {
         );
         assert_eq!(shot.tree() == head.tree(), changed == 0);
     };
+    std::thread::sleep(Duration::from_millis(2100));
     measure("clean", 0);
     let time = std::time::SystemTime::now();
     for i in 0..50_000 {
         fs::File::open(path(i)).unwrap().set_modified(time).unwrap();
     }
+    std::thread::sleep(Duration::from_millis(2100));
     measure("touched", 0);
     measure("repeat", 0);
     fs::write(path(0), [b'y'; 10240]).unwrap();
@@ -305,4 +303,163 @@ fn content_exceeding_the_remaining_budget_stays_present_without_a_blob() {
     );
     assert_eq!(fs::read_dir(cache).unwrap().count(), 1);
     assert!(shot.tree().is_empty());
+}
+
+#[test]
+fn coarse_repository_fine_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let path = root.join("f");
+    fs::write(&path, "old").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "initial"]);
+    let store = Arc::new(DirectoryStore::new(tmp.path().join("store")).unwrap());
+    let reader = Reader::new(&root, store.clone()).unwrap();
+    let head = reader.snapshot("HEAD").unwrap();
+    let old = &head.files["f"];
+    let c = Candidate {
+        path: "f".into(),
+        index: Some(old.clone()),
+        extra: false,
+    };
+    // Edit 1 at t=S+0.3 s gets the coarse stamp (S, 0). Capture starts at S+0.5 s.
+    let f = fs::File::open(&path).unwrap();
+    let mut stat = rustix::fs::fstat(&f).unwrap();
+    let s = stat.st_mtime;
+    stat.st_mtime_nsec = 0;
+    stat.st_ctime = s;
+    stat.st_ctime_nsec = 0;
+    let before = (s as i64, 500_000_000);
+    let mut cache = Cache::default();
+    cache.insert(before, &c, &stat, Attributes::default(), old);
+    // The store uses its own clock.
+    cache.save(store.as_ref(), &reader.root).unwrap();
+    // Edit 2 at S+0.8 s, same size, same inode: coarse stamp is still (S, 0).
+    // The next capture loads the cache and looks the file up with the same stamp.
+    let hit = Cache::open(store.as_ref(), &reader.root).get(&c, &stat, &Attributes::default());
+    assert!(
+        hit.is_none(),
+        "stale cache hit for an edited file: {:?}",
+        hit.map(|e| e.id)
+    );
+    assert!(!verify::predates_index(&stat, before));
+    let safe = (before.0 + 3, 0);
+    cache.insert(safe, &c, &stat, Attributes::default(), old);
+    assert!(cache.get(&c, &stat, &Attributes::default()).is_some());
+    stat.st_ino += 1;
+    assert!(cache.get(&c, &stat, &Attributes::default()).is_none());
+}
+
+#[test]
+fn test_repositories_disable_automatic_maintenance() {
+    let tmp = tempfile::tempdir().unwrap();
+    for option in ["maintenance.auto", "gc.auto"] {
+        git(tmp.path(), &["config", "--get", option]);
+    }
+}
+
+#[test]
+fn staged_over_budget_content_keeps_its_fingerprint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reader = Reader::new(
+        tmp.path(),
+        Arc::new(DirectoryStore::new(tmp.path()).unwrap()),
+    )
+    .unwrap();
+    let mut shot = Snapshot::default();
+    let id = hash(b"staged", Kind::Sha1).unwrap();
+    shot.files.insert(
+        "f".into(),
+        Entry {
+            mode: 0o100644,
+            size: 6,
+            id: id.clone(),
+        },
+    );
+    reader
+        .operation()
+        .preserve_index(&mut shot, &BTreeSet::new(), &mut 0)
+        .unwrap();
+    assert!(shot.files["f"].unavailable());
+    assert_eq!(shot.fingerprints["f"], id);
+}
+
+#[test]
+fn changing_file_uses_one_bounded_read_and_is_not_cached() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let path = root.join("log");
+    fs::write(&path, "initial").unwrap();
+    git(&root, &["add", "."]);
+    fs::write(&path, "log\r\n").unwrap();
+    fs::write(root.join(".gitattributes"), "log text\n").unwrap();
+    let store = Arc::new(DirectoryStore::new(tmp.path().join("store")).unwrap());
+    let reader = Reader::new(&root, store.clone()).unwrap();
+    let mut op = reader.operation();
+    op.on_read = Some(Box::new(move |_| {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"+")
+            .unwrap();
+    }));
+    let shot = op.capture_at(None, MAX_BYTES, (i64::MAX, 0)).unwrap();
+    let id = &shot.files["log"].id;
+    assert_eq!(store.get(id, 100).unwrap(), b"log\n++");
+    assert_eq!(hash(b"log\n++", Kind::Sha1).unwrap(), *id);
+    assert!(
+        reader
+            .compare(&shot, None)
+            .unwrap()
+            .rows("log")
+            .unwrap()
+            .notices
+            .contains(&Notice::Changing)
+    );
+    assert!(store.verification(&reader.root).is_none());
+}
+
+#[test]
+fn timed_out_hashing_retains_completed_files_and_rechecks_missing_blobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    for name in ["a", "b"] {
+        fs::write(root.join(name), "old").unwrap();
+    }
+    git(&root, &["add", "."]);
+    for name in ["a", "b"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let dir = tmp.path().join("store");
+    let store = Arc::new(DirectoryStore::new(&dir).unwrap());
+    let reader = Reader::new(&root, store.clone()).unwrap();
+    let capture = |op: &mut Operation<'_>| op.capture_at(None, MAX_BYTES, (i64::MAX, 0));
+    let mut op = reader.operation();
+    op.on_read = Some(Box::new(|op| {
+        if op.file_bytes > 2 {
+            op.deadline = Instant::now();
+        }
+    }));
+    assert!(
+        capture(&mut op)
+            .unwrap_err()
+            .to_string()
+            .contains("timed out")
+    );
+    let mut op = reader.operation();
+    let shot = capture(&mut op).unwrap();
+    assert_eq!(op.file_bytes, 2);
+    let id = &shot.files["a"].id;
+    fs::remove_file(dir.join(id)).unwrap();
+    let mut op = reader.operation();
+    assert_eq!(capture(&mut op).unwrap().files, shot.files);
+    assert_eq!(op.file_bytes, 2);
+    assert_eq!(store.get(id, 10).unwrap(), b"a");
 }

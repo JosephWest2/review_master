@@ -136,6 +136,10 @@ impl Operation<'_> {
         if head.commit.is_none() {
             after["untracked"] = json!(head.untracked);
             after["checkout"] = json!(head.checkout);
+            if !head.changing.is_empty() {
+                after["changing_count"] = json!(head.changing.len());
+                after["changing"] = json!(head.changing.iter().take(32).collect::<Vec<_>>());
+            }
         }
         Ok(Prepared {
             identity: (head.omitted_count == 0
@@ -257,11 +261,29 @@ impl Kind for Code {
         {
             return Err(core::Error::Permanent("repository no longer exists".into()));
         }
-        let reader = self.reader(scope).map_err(invalid)?;
+        let reader = self.reader(scope).map_err(|e| {
+            // A linked worktree may retain its .git file after the
+            // registered administrative directory has disappeared.
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+            {
+                core::Error::Permanent("repository no longer exists".into())
+            } else {
+                invalid(e)
+            }
+        })?;
         let mut op = reader.operation();
-        op.check_pins(&refs)?;
+        let missing = op.check_pins(&mut refs)?;
         op.update_refs(review, Some((revision.number, refs)))
-            .map_err(invalid)
+            .map_err(invalid)?;
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(core::Error::Permanent(format!(
+                "missing local commit {}",
+                missing.join(", ")
+            )))
+        }
     }
     fn cleanup(&self, scope: &str, review: Id) -> core::Result<()> {
         if !Path::new(scope).try_exists().map_err(core::Error::Io)? {
