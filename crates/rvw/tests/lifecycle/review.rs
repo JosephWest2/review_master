@@ -2098,6 +2098,88 @@ fn settings_branch_batch_uses_the_project_on_each_side() {
 }
 
 #[test]
+fn settings_scoped_file_edits_audit_both_branches() {
+    for offline in [false, true] {
+        let h = Home::repo();
+        h.git(&["branch", "topic"]);
+        h.project("review.require_blocking=true\nunknown.key=1");
+        let repo = h.root.path().join("repo").canonicalize().unwrap();
+        let config = h.config_file();
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let text = format!(
+            "[repo.{:?}]\nrepository.default_branch='topic'\nreview.require_blocking=false\n",
+            repo.to_str().unwrap()
+        );
+        h.rvw(&["config", "log"]);
+        let mut after = json!(0);
+        for (file, blocking) in [(text.as_str(), false), ("", true)] {
+            if offline {
+                h.stop();
+            }
+            fs::write(&config, file).unwrap();
+            let log = h.rvw(&["config", "log"]);
+            let edit = log["events"].as_array().unwrap().last().unwrap();
+            assert_eq!(edit["by"], "file");
+            let policy = &edit["changes"][1];
+            assert_eq!(policy["key"], "review.require_blocking");
+            assert_eq!(policy["before"], !blocking);
+            assert_eq!(policy["after"], blocking);
+            let notices = h.owner("settings_events", json!({"after":after}));
+            let events = notices["events"].as_array().unwrap();
+            let notice = events.iter().find(|e| e["id"] == edit["id"]).unwrap();
+            assert_eq!(notice["changes"], edit["changes"]);
+            let warning = events.iter().find(|e| e["name"] == "settings.warning");
+            assert_eq!(warning.is_some(), blocking);
+            if let Some(warning) = warning {
+                assert_eq!(warning["repo"], json!(repo));
+                assert_eq!(warning["warnings"][0]["repository"]["key"], "unknown.key");
+            }
+            after = edit["id"].clone();
+            assert_eq!(
+                h.rvw(&["guidelines"])["policy"]["require_blocking"],
+                blocking
+            );
+        }
+    }
+}
+
+#[test]
+fn settings_file_with_unavailable_checkout_still_applies() {
+    let h = Home::repo();
+    let root = h.root.path().join("old");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join(".git"), "unavailable").unwrap();
+    let config = h.config_file();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        config,
+        format!(
+            "review.undo_ms=42000\n[repo.{:?}]\nreview.require_read=true\n",
+            root.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        h.rvw(&["config", "get", "review.undo_ms"])["settings"][0]["value"],
+        42000
+    );
+    let events = h.owner("settings_events", json!({"after":0}));
+    assert!(
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "settings.warning" && e["repo"] == json!(root))
+    );
+    h.rvw(&["config", "set", "viewer.default_layout=split"]);
+    h.stop();
+    assert_eq!(
+        h.rvw(&["config", "get", "review.undo_ms"])["settings"][0]["value"],
+        42000
+    );
+}
+
+#[test]
 fn settings_undo_restores_branch_policy_and_warnings() {
     let h = Home::repo();
     h.git(&["branch", "topic"]);

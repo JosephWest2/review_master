@@ -266,20 +266,115 @@ impl Manager {
         result
     }
 
-    async fn refresh<'a>(&'a self, lock: Writer<'a>) -> Result<Writer<'a>> {
+    async fn read_file(&self, old: &User) -> Result<User> {
         let dir = self.dir.clone();
         let mut file = tokio::task::spawn_blocking(move || User::read(&dir))
             .await
             .map_err(|_| Error::Panic)??;
-        let old = self.snapshot().0;
-        put(&mut file, "", SECRET, at(&old, "", SECRET).clone());
-        if old != file {
-            self.commit(lock, "file".into(), file, None, &[], None)
-                .await?;
+        put(&mut file, "", SECRET, at(old, "", SECRET).clone());
+        Ok(file)
+    }
+
+    async fn refresh<'a>(&'a self, mut lock: Writer<'a>) -> Result<Writer<'a>> {
+        loop {
+            let old = self.snapshot().0;
+            let file = self.read_file(&old).await?;
+            if old == file {
+                return Ok(lock);
+            }
+            let scopes: BTreeSet<_> = old
+                .0
+                .keys()
+                .chain(file.0.keys())
+                .filter(|s| !s.is_empty() && old.0.get(*s) != file.0.get(*s))
+                .cloned()
+                .collect();
+            if scopes.is_empty() {
+                self.commit(lock, "file".into(), file, None, &[], None)
+                    .await?;
+            } else {
+                drop(lock);
+                let (file, projects) = self.project_changes(old.clone(), file, scopes).await?;
+                lock = self.writer.lock().await;
+                // Another writer or a later hand edit may have replaced either
+                // side of the comparison while Git was reading the policies.
+                if self.snapshot().0 != old || self.read_file(&old).await? != file {
+                    continue;
+                }
+                self.commit_scoped(lock, "file".into(), file, &projects, None)
+                    .await?;
+            }
             return Ok(self.writer.lock().await);
         }
-        Ok(lock)
     }
+
+    // Both undo and a file edit can change several repository sections at once.
+    // Resolve only the affected repositories, outside the settings writer.
+    async fn project_changes(
+        &self,
+        old: User,
+        next: User,
+        scopes: BTreeSet<String>,
+    ) -> Result<(User, Vec<(Project, Project)>)> {
+        let code = self.code.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut projects = Vec::new();
+            for scope in scopes {
+                // A repository may have been removed since the change.
+                if matches!(Path::new(&scope).join(".git").try_exists(), Ok(false)) {
+                    continue;
+                }
+                let pair = code
+                    .reader(&scope)
+                    .map_err(|e| {
+                        if rvw_git::exhausted(&e) {
+                            Error::Descriptors
+                        } else {
+                            invalid("Cannot open repository")
+                        }
+                    })
+                    .and_then(|reader| {
+                        Ok((
+                            Project::load(&reader, &old)?,
+                            Project::load(&reader, &next)?,
+                        ))
+                    });
+                match pair {
+                    Ok(projects_for_scope) => projects.push(projects_for_scope),
+                    Err(Error::Descriptors) => return Err(Error::Descriptors),
+                    Err(_) => {
+                        let missing = Project::unavailable(scope);
+                        projects.push((missing.clone(), missing));
+                    }
+                }
+            }
+            Ok::<_, Error>((next, projects))
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
+    async fn commit_scoped(
+        &self,
+        lock: Writer<'_>,
+        by: String,
+        next: User,
+        projects: &[(Project, Project)],
+        id: Option<i64>,
+    ) -> Result<Value> {
+        let mut warnings = Vec::new();
+        for (_, after) in projects {
+            self.report_warnings(Some(after)).await?;
+            warnings.extend_from_slice(&after.warnings);
+        }
+        let pairs = projects.iter().map(|(a, b)| (a, b)).collect::<Vec<_>>();
+        let mut result = self.commit(lock, by, next, None, &pairs, id).await?;
+        if !warnings.is_empty() {
+            result["warnings"] = json!(warnings);
+        }
+        Ok(result)
+    }
+
     async fn commit(
         &self,
         mut lock: Writer<'_>,
@@ -468,46 +563,13 @@ impl Manager {
                 return self.commit(lock, by, next, None, &[], id).await;
             }
             drop(lock);
-            let code = self.code.clone();
-            let (next, projects) = tokio::task::spawn_blocking(move || {
-                let mut projects = Vec::new();
-                for scope in scopes {
-                    // A repository may have been removed since the change.
-                    if !Path::new(&scope).join(".git").try_exists()? {
-                        continue;
-                    }
-                    let reader = code.reader(&scope).map_err(|e| {
-                        if rvw_git::exhausted(&e) {
-                            Error::Descriptors
-                        } else {
-                            invalid("Cannot open repository")
-                        }
-                    })?;
-                    let before = Project::load(&reader, &old)?;
-                    let after = Project::load(&reader, &next)?;
-                    projects.push((before, after));
-                }
-                Ok::<_, Error>((next, projects))
-            })
-            .await
-            .map_err(|_| Error::Panic)??;
-
+            let (next, projects) = self.project_changes(old, next, scopes).await?;
             let lock = self.refresh(self.writer.lock().await).await?;
             // Recheck conflicts for the original id and preserve intervening writes.
             if self.current.read().unwrap().1 != versions {
                 continue;
             }
-            let mut warnings = Vec::new();
-            for (_, after) in &projects {
-                self.report_warnings(Some(after)).await?;
-                warnings.extend_from_slice(&after.warnings);
-            }
-            let pairs = projects.iter().map(|(a, b)| (a, b)).collect::<Vec<_>>();
-            let mut result = self.commit(lock, by, next, None, &pairs, id).await?;
-            if !warnings.is_empty() {
-                result["warnings"] = json!(warnings);
-            }
-            return Ok(result);
+            return self.commit_scoped(lock, by, next, &projects, id).await;
         }
     }
 

@@ -160,6 +160,20 @@ pub struct Project {
 }
 
 impl Project {
+    // A file can still name a checkout that has been moved or become unreadable.
+    // Its policy cannot be used, but other settings must remain editable.
+    pub(super) fn unavailable(scope: String) -> Self {
+        let mut project = Self {
+            scope,
+            ..Self::default()
+        };
+        project.warn(
+            ".review-master",
+            "Cannot open repository to read its settings",
+        );
+        project
+    }
+
     pub fn load(reader: &Reader, user: &User) -> Result<Self> {
         let scope = reader
             .main_worktree()

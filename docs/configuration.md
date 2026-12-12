@@ -75,7 +75,9 @@ source (proposed). The terminal alone cannot identify who ran the command. With
 two settings together. The result has one id, a `changes` array with each effective
 `before` and `after` and the stored layer's `old` and `new`, and a `restart` flag.
 When a repository change selects another branch, `before` uses the previous branch.
-`after` and the warnings use the newly selected branch.
+`after` and the warnings use the newly selected branch. This applies to undo and to
+hand edits, including edits made while the daemon was stopped. If a checkout named
+in the file cannot be opened, the daemon warns and still applies the user settings.
 A null layer value means there is no override. An unchanged batch returns id zero.
 Use JSON for arrays and objects. A bare word is a string. A value of `-` reads text from
 standard input. The ordinary `--input` form accepts a JSON object too.
