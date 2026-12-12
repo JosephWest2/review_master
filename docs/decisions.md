@@ -1315,3 +1315,27 @@ an optional mark on an item beside its section.
 
 [Mockup C9](mockups/README.md#c9-sections-the-agent-named) shows a list arranged this way.
 
+## D33: An item the owner added is the owner's
+
+**Status.** Proposed, 2026-12-12, by the agent orchestrating the build, to settle a bug found in
+review. Not yet confirmed by the owner. It is built this way in the store.
+
+**The problem.** A reading list is written by an agent and the owner can add to it
+([D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list)). When the agent then sent a
+new list, by amending or with a new revision, an item the owner had added could disappear without
+anyone being told.
+
+**The rule.** An item the owner added stays until the owner removes it. An agent's new list
+replaces the items agents wrote and keeps the owner's, with their check-offs. Where the agent's
+list names the same place as one of the owner's items there is one entry: it stays the owner's,
+keeps the check-off, and takes the agent's newer note and position
+([review-model.md](review-model.md#who-chooses-the-list)).
+
+**Open.**
+
+- An agent can rewrite the note on an owner's item by listing the same place, and the owner's
+  text is not kept. Whether that is right is for the owner, with
+  [D32](#d32-the-sections-of-a-reading-list-are-free-form).
+- The owner has no way yet to remove one item, and an owner's item whose file is gone from a new
+  revision has no defined fate. Both are tracked in issue #22.
+
