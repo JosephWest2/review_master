@@ -1,0 +1,196 @@
+import {
+  createEffect,
+  createSignal,
+  Index,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
+import { Icon } from "../Icon";
+import { Markdown } from "../Markdown";
+import { type Anchor, describe, type Thread } from "./model";
+
+export function Blurb(props: {
+  anchor: Anchor;
+  rect?: DOMRect;
+  thread?: Thread;
+  draft: string;
+  hold: boolean;
+  active: boolean;
+  pending: boolean;
+  close: () => void;
+  change: (body: string) => void;
+  send: (body: string) => void;
+  state: (resolved: boolean) => void;
+  next?: () => void;
+}) {
+  let box!: HTMLElement, input!: HTMLTextAreaElement, log!: HTMLDivElement;
+  const [body, setBody] = createSignal(props.draft);
+  const initial = props.thread?.comments.length ?? 0;
+  const published = () => props.thread?.comments.some((c) => !c.draft);
+  const held = () => props.hold || (!!props.thread && !published());
+  const label = () => describe(props.anchor);
+  const submit = () => {
+    if (!props.pending && body().trim()) props.send(body());
+  };
+  onMount(() => {
+    const point = props.rect;
+    const position = () => {
+      if (point)
+        box.style.maxHeight = `min(36rem,calc(100dvh - 16px),max(18rem,${Math.max(point.top, innerHeight - point.bottom) - 22}px))`;
+      const left = point?.x ?? (innerWidth - box.offsetWidth) / 2;
+      const above = point && point.y > innerHeight / 2;
+      const top = point
+        ? above
+          ? point.y - box.offsetHeight - 12
+          : point.bottom + 6
+        : (innerHeight - box.offsetHeight) / 2;
+      box.style.left = `${Math.max(8, Math.min(left, innerWidth - box.offsetWidth - 8))}px`;
+      box.style.top = `${Math.max(8, Math.min(top, innerHeight - box.offsetHeight - 8))}px`;
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(box);
+    window.addEventListener("resize", position);
+    const outside = (e: PointerEvent) => {
+      if (
+        e.target instanceof Element &&
+        !box.contains(e.target) &&
+        !e.target.closest("dialog")
+      )
+        props.close();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    onCleanup(() => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+      document.removeEventListener("pointerdown", outside, true);
+    });
+    (input ?? box).focus({ preventScroll: true });
+    if (input) input.setSelectionRange(input.value.length, input.value.length);
+  });
+  createEffect(() => {
+    const count = props.thread?.comments.length;
+    if (count)
+      queueMicrotask(() => {
+        if (log) log.scrollTop = log.scrollHeight;
+      });
+  });
+  return (
+    <section
+      ref={box}
+      class="blurb"
+      role="dialog"
+      tabindex="-1"
+      aria-label={props.thread ? "Discussion" : "Comment"}
+      onKeyDown={(e) => {
+        if (e.isComposing) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          props.close();
+        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          submit();
+        }
+      }}
+    >
+      <div class="blurbTitle">
+        <b class="cut" title={label()}>
+          {label()}
+        </b>
+        <Show when={props.next}>
+          <button type="button" onClick={() => props.next?.()}>
+            Next thread
+          </button>
+        </Show>
+        <button type="button" aria-label="Close" onClick={props.close}>
+          <Icon name="close" />
+        </button>
+      </div>
+      <Show when={props.thread}>
+        {(t) => (
+          <>
+            <div class="threadState">
+              <strong>{published() ? t().state : "Held"}</strong>
+              <Show when={t().addressed_in}>in r{t().addressed_in}</Show>
+              <Show when={t().claimed_by}>Claimed by {t().claimed_by}</Show>
+              <Show when={t().intent}>
+                Original label · {t().intent?.replaceAll("_", " ")}
+              </Show>
+              <Show when={t().outdated}>Outdated · r{t().revision}</Show>
+              <div class="spacer" />
+              <Show when={published() && props.active}>
+                <Show when={t().state !== "resolved"}>
+                  <button type="button" onClick={() => props.state(true)}>
+                    Resolve
+                  </button>
+                </Show>
+                <Show when={t().state !== "open"}>
+                  <button type="button" onClick={() => props.state(false)}>
+                    Reopen
+                  </button>
+                </Show>
+              </Show>
+            </div>
+            <div ref={log} class="threadLog" aria-live="polite">
+              <Show when={t().outdated && t().original.quote}>
+                <pre>{t().original.quote}</pre>
+              </Show>
+              <Index each={t().comments}>
+                {(comment, i) => (
+                  <div class="reply">
+                    <b>
+                      {comment().by === "agent" ? comment().session : "You"}
+                      {comment().draft ? " · Held" : ""}
+                    </b>
+                    <Show
+                      when={i >= initial && comment().by === "agent"}
+                      fallback={<Markdown text={comment().body} />}
+                    >
+                      <details>
+                        <summary class="cut">{comment().body}</summary>
+                        <Markdown text={comment().body} />
+                      </details>
+                    </Show>
+                  </div>
+                )}
+              </Index>
+            </div>
+          </>
+        )}
+      </Show>
+      <Show when={props.active}>
+        <textarea
+          ref={input}
+          rows={props.thread ? 2 : 4}
+          aria-label={props.thread ? "Reply" : "Comment"}
+          placeholder={props.thread ? "Write a reply…" : "Write a comment…"}
+          value={body()}
+          readOnly={props.pending}
+          onInput={(e) => {
+            const value = e.currentTarget.value;
+            setBody(value);
+            props.change(value);
+          }}
+        />
+        <div class="blurbActions">
+          <span>
+            <kbd>Esc</kbd> Keep draft
+          </span>
+          <div class="spacer" />
+          <button
+            type="button"
+            class="btn primary"
+            disabled={!body().trim() || props.pending}
+            onClick={submit}
+          >
+            {held() ? "Hold" : props.thread ? "Reply" : "Post"}{" "}
+            <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} Enter</kbd>
+          </button>
+        </div>
+      </Show>
+    </section>
+  );
+}

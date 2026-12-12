@@ -8,6 +8,7 @@ import {
   type ListDestination,
   request,
 } from "./api";
+import type { Thread } from "./comments/model";
 import { Icon } from "./Icon";
 import { Overlay } from "./Overlay";
 
@@ -17,6 +18,7 @@ function ranges(lines?: Interval[]) {
 export function Reading(props: {
   items: Item[];
   checks: Checks;
+  threads: Thread[];
   changed: string[];
   selected?: string;
   editable: boolean;
@@ -105,6 +107,30 @@ export function Reading(props: {
             const item = () => record()?.item;
             const target = () => item()?.target;
             const read = () => Object.hasOwn(props.checks, id);
+            const openThreads = createMemo(
+              () =>
+                props.threads.filter((t) => {
+                  const a = t.anchor.data,
+                    row = target();
+                  if (
+                    !a ||
+                    !row ||
+                    t.outdated ||
+                    t.state !== "open" ||
+                    a.path !== row.path ||
+                    t.comments.every((c) => c.draft)
+                  )
+                    return false;
+                  if (
+                    !a.lines ||
+                    !(row.lines?.length || row.base_lines?.length)
+                  )
+                    return true;
+                  const [first, last] = a.lines;
+                  const ranges = a.side === "base" ? row.base_lines : row.lines;
+                  return ranges?.some(([a, b]) => first <= b && last >= a);
+                }).length,
+            );
             const range = () =>
               [
                 target()?.base_lines ? `−${ranges(target()?.base_lines)}` : "",
@@ -153,6 +179,11 @@ export function Reading(props: {
                   >
                     <span class="cut">{basename(target()?.path ?? "")}</span>
                     <small class="cut">{range()}</small>
+                    <Show when={openThreads()}>
+                      <small class="warning" title="Open threads">
+                        ● {openThreads()}
+                      </small>
+                    </Show>
                     <Show
                       when={target()?.missing}
                       fallback={

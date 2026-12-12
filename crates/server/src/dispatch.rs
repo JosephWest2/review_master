@@ -610,11 +610,36 @@ impl Api {
             }
             return Err(invalid("Supply a repository path"));
         }
+        if matches!(action, "human_reply" | "resolve") {
+            let thread = core::thread_id::parse::<serde_json::Error>(
+                v["thread_id"].as_str().unwrap_or_default(),
+            )
+            .map_err(|_| invalid("Expected a thread id such as th_1"))?;
+            if action == "human_reply" {
+                self.store
+                    .human_reply(thread, decode(v["body"].take())?, false)
+                    .await?;
+            } else {
+                self.store
+                    .resolve(thread, decode(v["resolved"].take())?)
+                    .await?;
+            }
+            return Ok(json!({"received":true}));
+        }
         let id = review(&v["review_id"])?;
-        if matches!(action, "opened" | "close_review" | "undo_response") {
+        if matches!(
+            action,
+            "opened" | "close_review" | "undo_response" | "hold_comments" | "publish"
+        ) {
             match action {
                 "opened" => self.store.opened(id).await?,
                 "close_review" => self.store.close(id).await?,
+                "hold_comments" => {
+                    self.store
+                        .hold_comments(id, decode(v["hold"].take())?)
+                        .await?
+                }
+                "publish" => self.store.publish(id).await?,
                 _ => self.store.undo(id).await?,
             }
             return Ok(json!({"received":true}));
@@ -635,7 +660,6 @@ impl Api {
                             revision,
                         },
                         v["anchor"].take(),
-                        decode(v["intent"].take())?,
                         decode(v["body"].take())?,
                         false,
                     )

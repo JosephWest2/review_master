@@ -37,7 +37,9 @@ export function Palette(props: { commands: Command[]; close: () => void }) {
       <p class="hint">
         Use arrows, Page Up, Page Down, Home and End to read. Hold Shift to
         select lines. Drag to select text or double-click a word. Ctrl or Cmd +
-        C copies the selection.
+        C copies the selection. After a jump, arrows move by line or name. In a
+        comment, Enter starts a line, Ctrl or Cmd + Enter posts and Escape keeps
+        a draft.
       </p>
     </Overlay>
   );

@@ -287,9 +287,19 @@ fn run(stdio: bool) {
     assert_eq!(added["items"][0]["added_by"]["session"], "author");
     home.gate(false);
     agent.start("wait_for_feedback", json!({"reviews":[id]}));
-    let thread=home.owner("comment",json!({"review_id":id,"revision":1,"intent":"must_fix","body":"Fix rvwt_ and rvwb_","anchor":{"path":"f","lines":[1,1]}}));
+    let thread=home.owner("comment",json!({"review_id":id,"revision":1,"body":"Fix rvwt_ and rvwb_","anchor":{"path":"f","lines":[1,1]}}));
     let feedback = agent.finish();
     assert_eq!(feedback["events"][0]["type"], "thread.created");
+    assert_eq!(
+        feedback["events"][0]["thread"]["comments"][0]["body"],
+        "Fix rvwt_ and rvwb_"
+    );
+    assert!(feedback["events"][0]["thread"].get("intent").is_none());
+    assert!(
+        feedback["reviews"][id.as_str().unwrap()]
+            .get("open_must_fix")
+            .is_none()
+    );
     let threads = agent.call("list_reviews", json!({"repo":repo,"open_threads":true}));
     assert_eq!(threads["threads"][0]["id"], thread["thread_id"]);
     let answer = json!({"review_id":id,"revision":1,"option":"reject","note":"Change it"});
@@ -1345,7 +1355,7 @@ fn held_private_waits_leave_room_for_list_and_gate() {
     success(home.agent().arg("list").output().unwrap());
     home.gate(false);
     assert!(start.elapsed() < Duration::from_secs(5));
-    home.owner("comment",json!({"review_id":"rv_1","revision":1,"intent":"must_fix","body":"Update","anchor":{"path":"f","lines":[1,1]}}));
+    home.owner("comment",json!({"review_id":"rv_1","revision":1,"body":"Update","anchor":{"path":"f","lines":[1,1]}}));
     for mut wait in waits {
         let mut response = String::new();
         wait.read_to_string(&mut response).unwrap();
@@ -1729,7 +1739,7 @@ fn settings_restart_preserves_claims_and_applies_offline_edits_once() {
         let thread = h.owner(
             "comment",
             json!({
-                "review_id": review["review_id"], "revision": 1, "intent": "must_fix",
+                "review_id": review["review_id"], "revision": 1,
                 "body": "Update", "anchor": {"path":"f","lines":[1,1]}
             }),
         );

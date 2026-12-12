@@ -530,32 +530,46 @@ impl Operation<'_> {
         let quote = if let Some([a, b]) = loc.lines {
             summary.push_str(&format!(":{a}-{b}"));
             let file = view.render(self, &loc.path)?;
-            let mut lines: Vec<_> = file
-                .rows
-                .iter()
-                .filter(|r| target.selects(r))
-                .map(|r| r.text.as_str())
-                .collect();
-            if let Some([start, end]) = loc.columns {
-                ensure!(
-                    start > 0 && end > 0 && (a != b || start <= end),
-                    "invalid anchor columns"
-                );
-                let first = lines[0]
-                    .char_indices()
-                    .nth(start - 1)
-                    .context("column outside line")?
-                    .0;
-                let last = lines.len() - 1;
-                let (offset, ch) = lines[last]
-                    .char_indices()
-                    .nth(end - 1)
-                    .context("column outside line")?;
-                lines[last] = &lines[last][..offset + ch.len_utf8()];
-                lines[0] = &lines[0][first..];
+            let mut text = String::new();
+            for row in file.rows.iter().filter(|r| target.selects(r)) {
+                let n = if base { row.base } else { row.head };
+                let mut from = 0;
+                let mut to = row.text.len();
+                let mut ending = n != Some(b);
+                if let Some([start, end]) = loc.columns {
+                    ensure!(
+                        start > 0 && end > 0 && (a != b || start <= end),
+                        "invalid anchor columns"
+                    );
+                    // The boundary after the text names the line ending as a
+                    // unit, so even a selection of just CRLF is representable.
+                    let boundary = |column: usize| {
+                        row.text
+                            .char_indices()
+                            .map(|(i, _)| i)
+                            .chain(std::iter::once(row.text.len()))
+                            .nth(column - 1)
+                            .context("column outside line")
+                    };
+                    if n == Some(a) {
+                        from = boundary(start)?;
+                    }
+                    if n == Some(b) {
+                        let offset = boundary(end)?;
+                        if let Some(ch) = row.text[offset..].chars().next() {
+                            to = offset + ch.len_utf8();
+                        } else {
+                            ensure!(!row.ending.is_empty(), "column outside line");
+                            ending = true;
+                        }
+                    }
+                }
+                text.push_str(&row.text[from..to]);
+                if ending {
+                    text.push_str(&row.ending);
+                }
+                ensure!(text.len() <= 65536, "anchor quote too large");
             }
-            let text = lines.join("\n");
-            ensure!(text.len() <= 65536, "anchor quote too large");
             Some(text)
         } else {
             ensure!(loc.columns.is_none(), "columns require lines");
@@ -603,15 +617,20 @@ impl Operation<'_> {
             let base = loc.side.as_deref() == Some("base");
             for row in file.rows {
                 let n = if base { row.base } else { row.head };
-                if n == Some(first) && start > row.text.chars().count()
-                    || n == Some(last) && end > row.text.chars().count()
-                {
+                let limit = row.text.chars().count() + usize::from(!row.ending.is_empty());
+                if n == Some(first) && start > limit || n == Some(last) && end > limit {
                     return Ok(None);
                 }
             }
         }
         let current = self.quote(&new, loc)?;
-        Ok((anchor.quote == current.quote).then_some(current))
+        // Earlier versions normalized internal separators to LF.
+        Ok((anchor.quote == current.quote
+            || current
+                .quote
+                .as_ref()
+                .is_some_and(|q| anchor.quote.as_ref() == Some(&q.replace("\r\n", "\n"))))
+        .then_some(current))
     }
 }
 

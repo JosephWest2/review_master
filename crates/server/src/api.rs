@@ -507,7 +507,7 @@ pub(super) fn routes(api: Api) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rvw_core::{Intent, Reply, Target};
+    use rvw_core::{Reply, Target};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -652,7 +652,6 @@ mod tests {
                     kind: "code".into(),
                 },
                 Value::Null,
-                Intent::Note,
                 "test".into(),
                 false,
             )

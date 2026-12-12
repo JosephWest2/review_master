@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+
+const bidi = "hello שלום עולם done";
+const rows = Array.from({ length: 10 }, (_, i) => `row ${i + 1}`);
+const extra = [...rows.slice(0, 5), bidi, "another", ...rows.slice(5), "last"];
+// A changed line gives unified view a distinct base-side starting point.
+const common = rows.with(2, "changed 3");
+const large = (side) =>
+  Array.from({ length: 2000 }, (_, i) => `${i >= 100 && i < 1100 ? side : "row"} ${i + 1}`);
+
+export function selectionFiles(side) {
+  return {
+    "changes.txt": large(side),
+    "deletions.txt": side === "base" ? extra : common,
+    "additions.txt": side === "head" ? extra : common,
+  };
+}
+
+export async function browserSelections(page, { agent, review }) {
+  const press = (key) => page.keyboard.press(key);
+  const code = page.locator(".code");
+  const field = page.locator(".blurb textarea");
+  async function jump(side, line) {
+    await press("Control+g");
+    await page.getByLabel("Line side").selectOption(side);
+    await page.getByLabel("Line number").fill(String(line));
+    await press("Enter");
+    await page.getByLabel("Line number").waitFor({ state: "detached" });
+  }
+  for (const layout of ["unified", "split"]) {
+    for (const side of ["head", "base"]) {
+      const other = side === "head" ? "base" : "head";
+      let path;
+      async function open(file) {
+        path = file;
+        await page.goto(review.items.find((i) => i.path === path).url);
+        await code.locator(".source").first().waitFor();
+        if (layout === "split") {
+          await press("s");
+          await page.locator(".code.split .source").first().waitFor();
+        }
+        await code.focus();
+      }
+      async function check(name, expected, lines, quote, columns = null) {
+        const body = `${layout} ${side} ${name}`;
+        await press("c");
+        await field.fill(body);
+        await field.press("Control+Enter");
+        await field.waitFor({ state: "detached" });
+        const { threads } = agent("status", { review_id: review.review_id });
+        const { original } = threads.find((t) => t.comments[0].body === body);
+        assert.deepEqual(original.data, { path, side: expected, lines, columns }, body);
+        assert.equal(original.quote, quote, body);
+      }
+
+      // Neither copy nor a visit to the last page should be necessary.
+      await open("changes.txt");
+      await press("z");
+      await code.locator("#row-0").filter({ hasText: "row 98" }).waitFor();
+      await jump(side, layout === "unified" && side === "base" ? 101 : 99);
+      await press("Control+a");
+      await check("collapsed", side, [98, 1103], large(side).slice(97, 1103).join("\n"));
+
+      await open(side === "base" ? "deletions.txt" : "additions.txt");
+      const source = code.locator(".source").filter({ hasText: bidi });
+      for (const [word, column] of [
+        ["עולם", 12],
+        ["שלום", 7],
+      ]) {
+        const [x, y] = await source.evaluate((node, word) => {
+          const range = document.createRange();
+          const offset = node.textContent.indexOf(word);
+          range.setStart(node.firstChild, offset);
+          range.setEnd(node.firstChild, offset + word.length);
+          const box = range.getBoundingClientRect();
+          return [box.left + box.width / 2, box.top + box.height / 2];
+        }, word);
+        await page.mouse.dblclick(x, y);
+        await check(word, side, [6, 6], word, [column, column + 3]);
+      }
+
+      if (layout === "unified") {
+        // The shared row is line 8 on the selected side and 6 on the other.
+        // Check the anchor delivered to the agent after each gesture.
+        const at = (text, offset) =>
+          code
+            .locator(".source")
+            .filter({ hasText: text })
+            .first()
+            .evaluate((node, i) => {
+              const range = document.createRange();
+              range.setStart(node.firstChild, i);
+              range.collapse(true);
+              const box = range.getBoundingClientRect();
+              return [box.left + 0.25, box.top + box.height / 2];
+            }, offset);
+        async function dragTo(text, offset, from = bidi) {
+          await page.mouse.move(...(await at(from, 0)));
+          await page.mouse.down();
+          await page.mouse.move(...(await at(text, offset)), { steps: 10 });
+          await page.mouse.up();
+        }
+        async function extendTo(text, offset) {
+          await page.keyboard.down("Shift");
+          await page.mouse.click(...(await at(text, offset)));
+          await page.keyboard.up("Shift");
+        }
+        const shared = await at("row 6", 3);
+        await dragTo("row 6", 3);
+        await page.mouse.move(...(await at("row 6", 1)));
+        await check("shared drag", side, [6, 8], `${bidi}\nanother\nrow`, [1, 3]);
+
+        await jump(side, 6);
+        await press("Shift+ArrowDown");
+        await press("Shift+ArrowDown");
+        await page.mouse.move(...shared);
+        await check("shared keyboard", side, [6, 8], `${bidi}\nanother\nrow 6`);
+        await page.mouse.move(...(await at("row 7", 3)));
+        const headLine = side === "base" ? 6 : 8;
+        await check("outside selection", "head", [headLine + 1, headLine + 1], "row 7");
+
+        await dragTo(bidi, 4);
+        await extendTo("row 6", 3);
+        await check("shift click", side, [6, 8], `${bidi}\nanother\nrow`, [1, 3]);
+
+        // A drag up to the first column ends with the previous newline.
+        await dragTo("row 6", 0);
+        await page.mouse.move(...(await at("row 7", 3)));
+        await page.mouse.move(...shared);
+        await check("past newline", "head", [headLine, headLine], "row 6");
+        await page.mouse.move(...(await at("another", 3)));
+        await check("on newline", side, [6, 7], `${bidi}\nanother\n`, [1, 8]);
+
+        if (side === "base") {
+          // A deletion is a valid display boundary for a head selection.
+          for (const [action, before] of [
+            ["extend", "row 4"],
+            ["shrink", "row 6"],
+          ]) {
+            await dragTo(before, 3, "row 4");
+            await extendTo("another", 4);
+            await check(`${action} on deletion`, "base", [7, 7], "another");
+            await page.mouse.move(...(await at("row 5", 3)));
+            await check(`${action} to gap`, "head", [4, 5], "row 4\nrow 5\n", [1, 6]);
+          }
+        }
+      }
+
+      await jump(side, 6);
+      await press("Shift+ArrowDown");
+      await press("Shift+ArrowDown");
+      await press("Escape");
+      const active = layout === "split" ? side : "head";
+      const line = active === side ? 8 : 6;
+      await check("cleared", active, [line, line], "row 6");
+
+      await jump(other, 3);
+      await press("Shift+End");
+      await check("past gap", other, [3, 10], common.slice(2).join("\n"));
+
+      await jump(other, 4);
+      await press("Alt+ArrowDown");
+      await check("next change", side, [6, 6], bidi);
+    }
+  }
+}

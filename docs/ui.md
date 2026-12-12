@@ -372,7 +372,7 @@ The target is the first of these that applies:
    scrolled out of view, stays selected for copying and stops being the target.
 3. **A place a key jumped to**, until the pointer moves. *(Proposed.)* When a key takes you
    somewhere (the next change, a search match, a line number, an entry in the symbols list or the
-   location list), that place is marked and is the target. A movement of a few pixels does not
+   location list), that place is marked and is the target. A movement of up to four pixels does not
    count, so a nudged mouse does not lose it.
 4. **The code under the pointer.**
 5. **The last code target**, when the pointer is somewhere else: on a panel, in the chat, on the
@@ -518,6 +518,32 @@ feedback, as you go or held until you respond, as
 [review-model.md](review-model.md#feedback-as-you-go) describes. It is not answered on the spot.
 For an answer now, ask the assistant with `q`.
 
+In the review client, **Feedback** in the footer holds the file and review commands,
+the switch **Hold until I publish**, the count of held messages and **Publish**.
+Use **Read threads** and **Next thread** to go through conversations one at a time,
+including whole-file, review and outdated threads. An outdated thread shows the
+original quote. The reading list counts open published threads on its ranges.
+
+Escape keeps unfinished text in this tab through a reload. Return to its marker or
+repeat the file or review command to continue. Emptying the box clears that draft.
+Only posting sends text to the daemon. A posted message marked *Held* is private
+until publication or delivery of a response. A dashed marker indicates a draft,
+a blue edge indicates a new reply and a grey marker indicates resolution.
+Click a shared marker repeatedly to cycle through the places it covers.
+Go to line offers both sides in a comparison. While a jump loads, the previous
+line is no longer a comment target. Wait for the destination to light up.
+
+Dragging or extending a selection with Shift keeps the side where the selection
+started. Copy and comment use the first and last selected lines on that side,
+skipping gaps at either end and including any context hidden between them by
+Changes only. Select all stops at the outermost lines shown on that side.
+Escape clears the selection and returns the target to the active row.
+Jumping to a deletion targets the removed line even in split view.
+
+In a comparison with a previous revision the left side is that revision's head. A comment there
+belongs to that earlier revision. Rendered Markdown block targeting is still
+proposed. Switch to Source to comment on lines.
+
 ### Over the code, never between the lines
 
 The code stays solid. A thread, a draft, a question to the assistant and an annotation are each a
@@ -657,7 +683,7 @@ the command palette lists every action with its current key.
 | Scroll | The wheel, `PageUp` `PageDown`, `Home` `End`, and the arrow keys (which move the target instead once a jump has set one) |
 | Select text | Drag, or double-click a word |
 | Copy the selection | `Ctrl-c` |
-| Command palette | `p`, `?`, `Ctrl-Shift-p`, or Commands in the footer |
+| Command palette | `p`, or `Ctrl-Shift-p`, or the button in the footer |
 | Dictate (hold or tap) | `Ctrl-Space` |
 | Settings | `Ctrl-,` |
 | Show all keys | `?` |
@@ -673,8 +699,10 @@ happens to its key. The Electron shell frees those keys
 (`F12` and its variants) are left out of the defaults for the same reason: in a browser tab `F12`
 opens the developer tools.
 
-The palette is the way to anything whose key is unavailable, so it has a plain letter and a
-button as well as the familiar shortcut, which some browsers keep for themselves.
+The footer button, `?`, `p` and `Ctrl-Shift-p` open the same searchable list of
+commands and keys. Use `Ctrl-Shift-p` while typing a comment for thread commands.
+`y` toggles wrapping, `[` toggles the left panel and `l` opens the launcher.
+The palette also has commands to target either side in split view.
 
 Platforms differ too. On macOS `Cmd` takes the place of `Ctrl` in this table, as it does in
 browsers, and `Ctrl`-click is left alone because it opens the context menu there. `Ctrl-Space`

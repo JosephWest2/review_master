@@ -1,9 +1,16 @@
 import type { Side } from "../api";
 import type { Position } from "../navigation";
+import { rowHit } from "./geometry";
+import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import type { Page, Rows } from "./rows";
-import { copy, hit, shade, word } from "./selection";
-import { ordered, type Point, type Selection, type Viewer } from "./target";
+import { copy, shade, word } from "./selection";
+import {
+  type Point,
+  type Selection,
+  selectionBounds,
+  type Viewer,
+} from "./target";
 
 interface Options {
   wrap: boolean;
@@ -25,6 +32,7 @@ export function renderCode(
   const controller = new AbortController();
   const { signal } = controller;
   const lines = new Map<number, HTMLElement>();
+  const hits = new Map<number, ReturnType<typeof rowHit>>();
   const block = element("div", "block");
   host.replaceChildren(block);
   host.classList.toggle("wrap", wrap);
@@ -48,7 +56,33 @@ export function renderCode(
   let pointer: { x: number; y: number } | undefined;
   let fetching = false,
     frame = 0;
+  let pinned = true;
+  let chooseSide = false;
+  let nameTarget = false;
+  let origin: typeof pointer;
   const rail = strip(marks, page, jump);
+  const markers = markerLayer(
+    marks,
+    rows,
+    lines,
+    split,
+    jump,
+    options.fail,
+    signal,
+  );
+  function rect(row: number) {
+    const box = host.getBoundingClientRect();
+    const top = box.top + heights.top(row) - host.scrollTop;
+    const y =
+      pointer && !pinned && row === active ? pointer.y : Math.max(box.top, top);
+    return new DOMRect(pointer?.x ?? box.left + 80, y, 0, heights.line);
+  }
+  function visible(row: number) {
+    return (
+      heights.top(row + 1) > host.scrollTop &&
+      heights.top(row) < host.scrollTop + host.clientHeight
+    );
+  }
   function focus() {
     host.focus({ preventScroll: true });
   }
@@ -64,13 +98,28 @@ export function renderCode(
         left: host.scrollLeft,
       };
   }
-  function selected() {
+  function selectionAt(row: number) {
     if (!selection || selection.pendingSide) return;
-    const [first, last] = ordered(selection);
-    if (active >= first.row && active <= last.row && side === first.side)
+    const { first, last, end } = selectionBounds(selection);
+    if (
+      row >= first.row &&
+      row <= end &&
+      (selection.whole ||
+        first.row !== last.row ||
+        first.column !== last.column)
+    )
       return selection;
   }
+  function selected() {
+    if ((pinned || pointer) && lines.has(active) && visible(active)) {
+      const current = selectionAt(active);
+      if (current?.anchor.side === side) return current;
+    }
+  }
   function target() {
+    // A row can be cached before the new page has actually been drawn.
+    // Don't act on it until the active side has been chosen and painted.
+    if (selection?.pendingSide || !lines.has(active)) return;
     const cell = rows.data.get(active)?.[side];
     if (cell)
       return {
@@ -84,13 +133,28 @@ export function renderCode(
   }
   function announce() {
     const data = rows.data.get(active);
-    // A blank split cell leaves the chosen column intact.
-    if (data && !selection && !split) side = data.head ? "head" : "base";
+    // A shared line can represent either side. Apply the same rule on
+    // pointer moves, Shift-clicks and the last update of a drag.
+    if (data && !split && !pinned && selection) {
+      const selectedSide = selectionAt(active)?.anchor.side;
+      side =
+        selectedSide && data[selectedSide]
+          ? selectedSide
+          : data.head
+            ? "head"
+            : "base";
+    }
+    // A change jump has no explicit side and may land on a pure deletion.
+    // Wait for its row, preserving explicit split choices and Shift anchors.
+    if (data && !selection && (!split || (pinned && chooseSide))) {
+      side = data.head ? "head" : "base";
+      chooseSide = false;
+    }
     const node = lines.get(active);
     const spoken = data?.[side] ? side : data?.head ? "head" : "base";
     const cell = data?.[spoken];
     if (node && cell) {
-      if (host.getAttribute("aria-activedescendant") !== node.id) {
+      if (!node.classList.contains("active")) {
         const old = host.querySelector<HTMLElement>(".active");
         if (old) {
           old.classList.remove("active");
@@ -100,6 +164,7 @@ export function renderCode(
         node.ariaSelected = "true";
         host.setAttribute("aria-activedescendant", node.id);
       }
+      if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
     } else host.removeAttribute("aria-activedescendant");
   }
@@ -128,6 +193,7 @@ export function renderCode(
       if (i < first || i >= end) {
         node.remove();
         lines.delete(i);
+        hits.delete(i);
         dirty = true;
       }
     }
@@ -145,14 +211,19 @@ export function renderCode(
         node = paintRow(row, i, page, split);
         block.insertBefore(node, next);
         lines.set(i, node);
+        hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
+        markers.decorate(node, i);
         dirty = true;
       }
       next = node;
     }
     if (wrap && dirty) {
-      const anchor = pointer
-        ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
-        : top;
+      const anchor =
+        pinned && visible(active)
+          ? active
+          : pointer
+            ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
+            : top;
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
@@ -163,26 +234,54 @@ export function renderCode(
       if (selection) shade(rows, lines, selection);
     }
     rail.move(top, bottom);
-    announce();
+    if (pinned && !visible(active)) pinned = false;
+    if (pointer && !pinned) point(pointer.x, pointer.y);
+    else announce();
     if (missing >= 0)
       load(Math.max(0, missing - (missing < top ? 128 : 0)), end);
     else if (end < total && !rows.data.has(Math.min(total - 1, end + 192)))
       load(end, Math.min(total, end + 193));
   }
-  function at(x: number, y: number, force?: Side) {
+  function at(x: number, y: number, force?: Side, boundary = false) {
     const box = host.getBoundingClientRect();
     const row = heights.row(
       host.scrollTop +
         Math.max(0, Math.min(host.clientHeight - 1, y - box.top)),
     );
-    const line = lines.get(row),
-      data = rows.data.get(row);
-    if (!line || !data) return;
-    return hit(line, data, x, y, force);
+    const data = rows.data.get(row);
+    if (!data) return;
+    // In unified view the only visible cell can be on the other side.
+    // It still gives the selection a display boundary. The anchor chooses
+    // the source and selectedRange skips cells missing from that source.
+    const side =
+      force && (split || data[force])
+        ? force
+        : (split ? x - box.left >= host.clientWidth / 2 : data.head)
+          ? "head"
+          : "base";
+    return hits.get(row)?.(x, y, side, boundary);
   }
   function point(x: number, y: number) {
-    const p = at(x, y, drag?.side);
-    if (!p) return;
+    if (nameTarget) {
+      nameTarget = false;
+      shade(rows, lines, selection);
+    }
+    const p = at(x, y, drag?.side, !!drag);
+    if (!p) {
+      if (!drag) {
+        active = heights.row(
+          host.scrollTop + y - host.getBoundingClientRect().top,
+        );
+        side =
+          split && x - host.getBoundingClientRect().left < host.clientWidth / 2
+            ? "base"
+            : "head";
+        column = 1;
+        host.querySelector(".active")?.classList.remove("active");
+        host.removeAttribute("aria-activedescendant");
+      }
+      return;
+    }
     active = p.row;
     side = p.side;
     column = p.column;
@@ -196,7 +295,7 @@ export function renderCode(
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
     let pendingSide = selection?.pendingSide;
-    if (!split && !selection) {
+    if ((!split || (pinned && chooseSide)) && !selection) {
       const row = active;
       const data = rows.data.get(row);
       if (data) anchor.side = data.head ? "head" : "base";
@@ -226,15 +325,17 @@ export function renderCode(
       announce();
     }, options.fail);
   }
-  function jump(row: number, which: Side = "head", extend = false) {
-    pointer = undefined;
+  function jump(row: number, which?: Side, extend = false) {
+    pinned = true;
+    origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
     if (extend) {
       const anchor = selection?.anchor ?? { row: active, column: 1, side };
       selectLines(anchor, to);
     } else selection = undefined;
     active = to;
-    side = selection?.anchor.side ?? which;
+    chooseSide = which === undefined;
+    side = selection?.anchor.side ?? which ?? "head";
     column = 1;
     const start = heights.top(active);
     if (
@@ -267,24 +368,26 @@ export function renderCode(
   host.addEventListener(
     "scroll",
     () => {
+      markers.hide();
       draw();
-      if (pointer) point(pointer.x, pointer.y);
     },
     { signal },
   );
   host.addEventListener(
     "pointerleave",
     () => {
-      if (!drag) pointer = undefined;
+      if (!drag && !document.querySelector("dialog[open]")) pointer = undefined;
     },
     { signal },
   );
   host.addEventListener(
     "pointerdown",
     (e) => {
-      if (e.button !== 0) return;
-      const p = at(e.clientX, e.clientY);
+      if (e.button !== 0 || (e.shiftKey && selection?.pendingSide)) return;
+      const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
+      const p = at(e.clientX, e.clientY, anchor?.side, true);
       if (!p) return;
+      pinned = false;
       e.preventDefault();
       focus();
       host.setPointerCapture(e.pointerId);
@@ -298,7 +401,7 @@ export function renderCode(
             ? word(p, rows.data.get(active)?.[side]?.text ?? "")
             : { anchor: p, focus: p, whole: true };
       } else {
-        drag = e.shiftKey && selection ? selection.anchor : p;
+        drag = anchor ?? p;
         selection = e.shiftKey
           ? { anchor: drag, focus: p, whole: false }
           : undefined;
@@ -324,6 +427,13 @@ export function renderCode(
     "pointermove",
     (e) => {
       pointer = { x: e.clientX, y: e.clientY };
+      if (
+        pinned &&
+        origin &&
+        Math.hypot(pointer.x - origin.x, pointer.y - origin.y) <= 4
+      )
+        return;
+      pinned = false;
       point(e.clientX, e.clientY);
     },
     { signal },
@@ -336,39 +446,151 @@ export function renderCode(
     },
     { signal },
   );
-  host.addEventListener(
-    "keydown",
-    (e) => {
-      if (e.isComposing || e.altKey) return;
-      const modifier = e.ctrlKey || e.metaKey;
-      const pageSize = Math.max(
-        1,
-        Math.floor(host.clientHeight / heights.line) - 1,
-      );
-      const moves: Record<string, number> = {
-        ArrowUp: active - 1,
-        ArrowDown: active + 1,
-        Home: 0,
-        End: total - 1,
-        PageDown: active + pageSize,
-        PageUp: active - pageSize,
-      };
-      if (Object.hasOwn(moves, e.key)) jump(moves[e.key], side, e.shiftKey);
-      else if (modifier && e.key.toLowerCase() === "a") {
-        selectLines({ row: 0, side, column: 1 }, total - 1);
-        shade(rows, lines, selection);
-      } else if (modifier && e.key.toLowerCase() === "c" && selection)
-        copy(rows, selection, options.fail);
-      else if (e.key === "Escape") {
-        selection = undefined;
-        shade(rows, lines);
-      } else if (split && (e.key === "ArrowLeft" || e.key === "ArrowRight"))
-        jump(active, e.key === "ArrowRight" ? "head" : "base");
-      else return;
-      e.preventDefault();
-    },
-    { signal },
-  );
+  function moveLine(direction: number, extend: boolean) {
+    if (!pinned && !extend) {
+      host.scrollBy(0, direction * heights.line);
+      return;
+    }
+    let row = active + direction;
+    if (extend) {
+      const which = selection?.anchor.side ?? side;
+      while (
+        row >= 0 &&
+        row < total &&
+        rows.data.has(row) &&
+        !rows.data.get(row)?.[which]
+      )
+        row += direction;
+      if (row < 0 || row >= total) return;
+      jump(row, which, true);
+    } else jump(row, side);
+  }
+  function moveName(direction: number) {
+    if (!pinned) {
+      host.scrollBy(direction * 40, 0);
+      return;
+    }
+    const cell = rows.data.get(active)?.[side];
+    const toward = direction > 0 ? "head" : "base";
+    if (split && (!cell || (side !== toward && column === 1))) {
+      jump(active, toward);
+      return;
+    }
+    if (!cell) return;
+    const cols: number[] = [];
+    let unit = 0,
+      scalar = 1;
+    for (const m of cell.text.matchAll(
+      /[\p{ID_Start}_$][\p{ID_Continue}$]*/gu,
+    )) {
+      scalar += Array.from(cell.text.slice(unit, m.index)).length;
+      unit = m.index;
+      cols.push(scalar);
+    }
+    if (direction < 0) cols.reverse();
+    const found = cols.find((n) => (n - column) * direction > 0);
+    if (found !== undefined) {
+      column = found;
+      nameTarget = true;
+      shade(rows, lines, {
+        anchor: { row: active, side, column },
+        focus: word({ row: active, side, column }, cell.text).focus,
+        whole: false,
+      });
+    } else if (split) jump(active, direction > 0 ? "head" : "base");
+  }
+  function commands() {
+    const pageSize = () =>
+      Math.max(1, Math.floor(host.clientHeight / heights.line) - 1);
+    return [
+      { name: "Move up", key: "ArrowUp", run: () => moveLine(-1, false) },
+      { name: "Move down", key: "ArrowDown", run: () => moveLine(1, false) },
+      {
+        name: "Previous name or scroll left",
+        key: "ArrowLeft",
+        run: () => moveName(-1),
+      },
+      {
+        name: "Next name or scroll right",
+        key: "ArrowRight",
+        run: () => moveName(1),
+      },
+      {
+        name: "Select line above",
+        key: "Shift-ArrowUp",
+        run: () => moveLine(-1, true),
+      },
+      {
+        name: "Select line below",
+        key: "Shift-ArrowDown",
+        run: () => moveLine(1, true),
+      },
+      {
+        name: "Select to start",
+        key: "Shift-Home",
+        run: () => jump(0, side, true),
+      },
+      {
+        name: "Select to end",
+        key: "Shift-End",
+        run: () => jump(total - 1, side, true),
+      },
+      {
+        name: "Select page above",
+        key: "Shift-PageUp",
+        run: () => jump(active - pageSize(), side, true),
+      },
+      {
+        name: "Select page below",
+        key: "Shift-PageDown",
+        run: () => jump(active + pageSize(), side, true),
+      },
+      { name: "First line", key: "Home", run: () => jump(0, side) },
+      { name: "Last line", key: "End", run: () => jump(total - 1, side) },
+      {
+        name: "Page up",
+        key: "PageUp",
+        run: () => jump(active - pageSize(), side),
+      },
+      {
+        name: "Page down",
+        key: "PageDown",
+        run: () => jump(active + pageSize(), side),
+      },
+      {
+        name: "Select all source",
+        key: "Ctrl-a",
+        run: () => {
+          selectLines({ row: 0, side, column: 1 }, total - 1);
+          shade(rows, lines, selection);
+        },
+      },
+      {
+        name: "Copy selection",
+        key: "Ctrl-c",
+        enabled: !!selection,
+        run: () => {
+          if (selection) copy(rows, selection, options.fail);
+        },
+      },
+      {
+        name: "Clear selection",
+        key: "Escape",
+        enabled: !!selection,
+        run: () => {
+          selection = undefined;
+          announce();
+          shade(rows, lines);
+        },
+      },
+      ...(split
+        ? ["head", "base"].map((which) => ({
+            name: `Target ${which} side`,
+            run: () => jump(active, which as Side),
+          }))
+        : []),
+    ];
+  }
   host.addEventListener(
     "copy",
     (e) => {
@@ -392,12 +614,16 @@ export function renderCode(
     const line = parseFloat(getComputedStyle(host).lineHeight);
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
-      const index = heights.row(host.scrollTop);
+      const anchor = pointer?.y ?? host.getBoundingClientRect().top;
+      const delta = anchor - host.getBoundingClientRect().top;
+      const index = heights.row(host.scrollTop + delta);
+      const offset = host.scrollTop + delta - heights.top(index);
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
+      hits.clear();
       size();
-      host.scrollTop = heights.top(index);
+      host.scrollTop = heights.top(index) + offset - delta;
     }
     rail.draw();
     draw();
@@ -405,9 +631,13 @@ export function renderCode(
   observer.observe(host);
   return {
     rows,
+    rect,
+    commands,
+    markers: markers.update,
     jump,
     focus,
     target,
+    selected,
     position,
     change,
     destroy() {

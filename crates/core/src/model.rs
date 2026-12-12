@@ -304,7 +304,6 @@ pub struct Summary {
     pub response: Option<Response>,
     pub items: Progress,
     pub open_threads: usize,
-    pub open_must_fix: usize,
     pub updated: Time,
 }
 
@@ -335,21 +334,13 @@ pub struct Held {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
+    pub held_comments: usize,
     pub pin_pending: bool,
     pub entry: Entry,
     pub revision: Revision,
     pub checks: BTreeMap<String, CheckOff>,
     pub response: Option<Response>,
     pub threads: Vec<Thread>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Intent {
-    MustFix,
-    Suggestion,
-    Question,
-    Note,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,7 +404,9 @@ pub struct Thread {
     #[serde(default, with = "optional_review")]
     pub review: Option<Id>,
     pub revision: Option<u32>,
-    pub intent: Intent,
+    /// Only present on discussions saved before plain comments.
+    #[serde(rename = "intent", default, skip_serializing_if = "Option::is_none")]
+    pub legacy_intent: Option<String>,
     pub state: State,
     pub addressed_in: Option<u32>,
     pub claimed_by: Option<String>,

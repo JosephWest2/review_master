@@ -185,7 +185,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn open_database(path: &Path) -> Result<Connection> {
@@ -267,7 +267,7 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
             .exists([])?
     {
         tx.execute_batch(include_str!("schema.sql"))?;
-    } else if found != 1 && found != SCHEMA {
+    } else if !(1..=SCHEMA).contains(&found) {
         return Err(Error::Schema {
             found,
             supported: SCHEMA,
@@ -293,10 +293,19 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
     if found == 1 {
         tx.execute_batch(include_str!("migrate_lists.sql"))?;
     }
-    if found < SCHEMA {
+    if found < 2 {
         tx.execute_batch(include_str!("lists.sql"))?;
     } else if !tx.table_exists(Some("main"), "reading_lists")? {
         return Err(Error::MissingTable("reading_lists"));
+    }
+    if found < 3 {
+        // Leave thread ids, child tables, events and saved replies in place.
+        tx.execute_batch(
+            "ALTER TABLE threads ADD COLUMN legacy_intent TEXT;
+             UPDATE threads SET legacy_intent=intent;
+             ALTER TABLE threads DROP COLUMN intent;
+             PRAGMA user_version=3;",
+        )?;
     }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS scopes(name TEXT PRIMARY KEY);
@@ -1223,7 +1232,7 @@ mod tests {
             .await
             .unwrap();
         store.run(|db| {
-            db.sql.execute("INSERT INTO threads(scope,kind,intent,state,original,expires) VALUES('x','x','x','x','x',0)",[])?;
+            db.sql.execute("INSERT INTO threads(scope,kind,state,original,expires) VALUES('x','x','x','x',0)",[])?;
             db.panic_on_expire.set(true);
             Ok(())
         }).await.unwrap();
@@ -1257,8 +1266,8 @@ mod tests {
             .dispatch(|db| {
                 db.sql.execute_batch(
                     "INSERT INTO browsers(digest,paired,last_used,expires) VALUES(zeroblob(32),0,0,0);
-                     INSERT INTO threads(scope,kind,intent,state,original,claimed_by,expires)
-                     VALUES('x','x','x','x','x','s',0);
+                     INSERT INTO threads(scope,kind,state,original,claimed_by,expires)
+                     VALUES('x','x','x','x','s',0);
                      CREATE TRIGGER fail_browser BEFORE DELETE ON browsers
                      BEGIN SELECT RAISE(ABORT,'fault'); END;",
                 )?;
@@ -1288,8 +1297,8 @@ mod tests {
         store
             .dispatch(|db| {
                 db.sql.execute_batch(
-                    "INSERT INTO threads(scope,kind,intent,state,original,claimed_by,expires)
-                     VALUES('x','x','x','x','x','s',0);
+                    "INSERT INTO threads(scope,kind,state,original,claimed_by,expires)
+                     VALUES('x','x','x','x','s',0);
                      CREATE TRIGGER fail_expiry BEFORE UPDATE OF claimed_by ON threads
                      BEGIN SELECT RAISE(ABORT,'fault'); END;",
                 )?;

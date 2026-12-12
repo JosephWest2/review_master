@@ -2,7 +2,7 @@ import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { Markdown } from "./Markdown";
 import type { Place } from "./navigation";
 import { renderCode } from "./viewer/render";
-import { type Page, type Query, Rows } from "./viewer/rows";
+import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
 const cache = new Map<string, Rows>();
@@ -45,6 +45,7 @@ export function Code(props: {
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
+  source: (info?: FileInfo) => void;
   report: (status: string) => void;
   mode: (rendered: boolean) => void;
   fail: (error: unknown) => void;
@@ -67,6 +68,7 @@ export function Code(props: {
       current = false;
       viewer?.destroy();
       props.viewer();
+      props.source();
     });
     setDoc(undefined);
     setVisible(false);
@@ -102,6 +104,7 @@ export function Code(props: {
         markdown(page.path) &&
         (rendered ?? (!page.comparison || page.status === "Added"));
       props.mode(asDocument);
+      if (!asDocument) props.source(page);
       props.ready();
       if (!page.total && !asDocument) {
         setMessage(

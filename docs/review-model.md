@@ -682,6 +682,10 @@ A delivered answer produces a `response.set` event with the chosen option and an
 
 ### JSON in the store
 
+Schema version 3 keeps old thread labels as optional legacy data. It leaves thread ids,
+claims, states, mapped anchors, comments, check-offs, event positions and saved replies
+in place. New threads omit the field and state changes are independent of the wording.
+
 Schema version 2 adds repository lists. Opening a version 1 store removes generated items
 and their check-offs and updates saved receipts. Older items may lack `added_by`.
 Earlier documents and receipts can have `priority` in place of `section`. The label is

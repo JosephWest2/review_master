@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { selectionFiles } from "./selections.mjs";
+
+// Runs in the packaged application's disposable installation, in CI on
+// both platforms. The reader uses paired access. The author uses the CLI.
+export function fixture(root, env, rvw) {
+  const repo = join(root, "thread-test");
+  mkdirSync(repo);
+  const cwd = { cwd: repo, env, encoding: "utf8" };
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "core.autocrlf=false",
+        ...args,
+      ],
+      cwd,
+    );
+  git("init", "-q", "-b", "main");
+  const path = "labels 🍐.txt";
+  const common = "\t🍐 e\u0301 日本語 result\r\n";
+  const removed = `old ${"column ".repeat(55)}end`;
+  function commit(side, line) {
+    writeFileSync(
+      join(repo, path),
+      common +
+        "second line\r\n" +
+        line +
+        "\n" +
+        Array.from({ length: 5000 }, (_, i) => `label ${i}\n`).join(""),
+    );
+    const files = selectionFiles(side);
+    for (const [name, lines] of Object.entries(files)) {
+      writeFileSync(join(repo, name), `${lines.join("\n")}\n`);
+      git("add", "--", name);
+    }
+    git("add", "--", path);
+    git("commit", "-qm", "Update labels");
+    return Object.keys(files);
+  }
+  commit("base", removed);
+  const paths = commit("head", "new value");
+  const agent = (op, body) =>
+    JSON.parse(
+      execFileSync(rvw, [op, "--json", "--input", "-"], {
+        ...cwd,
+        env: { ...env, RVW_SESSION: "author" },
+        input: JSON.stringify(body),
+      }),
+    );
+  const review = agent("submit", {
+    repo,
+    head: "HEAD",
+    base: "HEAD~1",
+    title: "Read labels",
+    summary: "Check the new label.",
+    mode: "non_blocking",
+    items: [path, ...paths].map((path) => ({ path })),
+  });
+  return { agent, review, path, common, removed };
+}
+
+export async function desktopComment(page) {
+  await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+  await page.keyboard.press("c");
+  const field = page.getByRole("textbox", { name: "Comment", exact: true });
+  await field.fill("From the desktop");
+  await field.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+  await page.locator(".code .marker.comment").waitFor();
+}
+
+export async function browserComments(page, { agent, review, path, common, removed }) {
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(review.items[0].url);
+  const author = () => agent("status", { review_id: review.review_id }).threads;
+  const code = page.locator(".code");
+  const source = (text) => code.locator(".source").filter({ hasText: text }).first();
+  const field = page.locator(".blurb textarea");
+  const press = (key) => page.keyboard.press(key);
+  async function post(body) {
+    await field.fill(body);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  }
+  const check = (body, side, lines, quote, columns = null) => {
+    const t = author().find((t) => t.comments[0].body === body);
+    assert.ok(t, body);
+    assert.equal("intent" in t, false);
+    assert.deepEqual(t.original.data, { path, side, lines, columns });
+    assert.equal(t.original.quote, quote);
+    return t.id;
+  };
+  await source("new value").hover();
+  await press("c");
+  await field.fill("Line one");
+  await field.press("Enter");
+  await page.keyboard.type("Line two");
+  await press("Escape");
+  const draft = code.locator(".draft");
+  await draft.hover();
+  await page.getByText(/Draft · Line one/).waitFor();
+  await draft.click();
+  assert.equal(await field.inputValue(), "Line one\nLine two");
+  await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
+  check("Line one\nLine two", "head", [3, 3], "new value");
+  // Drag using real rendered glyph boundaries. Includes a tab, astral
+  // scalar, combining mark, wide characters and the intervening CRLF.
+  const boundary = (line, offset) =>
+    line.evaluate((node, offset) => {
+      const range = document.createRange();
+      range.setStart(node.firstChild, offset);
+      range.collapse(true);
+      const box = range.getBoundingClientRect();
+      return [box.left + 0.5, box.top + box.height / 2];
+    }, offset);
+  await page.mouse.move(...(await boundary(source("result"), 1)));
+  await page.mouse.down();
+  await page.mouse.move(...(await boundary(source("second line"), 6)), { steps: 6 });
+  await page.mouse.up();
+  await press("c");
+  await post("Selection");
+  check("Selection", "head", [1, 2], `${common.slice(1)}second`, [2, 6]);
+
+  await press("s");
+  await page.locator(".split .base .source").first().waitFor();
+  await press("y");
+  await page.locator(".split.wrap .base .source").first().waitFor();
+  const left = source("old column");
+  await left.hover({ position: { x: 45, y: 35 } });
+  await press("c");
+  await post("Removed");
+  const thread_id = check("Removed", "base", [3, 3], removed);
+  const marker = code.locator(".base .marker");
+  await marker.click();
+  await field.fill("Still typing");
+  await page.keyboard.press("ArrowLeft");
+  const row = await left.boundingBox();
+  const point = [row.x + row.width - 15, row.y + 35];
+  await page.mouse.move(...point);
+  const under = () =>
+    page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest(".row")?.id, point);
+  const id = await under();
+  assert.ok(id);
+  agent("reply", { thread_id, claim: true, body: "Live reply" });
+  await page.locator(".reply summary").filter({ hasText: "Live reply" }).waitFor();
+  assert.equal(await under(), id);
+  assert.deepEqual(await left.boundingBox(), row);
+  assert.equal(await field.evaluate((n) => document.activeElement === n), true);
+  await page.keyboard.type("!");
+  assert.equal(await field.inputValue(), "Still typin!g");
+  await field.press("Escape");
+  agent("reply", { thread_id, state: "declined", body: "No change needed" });
+  await code.locator(".marker.unread").waitFor();
+  await marker.click();
+  await page.getByText("declined", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+  await page.getByText("resolved", { exact: true }).first().waitFor();
+  await page.getByRole("button", { name: "Reopen", exact: true }).click();
+  await page.locator(".threadState strong").filter({ hasText: "open" }).waitFor();
+  assert.equal(await field.inputValue(), "Still typin!g");
+  await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
+  assert.equal(
+    author()
+      .find((t) => t.id === thread_id)
+      .comments.at(-1).body,
+    "Still typin!g",
+  );
+  await source("label 3").hover();
+  await code.evaluate((n) => {
+    n.scrollTop += 60;
+  });
+  await page.waitForFunction(
+    () => document.querySelector(".active .source")?.textContent === "label 6",
+  );
+  await press("c");
+  await post("After scroll");
+  check("After scroll", "base", [10, 10], "label 6");
+
+  await press("?");
+  await page.getByRole("dialog", { name: "Commands and keys" }).waitFor();
+  await page.getByText("Comment on target", { exact: false }).first().waitFor();
+  await press("Escape");
+  await press("Control+g");
+  await page.getByLabel("Line number", { exact: true }).fill("75");
+  await press("Enter");
+  await code.locator(".active").filter({ hasText: "label 71" }).waitFor();
+  await press("ArrowDown");
+  await press("Shift+ArrowDown");
+  await press("p");
+  await page.getByLabel("Find a command").fill("Comment on target");
+  await press("Enter");
+  await post("By keyboard");
+  check("By keyboard", "head", [76, 77], "label 72\nlabel 73");
+  const overview = page.locator(".threadMarks .marker[aria-label*='Selection']");
+  await overview.click();
+  await page.locator(".reply").filter({ hasText: "Selection" }).waitFor();
+  await code.locator(".active").filter({ hasText: "result" }).waitFor();
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+  await page.locator(".threadState strong").filter({ hasText: "resolved" }).waitFor();
+  await press("Escape");
+  const resolved = code.locator(".marker.resolved");
+  await resolved.waitFor();
+  // Resolving a thread must leave its marker inside the original row's gutter.
+  assert.ok(
+    await resolved.evaluate((el) => {
+      const mark = el.getBoundingClientRect();
+      const source = el.parentElement.querySelector(".source").getBoundingClientRect();
+      return mark.right < source.left && mark.top >= source.top && mark.bottom <= source.bottom;
+    }),
+  );
+
+  // Pause the location lookup and the subsequent page load independently.
+  // Neither gap can turn the previous active row into a comment target.
+  const route = "**/owner/file_rows";
+  const lookup = Promise.withResolvers(),
+    pageLoad = Promise.withResolvers();
+  const releaseLookup = Promise.withResolvers(),
+    releasePage = Promise.withResolvers();
+  await page.route(route, async (r) => {
+    const args = r.request().postDataJSON();
+    if (args.base_lines?.[0]?.[0] === 4000) {
+      lookup.resolve();
+      await releaseLookup.promise;
+    } else if (args.offset > 3500) {
+      pageLoad.resolve();
+      await releasePage.promise;
+    }
+    await r.continue();
+  });
+  const until = async (promise) => {
+    let timer;
+    try {
+      await Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("Expected a file_rows request")), 5000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    await press("Control+g");
+    await page.getByLabel("Line side").selectOption("base");
+    await page.getByLabel("Line number").fill("4000");
+    await press("Enter");
+    await until(lookup.promise);
+    await press("c");
+    assert.equal(await field.count(), 0);
+    releaseLookup.resolve();
+    await until(pageLoad.promise);
+    await press("c");
+    assert.equal(await field.count(), 0);
+    releasePage.resolve();
+    await code.locator(".active").filter({ hasText: "label 3996" }).waitFor();
+    await press("c");
+    await post("After paging");
+    check("After paging", "base", [4000, 4000], "label 3996");
+  } finally {
+    releaseLookup.resolve();
+    releasePage.resolve();
+    await page.unroute(route);
+  }
+  const feedback = page.getByRole("button", { name: /^Feedback/ });
+  await feedback.click();
+  await page.getByLabel("Hold until I publish").click();
+  await feedback.filter({ hasText: "Holding" }).waitFor();
+  await page.getByText("Comment on file", { exact: true }).click();
+  await post("Whole file");
+  await feedback.click();
+  await page.getByText("Comment on review", { exact: true }).click();
+  await post("Whole review");
+  assert.ok(!author().some((t) => t.comments[0].body.startsWith("Whole")));
+  await feedback.click();
+  await page.getByRole("button", { name: "Publish held comments (2)" }).click();
+  await feedback.filter({ hasNotText: "held" }).waitFor();
+  const events = agent("wait", { reviews: [review.review_id] }).events.filter(
+    (e) => e.type === "thread.created",
+  );
+  assert.equal(events.at(-2).thread.anchor.data.path, path);
+  assert.equal(events.at(-2).thread.anchor.data.lines, null);
+  assert.equal(events.at(-1).thread.anchor.data, null);
+  assert.equal(events.at(-1).thread.comments[0].body, "Whole review");
+  assert.ok(events.every((e) => !("intent" in e.thread)));
+  // Leave the queue and the saved wrap preference ready for the next review.
+  agent("withdraw", { review_id: review.review_id });
+  if (await code.evaluate((el) => el.classList.contains("wrap"))) {
+    await code.focus();
+    await press("y");
+    await page.locator(".code:not(.wrap) .row").first().waitFor();
+  }
+  assert.deepEqual(errors, []);
+}

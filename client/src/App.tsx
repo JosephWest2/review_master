@@ -25,6 +25,7 @@ import {
 } from "./api";
 import { Code, markdown, openRows } from "./Code";
 import { type Command, dispatch } from "./commands";
+import { feedback } from "./comments/Feedback";
 import { Explorer, type ExplorerActions } from "./Explorer";
 import { type Notice, stream } from "./events";
 import { Icon } from "./Icon";
@@ -34,7 +35,7 @@ import { itemPlace, link, type Place, remember } from "./navigation";
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Reading } from "./Reading";
-import { query } from "./viewer/rows";
+import { type FileInfo, query } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
 type Panel = "policy" | "add" | "respond" | "commands" | "line";
@@ -46,6 +47,7 @@ interface Message {
 export function App() {
   const [view, setView] = createSignal<View>();
   const [place, setPlace] = createSignal<Place>();
+  const [source, setSource] = createSignal<FileInfo>();
   const [viewer, setViewer] = createSignal<Viewer>();
   const [inbox, setInbox] = createSignal<Inbox>({
     queue: [],
@@ -151,6 +153,15 @@ export function App() {
   }
   const fail = (e: unknown) =>
     notify(e instanceof Error ? e.message : String(e));
+  const comments = feedback(
+    view,
+    snapshot,
+    viewer,
+    source,
+    active,
+    refresh,
+    fail,
+  );
   function setting(event: Notice) {
     if (event.name === "settings.warning") {
       notify(
@@ -460,6 +471,8 @@ export function App() {
   function commands(): Command[] {
     const compareOn = compared();
     return [
+      ...comments.commands(),
+      ...(viewer()?.commands() ?? []),
       {
         name: "Reviews and repositories",
         key: "l",
@@ -562,8 +575,23 @@ export function App() {
     if (id) setLastItem(id);
   });
   function key(e: KeyboardEvent) {
-    if (panel() || e.isComposing) return;
+    if (panel() || e.isComposing || e.defaultPrevented || !document.hasFocus())
+      return;
+    if (
+      comments.visible() &&
+      (e.ctrlKey || e.metaKey) &&
+      e.shiftKey &&
+      e.key.toLowerCase() === "p"
+    ) {
+      e.preventDefault();
+      modal("commands");
+      return;
+    }
     if (e.key === "Escape") {
+      if (comments.visible()) {
+        comments.close();
+        return;
+      }
       if (launcher() && view()) {
         setLauncher(false);
         return;
@@ -702,6 +730,7 @@ export function App() {
                   items={items()}
                   checks={data().checks}
                   changed={data().revision.changed}
+                  threads={data().threads}
                   selected={current()?.id}
                   editable={editable()}
                   hidden={hidden()}
@@ -890,6 +919,7 @@ export function App() {
                   input={input()}
                   wrap={wrap()}
                   rendered={rendered()}
+                  source={setSource}
                   viewer={(v) => {
                     setViewer(v);
                     if (
@@ -920,6 +950,7 @@ export function App() {
               <button type="button" onClick={() => modal("commands")}>
                 <kbd>?</kbd> Commands
               </button>
+              <comments.Controls />
               <button type="button" onClick={() => step(1)}>
                 <kbd>j</kbd> Next
               </button>
@@ -940,6 +971,7 @@ export function App() {
                 {status()} · Revision {num()}
               </span>
             </footer>
+            <comments.Popup />
             <Switch>
               <Match when={panel() === "policy"}>
                 <Policy view={data()} close={closePanel} />
@@ -977,25 +1009,47 @@ export function App() {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      const line = Number(
-                        new FormData(e.currentTarget).get("line"),
-                      );
+                      const dialog = e.currentTarget;
+                      const form = new FormData(dialog);
+                      const line = Number(form.get("line"));
+                      const side =
+                        form.get("side") === "base" ? "base" : "head";
                       const v = viewer();
-                      closePanel();
-                      v?.rows
-                        .locate("head", line)
+                      if (!v || dialog.inert) return;
+                      // Keep commands scoped to this dialog while the row is
+                      // being located. Escape or a new view cancels the jump.
+                      dialog.inert = true;
+                      v.rows
+                        .locate(side, line)
                         .then((i) => {
+                          if (!dialog.isConnected || viewer() !== v) return;
+                          closePanel();
                           if (i === undefined)
                             notify("Line hidden by Changes only.");
-                          else v.jump(i);
+                          else v.jump(i, side);
                         })
-                        .catch(fail);
+                        .catch((error) => {
+                          if (dialog.isConnected) {
+                            dialog.inert = false;
+                            fail(error);
+                          }
+                        });
                     }}
                   >
+                    <Show when={viewer()?.rows.page?.base.lines}>
+                      <select name="side" aria-label="Line side">
+                        <Show when={viewer()?.rows.page?.head.lines}>
+                          <option value="head" selected>
+                            Head
+                          </option>
+                        </Show>
+                        <option value="base">Base</option>
+                      </select>
+                    </Show>
                     <input
                       data-first
                       name="line"
-                      aria-label="Head line"
+                      aria-label="Line number"
                       type="number"
                       min="1"
                       required

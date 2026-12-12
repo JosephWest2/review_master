@@ -306,7 +306,11 @@ The code kind accepts a path and optional arrays of inclusive pairs in `lines` a
 before matching reader items. It accepts up to 256 ranges per item (proposed). The
 `range_outside_change` advice identifies context-only ranges. Carried targets that are
 gone have `missing: true`. An anchor uses a single inclusive pair and an optional pair
-of one-based Unicode character columns (proposed).
+of one-based, inclusive Unicode scalar columns on the first and last lines. A tab
+counts as one scalar. The next column after the text stands for its whole line
+ending, including both bytes of CRLF. Quoting a line range without columns keeps
+the separators between lines and omits the last line ending. Quotes are limited to
+65,536 bytes.
 
 ### Reading and updating a review (proposed)
 
@@ -928,12 +932,37 @@ target returns 409 and a removed item returns 404. In either case refresh the li
 with `/owner/get_review` for that revision or `/owner/get_reading_list` for that repository.
 Let the reader decide again after seeing the new list.
 
-`/owner/comment` takes `review_id`, `revision`, `intent`, `body` and an optional code
-`anchor`, and returns `thread_id`. `/owner/respond` takes `review_id`, `revision`, the
+`/owner/comment` takes `review_id`, `revision`, `body` and an optional code
+`anchor`, and returns `thread_id`. Omit the anchor for the whole review or supply a
+path and side for the whole file. A selection can look like this.
+
+```json
+{"review_id":"rv_1","revision":1,"body":"What if the clock moves back?",
+ "anchor":{"path":"src/expiry.rs","side":"head","lines":[6,6],"columns":[3,9]}}
+```
+
+The daemon takes the quote from the saved code. An agent reads the words of the
+comment and decides what to do. An old thread can still carry its original label.
+Summary counts use `open_threads` for every open, published thread.
+
+These paired reader operations return `{"received":true}`.
+
+| POST | Input | Effect |
+| --- | --- | --- |
+| `/owner/human_reply` | `thread_id`, `body` | Add a reply as the reader |
+| `/owner/resolve` | `thread_id`, `resolved` | Resolve a published thread or reopen it with false |
+| `/owner/hold_comments` | `review_id`, `hold` | Set delivery for future comments |
+| `/owner/publish` | `review_id` | Release all held comments and replies across revisions |
+
+`/owner/get_review` includes the requested revision's threads, including held
+comments, the switch in `entry.hold_comments` and a review-wide `held_comments`
+count. The agent sees only published comments.
+
+`/owner/respond` takes `review_id`, `revision`, the
 `option` id and an optional `note`. The client also sends the complete option it showed
 in `displayed`. When supplied, the store checks it against the offered choice in the
 same transaction, including its go-ahead flag. A receipt acknowledges the held answer. Delivery
-still waits for the undo window.
+waits for the undo window and publishes held comments.
 
 When a window is connected, a browser visiting a review or item link gets a public
 landing page. Its authenticated `POST /owner/open_link` takes a `path` like
@@ -942,11 +971,6 @@ navigation. Only review and item paths are accepted. If the window is gone or th
 browser has no session, the page retries with `?browser` to load the regular client.
 The window marks its own navigations with `X-Rvw-Window` to skip the landing page.
 That header only selects the public page. It grants no access.
-
-The current `intent` parameter is temporary. [Issue #9](https://github.com/JosephWest2/review_master/issues/9)
-removes it for new comments. The thread example above shows the MVP format. Older threads
-can still carry a label. The model interprets the words of the comment
-([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
 
 The planned web client uses an HTTP API on the same daemon, backed by the same core operations as the MCP
 tools and the commands, and one event stream for live updates. It adds the read paths that agents do not need: file
