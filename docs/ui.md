@@ -104,7 +104,9 @@ COMPARE WITH
 
 - a title: "Compare with" on the second picker;
 - a search field;
-- *None* at the top of the second picker's menu, which shows the code as it is with no diff;
+- *None* at the top of the second picker's menu, which shows the code as it is with no diff. It
+  is in a different colour from the branch names, in the menu and in the picker, so that it is
+  not taken for a branch called "None";
 - the branch names, and nothing else. There are no descriptions, no commit ids and no groups.
 
 Anything that is not a branch is reached by typing: the search also finds tags and commit ids
