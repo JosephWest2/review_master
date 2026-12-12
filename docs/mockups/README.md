@@ -58,6 +58,16 @@ this round
 
 [Open the page](c6-comparison-control-open.html)
 
+### C7. The file filters, open
+
+The switch between all files and changed files is gone from every screen of this round. In its
+place is a *Filter* button, shown here open with all four filters on
+([D30](../decisions.md#d30-four-file-filters-in-the-explorer)).
+
+![C7](c7-file-filters-open.png)
+
+[Open the page](c7-file-filters-open.html)
+
 ### C4. Exploring, with the assistant
 
 The assistant has just written the reading list.

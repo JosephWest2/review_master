@@ -175,15 +175,25 @@ TREE = [(0,"app","open","21"),(1,".github","dir",""),(1,"docs","dir",""),(1,"mig
  (3,"mod.rs","file","M"),(3,"password.rs","file",""),(3,"session.rs","sel","M"),(3,"store.rs","file","M"),(3,"token.rs","file",""),
  (2,"db","dir","7"),(2,"http","dir",""),(2,"util","dir","4"),(2,"main.rs","file",""),
  (1,"Cargo.lock","file","M"),(1,"Cargo.toml","file",""),(1,"README.md","file","M")]
-def files(status=True):
-    seg = '<span class="seg sm"><i class="on">All</i><i>Changed 21</i></span>' if status else '<span>every file at main</span>'
-    o = [f'<div class="sec"><span>FILES</span>{seg}</div><div class="tree">']
-    for d, name, kind, st in TREE:
+FUNNEL = '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 1h10L6.2 5.6V9.4L3.8 8.2V5.6z" fill="currentColor"/></svg>'
+# The tree that is left by: include ^src/, exclude test|\.lock$, contains SessionStore, changed only
+FTREE = [(0,"app","open","6"),(1,"src","open","6"),(2,"auth","open","4"),(3,"login.rs","file","M"),(3,"middleware.rs","file","M"),
+ (3,"session.rs","sel","M"),(3,"store.rs","file","M"),(2,"db","open","2"),(3,"mod.rs","file","M"),(3,"sessions.rs","file","A")]
+def filter_panel():
+    return ('<div class="fpanel"><label>Include</label><div class="in"><span>^src/</span><small>.*</small></div>'
+            '<label>Exclude</label><div class="in"><span>test|\\.lock$</span><small>.*</small></div>'
+            '<label>Contains</label><div class="in focus"><span>SessionStore<i class="caret"></i></span></div>'
+            '<div class="row"><span class="cb"><i>✓</i>Changed only</span><span class="clr">Clear</span></div></div>'
+            '<div class="fcount">6 of 214 files</div>')
+def files(status=True, flt=False):
+    btn = f'<span class="fbtn on">{FUNNEL}Filter<em>4</em></span>' if flt else f'<span class="fbtn">{FUNNEL}Filter</span>'
+    o = [f'<div class="sec"><span>FILES</span>{btn}</div>{filter_panel() if flt else ""}<div class="tree">']
+    for d, name, kind, st in (FTREE if flt else TREE):
         if not status: st = ""
         isdir = kind in ("dir", "open")
         arrow = ("▾" if kind == "open" else "▸") if isdir else ""
         cls = "tr" + (" dir" if isdir else "") + (" sel" if kind == "sel" else "") + (f" st-{st}" if st and not isdir else "") + (" touched" if st else "")
-        pd = f'<i class="pd {LISTED[name]}"></i>' if status and name in LISTED and not isdir else ""
+        pd = f'<i class="pd {LISTED[name]}"></i>' if status and name in LISTED and not isdir and not (flt and d == 3 and name == "mod.rs") else ""
         badge = f'<span class="cnt">{st}</span>' if isdir and st else (f'{pd}<span class="st">{st}</span>' if st else "")
         o.append(f'<div class="{cls}" style="padding-left:{14 + d*14}px"><span class="ar">{arrow}</span><span class="nm">{name}</span>{badge}</div>')
     o.append("</div>")
@@ -212,6 +222,10 @@ aside{background:var(--panel);overflow:hidden}.left{border-right:1px solid var(-
 .tc{background:#3a3016;color:#ffcb6b;font-size:10px;padding:0 5px;border-radius:99px}
 .it-note{font-size:12px;line-height:1.55;color:#b9c0cf;padding:7px 14px 9px 35px;background:#182036;box-shadow:inset 2px 0 var(--accent);border-bottom:1px solid var(--line)}
 .filesbox{border-top:1px solid var(--line);margin-top:8px;flex:1;overflow:hidden}
+.fbtn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:6px;padding:2px 8px;letter-spacing:0;font-size:11px;color:var(--mut)}.fbtn.on{color:#a9c1ff;border-color:#3a4a78;background:#1a2238}.fbtn em{font-style:normal;font-weight:600;background:var(--accent);color:#0e1014;border-radius:99px;padding:0 5px;font-size:10px;line-height:14px}
+.fpanel{padding:2px 14px 8px;display:grid;grid-template-columns:56px 1fr;gap:6px 8px;align-items:center;font-size:12px;color:var(--mut)}.fpanel .in{display:flex;justify-content:space-between;align-items:center;border:1px solid var(--line);border-radius:6px;background:#11141a;padding:3px 8px;color:var(--fg);font:12px "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;height:25px}.fpanel .in small{color:#5b6475;font-size:11px}.fpanel .in.focus{border-color:var(--accent)}
+.fpanel .row{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;padding-top:2px}.fpanel .cb{display:flex;align-items:center;gap:7px;color:var(--fg)}.fpanel .cb i{width:13px;height:13px;border-radius:3px;background:var(--accent);color:#0e1014;font-style:normal;font-size:9px;font-weight:700;display:flex;align-items:center;justify-content:center;line-height:1;padding-bottom:3px}.fpanel .clr{font-size:11.5px}
+.fcount{padding:6px 14px 5px;border-top:1px solid var(--line);font-size:11px;color:var(--mut)}
 .seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}.seg i{font-style:normal;padding:3px 10px}.seg .on{background:var(--panel2);color:var(--fg)}.seg.sm{letter-spacing:0;font-size:10.5px}.seg.sm i{padding:1px 7px}
 .tr{display:flex;align-items:center;gap:5px;height:19px;font-size:12.5px;color:#8f98aa;padding-right:14px}.tr .ar{width:10px;font-size:9px;color:#5b6475}.tr .nm{flex:1}.tr.dir{color:#a9b1c2}
 .tr.touched .nm{color:var(--fg)}.tr .st{font:600 10.5px Inter;width:12px;text-align:center}.st-M .st{color:#ffcb6b}.st-A .st{color:#7fd88f}.st-D .st{color:#ff8a80}.st-D .nm{text-decoration:line-through;color:#a9777a!important}
@@ -305,7 +319,7 @@ CSSR = """
 .btn.quiet{background:transparent;color:var(--mut)}
 .tourhead{padding:2px 14px 8px}.tourhead b{display:block;font-weight:600}.tourhead small{color:var(--mut);font-size:11px}.it-note b{color:#fff;font-weight:500}.ask{margin:8px 14px 2px;padding:6px 10px;border:1px dashed #39425a;border-radius:7px;color:var(--mut);font-size:12px}
 """
-def side(note_inline): return f'<aside class="left">{reading_list(note_inline=note_inline)}<div class="filesbox">{files()}</div></aside>'
+def side(note_inline, flt=False): return f'<aside class="left">{reading_list(note_inline=note_inline)}<div class="filesbox">{files(flt=flt)}</div></aside>'
 
 
 SUMMARY = "Sessions move from an in-memory map to a database table, so they survive a restart. Expiry is checked when a session is read, and the sweeper is removed."
@@ -396,5 +410,10 @@ page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class=
 <div class="codewrap">{code("gutter")}{minimap()}</div>
 <div class="pop cmpmenu" style="--ax:28px"><i class="arrow"></i>
 <h4>COMPARE WITH</h4><div class="srch">Search…</div>{opt(False, "None", "")}{opt(True, "main", "")}{opt(False, "sessions-to-db", "")}{opt(False, "fix-login-test", "")}{opt(False, "rate-limit-per-token", "")}{opt(False, "release-1.4", "")}</div></main>
+<aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
+# C7: the file filters open
+page("c7-file-filters-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False, flt=True)}
+<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 print("ok")
