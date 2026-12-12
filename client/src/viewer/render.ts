@@ -93,20 +93,23 @@ export function renderCode(
         left: host.scrollLeft,
       };
   }
-  function selected() {
-    if (!selection || selection.pendingSide || !lines.has(active)) return;
+  function selectionAt(row: number) {
+    if (!selection || selection.pendingSide) return;
     const [first, last] = ordered(selection);
     if (
-      visible(active) &&
-      (pinned || pointer) &&
-      active >= first.row &&
-      active <= last.row &&
-      side === first.side &&
+      row >= first.row &&
+      row <= last.row &&
       (selection.whole ||
         first.row !== last.row ||
         first.column !== last.column)
     )
       return selection;
+  }
+  function selected() {
+    if ((pinned || pointer) && lines.has(active) && visible(active)) {
+      const current = selectionAt(active);
+      if (current?.anchor.side === side) return current;
+    }
   }
   function target() {
     // A row can be cached before the new page has actually been drawn.
@@ -260,7 +263,13 @@ export function renderCode(
       return;
     }
     active = p.row;
-    side = p.side;
+    // A shared row has one painted line in unified view. While pointing
+    // at a selection, keep its source side even after the drag ends.
+    const selectedSide = !split && !drag && selectionAt(active)?.anchor.side;
+    side =
+      selectedSide && rows.data.get(active)?.[selectedSide]
+        ? selectedSide
+        : p.side;
     column = p.column;
     if (drag) {
       selection = { anchor: drag, focus: p, whole: false };

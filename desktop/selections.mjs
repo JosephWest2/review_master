@@ -79,6 +79,38 @@ export async function browserSelections(page, { agent, review }) {
         await check(word, side, [6, 6], word, [column, column + 3]);
       }
 
+      if (layout === "unified" && side === "base") {
+        // The shared line is base 8 and head 6. Moving back over the
+        // selection after releasing the mouse must keep the base anchor.
+        const at = (text, offset) =>
+          code
+            .locator(".source")
+            .filter({ hasText: text })
+            .first()
+            .evaluate((node, i) => {
+              const range = document.createRange();
+              range.setStart(node.firstChild, i);
+              range.collapse(true);
+              const box = range.getBoundingClientRect();
+              return [box.left + 0.25, box.top + box.height / 2];
+            }, offset);
+        const shared = await at("row 6", 3);
+        await page.mouse.move(...(await at(bidi, 0)));
+        await page.mouse.down();
+        await page.mouse.move(...shared, { steps: 10 });
+        await page.mouse.up();
+        await page.mouse.move(...(await at("row 6", 1)));
+        await check("shared drag", side, [6, 8], `${bidi}\nanother\nrow`, [1, 3]);
+
+        await jump(side, 6);
+        await press("Shift+ArrowDown");
+        await press("Shift+ArrowDown");
+        await page.mouse.move(...shared);
+        await check("shared keyboard", side, [6, 8], `${bidi}\nanother\nrow 6`);
+        await page.mouse.move(...(await at("row 7", 3)));
+        await check("outside selection", "head", [7, 7], "row 7");
+      }
+
       await jump(side, 6);
       await press("Shift+ArrowDown");
       await press("Shift+ArrowDown");
