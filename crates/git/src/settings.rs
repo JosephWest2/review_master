@@ -85,20 +85,35 @@ impl Reader {
         self
     }
 
-    pub fn main_worktree(&self) -> Result<PathBuf> {
-        if self.root.join(".git").is_dir() {
+    /// Linked worktrees share the main checkout's path or, for a bare
+    /// repository, the common Git directory itself.
+    pub fn settings_scope(&self) -> Result<PathBuf> {
+        let Some(common) = &self.linked_common else {
+            // Reopening a bare scope for a file edit or undo bypasses the
+            // checkout checks in validate_root. Apply them to the directory itself.
+            if !self.root.join(".git").try_exists()? {
+                repository::validate_common(&self.root)?;
+            }
             return Ok(self.root.clone());
+        };
+        // A bare repository can itself be named .git. Ask Git about the
+        // common directory explicitly: a linked checkout always has a tree.
+        if common.ends_with(".git")
+            && self.operation().text(&[
+                "--git-dir",
+                common
+                    .to_str()
+                    .context("Expected a UTF-8 repository path")?,
+                "rev-parse",
+                "--is-bare-repository",
+            ])? == "false"
+        {
+            return Ok(common
+                .parent()
+                .context("Missing main working tree")?
+                .to_owned());
         }
-        let common = PathBuf::from(self.operation().text(&[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ])?)
-        .canonicalize()?;
-        Ok(common
-            .parent()
-            .context("Missing main working tree")?
-            .to_owned())
+        Ok(common.clone())
     }
 
     pub fn project_files(&self, branch: &str) -> Result<ProjectFiles> {

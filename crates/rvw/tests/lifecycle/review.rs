@@ -2538,3 +2538,116 @@ fn settings_stalled_keyring_has_a_deadline_and_does_not_block_submit() {
     );
     assert!(h.rvw(&["config", "get", "assistant.api_key"])["settings"][0]["value"].is_null());
 }
+
+#[test]
+fn settings_linked_worktrees_share_only_their_own_repository_policy() {
+    let h = Home::repo();
+    h.git(&["branch", "topic"]);
+    h.project("review.require_blocking=true");
+    for bare in ["../one.git", "../two"] {
+        h.git(&["clone", "-q", "--bare", ".", bare]);
+    }
+    for (repo, tree) in [
+        ("../one.git", "../first"),
+        ("../one.git", "../second"),
+        ("../two", "../sibling"),
+        (".", "../regular"),
+    ] {
+        h.git(&[
+            "-C", repo, "worktree", "add", "-q", "--detach", tree, "main",
+        ]);
+    }
+    let blocking = |tree: &str| {
+        h.rvw(&["guidelines", "--repo", tree])["policy"]["require_blocking"]
+            .as_bool()
+            .unwrap()
+    };
+    let set = |tree: &str| {
+        h.rvw(&[
+            "config",
+            "set",
+            "--repo",
+            tree,
+            "repository.default_branch=topic",
+            "review.require_blocking=false",
+        ])
+    };
+    std::os::unix::fs::symlink(h.root.path(), h.root.path().join("alias")).unwrap();
+    let first = set("../alias/first");
+    assert!(!blocking("../second"));
+    assert!(blocking("../sibling"));
+    assert!(blocking("."));
+    let root = h.root.path().canonicalize().unwrap();
+    assert_eq!(first["changes"][0]["scope"], json!(root.join("one.git")));
+    let regular = set("../alias/regular");
+    assert_eq!(regular["changes"][0]["scope"], json!(root.join("repo")));
+    assert!(!blocking("."));
+    assert!(blocking("../sibling"));
+    let sibling = set("../sibling");
+    assert_eq!(sibling["changes"][0]["scope"], json!(root.join("two")));
+    h.rvw(&["config", "undo", &first["id"].to_string()]);
+    assert!(blocking("../first"));
+    assert!(blocking("../second"));
+    assert!(!blocking("../sibling"));
+    assert!(!blocking("../regular"));
+}
+
+#[test]
+fn settings_bare_repository_edits_and_undo_audit_policy_and_warnings() {
+    let h = Home::repo();
+    h.git(&["branch", "topic"]);
+    h.project("review.require_blocking=true\nunknown.key=1");
+    // Even a common directory named .git can be bare.
+    let bare = "../store/.git";
+    h.git(&["clone", "-q", "--bare", ".", bare]);
+    h.git(&["-C", bare, "worktree", "add", "-q", "../../linked", "main"]);
+    let scope = h.root.path().join("store/.git").canonicalize().unwrap();
+    let set = h.rvw(&[
+        "config",
+        "set",
+        "--repo",
+        "../linked",
+        "repository.default_branch=topic",
+        "review.require_blocking=false",
+    ]);
+    let config = h.config_file();
+    let topic = fs::read_to_string(&config).unwrap();
+    // Only the shared Git directory is available when the changes are audited.
+    h.git(&["-C", bare, "worktree", "remove", "../../linked"]);
+    let mut after = set["id"].clone();
+    for (edit, blocking) in [
+        (Some(""), true),
+        (Some(topic.as_str()), false),
+        (None, true),
+    ] {
+        let undo = if let Some(text) = edit {
+            if !blocking {
+                h.stop();
+            }
+            fs::write(&config, text).unwrap();
+            None
+        } else {
+            Some(h.rvw(&["config", "undo", &after.to_string()]))
+        };
+        let log = h.rvw(&["config", "log"]);
+        let event = log["events"].as_array().unwrap().last().unwrap();
+        let policy = &event["changes"][1];
+        assert_eq!(policy["key"], "review.require_blocking");
+        assert_eq!(policy["before"], !blocking);
+        assert_eq!(policy["after"], blocking);
+        assert_eq!(policy["scope"], json!(scope));
+        let notices = h.owner("settings_events", json!({"after":after}));
+        let events = notices["events"].as_array().unwrap();
+        let warning = events.iter().find(|e| e["name"] == "settings.warning");
+        assert_eq!(warning.is_some(), blocking);
+        if let Some(warning) = warning {
+            assert_eq!(warning["repo"], json!(scope));
+            assert_eq!(warning["warnings"][0]["repository"]["key"], "unknown.key");
+            if let Some(undo) = undo {
+                assert_eq!(undo["changes"], event["changes"]);
+                assert_eq!(undo["warnings"], warning["warnings"]);
+            }
+        }
+        after = event["id"].clone();
+    }
+}

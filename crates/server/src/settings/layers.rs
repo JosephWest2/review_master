@@ -77,7 +77,9 @@ impl User {
                 serde_json::from_value(repos).map_err(|_| invalid("Expected repository tables"))?;
             for (scope, values) in repos {
                 if !Path::new(&scope).is_absolute() {
-                    return Err(invalid("Use the absolute main worktree path"));
+                    return Err(invalid(
+                        "Use the absolute main worktree or bare repository path",
+                    ));
                 }
                 flatten("", values, user.0.entry(scope).or_default(), dir, true)?;
             }
@@ -176,12 +178,12 @@ impl Project {
 
     pub fn load(reader: &Reader, user: &User) -> Result<Self> {
         let scope = reader
-            .main_worktree()
+            .settings_scope()
             .map_err(|e| {
                 if rvw_git::exhausted(&e) {
                     Error::Descriptors
                 } else {
-                    invalid("Cannot identify main worktree")
+                    invalid("Cannot identify repository")
                 }
             })?
             .into_os_string()

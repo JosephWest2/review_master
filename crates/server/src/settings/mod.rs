@@ -321,7 +321,7 @@ impl Manager {
             let mut projects = Vec::new();
             for scope in scopes {
                 // A repository may have been removed since the change.
-                if matches!(Path::new(&scope).join(".git").try_exists(), Ok(false)) {
+                if matches!(rvw_git::repository_exists(Path::new(&scope)), Ok(false)) {
                     continue;
                 }
                 let pair = code

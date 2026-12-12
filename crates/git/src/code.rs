@@ -335,9 +335,7 @@ impl Kind for Code {
             return Ok(());
         }
         let root = Path::new(scope);
-        if !(root.join(".git").try_exists()?
-            || root.join("HEAD").try_exists()? && root.join("objects").try_exists()?)
-        {
+        if !repository_exists(root)? {
             return Err(core::Error::Permanent("repository no longer exists".into()));
         }
         let reader = self.reader(scope).map_err(|e| {

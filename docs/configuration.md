@@ -234,8 +234,10 @@ non_blocking = false
 viewer.fold_unchanged = true
 ```
 
-A repository is named by the path of its main working tree. Its other worktrees are the same
-repository and take the same settings.
+A repository is named by the canonical path of its main working tree. For a bare repository
+the name is the canonical path of the bare Git directory itself. All linked worktrees share
+that repository's settings. Undo and hand edits can read policy from the bare directory
+even after the last worktree is removed.
 
 You can edit it by hand or keep it in version control. The daemon notices edits and applies them
 without a restart. The daemon checks every half second and on settings requests. An invalid edit leaves

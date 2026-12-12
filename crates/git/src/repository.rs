@@ -469,18 +469,22 @@ fn metadata_text(path: &Path) -> Result<String> {
     Ok(text)
 }
 
+pub(super) fn validate_common(common: &Path) -> Result<()> {
+    reject_link(&common.join("objects"))?;
+    ensure!(
+        !common.join("commondir").try_exists()?,
+        "unexpected common directory"
+    );
+    Ok(())
+}
+
 // Never let an arbitrary .git file turn an opened directory into a view
-// of another repository. A linked worktree has a reciprocal registration.
-pub(super) fn validate_root(root: &Path) -> Result<()> {
+// of another repository. Return the common directory only for a linked
+// worktree with a reciprocal registration.
+pub(super) fn validate_root(root: &Path) -> Result<Option<PathBuf>> {
     let dot = root.join(".git");
     match fs::symlink_metadata(&dot) {
-        Ok(meta) if meta.is_dir() => {
-            reject_link(&dot.join("objects"))?;
-            ensure!(
-                !dot.join("commondir").try_exists()?,
-                "unexpected common directory"
-            );
-        }
+        Ok(meta) if meta.is_dir() => validate_common(&dot)?,
         Ok(meta) if meta.is_file() => {
             let text = metadata_text(&dot)?;
             let location = text
@@ -499,13 +503,14 @@ pub(super) fn validate_root(root: &Path) -> Result<()> {
                 git_dir.parent() == Some(common.join("worktrees").as_path()),
                 "unexpected worktree registration"
             );
-            reject_link(&common.join("objects"))?;
+            validate_common(&common)?;
+            return Ok(Some(common));
         }
         Ok(_) => bail!("unsafe .git entry"),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    Ok(())
+    Ok(None)
 }
 
 #[test]

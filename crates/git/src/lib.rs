@@ -297,10 +297,18 @@ fn hash(bytes: &[u8], kind: gix_hash::Kind) -> Result<String> {
     )
 }
 
+/// Check for a checkout or bare repository before reopening a stored path.
+/// The reader still validates its Git metadata.
+pub fn repository_exists(root: &Path) -> std::io::Result<bool> {
+    Ok(root.join(".git").try_exists()?
+        || root.join("HEAD").try_exists()? && root.join("objects").try_exists()?)
+}
+
 /// One reader per repository root or plain directory. No checkout is needed.
 #[derive(Clone)]
 pub struct Reader {
     root: PathBuf,
+    linked_common: Option<PathBuf>,
     store: Arc<dyn SnapshotStore>,
     budgets: Budgets,
     timeout: Duration,
@@ -313,9 +321,10 @@ impl Reader {
             .canonicalize()
             .context("cannot open snapshot root")?;
         ensure!(root.is_dir(), "expected a directory");
-        repository::validate_root(&root)?;
+        let linked_common = repository::validate_root(&root)?;
         Ok(Self {
             root,
+            linked_common,
             store,
             timeout: Duration::from_millis(Budgets::default().timeout_ms as u64),
             budgets: Budgets::default(),
