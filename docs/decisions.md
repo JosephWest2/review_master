@@ -1267,8 +1267,9 @@ other view choices (unified or split, changes only) if that is wanted.
 
 ## D32: The sections of a reading list are free-form
 
-**Status.** Direction from the owner, 2026-12-11, who wants to think it through further. The
-shape below is proposed, and nothing is built from it yet. What exists is high, medium and low.
+**Status.** From the owner, 2026-12-11. The shape is decided. What happens to the things tied
+to the three priorities is proposed and awaits the owner. Nothing is built from this yet: what
+exists is high, medium and low.
 
 **From the owner.**
 
@@ -1276,18 +1277,29 @@ shape below is proposed, and nothing is built from it yet. What exists is high, 
   list is free-form: whoever writes it can make it however it wants.
 - An agent could use high, medium and low, or name its own sections, for example one for auth
   and one for the web front end.
-- It can make sub-lists within the reading list.
 - There may be defaults.
+- One level only. A reading list has sections, and a section holds items. There are no lists
+  inside a section: the owner does not want a hierarchy.
+- A section can be called anything: high, medium and low, or "Notes", or an author's name.
+- Every item has a checkbox, whatever section it is in, because you check things off as you
+  read.
+- An eye button shows or hides the items you have checked off.
 
-**Proposed shape.**
+**Shape.**
 
-- A reading list is an ordered list of sections. A section has a title, items, and optionally
-  sections of its own. Items can also sit at the top with no section.
+- A reading list is an ordered list of sections. A section has a title and items.
 - Order is the author's, and is the reading order.
+- The eye sits in the list's header beside "3 of 11 read". With checked-off items hidden, a
+  section with nothing left is hidden too, and the count in the header stays.
+
+**Proposed.**
+
+- Items can also sit at the top with no section.
 - The default, when an agent has no better arrangement, is three sections named High, Medium and
   Low, and the rubric goes on saying what those three mean.
 - A section can start folded, which is how "Low" is shown today.
 - The owner adds an item to any section, or to none.
+- The eye's setting is remembered.
 
 **What this changes, for the owner to weigh.** Several things are tied to the three priorities
 today and need a new footing or go away:
@@ -1300,9 +1312,8 @@ today and need a new footing or go away:
 | The rule that changes under `.review-master/` are high whatever the agent says | Needs another form, for example a section the daemon adds itself. Not solved here. |
 | An item's `priority` field in what agents send | Replaced by where the item sits. `priority: "high"` stays accepted as shorthand for the default section. |
 
-**Not decided.** How deep sub-lists may go (the proposal is one level inside a section), whether
-a section carries a note of its own, and whether priority survives as an optional mark on an
-item beside its section.
+**Not decided.** Whether a section carries a note of its own, and whether priority survives as
+an optional mark on an item beside its section.
 
 [Mockup C9](mockups/README.md#c9-sections-the-agent-named) shows a list arranged this way.
 
