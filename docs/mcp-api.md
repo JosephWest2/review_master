@@ -407,6 +407,19 @@ carried over.
 }
 ```
 
+`show` can also change what the window is showing and what it is compared with, with or without
+locations:
+
+```json
+{ "repo": "/home/me/dev/app", "at": "sessions-to-db", "compare": "main" }
+```
+
+`at` and `compare` each take a branch, a tag, a commit, or `"working-tree"`. `compare` also takes
+`"nothing"` to turn the diff off, and in a review `"base"` or a revision number to compare with
+the review's base or an earlier revision. Leaving either out leaves it as it is. On the command
+line this is `rvw show --at <revision> --compare <revision>`. In a review, what is on screen can
+change this way, and check-offs and the response still belong to the review's own comparison.
+
 `view` is the handle `get_context` returned, and is optional. One location with no title opens
 that place. Adding `narration` to each location and `"tour": true` makes the list a tour. The
 result says, for each location, whether it was found as given, corrected, or left unverified.
