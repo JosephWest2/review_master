@@ -5,6 +5,7 @@ import {
   For,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
 import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
@@ -145,6 +146,8 @@ export function searchTools(
   const [status, setStatus] = createSignal("");
   let field: HTMLInputElement | undefined;
   let version = 0;
+  let results: LocationList | undefined;
+  let pendingStep = 0;
   function start(next: Mode) {
     if (next === "file") source();
     setMode(next);
@@ -161,9 +164,14 @@ export function searchTools(
     locations.show();
     if (mode() === "all") close();
   }
+  function stepLocation(delta: number) {
+    if (results && results === locations.list() && !results.locations.length)
+      pendingStep = delta;
+    else locations.step(delta);
+  }
   async function step(delta: number) {
     if (mode() === "all") {
-      locations.step(delta);
+      if (results && results === locations.list()) stepLocation(delta);
       return;
     }
     const v = viewer(),
@@ -189,6 +197,8 @@ export function searchTools(
     setHits([]);
     setIndex(-1);
     setStatus("");
+    pendingStep = 0;
+    results = undefined;
     if (!kind || !value) return;
     const local = kind === "file";
     const at = snapshot();
@@ -206,20 +216,30 @@ export function searchTools(
     const stop = new AbortController();
     const id = version;
     setStatus("Searching…");
+    // Replace the old hits immediately. Only the request waits for typing to pause.
+    let list: LocationList = {
+      title: `Search · ${value}`,
+      snapshot: at,
+      locations: [],
+      status: "Searching…",
+    };
+    if (!local) {
+      results = list;
+      untrack(() => locations.show(list));
+    }
     const timer = setTimeout(
       async () => {
-        let list: LocationList = {
-          title: `Search · ${value}`,
-          snapshot: at,
-          locations: [],
-          status: "Searching…",
-        };
-        if (!local) locations.show(list);
         const found: Hit[] = [];
         const update = (next: LocationList) => {
           if (locations.list() !== list) return;
           list = next;
+          results = next;
           locations.update(list);
+          if (pendingStep && list.locations.length) {
+            const delta = pendingStep;
+            pendingStep = 0;
+            locations.step(delta);
+          }
         };
         try {
           const message = await search<Hit>(input, stop.signal, (batch) => {
@@ -257,12 +277,20 @@ export function searchTools(
     onCleanup(() => {
       clearTimeout(timer);
       stop.abort();
+      if (local || list !== locations.list()) return;
+      if (!text()) locations.show();
+      else if (list.status === "Searching…")
+        locations.update(
+          list.locations.length
+            ? { ...list, status: "Search stopped" }
+            : undefined,
+        );
     });
   });
   function key(e: KeyboardEvent) {
     if (e.key === "F8" && locations.list()) {
       e.preventDefault();
-      locations.step(e.shiftKey ? -1 : 1);
+      stepLocation(e.shiftKey ? -1 : 1);
       return true;
     }
     if (e.key === "Escape" && mode()) {

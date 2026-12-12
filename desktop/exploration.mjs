@@ -51,8 +51,31 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await source("old column").waitFor();
   await press("Control+Shift+f");
   const search = page.getByLabel("Search in all files", { exact: true });
+  await search.fill("new value");
+  await page.locator(".results button").filter({ hasText: "new value" }).first().waitFor();
+  // Deliver Enter in the same turn as the last edit, before the search debounce.
+  const immediateSearch = (query, cancel = false) =>
+    search.evaluate(
+      (input, { query, cancel }) => {
+        input.focus();
+        input.value = query;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        const key = (key) =>
+          input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        key("Enter");
+        if (cancel) key("Escape");
+      },
+      { query, cancel },
+    );
+  await immediateSearch("Changed on disk");
+  await page.locator(".row.active").filter({ hasText: "Changed on disk" }).waitFor();
+  await immediateSearch("new value", true);
+  await search.waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".locationHeader").filter({ hasText: "Searching…" }).count(), 0);
+  await press("Control+Shift+f");
   await search.fill("second line");
   await page.locator(".results button").nth(1).waitFor();
+  await source("Changed on disk").waitFor();
   await press("F8");
   await page.locator(".row.active").filter({ hasText: "second line" }).waitFor();
   await press("F8");

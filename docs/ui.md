@@ -462,9 +462,11 @@ rows on screen and the browser's search would miss the rest. Search in all files
 over the snapshot, so it finds what is in the commit you are looking at, whether or not that commit
 is checked out. By default both searches ignore case. Regular expressions match within
 a line. In the open file, each occurrence counts, including those on removed lines.
-Across files, each matching line in the selected snapshot appears once. A directory
-limits results to the subtree at that relative path. The status shows skipped files and
-result limits. The file finder looks through the whole selected snapshot.
+Across files, each matching line in the selected snapshot appears once. Editing the query
+replaces the results immediately. Pressing `Enter` or `F8` before the first matches arrive
+steps into the new results when they appear. Changing or closing the query cancels that
+pending jump. A directory limits results to the subtree at that relative path. The status shows
+skipped files and result limits. The file finder looks through the whole selected snapshot.
 
 **The symbols list** is every function, type and method in the open file, in file order and nested
 as the code is. It is hidden until you ask for it, and then it stays open in the right panel as
