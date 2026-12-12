@@ -710,8 +710,8 @@ asks for: the agent knows what it is asking and decides what to offer.
   yourself, in the UI, is open.
 - Whether an option can ask for more than a note, for example a number or a choice of its own. A
   kind can already carry extra data in a response, so this can wait for a case that needs it.
-- Whether more than one option may be chosen. A question can allow it with `pick`. Nothing else
-  uses it yet.
+- Whether more than one option may be chosen. The design is one option per response until a
+  question needs more.
 
 ## D19: Mechanism in the core, behaviour in configuration
 
@@ -784,7 +784,8 @@ way round?
 
 **Decision.** No. The tools are the design. Any agent can call them, including one that was
 started separately from Review Master and that you are talking to somewhere else. A built-in
-assistant is another caller with the same tools.
+assistant is another caller with the same tools. It has one more, `draft_comment`, which puts a
+draft in front of you to post or discard.
 
 The owner's example: with Review Master open, you tell your Claude session "in my rvw window,
 point me to the files related to the transaction system". It opens those files in the window that

@@ -55,10 +55,10 @@ flowchart TB
 
 | A kind defines | `code` | `question` |
 | --- | --- | --- |
-| **Payload**: what the agent submits | Repository, head, and an optional base and compare mode | The question text, optional choices, optional context |
+| **Payload**: what the agent submits | Repository, head, and an optional base and compare mode | The question text, its options, optional context |
 | **Item target**: what a reading-list item points at | A file and line ranges | Nothing; a question has no items |
-| **Anchor**: what a comment attaches to | Side, path, lines, columns | A span of the question text, or nothing |
-| **Default options**: the answers offered when a submission names none | *Approve* and *Request changes* when blocking, *Seen* when not | None. A question always brings its own. |
+| **Anchor**: what a comment attaches to | Side, path, lines, columns | The question as a whole. A span of its text, later. |
+| **Default options**: the answers offered when a submission names none | *Approve* and *Request changes* when blocking, *Seen* when not | One option, *Answer*. Your note is the answer. |
 | **Completeness rule** | Every changed hunk is covered by an item, when there is a base | None |
 | **Carry-forward**: what survives a new revision | Items, check-offs and threads, by content | Not applicable |
 | **Renderer**: how you see it | The code viewer | Text, choices, an answer box |
@@ -197,7 +197,6 @@ it, and the agent can wait on it or carry on.
     { "id": "stream", "label": "Stream", "detail": "Constant memory. Errors after the first byte cannot change the status code." },
     { "id": "buffer", "label": "Buffer", "detail": "Simple error handling. Memory grows with the export." }
   ],
-  "pick": 1,
   "recommended": "stream",
   "mode": "blocking",
   "context": { "review": "rv_7f3a", "path": "src/export.rs", "lines": [12, 40] }
@@ -205,8 +204,13 @@ it, and the agent can wait on it or carry on.
 ```
 
 A question's choices are the same options every review has, and its answer is an ordinary
-response: the option chosen, and a note. `pick` says how many may be chosen, which is one unless
-stated. So a question needs nothing from the core that a code review does not already use.
+response: one option chosen, and a note. A question with no choices to offer sends no options and
+gets one, *Answer*, with your note as the answer. So a question needs nothing from the core that a
+code review does not already use.
+
+An agent that asked a blocking question was waiting for the answer, and any answer ends the wait.
+The go-ahead flag is not used by a question: it says that a reviewed tree may land
+([review-model.md](review-model.md#responding)), and a question has no tree.
 
 The optional `context` links a question to a place in a code review, so the question can be shown
 beside the code it is about.
@@ -215,8 +219,8 @@ A question in the queue is only useful if you know it is there. The daemon sends
 notification when a blocking review or question arrives, and the queue shows a count.
 
 Building this kind early is a first test of the core: if adding it requires changes to the core, the
-core has assumed too much about code. It is a weak test, because a question has no items, anchors or
-revisions. The `plan` kind, which has text anchors and revisions, is the real one.
+core has assumed too much about code. It is a weak test, because a question has no items, one
+revision that never changes, and no anchors inside it at first. The `plan` kind, which has text anchors and revisions, is the real one.
 
 **`decision`** records a choice the agent already made that the request did not dictate: what it
 chose, what else it considered, and why. You accept it or override it. It is usually non-blocking.
@@ -305,8 +309,10 @@ frame stepping, a level map. A renderer plugin adds a web bundle to a manifest.
 - The bundle runs in a **sandboxed frame** inside the review UI, served from an origin of its own,
   separate from the UI's. The sandbox keeps it away from the rest of the page and from the daemon's
   API. A content security policy on the framed document, set by the daemon and not by the plugin,
-  is what blocks network requests. Navigation of the frame is blocked as well, since a frame that
-  can navigate itself can leak data through the address.
+  is what blocks network requests. Navigation of the frame has to be blocked as well, since a
+  frame that can navigate itself can leak data through the address, and the sandbox rules allow a
+  frame to navigate itself. How that is prevented is not designed yet. A plugin's "no outbound
+  communication" is a promise only once a test shows it.
 - It talks to the host through a small message API: get the payload, get an attachment, create an
   anchor, focus an anchor, report the target under the pointer, report the response.
 - A frame that has focus receives the keys. The plugin passes on the keys it does not use, so the

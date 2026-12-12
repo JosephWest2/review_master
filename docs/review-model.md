@@ -125,7 +125,9 @@ with a dirty tree, and many are told not to commit without being asked. The daem
 working tree (tracked changes and untracked files that are not ignored) into a commit object that is
 on no branch. It does not touch the index, the working tree or any branch. Untracked files are
 included only up to a size and count limit. Anything over the limit is left out and named in a
-warning, so that build output or a stray secrets file does not end up in a git object.
+warning, which keeps build output out. The limits do not recognise a secret: a small untracked
+file that is not ignored, such as a stray credentials file, is included like any other. So the
+result of the submission lists the untracked files that went in, and the review shows them.
 
 **Pinning.** The daemon creates a ref for each commit under `refs/review-master/` in the repository.
 Without it, git could delete the commits during garbage collection once a branch is rebased or
@@ -338,6 +340,7 @@ stateDiagram-v2
     [*] --> pending: agent submits
     pending --> responded: your response is delivered
     responded --> pending: agent submits a revision
+    pending --> pending: agent submits a revision
     pending --> withdrawn: agent withdraws
     responded --> withdrawn: agent withdraws
     pending --> closed: you close it
@@ -436,10 +439,11 @@ stateDiagram-v2
     addressed --> open: human reopens
     declined --> open: human reopens
     open --> resolved: human resolves directly
-    resolved --> [*]
+    resolved --> open: human reopens
 ```
 
-An agent can move a thread to *addressed* or *declined*. Only you can resolve it. A user setting can
+An agent can move a thread to *addressed* or *declined*. Only you can resolve it, and you can
+reopen one you resolved. A user setting can
 resolve addressed threads automatically when the anchored lines changed in the new revision.
 
 **Claims.** Several agents may work in one repository. Before working on a thread an agent claims
@@ -505,7 +509,9 @@ Your work carries forward by content, not by position:
 
 ## Events
 
-Every state change appends an event with a sequence number that only increases.
+Every change an agent may need to know about appends an event with a sequence number that only
+increases. Three things you do append none: checking an item off, writing a draft, and giving a
+response that is still inside its undo window. An agent reads how far you have read as counts.
 
 | Event | When |
 | --- | --- |

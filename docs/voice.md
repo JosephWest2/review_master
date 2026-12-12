@@ -79,6 +79,8 @@ sequenceDiagram
     D-->>U: partial text
     U-->>H: text appears in the field
     H->>U: releases the key
+    D->>S: end of audio
+    S-->>D: final text
     D->>D: clean-up pass
     D-->>U: final text
 ```
@@ -95,3 +97,8 @@ address counts as one, and access from another machine needs HTTPS.
 - Audio is not stored. Only the resulting text is kept, where you put it.
 - The dictated text stays on the machine too, unless you have turned on the model-based clean-up
   pass.
+- Two things leave the machine when the provider concerned is a hosted one. The names on screen
+  that are sent as vocabulary hints go to the speech provider. A question you dictate to the
+  assistant goes to the assistant's provider, as a typed one does.
+- Text is sent on only after the provider's final transcription has arrived, not on release of
+  the key.

@@ -367,9 +367,6 @@ With no review open, `c` works the same way. The comment belongs to the reposito
 at once, and the next agent that works there picks it up
 ([review-model.md](review-model.md#comments-with-no-review), proposed).
 
-Outside a review there is no agent waiting for comments. What `c` should do there is an
-[open question](roadmap.md#open-questions).
-
 ## Assistant
 
 Agents answer questions about the code and take you to it. Any agent can: one you are talking to

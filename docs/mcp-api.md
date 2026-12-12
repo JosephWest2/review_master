@@ -11,13 +11,16 @@ reaches an agent. Each tool is also a command, listed under
 
 ## Design rules
 
-- **Two interfaces, one set of operations.** Everything an agent can do exists as an MCP tool and
-  as an `rvw` command, with the same fields and the same result. Neither is a fallback for the
-  other. An agent with a shell can do all of it without MCP.
-- **Few tools, short descriptions.** Every tool description costs the agent context in every
-  session. The code review loop needs nine tools, two more change settings, and three let an
-  agent work with your open window. Rarely used operations are CLI commands instead, and the
-  tools for reading code at a snapshot are a set that is off unless turned on.
+- **Two interfaces, one set of operations.** Everything an agent can do exists as an `rvw`
+  command, so an agent with a shell can do all of it without MCP. Every operation an agent uses
+  during a session is also an MCP tool, with the same fields and the same result. Neither is a
+  fallback for the other. A few rare operations are commands only, and
+  [the table below](#which-operations-are-where) says which.
+- **Few tools, short descriptions.** A tool list costs an agent context, though how much depends
+  on the client: some load a tool's full description only when it is needed. The code review loop
+  needs nine tools, two more change settings, and three let an agent work with your open window.
+  The tools for reading code at a snapshot are a set that is off unless turned on. What the list
+  really costs in each client is measured in spike 3 and not assumed.
 - **Results are compact.** A tool returns ids, counts and warnings, not file contents. Agents
   already have the code.
 - **Every call that creates something takes an idempotency key** (`key`). Repeating a call after a
@@ -108,7 +111,7 @@ Two more tools read and change settings, so that you can adjust Review Master by
 
 Planned with other kinds of review, and described in
 [extensibility.md](extensibility.md#what-agents-call): `ask_question`, `record_decision`,
-`list_kinds` and a generic `submit`.
+`submit_plan`, `list_kinds` and a generic `submit`.
 
 Three tools let any agent work with the window you have open, whether or not there is a review:
 
@@ -214,7 +217,7 @@ Every review and every item has a stable URL. The agent pastes the review URL, o
 URLs, into the chat. Opening an item URL opens the file at that item's first range, with the item's
 note shown and the file revealed in the explorer.
 
-Three things make a link dependable:
+Four things make a link dependable:
 
 - **The port is fixed.** If it is taken, the daemon says so and does not start on another one,
   because a moved port would break every link already pasted. The port can be changed in settings.
@@ -468,7 +471,7 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | `rvw mcp` | Runs the stdio MCP shim |
 | `rvw <path>` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
 | `rvw` | With no arguments, opens the UI on the queue |
-| `rvw open <review>` | Opens a review |
+| `rvw open [review]` | Opens the UI, or a review, and pairs the browser the first time |
 | `rvw <path> --at <revision> --compare <revision>` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
 | `rvw guidelines` | Prints the rubric, the option sets and the review policy for a repository |
@@ -483,6 +486,21 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 
 The command is `rvw`. `rvm` was considered and rejected because it is Ruby Version Manager's command.
+
+### Which operations are where
+
+| Operations | MCP tool | Command |
+| --- | --- | --- |
+| The review loop: guidelines, submit, amend, revise, status, wait, reply, withdraw, list | Yes | Yes |
+| Settings: find and change | Yes | Yes |
+| The viewer: context, show, annotate | Yes | Yes |
+| Reading code at a snapshot (the read tools in [assistant.md](assistant.md#how-it-works)) | Yes, when the set is turned on | `rvw code <operation>`, for example `rvw code search` |
+| Settings history and undo, the settings schema, `rvw guidance show` | No | Yes |
+| Attaching an index | No | Yes |
+| The gate | No. It is run by a hook or a script | Yes |
+| Installing, running the daemon, opening the UI | No. These are done by a person or a script, and are not part of what an agent is offered | Yes |
+
+Both interfaces are generated from one table of operations, so that they cannot drift apart.
 
 ## The UI's API
 

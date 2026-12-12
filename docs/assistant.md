@@ -93,8 +93,10 @@ order".
 - **They are from an agent to you.** An annotation is not a comment and starts no thread. With the
   pointer on an annotated range, `c` comments on it and `q` asks a follow-up, with the annotation
   attached.
-- **An item's note in a review is the same thing**, written when the review is submitted. An agent
-  can add annotations to its own review afterwards, for example in answer to a question.
+- **An item's note in a review is drawn and anchored the same way**, and is written when the review
+  is submitted. It differs in how long it lasts: a note belongs to its review, cannot be cleared
+  like a set, and stays with the review in the history. An agent can add annotations to its own
+  review afterwards, for example in answer to a question.
 - **A list or a tour can leave its reasons behind** as annotations, so the explanation is still
   there after the list is closed. *(Proposed.)*
 

@@ -91,7 +91,10 @@ A value that is not accepted is refused with the list of values that are. Nothin
 or the file), when, and the old and new values. The UI shows a brief notice, "2 settings changed by
 claude-code", with an undo. `rvw config log` lists changes, each with an id. `rvw config undo`
 reverts the most recent one, or the one whose id is given, which is what to use when several
-agents are changing things.
+agents are changing things. Undoing a change puts the old value back only if the setting still has
+the value that change gave it. If something has changed it again since, the undo is refused and
+names the later change. A key is never kept after it is replaced, so undoing a change of key
+removes the new one and does not bring the old one back.
 
 ### The commands
 

@@ -249,8 +249,9 @@ design, and the choice can wait.
   machine.
 
 The recommendation is to ship the web client from the daemon first. A browser tab (or a Chromium
-`--app` window, which looks like a standalone app) needs no packaging, and the same URL works from a
-second machine over an SSH tunnel or a private network. Decide on a packaged shell once the client
+`--app` window, which looks like a standalone app) needs no packaging. A web client also leaves
+the door open to reaching it from a second machine, which the first version does not support
+([roadmap.md](roadmap.md#open-questions)). Decide on a packaged shell once the client
 exists and can be measured in each candidate. Full reasoning: [decisions.md](decisions.md#d1-application-shell).
 
 ## Decisions that need the owner
@@ -353,8 +354,9 @@ milestone keeps a benchmark for the ones it touches.
 The daemon reads source code, takes input from agents, may hold a model key and will run plugin
 views. Its defaults are conservative.
 
-**Who it defends against.** Web pages and other machines: fully. Other users on the same machine:
-through the token and file permissions. Agents: it assumes agents that are capable and cooperative.
+**Who it defends against.** Web pages and other machines: that is the aim, and the mechanisms
+below have to be specified and tested before the daemon serves code (see the end of this section).
+Other users on the same machine: through the token and file permissions. Agents: it assumes agents that are capable and cooperative.
 The few checks on them catch slips, such as merging a commit other than the one you gave the go-ahead to, and are
 not a cage. An agent runs as you and could already read your files, so Review Master does not try
 to contain a hostile one. That limit is stated where it matters, in
@@ -380,7 +382,10 @@ to contain a hostile one. That limit is stated where it matters, in
   model that was picked. Review Master does not start using a key or a login by itself: the
   assistant is off until a connection is set up, in the chat panel or as a setting. The daemon
   does not go looking for credentials. Its tools read code and drive the view, and it has no
-  network tools. The one thing it can change is settings, which is an open point
+  network tools. The one thing it can change is settings. Some settings run a tool on a
+  repository's code or send code or audio to a new address, so text aimed at the assistant could
+  reach those through it, and an undo does not bring back data already sent. That is the trust
+  model as it stands, and how the assistant should treat those few settings is an open point
   ([D12](decisions.md#d12-settings)). A key stays in the daemon and is sent only to the address
   it was entered for. When it runs through a coding agent's client, that client is locked down
   ([assistant.md](assistant.md#through-a-coding-agents-client)). Code is sent to a
@@ -393,7 +398,18 @@ to contain a hostile one. That limit is stated where it matters, in
   applies at once. This is deliberate. Every change is shown in the UI with who made it and an undo,
   and a review records the rules it was submitted under. Keys can be set but never read back.
 - **Plugins.** Plugin views run in sandboxed frames on a separate origin, under a policy set by the
-  daemon that blocks network access. No plugin code runs in the daemon.
+  daemon that is meant to block network access. No plugin code runs in the daemon. Whether a frame
+  can be kept from sending data out, including by navigating itself, has to be shown by a test
+  before plugins ship.
+
+**To be specified before the daemon serves code** *(raised by an outside review, 2026-12-11)*:
+
+- how a browser is paired, once, and what a request must carry afterwards. A cookie is not enough
+  by itself, because cookies are shared between ports on the same host;
+- that a path can never lead outside the repository or directory that was opened, symbolic links
+  included;
+- how links and images in rendered Markdown are handled, so that showing a document sends nothing
+  anywhere.
 
 ## Where each requirement is addressed
 
