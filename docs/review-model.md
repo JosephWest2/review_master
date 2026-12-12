@@ -85,7 +85,7 @@ erDiagram
     RESPONSE {
         string option "the option chosen"
         string note "optional"
-        string state "held or delivered"
+        string state "held, delivered or unsent"
         string due "when a held response is delivered"
     }
     EVENT {
@@ -302,6 +302,11 @@ ahead) and *Request changes* for a blocking review, and *Seen* for a non-blockin
 and which is the default, are settings that you or a repository can change
 ([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)).
 
+An option list needs at least one choice. Each has a nonempty label and a nonempty id unique
+within that list. Policy applies before the initial default is chosen. When the latest revision
+uses defaults, switching mode looks up the kind's defaults again for that mode *(proposed)*.
+Named and inline options stay as submitted. A held or delivered answer keeps the choice you made.
+
 **Nothing has to be checked off first.** Every option is available from the start. Beside the
 options the header shows what you have not read, what the agent did not list, and how many must-fix
 threads are open, so choosing a go-ahead with things unread is something you see yourself doing. A
@@ -341,6 +346,10 @@ is only for what needs an answer from you.
 **Both lists follow what you and the agent did in Review Master, and nothing else.** A review does
 not move because a branch was merged, rebased or deleted. See
 [D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git).
+
+Within each mode the queue shows the most recently submitted revision first. History uses the
+time of the response or the end of the review. A reply marks the entry until you open it.
+Opening is an explicit action. Fetching the review alone leaves the mark in place.
 
 **History is kept.** An entry keeps everything stored with the review: its description, reading
 list, notes, threads with the text they quote, your response and the event log. Its pinned commits
@@ -406,13 +415,25 @@ one held response per review. What happens to it in each case:
 | The agent submits a revision | The held response is delivered when due, for the revision it was given on. The review is then pending on the new revision, and the UI says that your answer was to the earlier one. |
 | The agent withdraws the review | The review ends as withdrawn. The held response and any drafts are not delivered. They stay with the entry in your history, marked as not sent. |
 | You close the review | The held response is delivered at once, and then the review is closed. |
+| Delivery fails at the deadline | The daemon retries after one second, doubling the delay up to a minute. You can still close the review or the agent can withdraw it. The response stays in history marked as not sent and drafts stay private. Removing the entry discards both. You cannot undo or replace a due response during retries. |
 | The daemon stops | When it starts again, a held response that is due is delivered then. One that is not due carries on waiting. |
+
+Changing the undo window affects new holds. Existing deadlines stay fixed.
+At the deadline delivery comes first, even if an undo or withdrawal arrives at that instant.
+A replacement can name a different revision and replaces the one hold for the whole review *(proposed)*.
+A delivered answer cannot be replaced. A hold on an older revision leaves the latest revision
+where it was in the two lists. A hold on the latest moves the entry to history immediately,
+where it can be removed after delivery or during retries if delivery fails.
 
 **Responding while a newer revision exists.** A revision that arrives while you are reading does
 not change what is on screen. You can still respond on the revision you have open. The response is
 recorded for that revision, the header says which revision it answers and that a newer one is
 waiting, and the review stays in the queue. An agent's `amend_review` names the revision it
-changes, and is refused with the current state if a later one exists.
+changes, and is refused with the current state if a later one exists or that revision already
+has a delivered response. While a response is held the agent can still amend the list, title
+and summary *(proposed)*. An amendment must change at least one of these. It keeps the subject
+and options fixed. A requirement to read every item is checked
+when you choose a go-ahead. An amendment drops check-offs for removed or changed targets.
 
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
 options, such as *Seen*, and you can also close it without responding.
@@ -423,10 +444,10 @@ options, such as *Seen*, and you can also close it without responding.
 cannot return to the queue, and an agent waiting on it is told. They differ in who ended it and in
 what happens to your response.
 
-| | Who | What it is for | Your response, if you gave one |
-| --- | --- | --- | --- |
-| `withdrawn` | The agent | Taking a request back: the work was abandoned or replaced | Kept in the history. A go-ahead in it no longer counts |
-| `closed` | You | Taking a pending review out of the queue without answering it, or saying you are finished with one you answered | Stands |
+| | Who | What it is for | Your response, if you gave one | Replies |
+| --- | --- | --- | --- | --- |
+| `withdrawn` | The agent | Taking a request back: the work was abandoned or replaced | Kept in the history. A go-ahead in it no longer counts | Neither you nor an agent can reply. |
+| `closed` | You | Taking a pending review out of the queue without answering it, or saying you are finished with one you answered | Stands | Neither you nor an agent can reply. |
 
 In the two lists the difference is only the label. It matters to agents, and to `rvw gate`.
 
@@ -452,7 +473,10 @@ Two rules keep that from disrupting you:
   comments are saved as drafts. Drafts are not part of the review's state yet: they produce no
   events and agents cannot read them. **Publish** makes them real all at once and appends their
   events then. Responding publishes any drafts with the response, when it is delivered. The default for the switch is a user
-  setting.
+  setting. Turning the switch off affects future comments. Drafts stay private until published,
+  including replies on a draft thread. Publishing sends all drafts in the review in the order
+  written, even across revisions. Closing without a held response leaves drafts for you to publish
+  separately *(proposed)*. Withdrawal keeps them private permanently.
 
 ## Threads and comments
 
@@ -494,7 +518,9 @@ resolve addressed threads automatically when the anchored lines changed in the n
 **Claims.** Several agents may work in one repository. Before working on a thread an agent claims
 it, and a claimed thread is not offered to others. A claim is a field on the thread, not a state.
 It records the claiming session, and it lapses when that session has made no call for 30 minutes
-(a setting).
+(a setting). Leaving the open state releases the claim. Answering on a thread and listing it
+as addressed in a revision both respect another session's claim. A claim that expires at the
+same time as a call lapses first.
 
 **Authorship.** A comment records who wrote it. A comment that the built-in assistant drafted and
 you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that
@@ -547,7 +573,9 @@ Your work carries forward by content, not by position:
   same text. So a check-off survives a rebase and edits elsewhere in the file, and a context file
   that was rewritten has to be read again. Otherwise the item returns to unread, with a badge
   saying it changed since you read it.
-- **Options.** A revision offers the same options as the one before unless it sends new ones.
+- **Options.** A revision inherits the previous choices and whether they came from defaults,
+  unless the agent supplies new ones. If policy changes the mode, inherited defaults follow it
+  *(proposed)*.
 - **Threads.** The anchored lines are mapped across the same way. If they survived, the thread moves
   with them. If they changed, the thread is shown as *outdated*, with the original quote kept.
 - **Interdiff.** You can view what changed between revision *n* and revision *n+1* instead of the
@@ -581,13 +609,14 @@ response that is still inside its undo window. An agent reads how far you have r
 | Event | When |
 | --- | --- |
 | `review.submitted`, `review.opened` | The agent submits; you open it for the first time |
+| `review.amended` | The agent changes the title or summary. Carries the fields that changed. |
 | `items.amended` | The agent changes the reading list. Lists items whose priority was lowered or that were removed after you checked them off. |
 | `thread.created`, `comment.added` | You or an agent comment |
 | `thread.claimed` | An agent session claims a thread, or a claim lapses |
 | `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
 | `response.set` | Your response is delivered, after the undo window. It names the revision it is for. |
 | `revision.added` | The agent submits a revision |
-| `review.mode_changed` | You switch the review between blocking and non-blocking |
+| `review.mode_changed` | You switch modes or policy changes the mode on a new revision |
 | `review.withdrawn`, `review.closed` | The review ends |
 
 Events are notifications. The stored review is the truth. If a thread is resolved and then
@@ -596,6 +625,80 @@ the current state.
 
 Events are named for the core, not for code: `response.set`, not "verdict". The same events carry a
 question's answer. The envelope is shown in [extensibility.md](extensibility.md#the-core-schema).
+
+### JSON in the store
+
+The SQLite schema starts at version 1. Times are milliseconds since the Unix epoch. Review ids
+use `rv_` and hexadecimal digits, thread ids use `th_` and decimal digits. Item ids belong to
+the kind. The core keeps kind-specific fields in `payload`, `target` and anchor `data`. The code
+tool maps repository arguments and paths to those fields and adds links and statistics to its
+result. For example, a submission to the core can look like this.
+
+```json
+{
+  "kind": "plan", "scope": "app", "agent": "writer", "mode": "blocking",
+  "title": "Rollout", "summary": "Order of steps", "follows": null,
+  "payload": {"text": "Start small."}, "options": null,
+  "items": [{"id": "intro", "priority": "high", "note": "Check order", "target": {"section": 1}}]
+}
+```
+
+A saved revision is also the body of the submission receipt. The receipt adds `review_id`,
+`mode` and `carried` (an array of item ids) at the same level.
+
+```json
+{
+  "revision": 1, "title": "Rollout", "summary": "Order of steps", "notes": "",
+  "payload": {"text": "Start small."}, "rules": {}, "changed": [],
+  "items": [{"id": "intro", "priority": "high", "note": "Check order", "target": {"section": 1}}],
+  "default_options": true,
+  "options": [{"id": "proceed", "label": "Proceed", "go_ahead": false},
+              {"id": "revise", "label": "Revise", "go_ahead": false}],
+  "warnings": [{"code": "pin_failed", "message": "Attachment storage unavailable"}]
+}
+```
+
+A comment target names a revision or a scope. The author fields appear directly on a comment.
+A check-off belongs to the human view. The following examples show each value separately.
+
+```json
+[
+  {"type": "review", "review": "rv_1", "revision": 1},
+  {"type": "scope", "scope": "app", "kind": "plan"},
+  {"by": "human", "assistant_drafted": true, "body": "Why?", "at": 10, "draft": false},
+  {"by": "agent", "session": "s", "body": "To limit risk.", "at": 20, "draft": false},
+  {"at": 15, "carried": false}
+]
+```
+
+An event combines its envelope with the fields for that event. `by` is `human`, `agent` or
+`system`. Agent events include the session. On a response, `answered_at` records the choice
+and `at` records delivery. A thread creation includes the whole thread, with its original
+anchor, current anchor and published comments. Later events use its id.
+
+```json
+[
+  {"seq": 6, "scope": "app", "kind": "plan", "review": "rv_1", "by": "agent", "session": "s",
+   "at": 20, "type": "comment.added", "thread": "th_1",
+   "comment": {"by": "agent", "session": "s", "body": "To limit risk.", "at": 20, "draft": false}},
+  {"seq": 7, "scope": "app", "kind": "plan", "review": "rv_1", "by": "human",
+   "at": 30, "type": "thread.state_changed", "thread": "th_1", "state": "resolved", "revision": null}
+]
+```
+
+These are the remaining event fields after removing the common envelope. Opening, closing
+and withdrawing carry just the event type alongside the envelope.
+
+```json
+[
+  {"type": "review.submitted", "revision": 1, "mode": "blocking"},
+  {"type": "review.amended", "revision": 1, "title": "Revised rollout"},
+  {"type": "items.amended", "revision": 1, "lowered": ["intro"], "removed": []},
+  {"type": "thread.claimed", "thread": "th_1", "claimed_by": "s"},
+  {"type": "review.mode_changed", "mode": "non_blocking"},
+  {"type": "revision.added", "revision": 2, "notes": "Updated steps", "carried": ["intro"]}
+]
+```
 
 ## Other kinds of review
 

@@ -1,0 +1,951 @@
+use super::*;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow::{Break, Continue},
+};
+
+/// A revision can be amended in place, and a newly anchored thread also
+/// changes the inputs to remapping. The revision number alone misses both.
+struct Snapshot {
+    review: Summary,
+    revision: Revision,
+    generation: i64,
+    kind: Arc<dyn Kind>,
+}
+
+impl Snapshot {
+    fn check(&self, db: &Db) -> Result<Summary> {
+        let current = db.active(self.review.id)?;
+        if current.latest_revision != self.revision.number
+            || db.generation(current.id)? != self.generation
+        {
+            return Err(Conflict::Stale(Box::new(current)).into());
+        }
+        Ok(current)
+    }
+}
+
+impl Store {
+    pub async fn submit(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: Submission,
+    ) -> Result<Receipt> {
+        let call = Call::new(session, "submit_review", key, &input)?;
+        let plan = self
+            .run(move |db| {
+                if let Some(result) = call.replay(db)? {
+                    return Ok(Break(db.effects.replay(result)));
+                }
+                submitted_items(&input.items)?;
+                if let Some(id) = input.follows {
+                    db.summary(id)?;
+                }
+                let kind = db.kind(&input.kind)?;
+                let sets = kind.options(&input.scope);
+                let options = sets.resolve(input.mode, input.options.clone())?;
+                let id: Id = db.sql.query_row(
+                    "UPDATE review_ids SET last_id=last_id+1 RETURNING last_id",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok(Continue((id, call, kind, input, sets, options)))
+            })
+            .await?;
+        let (id, call, kind, input, sets, options) = match plan {
+            Break(result) => return result.finish().await,
+            Continue(plan) => plan,
+        };
+        let (prepared, input) = blocking(move || {
+            let mut input = input;
+            let p = kind.prepare(Prepare {
+                scope: &input.scope,
+                number: 1,
+                payload: Some(input.payload.take()),
+                items: Some(std::mem::take(&mut input.items)),
+                previous: None,
+            })?;
+            Ok((p, input))
+        })
+        .await?;
+        let mode = if prepared.require_blocking {
+            Mode::Blocking
+        } else {
+            input.mode
+        };
+        let default_options = input.options.is_none();
+        let options = if default_options && mode != input.mode {
+            sets.resolve(mode, None)?
+        } else {
+            options
+        };
+        self.commit_subject(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(Break(result));
+            }
+            if let Some(id) = input.follows {
+                db.summary(id)?;
+            }
+            db.sql.execute(
+                "INSERT INTO reviews(id,scope,kind,agent,session,follows,blocking,latest,
+                                     hold_comments,updated) VALUES(?,?,?,?,?,?,?,1,?,?)",
+                params![
+                    id,
+                    input.scope,
+                    input.kind,
+                    input.agent,
+                    call.session,
+                    input.follows,
+                    mode == Mode::Blocking,
+                    db.settings.hold_comments,
+                    db.now
+                ],
+            )?;
+            let revision = Revision {
+                number: 1,
+                title: input.title,
+                summary: input.summary,
+                notes: String::new(),
+                options,
+                default_options,
+                ..Revision::default()
+            };
+            let (revision, storage) = revision.with_subject(prepared)?;
+            db.insert_revision(id, &revision, &storage)?;
+            db.event(
+                id,
+                &call.actor(),
+                "review.submitted",
+                json!({"revision":1,"mode":mode}),
+            )?;
+            call.save(
+                db,
+                Some(id),
+                Receipt {
+                    review: id,
+                    mode,
+                    revision,
+                    carried: vec![],
+                },
+            )
+            .map(Continue)
+        })
+        .await
+    }
+
+    pub async fn revise(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: RevisionInput,
+    ) -> Result<Receipt> {
+        let call = Call::new(session, "submit_revision", key, &input)?;
+        let id = input.review;
+        let plan = self
+            .run(move |db| {
+                if let Some(result) = call.replay(db)? {
+                    return Ok(Break(db.effects.replay(result)));
+                }
+                if let Some(items) = &input.items {
+                    submitted_items(items)?;
+                }
+                let base = db.snapshot(id)?;
+                let sets = base.kind.options(&base.review.scope);
+                let options = match input.options.clone() {
+                    Some(o) => sets.resolve(base.review.mode, Some(o))?,
+                    None => base.revision.options.clone(),
+                };
+                let threads = db.remap_inputs(&base.review, &input.addresses, &call.session)?;
+                Ok(Continue((call, base, sets, options, threads, input)))
+            })
+            .await?;
+        let (call, base, sets, options, threads, input) = match plan {
+            Break(result) => return result.finish().await,
+            Continue(plan) => plan,
+        };
+        let number = base.revision.number + 1;
+        let (base, storage, revision, mode, mapped) = blocking(move || {
+            let scope = &base.review.scope;
+            let prepared = base.kind.prepare(Prepare {
+                scope,
+                number,
+                payload: Some(input.payload),
+                items: input.items,
+                previous: Some(&base.revision),
+            })?;
+            let mode = if prepared.require_blocking {
+                Mode::Blocking
+            } else {
+                base.review.mode
+            };
+            let default_options = base.revision.default_options && input.options.is_none();
+            let options = if default_options && mode != base.review.mode {
+                sets.resolve(mode, None)?
+            } else {
+                options
+            };
+            let revision = Revision {
+                number,
+                notes: input.notes,
+                options,
+                default_options,
+                title: base.revision.title.clone(),
+                summary: base.revision.summary.clone(),
+                ..Revision::default()
+            };
+            let (revision, storage) = revision.with_subject(prepared)?;
+            let mut mapped = BTreeMap::new();
+            for (thread, from, original) in threads {
+                mapped.insert(thread, base.kind.remap(scope, &from, &revision, &original)?);
+            }
+            Ok((base, storage, revision, mode, mapped))
+        })
+        .await?;
+        self.commit_subject(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(Break(result));
+            }
+            let review = base.check(db)?;
+            if mode != review.mode {
+                db.event(
+                    id,
+                    "system",
+                    "review.mode_changed",
+                    json!({"mode":mode,"cause":call.session}),
+                )?;
+            }
+            db.insert_revision(id, &revision, &storage)?;
+            let mut carried = vec![];
+            let checks = db.checks(id, review.latest_revision)?;
+            for item in &revision.items {
+                if let Some(check) = checks.get(&item.id)
+                    && !revision.changed.contains(&item.id)
+                {
+                    db.sql.execute(
+                        "INSERT INTO checks VALUES(?,?,?,?,1)",
+                        params![id, number, item.id, check.at],
+                    )?;
+                    carried.push(item.id.clone());
+                }
+            }
+            db.sql.execute(
+                "UPDATE reviews SET latest=?,blocking=?,updated=?,new_activity=0 WHERE id=?",
+                params![number, mode == Mode::Blocking, db.now, id],
+            )?;
+            db.event(
+                id,
+                &call.actor(),
+                "revision.added",
+                json!({"revision":number,"notes":revision.notes,"carried":carried}),
+            )?;
+            db.move_threads(&review, number, &call.session, &input.addresses, mapped)?;
+            call.save(
+                db,
+                Some(id),
+                Receipt {
+                    review: id,
+                    mode,
+                    revision,
+                    carried,
+                },
+            )
+            .map(Continue)
+        })
+        .await
+    }
+
+    pub async fn amend(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: Amendment,
+    ) -> Result<Receipt> {
+        let call = Call::new(session, "amend_review", key, &input)?;
+        let id = input.review;
+        let n = input.revision;
+        let plan = self
+            .run(move |db| {
+                if let Some(result) = call.replay(db)? {
+                    return Ok(Break(result));
+                }
+                let base = db.snapshot(id)?;
+                if base.review.latest_revision != n || base.review.response.is_some() {
+                    return Err(Conflict::Stale(Box::new(base.review)).into());
+                }
+                if let Some(items) = &input.items {
+                    submitted_items(items)?;
+                }
+                Ok(Continue((call, base, input)))
+            })
+            .await?;
+        let (call, base, input) = match plan {
+            Break(result) => return Ok(result),
+            Continue(plan) => plan,
+        };
+        let (base, prepared) = if let Some(items) = input.items {
+            blocking(move || {
+                let p = base.kind.prepare(Prepare {
+                    scope: &base.review.scope,
+                    number: n,
+                    payload: None,
+                    items: Some(items),
+                    previous: Some(&base.revision),
+                })?;
+                validate_items(&p.items)?;
+                Ok((base, Some(p)))
+            })
+            .await?
+        } else {
+            (base, None)
+        };
+        self.run(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            let review = base.check(db)?;
+            if review.response.is_some() {
+                return Err(Conflict::Stale(Box::new(review)).into());
+            }
+            let mut revision = db.revision(id, n)?;
+            let mut fields = json!({"revision":n});
+            if let Some(title) = input.title.filter(|t| *t != revision.title) {
+                fields["title"] = json!(title);
+                revision.title = title;
+            }
+            if let Some(summary) = input.summary.filter(|s| *s != revision.summary) {
+                fields["summary"] = json!(summary);
+                revision.summary = summary;
+            }
+            let prepared = prepared.filter(|p| p.items != revision.items);
+            if fields.get("title").is_some() || fields.get("summary").is_some() {
+                db.event(id, &call.actor(), "review.amended", fields)?;
+            } else if prepared.is_none() {
+                return Err(Error::Invalid("The amendment changes nothing".into()));
+            }
+            if let Some(prepared) = prepared {
+                let mut lowered = vec![];
+                let mut removed = vec![];
+                let checks = db.checks(id, n)?;
+                for old in &revision.items {
+                    let new = prepared.items.iter().find(|i| i.id == old.id);
+                    if checks.contains_key(&old.id) {
+                        match new {
+                            None => removed.push(old.id.clone()),
+                            Some(i) if i.priority > old.priority => lowered.push(old.id.clone()),
+                            _ => {}
+                        }
+                        if new.is_none() || prepared.changed.contains(&old.id) {
+                            db.sql.execute(
+                                "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
+                                params![id, n, old.id],
+                            )?;
+                        }
+                    }
+                }
+                revision.items = prepared.items;
+                revision.changed.extend(prepared.changed);
+                revision
+                    .warnings
+                    .retain(|w| w["code"] == "pin_failed" || w["code"] == "pin_abandoned");
+                revision.warnings.extend(prepared.warnings);
+                db.event(
+                    id,
+                    &call.actor(),
+                    "items.amended",
+                    json!({"revision":n,"lowered":lowered,"removed":removed}),
+                )?;
+            }
+            db.replace_revision(id, &revision)?;
+            db.bump_generation(id)?;
+            call.save(
+                db,
+                Some(id),
+                Receipt {
+                    review: id,
+                    mode: review.mode,
+                    revision,
+                    carried: vec![],
+                },
+            )
+        })
+        .await
+    }
+
+    pub async fn check(&self, id: Id, n: u32, item: String, read: bool) -> Result<()> {
+        self.run(move |db| {
+            if !db.revision(id, n)?.items.iter().any(|i| i.id == item) {
+                return Err(Error::Missing(Missing::Item));
+            }
+            if read {
+                db.sql.execute(
+                    "INSERT OR IGNORE INTO checks VALUES(?,?,?,?,0)",
+                    params![id, n, item, db.now],
+                )?;
+            } else {
+                db.sql.execute(
+                    "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
+                    params![id, n, item],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn respond(
+        &self,
+        id: Id,
+        n: u32,
+        option: String,
+        note: Option<String>,
+        data: Value,
+    ) -> Result<()> {
+        self.run(move |db| {
+            let review = db.active(id)?;
+            db.ensure_delivered(id)?;
+            let revision = db.revision(id, n)?;
+            let choice = revision
+                .options
+                .iter()
+                .find(|o| o.id == option)
+                .ok_or(Error::Missing(Missing::Option))?;
+            if db.answer(id, n)?.is_some() {
+                return Err(Conflict::Answered.into());
+            }
+            db.kind(&review.kind)?
+                .validate_response(&revision, &option, &data)?;
+            let require_read: bool = db.sql.query_row(
+                "SELECT require_read FROM revisions WHERE review=? AND number=?",
+                params![id, n],
+                |r| r.get(0),
+            )?;
+            if require_read && choice.go_ahead && db.checks(id, n)?.len() != revision.items.len() {
+                return Err(Error::Precondition(Precondition::ReadAllItems));
+            }
+            let response = Response {
+                revision: n,
+                option: choice.clone(),
+                note,
+                data,
+                at: db.now,
+            };
+            db.sql.execute(
+                "DELETE FROM responses WHERE review=? AND state='held'",
+                [id],
+            )?;
+            db.sql.execute(
+                "INSERT INTO responses VALUES(?,?,?,'held',?)",
+                params![
+                    id,
+                    n,
+                    json!(response),
+                    db.now + i64::from(db.settings.undo_ms)
+                ],
+            )?;
+            if db.settings.undo_ms == 0 {
+                db.deliver(id)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn undo(&self, id: Id) -> Result<()> {
+        self.run(move |db| {
+            db.ensure_delivered(id)?;
+            if db.sql.execute(
+                "DELETE FROM responses WHERE review=? AND state='held'",
+                [id],
+            )? == 0
+            {
+                return Err(Error::Missing(Missing::HeldResponse));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn end_review(
+        &self,
+        id: Id,
+        f: impl FnOnce(&Db) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        self.dispatch(move |db| {
+            db.transaction(f)?;
+            db.end_delivery_retry(id, "review ended");
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn close(&self, id: Id) -> Result<()> {
+        self.end_review(id, move |db| {
+            db.active(id)?;
+            if db.deliveries.contains_key(&id) {
+                db.keep_unsent(id)?;
+            } else {
+                db.deliver(id)?;
+            }
+            db.sql.execute(
+                "UPDATE reviews SET ended='closed',updated=? WHERE id=?",
+                params![db.now, id],
+            )?;
+            db.event(id, "human", "review.closed", json!({}))
+        })
+        .await
+    }
+
+    pub async fn withdraw(&self, session: String, key: Option<String>, id: Id) -> Result<()> {
+        let call = Call::new(session, "withdraw_review", key, &review_id::format(id))?;
+        self.end_review(id, move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            db.active(id)?;
+            db.keep_unsent(id)?;
+            db.sql.execute(
+                "UPDATE reviews SET ended='withdrawn',updated=? WHERE id=?",
+                params![db.now, id],
+            )?;
+            db.event(id, &call.actor(), "review.withdrawn", json!({}))?;
+            call.save(db, Some(id), ())
+        })
+        .await
+    }
+
+    pub async fn mode(&self, id: Id, mode: Mode) -> Result<()> {
+        self.run(move |db| {
+            let review = db.active(id)?;
+            if review.mode != mode {
+                let mut revision = db.revision(id, review.latest_revision)?;
+                if revision.default_options {
+                    revision.options = db
+                        .kind(&review.kind)?
+                        .options(&review.scope)
+                        .resolve(mode, None)?;
+                    db.replace_revision(id, &revision)?;
+                }
+                db.sql.execute(
+                    "UPDATE reviews SET blocking=?,generation=generation+1 WHERE id=?",
+                    params![mode == Mode::Blocking, id],
+                )?;
+                db.event(id, "human", "review.mode_changed", json!({"mode":mode}))?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Explicit UI action. Reading a view alone does not mark it seen.
+    pub async fn opened(&self, id: Id) -> Result<()> {
+        self.run(move |db| {
+            let review = db.summary(id)?;
+            if db
+                .sql
+                .execute("UPDATE reviews SET opened=1 WHERE id=? AND opened=0", [id])?
+                > 0
+                && review.status == Status::Pending
+            {
+                db.event(id, "human", "review.opened", json!({}))?;
+            }
+            db.sql
+                .execute("UPDATE reviews SET new_activity=0 WHERE id=?", [id])?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Only latest revisions participate. A closed answer stands.
+    pub async fn gate(&self, scope: String, identity: String) -> Result<bool> {
+        self.run(move |db| {
+            Ok(db.sql.query_row(
+                "SELECT coalesce(max(json_extract(a.answer,'$.option.go_ahead')),0)
+                AND NOT coalesce(max(r.blocking AND r.ended IS NULL AND a.answer IS NULL),0)
+             FROM revisions v JOIN reviews r ON r.id=v.review AND r.latest=v.number
+             LEFT JOIN responses a ON a.review=r.id AND a.revision=r.latest AND a.state='delivered'
+             WHERE r.scope=? AND v.identity=? AND r.ended IS NOT 'withdrawn'",
+                params![scope, identity],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+    }
+
+    pub async fn get(&self, id: Id) -> Result<Summary> {
+        self.run(move |db| db.summary(id)).await
+    }
+
+    pub async fn get_review(&self, id: Id) -> Result<AgentReview> {
+        self.run(move |db| {
+            let review = db.summary(id)?;
+            let (revision, pin_pending) = db.revision_status(id, review.latest_revision)?;
+            let threads = db.review_threads(id, revision.number, false)?;
+            Ok(AgentReview {
+                pin_pending,
+                review,
+                revision,
+                threads,
+            })
+        })
+        .await
+    }
+
+    /// Agent-visible list. Hold and draft details are confined to the UI methods.
+    pub async fn list(&self, scope: String) -> Result<Vec<Summary>> {
+        self.run(move |db| {
+            let mut stmt = db
+                .sql
+                .prepare("SELECT id FROM reviews WHERE scope=? ORDER BY updated DESC,id DESC")?;
+            stmt.query_map([scope], |r| r.get(0))?
+                .map(|id| db.summary(id?))
+                .collect()
+        })
+        .await
+    }
+
+    /// Human view. None selects the latest revision.
+    pub async fn view(&self, id: Id, number: Option<u32>) -> Result<View> {
+        self.run(move |db| {
+            let entry = db.entry(id)?;
+            let n = number.unwrap_or(entry.review.latest_revision);
+            let (revision, pin_pending) = db.revision_status(id, n)?;
+            Ok(View {
+                pin_pending,
+                entry,
+                revision,
+                checks: db.checks(id, n)?,
+                response: db.answer(id, n)?,
+                threads: db.review_threads(id, n, true)?,
+            })
+        })
+        .await
+    }
+
+    /// Human queue and history. A hold moves only its own latest revision.
+    pub async fn inbox(&self) -> Result<(Vec<Entry>, Vec<Entry>)> {
+        self.run(|db| {
+            let mut stmt = db
+                .sql
+                .prepare("SELECT id FROM reviews ORDER BY updated DESC,id DESC")?;
+            let mut queue = vec![];
+            let mut history = vec![];
+            for id in stmt.query_map([], |r| r.get(0))? {
+                let entry = db.entry(id?)?;
+                let holding = entry
+                    .held
+                    .as_ref()
+                    .is_some_and(|h| h.response.revision == entry.review.latest_revision);
+                if entry.review.status == Status::Pending && !holding {
+                    queue.push(entry)
+                } else {
+                    history.push(entry)
+                }
+            }
+            queue.sort_by_key(|e| e.review.mode == Mode::NonBlocking);
+            history.sort_by_key(|e| {
+                std::cmp::Reverse(
+                    e.held
+                        .as_ref()
+                        .filter(|h| h.due.is_some())
+                        .map_or(e.review.updated, |h| h.response.at),
+                )
+            });
+            Ok((queue, history))
+        })
+        .await
+    }
+
+    pub async fn remove(&self, id: Id) -> Result<Removal> {
+        let mut reply = self
+            .dispatch(move |db| {
+                db.transaction(|db| {
+                    let review = db.summary(id)?;
+                    if review.status == Status::Pending && !db.deliveries.contains_key(&id) {
+                        return Err(Conflict::Pending.into());
+                    }
+                    db.sql.execute(
+                        "INSERT INTO removed VALUES(?,?,?,?)",
+                        params![id, review.session, review.kind, review.scope],
+                    )?;
+                    // Keep the key reserved without retaining copies of removed content.
+                    db.sql.execute(
+                        "UPDATE calls SET input=NULL,result=NULL WHERE review=?",
+                        [id],
+                    )?;
+                    db.sql.execute("DELETE FROM reviews WHERE id=?", [id])?;
+                    db.changed.set(true);
+                    Ok(())
+                })?;
+                db.end_delivery_retry(id, "review removed");
+                Ok(db.enqueue_cleanup(id))
+            })
+            .await?;
+        let _ = reply.changed().await;
+        Ok(Removal {
+            warnings: reply.borrow().clone().into_iter().collect(),
+        })
+    }
+}
+
+fn submitted_items(items: &[Item]) -> Result<()> {
+    if items.iter().any(|i| i.priority == Priority::Unlisted) {
+        return Err(Error::Invalid(
+            "Only the kind can add unlisted items".into(),
+        ));
+    }
+    validate_items(items)
+}
+
+fn validate_items(items: &[Item]) -> Result<()> {
+    let mut ids = BTreeSet::new();
+    if items
+        .iter()
+        .any(|i| i.id.trim().is_empty() || !ids.insert(&i.id))
+    {
+        return Err(Error::Invalid("Each item needs a unique id".into()));
+    }
+    Ok(())
+}
+
+struct Storage {
+    identity: Option<String>,
+    require_read: bool,
+}
+
+impl Revision {
+    fn with_subject(mut self, p: Prepared) -> Result<(Self, Storage)> {
+        validate_items(&p.items)?;
+        self.payload = p.payload;
+        self.rules = p.rules;
+        self.warnings = p.warnings;
+        self.items = p.items;
+        self.changed = p.changed;
+        Ok((
+            self,
+            Storage {
+                identity: p.identity,
+                require_read: p.require_read,
+            },
+        ))
+    }
+}
+
+impl Db {
+    fn generation(&self, id: Id) -> Result<i64> {
+        Ok(self
+            .sql
+            .query_row("SELECT generation FROM reviews WHERE id=?", [id], |r| {
+                r.get(0)
+            })?)
+    }
+
+    fn snapshot(&self, id: Id) -> Result<Snapshot> {
+        let review = self.active(id)?;
+        Ok(Snapshot {
+            revision: self.revision(id, review.latest_revision)?,
+            generation: self.generation(id)?,
+            kind: self.kind(&review.kind)?,
+            review,
+        })
+    }
+
+    pub(super) fn replace_revision(&self, id: Id, revision: &Revision) -> Result<()> {
+        self.sql.execute(
+            "UPDATE revisions SET document=? WHERE review=? AND number=?",
+            params![json!(revision), id, revision.number],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn bump_generation(&self, id: Id) -> Result<()> {
+        self.sql.execute(
+            "UPDATE reviews SET generation=generation+1 WHERE id=?",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    fn insert_revision(&self, id: Id, revision: &Revision, storage: &Storage) -> Result<()> {
+        self.sql.execute(
+            "INSERT INTO revisions(review,number,document,identity,require_read) VALUES(?,?,?,?,?)",
+            params![
+                id,
+                revision.number,
+                json!(revision),
+                storage.identity,
+                storage.require_read
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn revision(&self, id: Id, n: u32) -> Result<Revision> {
+        Ok(self.revision_status(id, n)?.0)
+    }
+
+    fn revision_status(&self, id: Id, n: u32) -> Result<(Revision, bool)> {
+        let (doc, pending) = self
+            .sql
+            .query_row(
+                "SELECT document,pin_pending FROM revisions WHERE review=? AND number=?",
+                params![id, n],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Error::Missing(Missing::Revision))?;
+        Ok((from_value(doc)?, pending))
+    }
+
+    fn checks(&self, id: Id, n: u32) -> Result<BTreeMap<String, CheckOff>> {
+        let mut stmt = self
+            .sql
+            .prepare("SELECT item,at,carried FROM checks WHERE review=? AND revision=?")?;
+        Ok(stmt
+            .query_map(params![id, n], |r| {
+                Ok((
+                    r.get(0)?,
+                    CheckOff {
+                        at: r.get(1)?,
+                        carried: r.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn answer(&self, id: Id, n: u32) -> Result<Option<Response>> {
+        let value = self
+            .sql
+            .query_row(
+                "SELECT answer FROM responses WHERE review=? AND revision=? AND state='delivered'",
+                params![id, n],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value.map(from_value).transpose()?)
+    }
+
+    pub(super) fn deliver(&self, id: Id) -> Result<()> {
+        let Some(answer) = self
+            .sql
+            .query_row("UPDATE responses SET state='delivered',due=NULL WHERE review=? AND state='held' RETURNING answer", [id], |r| r.get::<_, Value>(0))
+            .optional()?
+        else {
+            return Ok(());
+        };
+        self.publish(id)?;
+        self.sql.execute(
+            "UPDATE reviews SET updated=? WHERE id=? AND latest=?",
+            params![self.now, id, answer["revision"]],
+        )?;
+        self.event(id, "human", "response.set", answer)
+    }
+
+    fn keep_unsent(&self, id: Id) -> Result<()> {
+        self.sql.execute(
+            "UPDATE responses SET state='unsent',due=NULL WHERE review=? AND state='held'",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    fn ensure_delivered(&self, id: Id) -> Result<()> {
+        if self
+            .sql
+            .prepare_cached("SELECT 1 FROM responses WHERE review=? AND due<=?")?
+            .exists(params![id, self.now])?
+        {
+            return Err(Conflict::DeliveryPending.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn active(&self, id: Id) -> Result<Summary> {
+        let review = self.summary(id)?;
+        if matches!(review.status, Status::Closed | Status::Withdrawn) {
+            Err(Conflict::Ended.into())
+        } else {
+            Ok(review)
+        }
+    }
+
+    pub(super) fn summary(&self, id: Id) -> Result<Summary> {
+        let (scope, kind, agent, session, follows, blocking, n, ended, updated) = self
+            .sql
+            .query_row("SELECT scope,kind,agent,session,follows,blocking,latest,ended,updated FROM reviews WHERE id=?", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, bool>(5)?, r.get(6)?, r.get::<_, Option<String>>(7)?, r.get(8)?))
+            })
+            .optional()?
+            .ok_or(Error::Missing(Missing::Review))?;
+        let response = self.answer(id, n)?;
+        let status = match ended.as_deref() {
+            Some("withdrawn") => Status::Withdrawn,
+            Some(_) => Status::Closed,
+            None if response.is_some() => Status::Responded,
+            None => Status::Pending,
+        };
+        let revision = self.revision(id, n)?;
+        let checks = self.checks(id, n)?;
+        let (open_threads, open_must_fix) = self.sql.query_row(
+            "SELECT count(*),count(*) FILTER (WHERE intent=?) FROM threads t WHERE review=? AND state=?
+             AND EXISTS(SELECT 1 FROM comments WHERE thread=t.id AND NOT draft)",
+            params![json!(Intent::MustFix), id, json!(State::Open)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(Summary {
+            id,
+            scope,
+            kind,
+            title: revision.title,
+            agent,
+            session,
+            follows,
+            mode: if blocking {
+                Mode::Blocking
+            } else {
+                Mode::NonBlocking
+            },
+            status,
+            latest_revision: n,
+            response,
+            items: Progress {
+                read: checks.len(),
+                unread: revision.items.len() - checks.len(),
+                unread_unlisted: revision
+                    .items
+                    .iter()
+                    .filter(|i| i.priority == Priority::Unlisted && !checks.contains_key(&i.id))
+                    .count(),
+            },
+            open_threads,
+            open_must_fix,
+            updated,
+        })
+    }
+
+    fn entry(&self, id: Id) -> Result<Entry> {
+        let review = self.summary(id)?;
+        let (new_activity, hold_comments) = self.sql.query_row(
+            "SELECT new_activity,hold_comments FROM reviews WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let held = self
+            .sql
+            .query_row(
+                "SELECT answer,due FROM responses WHERE review=? AND state!='delivered'",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .map(|(value, due)| from_value(value).map(|response| Held { response, due }))
+            .transpose()?;
+        Ok(Entry {
+            review,
+            new_activity,
+            hold_comments,
+            held,
+        })
+    }
+}

@@ -1,0 +1,425 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Error, Result};
+
+pub type Id = i64;
+
+// Keep SQLite keys numeric. Stored JSON and tool results share the same ids.
+macro_rules! ids {
+    ($module:ident, $prefix:literal, $format:literal, $radix:literal) => {
+        pub(crate) mod $module {
+            use super::*;
+            use serde::{Deserializer, Serializer, de::Error};
+
+            pub fn format(id: Id) -> String {
+                format!(concat!($prefix, $format), id)
+            }
+
+            pub(super) fn parse<E: Error>(value: &str) -> std::result::Result<Id, E> {
+                value
+                    .strip_prefix($prefix)
+                    .and_then(|s| Id::from_str_radix(s, $radix).ok())
+                    .filter(|&id| id > 0)
+                    .ok_or_else(|| E::custom("Invalid id"))
+            }
+
+            pub fn serialize<S: Serializer>(id: &Id, s: S) -> std::result::Result<S::Ok, S::Error> {
+                s.serialize_str(&format(*id))
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(
+                d: D,
+            ) -> std::result::Result<Id, D::Error> {
+                parse(&String::deserialize(d)?)
+            }
+
+            pub mod list {
+                use super::*;
+                pub fn serialize<S: Serializer>(
+                    ids: &[Id],
+                    s: S,
+                ) -> std::result::Result<S::Ok, S::Error> {
+                    ids.iter()
+                        .copied()
+                        .map(format)
+                        .collect::<Vec<_>>()
+                        .serialize(s)
+                }
+                pub fn deserialize<'de, D: Deserializer<'de>>(
+                    d: D,
+                ) -> std::result::Result<Vec<Id>, D::Error> {
+                    Vec::<String>::deserialize(d)?
+                        .iter()
+                        .map(|v| parse(v))
+                        .collect()
+                }
+            }
+        }
+    };
+}
+ids!(review_id, "rv_", "{:x}", 16);
+ids!(thread_id, "th_", "{}", 10);
+pub(crate) mod optional_review {
+    use super::*;
+    use review_id::{format, parse};
+    use serde::{Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(id: &Option<Id>, s: S) -> std::result::Result<S::Ok, S::Error> {
+        id.map(format).serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Option<Id>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .as_deref()
+            .map(parse)
+            .transpose()
+    }
+}
+
+/// Milliseconds since the Unix epoch, including across daemon restarts.
+pub type Time = i64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Blocking,
+    NonBlocking,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Pending,
+    Responded,
+    Closed,
+    Withdrawn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub go_ahead: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Options {
+    Named(String),
+    Inline(Vec<Choice>),
+}
+
+#[derive(Debug, Clone)]
+pub struct OptionSets {
+    pub sets: BTreeMap<String, Vec<Choice>>,
+    pub blocking: String,
+    pub non_blocking: String,
+}
+
+impl OptionSets {
+    pub(crate) fn resolve(&self, mode: Mode, input: Option<Options>) -> Result<Vec<Choice>> {
+        let list = match input {
+            Some(Options::Inline(list)) => list,
+            other => {
+                let name = match other {
+                    Some(Options::Named(ref name)) => name,
+                    _ if mode == Mode::Blocking => &self.blocking,
+                    _ => &self.non_blocking,
+                };
+                self.sets
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| Error::Invalid(format!("Unknown option set {name}")))?
+            }
+        };
+        let mut ids = BTreeSet::new();
+        if list.is_empty()
+            || list
+                .iter()
+                .any(|c| c.id.trim().is_empty() || c.label.trim().is_empty() || !ids.insert(&c.id))
+        {
+            return Err(Error::Invalid(
+                "Offer at least one labelled option with a unique, nonempty id".into(),
+            ));
+        }
+        Ok(list)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    High,
+    Medium,
+    Low,
+    Unlisted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: String,
+    pub priority: Priority,
+    pub note: String,
+    pub target: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Submission {
+    pub kind: String,
+    pub scope: String,
+    pub agent: String,
+    pub mode: Mode,
+    pub title: String,
+    pub summary: String,
+    #[serde(default, with = "optional_review")]
+    pub follows: Option<Id>,
+    pub payload: Value,
+    pub items: Vec<Item>,
+    pub options: Option<Options>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionInput {
+    #[serde(rename = "review_id", with = "review_id")]
+    pub review: Id,
+    pub payload: Value,
+    pub notes: String,
+    pub items: Option<Vec<Item>>,
+    pub options: Option<Options>,
+    #[serde(default, with = "thread_id::list")]
+    pub addresses: Vec<Id>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Amendment {
+    #[serde(rename = "review_id", with = "review_id")]
+    pub review: Id,
+    pub revision: u32,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub items: Option<Vec<Item>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Revision {
+    #[serde(rename = "revision")]
+    pub number: u32,
+    pub title: String,
+    pub summary: String,
+    pub notes: String,
+    pub payload: Value,
+    pub rules: Value,
+    pub items: Vec<Item>,
+    pub changed: BTreeSet<String>,
+    pub options: Vec<Choice>,
+    pub default_options: bool,
+    pub warnings: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Removal {
+    pub warnings: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Receipt {
+    #[serde(rename = "review_id", with = "review_id")]
+    pub review: Id,
+    pub mode: Mode,
+    #[serde(flatten)]
+    pub revision: Revision,
+    pub carried: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckOff {
+    pub at: Time,
+    pub carried: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub revision: u32,
+    pub option: Choice,
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub data: Value,
+    #[serde(rename = "answered_at")]
+    pub at: Time,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Progress {
+    pub read: usize,
+    pub unread: usize,
+    pub unread_unlisted: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Summary {
+    #[serde(with = "review_id")]
+    pub id: Id,
+    pub scope: String,
+    pub kind: String,
+    pub title: String,
+    pub agent: String,
+    pub session: String,
+    #[serde(default, with = "optional_review")]
+    pub follows: Option<Id>,
+    pub mode: Mode,
+    pub status: Status,
+    pub latest_revision: u32,
+    pub response: Option<Response>,
+    pub items: Progress,
+    pub open_threads: usize,
+    pub open_must_fix: usize,
+    pub updated: Time,
+}
+
+/// All agent-visible state in one snapshot. Individual check-offs, drafts
+/// and answers still within the undo window are private.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentReview {
+    pub pin_pending: bool,
+    pub review: Summary,
+    pub revision: Revision,
+    pub threads: Vec<Thread>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Entry {
+    pub review: Summary,
+    pub held: Option<Held>,
+    pub new_activity: bool,
+    pub hold_comments: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Held {
+    pub response: Response,
+    /// None means the review ended without sending this answer.
+    pub due: Option<Time>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct View {
+    pub pin_pending: bool,
+    pub entry: Entry,
+    pub revision: Revision,
+    pub checks: BTreeMap<String, CheckOff>,
+    pub response: Option<Response>,
+    pub threads: Vec<Thread>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    MustFix,
+    Suggestion,
+    Question,
+    Note,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Open,
+    Addressed,
+    Declined,
+    Resolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Anchor {
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Target {
+    Review {
+        #[serde(with = "review_id")]
+        review: Id,
+        revision: u32,
+    },
+    Scope {
+        scope: String,
+        kind: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum Author {
+    Human {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        assistant_drafted: bool,
+    },
+    Agent {
+        session: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Comment {
+    #[serde(flatten)]
+    pub by: Author,
+    pub body: String,
+    pub at: Time,
+    pub draft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Thread {
+    #[serde(with = "thread_id")]
+    pub id: Id,
+    pub kind: String,
+    pub scope: String,
+    #[serde(default, with = "optional_review")]
+    pub review: Option<Id>,
+    pub revision: Option<u32>,
+    pub intent: Intent,
+    pub state: State,
+    pub addressed_in: Option<u32>,
+    pub claimed_by: Option<String>,
+    pub original: Anchor,
+    pub anchor: Anchor,
+    pub outdated: bool,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Reply {
+    #[serde(rename = "thread_id", with = "thread_id")]
+    pub thread: Id,
+    #[serde(default)]
+    pub claim: bool,
+    pub body: Option<String>,
+    pub state: Option<State>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Event {
+    pub seq: Id,
+    pub scope: String,
+    #[serde(default, with = "optional_review")]
+    pub review: Option<Id>,
+    pub kind: String,
+    pub by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    pub at: Time,
+    #[serde(rename = "type")]
+    pub name: String,
+    #[serde(flatten)]
+    pub data: Value,
+}

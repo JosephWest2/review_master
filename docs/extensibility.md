@@ -69,8 +69,8 @@ The table rows are the interface the core calls a kind through. In full, a kind 
 
 - schemas for its payload, its item targets and its anchors, and for any data a response carries
   besides the chosen option;
-- validation of a submission, and any preparation it needs (for code: resolving and pinning commits,
-  computing the diff);
+- validation and preparation of a submission, such as resolving commits and computing the diff,
+  followed by pinning once the store has saved the revision;
 - the completeness rule, which may add items;
 - the default options, for a submission that names none;
 - carry-forward of items, check-offs and threads to a new revision;
@@ -148,7 +148,7 @@ erDiagram
         string option "chosen from those offered"
         string note "optional"
         json data "optional, validated by the kind"
-        string state "held or delivered"
+        string state "held, delivered or unsent"
     }
     EVENT {
         int seq "one sequence for the whole daemon"
@@ -177,15 +177,59 @@ data:
   "review": "rv_81c2",
   "kind": "question",
   "by": "human",
-  "response": {
-    "options": ["stream"],
-    "note": "Stream, but cap the export at a million rows."
-  }
+  "revision": 1,
+  "option": { "id": "stream", "label": "Stream", "go_ahead": false },
+  "note": "Stream, but cap the export at a million rows."
 }
 ```
 
 So an agent waits for the answer to a question with the same `wait_for_feedback` call it uses for a
 code review, and can wait on both at once.
+
+### Trying the store interface on two other kinds
+
+Each kind supplies its own option sets and schemas. The store checks item ids and priorities,
+the review being followed, addressed threads and option names before asking the kind to prepare
+anything. The kind validates the payload and targets, fills gaps in the list and reports changes.
+It also validates anchors and response data. The store calls `options` on its worker and
+`validate_response` inside the write transaction. Both must be cheap and avoid repository access.
+Guidance and rendering belong at the edges.
+
+Preparation and anchor mapping run outside the store thread with no transaction open. They may
+read the repository and write content-addressed objects. The store can discard their results
+without cleanup. It reserves a fresh review id separately, so even a rolled-back submission
+leaves a gap. A short transaction checks that the review is still open and that the revision,
+mode, reading list and set of anchors still match what the kind used.
+
+After committing, the store calls `pin` with the scope, review id and revision. This is where
+a kind can name resources after a review. After a removal commits, `cleanup` releases the review's
+resources even if pinning never started. Both operations must tolerate repeats and partial work.
+The transaction records the work before either callback runs, so a crash leaves it recoverable.
+
+A failure or timeout returns the committed result with a `pin_failed` or `cleanup_failed` warning.
+The original keyed receipt keeps that warning. The human and agent views expose `pin_pending`
+for the selected revision and drop its warning once pinning succeeds. The default wait for
+either callback is ten seconds (`effect_timeout_ms`). A late pin must finish before cleanup runs
+for that review, so kinds should bound their own I/O.
+
+The store starts retries in the background when it opens and after failures. Each record retries
+after one second, then twice as long each time up to a minute. Separate reviews can proceed
+concurrently. If the kind is no longer registered, the store logs the abandoned operation once
+and stops retrying it. Affected revisions show `pin_abandoned`.
+
+The gate considers any review whose kind supplies the requested identity in the named scope
+*(proposed)*. A kind that supplies no identity stays out of that query.
+
+| Store operation | Question | Plan |
+| --- | --- | --- |
+| Prepare | Check the question and optional context. Return no items. Refuse a revision. | Store the Markdown and validate section targets. Fill gaps with unlisted sections. |
+| Default options | *Answer* with a note | *Proceed* or *Revise* |
+| Carry a list | Nothing to carry | Keep a section id when it moves. Report changed text so the core drops its check-off. |
+| Anchor | The question itself, summarised by its title | A paragraph id and text span, with a quote and a heading for the summary |
+| Move an anchor | No revisions | Find the span in the new paragraph, or report it outdated. The original quote stays. |
+| Response data | No extra data | No extra data |
+| Pin | Nothing to retain | Retain attachments under the review id and revision number |
+| Gate and cleanup | No identity or resources | No identity. Release any attachments after removal. |
 
 ## The kinds planned
 

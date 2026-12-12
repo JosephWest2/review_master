@@ -1,1 +1,584 @@
 //! Review state and behaviour shared by all kinds of review.
+//!
+//! Open one [Store] per daemon and clone it into request handlers. A single
+//! worker owns SQLite and runs deadlines even if there are no requests.
+//! All public operations complete after commit. A wait never occupies the worker.
+mod effects;
+mod kind;
+mod model;
+mod reviews;
+mod threads;
+mod wait;
+
+pub use kind::*;
+pub use model::*;
+pub use wait::*;
+
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, from_value, json};
+use tokio::sync::{oneshot, watch};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("That key already identifies a different call in this session")]
+    KeyConflict,
+    #[error("The review for this call was removed")]
+    Removed,
+    #[error("Thread claimed by {0}")]
+    Claimed(String),
+    #[error(transparent)]
+    Conflict(#[from] Conflict),
+    #[error("{0}")]
+    Precondition(Precondition),
+    #[error("A store operation panicked")]
+    Panic,
+    #[error(
+        "Database schema version {found} is unsupported. This build supports version {supported}"
+    )]
+    Schema { found: i64, supported: i64 },
+    #[error("No such {0}")]
+    Missing(Missing),
+    #[error("Database schema is missing table {0}")]
+    MissingTable(&'static str),
+    #[error("Store worker stopped")]
+    Stopped,
+    #[error(transparent)]
+    Sql(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Missing {
+    #[error("review")]
+    Review,
+    #[error("revision")]
+    Revision,
+    #[error("kind")]
+    Kind,
+    #[error("item")]
+    Item,
+    #[error("option")]
+    Option,
+    #[error("held response")]
+    HeldResponse,
+    #[error("thread")]
+    Thread,
+    #[error("thread in this review")]
+    ReviewThread,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Precondition {
+    #[error("Read all items before giving the go-ahead")]
+    ReadAllItems,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Conflict {
+    #[error("The review changed during the operation")]
+    Stale(Box<Summary>),
+    #[error("Review has ended")]
+    Ended,
+    #[error("That revision already has an answer")]
+    Answered,
+    #[error("Thread is not open")]
+    ThreadNotOpen,
+    #[error("Thread already in that state")]
+    Unchanged,
+    #[error("Only history entries can be removed")]
+    Pending,
+    #[error("Delivery of the due response is pending")]
+    DeliveryPending,
+}
+
+#[derive(Clone)]
+pub struct Settings {
+    pub undo_ms: u32,
+    /// Maximum wait for pin or cleanup, including earlier work on this review.
+    pub effect_timeout_ms: u32,
+    pub claim_ms: u32,
+    pub hold_comments: bool,
+    pub auto_resolve: bool,
+    pub clock: Arc<dyn Fn() -> Time + Send + Sync>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            undo_ms: 15_000,
+            effect_timeout_ms: 10_000,
+            claim_ms: 1_800_000,
+            hold_comments: false,
+            auto_resolve: false,
+            clock: Arc::new(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as Time
+            }),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Backoff {
+    next: Time,
+    delay: Time,
+}
+
+impl Backoff {
+    fn fail(&mut self, now: Time) {
+        self.delay = (self.delay * 2).clamp(1_000, 60_000);
+        self.next = now.saturating_add(self.delay);
+    }
+}
+
+fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(Err(Error::Panic))
+}
+
+type Job = Box<dyn FnOnce(&mut Db) + Send>;
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| Error::Panic)?
+}
+
+const SCHEMA: i64 = 1;
+
+fn connect(path: &Path) -> Result<Connection> {
+    let mut sql = Connection::open(path)?;
+    sql.busy_timeout(Duration::from_secs(5))?;
+    sql.pragma_update(None, "foreign_keys", true)?;
+    let tx = sql.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let found: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if found == 0
+        && !tx
+            .prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")?
+            .exists([])?
+    {
+        tx.execute_batch(include_str!("schema.sql"))?;
+    } else if found != SCHEMA {
+        return Err(Error::Schema {
+            found,
+            supported: SCHEMA,
+        });
+    }
+    for table in [
+        "review_ids",
+        "reviews",
+        "revisions",
+        "checks",
+        "responses",
+        "threads",
+        "anchors",
+        "comments",
+        "events",
+        "calls",
+        "removed",
+    ] {
+        if !tx.table_exists(Some("main"), table)? {
+            return Err(Error::MissingTable(table));
+        }
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
+         CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
+    )?;
+    tx.commit()?;
+    sql.execute_batch(
+        "CREATE TEMP TABLE waiting(session TEXT PRIMARY KEY, count INTEGER NOT NULL)",
+    )?;
+    Ok(sql)
+}
+
+#[derive(Clone)]
+pub struct Store {
+    jobs: Arc<mpsc::Sender<Job>>,
+    changed: watch::Receiver<()>,
+}
+
+struct Db {
+    effects: effects::Queue,
+    sql: Connection,
+    kinds: Vec<Arc<dyn Kind>>,
+    settings: Settings,
+    now: Time,
+    deliveries: BTreeMap<Id, Backoff>,
+    notify: watch::Sender<()>,
+    changed: Cell<bool>,
+    #[cfg(test)]
+    panic_on_expire: Cell<bool>,
+}
+
+impl Store {
+    pub async fn open(
+        path: impl AsRef<Path>,
+        kinds: Vec<Arc<dyn Kind>>,
+        settings: Settings,
+    ) -> Result<Self> {
+        let path = path.as_ref().to_owned();
+        let (jobs, rx) = mpsc::channel::<Job>();
+        let jobs = Arc::new(jobs);
+        let callbacks = Arc::downgrade(&jobs);
+        let (notify, changed) = watch::channel(());
+        let (ready, start) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("review-store".into())
+            .spawn(move || {
+                let init = || -> Result<Db> {
+                    let sql = connect(&path)?;
+                    Ok(Db {
+                        effects: effects::Queue::load(&sql, callbacks)?,
+                        sql,
+                        kinds,
+                        now: (settings.clock)(),
+                        deliveries: BTreeMap::new(),
+                        settings,
+                        notify,
+                        changed: Cell::new(false),
+                        #[cfg(test)]
+                        panic_on_expire: Cell::new(false),
+                    })
+                };
+                let mut db = match init() {
+                    Ok(db) => db,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                let _ = ready.send(Ok(()));
+                db.serve(rx);
+            })?;
+        start.await.map_err(|_| Error::Stopped)??;
+        Ok(Self { jobs, changed })
+    }
+
+    async fn dispatch<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Db) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (send, recv) = oneshot::channel();
+        self.jobs
+            .send(Box::new(move |db| {
+                // Unwind through the transaction guard before answering the caller.
+                let result = guarded(|| f(db));
+                let _ = send.send(result);
+            }))
+            .map_err(|_| Error::Stopped)?;
+        recv.await.map_err(|_| Error::Stopped)?
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Db) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.dispatch(move |db| db.transaction(f)).await
+    }
+
+    /// Keep the store clock. Existing holds keep their original deadlines.
+    pub async fn update_settings(&self, settings: Settings) -> Result<()> {
+        self.dispatch(move |db| {
+            let delta = i64::from(settings.claim_ms) - i64::from(db.settings.claim_ms);
+            db.sql.execute(
+                "UPDATE threads SET expires=expires+? WHERE expires IS NOT NULL",
+                [delta],
+            )?;
+            db.settings = Settings {
+                clock: db.settings.clock.clone(),
+                ..settings
+            };
+            Ok(())
+        })
+        .await
+    }
+
+    /// Call for session activity outside the keyed operations (including reads).
+    pub async fn heartbeat(&self, session: String) -> Result<()> {
+        self.run(move |db| db.touch(&session)).await
+    }
+}
+
+/// Both preflight and commit check the key. A concurrent retry may have
+/// completed while this request was preparing its subject.
+struct Call {
+    session: String,
+    tool: &'static str,
+    key: Option<String>,
+    input: Value,
+}
+
+impl Call {
+    fn new(
+        session: String,
+        tool: &'static str,
+        key: Option<String>,
+        input: &impl Serialize,
+    ) -> Result<Self> {
+        if key.as_ref().is_some_and(|k| k.trim().is_empty()) {
+            return Err(Error::Invalid(
+                "Omit the key or give it a nonempty name".into(),
+            ));
+        }
+        let input = if key.is_some() {
+            serde_json::to_value(input)?
+        } else {
+            Value::Null
+        };
+        Ok(Self {
+            session,
+            tool,
+            key,
+            input,
+        })
+    }
+
+    fn actor(&self) -> String {
+        format!("agent:{}", self.session)
+    }
+
+    fn replay<T: DeserializeOwned>(&self, db: &Db) -> Result<Option<T>> {
+        db.touch(&self.session)?;
+        let Some(key) = &self.key else {
+            return Ok(None);
+        };
+        let prior = db
+            .sql
+            .query_row(
+                "SELECT input,result FROM calls WHERE session=? AND tool=? AND key=?",
+                params![self.session, self.tool, key],
+                |r| Ok((r.get::<_, Value>(0)?, r.get::<_, Value>(1)?)),
+            )
+            .optional()?;
+        let Some((original, result)) = prior else {
+            return Ok(None);
+        };
+        if original.is_null() {
+            return Err(Error::Removed);
+        }
+        if original != self.input {
+            return Err(Error::KeyConflict);
+        }
+        Ok(Some(from_value(result)?))
+    }
+
+    fn save<T: Serialize>(&self, db: &Db, owner: Option<Id>, result: T) -> Result<T> {
+        if let Some(key) = &self.key {
+            db.sql.execute(
+                "INSERT INTO calls VALUES(?,?,?,?,?,?)",
+                params![
+                    self.session,
+                    self.tool,
+                    key,
+                    owner,
+                    self.input,
+                    serde_json::to_string(&result)?
+                ],
+            )?;
+        }
+        Ok(result)
+    }
+}
+
+impl Db {
+    fn kind(&self, name: &str) -> Result<Arc<dyn Kind>> {
+        self.kinds
+            .iter()
+            .find(|k| k.name() == name)
+            .cloned()
+            .ok_or(Error::Missing(Missing::Kind))
+    }
+
+    fn transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.sql.unchecked_transaction()?;
+        self.changed.set(false);
+        let result = f(self)?;
+        tx.commit()?;
+        if self.changed.get() {
+            self.notify.send_replace(());
+        }
+        Ok(result)
+    }
+
+    fn serve(&mut self, jobs: mpsc::Receiver<Job>) {
+        let mut delay = Duration::ZERO;
+        let mut timer_failure = Backoff::default();
+        loop {
+            let job = match jobs.recv_timeout(delay) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                result => result.ok(),
+            };
+            // Keep a received job even if the timer panics. This also guards
+            // fire-and-forget jobs such as unregistering a cancelled wait.
+            let mut job = job;
+            let result = guarded(|| {
+                self.now = (self.settings.clock)();
+                if self.now >= timer_failure.next
+                    && self.next_deadline()?.is_some_and(|at| at <= self.now)
+                {
+                    self.expire()?;
+                }
+                if let Some(run) = job.take() {
+                    run(self);
+                }
+                let deadline = if self.now < timer_failure.next {
+                    Some(timer_failure.next)
+                } else {
+                    timer_failure = Backoff::default();
+                    self.next_deadline()?
+                };
+                let ms = deadline.map_or(60_000, |at| {
+                    at.saturating_sub((self.settings.clock)()).clamp(0, 60_000)
+                });
+                Ok(self.run_effects().min(Duration::from_millis(ms as u64)))
+            });
+            delay = match result {
+                Ok(delay) => delay,
+                Err(error) => {
+                    if timer_failure.delay == 0 {
+                        eprintln!("Review timer failed, retrying: {error}");
+                    }
+                    timer_failure.fail(self.now);
+                    if let Some(run) = job {
+                        let _ = guarded(|| {
+                            run(self);
+                            Ok(())
+                        });
+                    }
+                    Duration::from_millis(timer_failure.delay as u64)
+                }
+            };
+        }
+    }
+
+    fn next_deadline(&self) -> Result<Option<Time>> {
+        let failed: Vec<_> = self.deliveries.keys().collect();
+        let retry = self.deliveries.values().map(|backoff| backoff.next).min();
+        Ok(self
+            .sql
+            .prepare_cached(
+                "SELECT min(t) FROM (SELECT min(due) t FROM responses WHERE due IS NOT NULL
+             AND review NOT IN (SELECT value FROM json_each(?))
+             UNION ALL SELECT min(expires) FROM threads WHERE expires IS NOT NULL
+             UNION ALL SELECT ?)",
+            )?
+            .query_row(params![json!(failed), retry], |r| r.get(0))?)
+    }
+
+    fn end_delivery_retry(&mut self, id: Id, outcome: &str) {
+        if self.deliveries.remove(&id).is_some() {
+            eprintln!("Delivery retries ended for review {id}: {outcome}");
+        }
+    }
+
+    fn expire(&mut self) -> Result<()> {
+        #[cfg(test)]
+        if self.panic_on_expire.replace(false) {
+            panic!("fault in expire");
+        }
+        let ids = self
+            .sql
+            .prepare_cached("SELECT review FROM responses WHERE due<=? ORDER BY due,review")?
+            .query_map([self.now], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<Id>>>()?;
+        self.transaction(|db| db.expire_claims())?;
+        for id in ids {
+            if self.deliveries.get(&id).is_some_and(|b| b.next > self.now) {
+                continue;
+            }
+            // A broken response must not delay another review or claim.
+            match guarded(|| self.transaction(|db| db.deliver(id))) {
+                Ok(()) => self.end_delivery_retry(id, "delivered"),
+                Err(error) => {
+                    let retry = self.deliveries.entry(id).or_insert_with(|| {
+                        eprintln!("Delivery failed for review {id}, retrying: {error}");
+                        Backoff::default()
+                    });
+                    retry.fail(self.now);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn touch(&self, session: &str) -> Result<()> {
+        if session.trim().is_empty() {
+            return Err(Error::Invalid("A session is required".into()));
+        }
+        self.sql.execute(
+            "UPDATE threads SET expires=? WHERE claimed_by=?",
+            params![self.now + i64::from(self.settings.claim_ms), session],
+        )?;
+        Ok(())
+    }
+
+    fn event(&self, id: Id, by: &str, name: &str, data: Value) -> Result<()> {
+        self.sql.execute(
+            "INSERT INTO events(scope,review,kind,actor,at,name,data)
+            SELECT scope,id,kind,?,?,?,? FROM reviews WHERE id=?",
+            params![by, self.now, name, data, id],
+        )?;
+        self.changed.set(true);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn worker_unwinds_the_transaction_before_serving_the_next_call() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        let result: Result<()> = store
+            .run(|db| {
+                db.sql
+                    .execute("INSERT INTO removed(id,session) VALUES(42,'s')", [])?;
+                panic!("fault inside transaction")
+            })
+            .await;
+        assert!(matches!(result, Err(Error::Panic)));
+        store
+            .run(|db| {
+                assert!(!db.sql.prepare("SELECT 1 FROM removed")?.exists([])?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn expire_panic_does_not_stop_worker_or_lose_job() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        store.run(|db| {
+            db.sql.execute("INSERT INTO threads(scope,kind,intent,state,original,expires) VALUES('x','x','x','x','x',0)",[])?;
+            db.panic_on_expire.set(true);
+            Ok(())
+        }).await.unwrap();
+        store.heartbeat("s".into()).await.unwrap();
+        store.heartbeat("s".into()).await.unwrap();
+    }
+}
