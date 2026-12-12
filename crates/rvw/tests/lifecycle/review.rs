@@ -864,6 +864,39 @@ fn malformed_stdio_lines_do_not_end_the_session() {
 }
 
 #[test]
+fn an_open_viewer_does_not_prevent_a_clean_store_shutdown() {
+    let home = Home::repo();
+    let mut daemon = Home::foreground_with(home.agent());
+    let addr = home.connect().1;
+    let headers = format!(
+        "Origin: http://{addr}\r\nX-Rvw-Browser: {}\r\n",
+        home.pair()
+    );
+    let initial = home.post("owner/events", &headers, "{}");
+    let cursor = parse(initial.split_once("\r\n\r\n").unwrap().1);
+    let used = || home.rvw(&["sessions"])[0]["last_used"].as_i64().unwrap();
+    let previous = used();
+    std::thread::scope(|scope| {
+        let poll = scope.spawn(|| home.post("owner/events", &headers, &cursor.to_string()));
+        // The activity update commits before the long poll parks. Stop while
+        // the viewer is connected, without guessing how fast it got there.
+        let start = Instant::now();
+        while used() <= previous {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!poll.is_finished());
+        home.stop();
+        assert!(daemon.wait().unwrap().success());
+        assert!(!home.data().join("reviews.sqlite-wal").exists());
+        assert!(!home.data().join("reviews.sqlite-shm").exists());
+        let response = poll.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+    });
+    assert!(used() > previous);
+}
+
+#[test]
 fn browser_activity_and_held_answers_survive_interrupted_and_clean_stops() {
     for upgrade in [false, true] {
         let home = Home::repo();

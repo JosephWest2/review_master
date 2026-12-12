@@ -147,6 +147,9 @@ The MVP starts the daemon directly. Bare `rvw` and commands that need the daemon
 detached and wait until it is listening. `rvw serve` runs it in the foreground. Help and version
 run locally even when startup would fail. `rvw stop` shuts down either kind and succeeds if
 nothing is running. SIGINT and SIGTERM also request an orderly shutdown.
+When shutdown starts, the daemon interrupts open viewer event polls and agent
+feedback waits with HTTP 503 so they leave time for writes to finish and SQLite
+to close. On restart, resume a wait from the last cursor you received.
 
 A startup lock serialises concurrent commands. A private Unix socket carries the daemon's
 semantic version, executable hash, listening port and shutdown requests. CLI and
