@@ -350,9 +350,15 @@ fn commands_http_and_tools_have_one_contract() {
     success(home.agent().output().unwrap());
     let mut m = Mcp::new(&home);
     m.send("server/discover", json!({}));
-    assert_eq!(m.receive()["supportedVersions"][0], "2026-07-28");
+    let discovery = m.receive();
+    assert_eq!(discovery["supportedVersions"][0], "2026-07-28");
     m.send("tools/list", json!({}));
-    let tools = m.receive()["tools"].clone();
+    let listing = m.receive();
+    for reply in [&discovery, &listing] {
+        assert_eq!(reply["ttlMs"], 0);
+        assert_eq!(reply["cacheScope"], "private");
+    }
+    let tools = listing["tools"].clone();
     let response = home.post(
         "api/schema",
         &format!(

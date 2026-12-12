@@ -68,7 +68,7 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
             return e;
         }
     }
-    let result = match method {
+    let mut result = match method {
         "initialize" => {
             json!({"protocolVersion":LEGACY,"capabilities":{"tools":{}},"serverInfo":info,"instructions":GUIDANCE})
         }
@@ -97,6 +97,12 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
         }
         _ => return error(id, -32601, "Method not found"),
     };
+    // Modern discovery and tool lists are cacheable result types. Explicit
+    // private, zero-lifetime metadata also distinguishes them from tool calls.
+    if modern && matches!(method, "server/discover" | "tools/list") {
+        result["ttlMs"] = json!(0);
+        result["cacheScope"] = json!("private");
+    }
     complete(id, result, modern)
 }
 
