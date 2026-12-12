@@ -60,7 +60,10 @@ function by(author: Author) {
     : `${author.agent} · ${author.session}`;
 }
 function entry(p: Checked): Location {
-  const target: Target = { path: p.path, checked_base: p.side === "base" };
+  const target: Target = {
+    path: p.path,
+    checked: { id: crypto.randomUUID(), side: p.side },
+  };
   target[p.side === "base" ? "base_lines" : "lines"] = [p.lines];
   return {
     target,
@@ -328,10 +331,13 @@ export function agents(
       line: note.lines[0],
       kind: "annotation",
       title: `${by(set)} · ${set.set} · ${note.status} · ${note.body.split("\n")[0]}`,
-      open: (row) => {
+      open: (row, stripLines) => {
         const data = viewer()?.rows.data.get(row);
         setPopup(
-          here.filter(({ note: n }) => data?.[n.side]?.line === n.lines[0]),
+          here.filter(
+            ({ note: n }) =>
+              (stripLines?.[n.side] ?? data?.[n.side]?.line) === n.lines[0],
+          ),
         );
       },
     }));

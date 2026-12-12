@@ -487,6 +487,7 @@ export function searchTools(
       <Show
         when={
           locations.list()?.tour &&
+          viewer() &&
           locations.list()?.locations[locations.index()]?.narration
         }
       >

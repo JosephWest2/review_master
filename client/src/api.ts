@@ -35,7 +35,9 @@ export interface Target {
   path: string;
   lines?: Interval[];
   base_lines?: Interval[];
-  checked_base?: boolean;
+  // Each checked stop has its own identity, even on a repeated visit to
+  // the same lines. Browser history clones the target.
+  checked?: { id: string; side: Side };
   symbol?: string;
   missing?: boolean;
 }

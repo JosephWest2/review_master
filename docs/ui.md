@@ -399,9 +399,10 @@ Four more rules cover the cases those leave open:
   *(Proposed.)*
 - **When the pointer leaves the window, or the window loses focus**, the last code target is kept,
   by rule 5, and keys do nothing until the window has focus again. *(Proposed.)*
-- **Every target has a side.** In the unified view a removed line is on the base side and every
-  other line is on the head side. In split view the left column is the base side and the right
-  column the head side, for unchanged lines too. A comment has one side: a selection that spans
+- **Every target has a side.** In the unified view the pointer targets the base for a removed
+  line and the head for every other line. A jump to a checked location targets the side the
+  agent quoted, even on a line shared by both sides. In split view the left column is the base
+  and the right column the head, for unchanged lines too. A selection that spans
   both is anchored to the side it started on, and the quoted text carries the rest. Following a
   name from a base-side target looks it up in the base snapshot and opens the result there, with a
   banner saying which snapshot it is.
@@ -578,9 +579,17 @@ strip goes to its line. There is no separate list of the threads or annotations 
 An agent's location list opens below the code without moving the reader. `F8` and `Shift-F8`
 step through verified places. A tour adds the current stop's narration beside the code.
 A single untitled place opens directly and goes into jump history. `Alt-Left` returns to
-the earlier position. Use `n` to toggle annotations, or search for a set by name in the
+the earlier position. While the tour is open, Back and Forward restore the stop and its
+narration. Changing either comparison picker, including hiding the comparison with `d`,
+keeps your place and clears the checked highlight and narration. Selecting a stop again
+opens the snapshot and comparison where it was checked. `F8` continues from the last
+stop you visited.
+
+Use `n` to toggle annotations, or search for a set by name in the
 command palette to hide it or step through it. The marker previews the note and opens it
-over the code. The footer gives access to unverified notes without pointing to a guessed
+over the code. A click in the marks strip opens the notes on that row even while the
+code is loading. Closing them keeps them closed when the lines arrive.
+The footer gives access to unverified notes without pointing to a guessed
 location. Each list, tour and note identifies its agent and caller session.
 
 With no review open, `c` works the same way. The comment belongs to the repository, it goes out

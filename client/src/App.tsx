@@ -476,11 +476,16 @@ export function App() {
   function changeSnapshot(next: Comparison, replace = false) {
     const here = place();
     if (!here) return;
+    // The checked range belongs to the history entry where it was
+    // verified. Carry the viewport, without reusing its coordinates.
+    const target = here.target?.checked
+      ? { path: source()?.path ?? here.target.path }
+      : here.target;
     return open(
       {
         ...next,
         item: here.item,
-        target: here.target,
+        target,
         position: viewer()?.position() ?? here.position,
       },
       replace,
@@ -582,15 +587,18 @@ export function App() {
       clearInterval(timer);
     });
   });
-  const locations = locationLists((at, location) => {
-    setChanges(false);
-    if (JSON.stringify(at) !== JSON.stringify(snapshot()))
-      open({ ...at, target: location.target });
-    else {
-      move({ ...at, target: location.target });
-      setRendered(false);
-    }
-  });
+  const locations = locationLists(
+    () => place()?.target?.checked?.id,
+    (at, location) => {
+      setChanges(false);
+      if (JSON.stringify(at) !== JSON.stringify(snapshot()))
+        open({ ...at, target: location.target });
+      else {
+        move({ ...at, target: location.target });
+        setRendered(false);
+      }
+    },
+  );
   const search = searchTools(
     snapshot,
     path,

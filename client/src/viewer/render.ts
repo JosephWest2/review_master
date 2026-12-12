@@ -19,6 +19,7 @@ interface Options {
   start: number;
   position?: Position;
   active?: number;
+  checkedSide?: Side;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
 }
@@ -58,6 +59,7 @@ export function renderCode(
     side: Side =
       restored?.side ??
       options.position?.side ??
+      options.checkedSide ??
       (page.after ? "head" : "base"),
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
@@ -220,6 +222,18 @@ export function renderCode(
         selection: selected(),
       };
   }
+  function inferSide() {
+    if (pinned && chooseSide) return true;
+    if (split) return false;
+    // A shared unified row normally targets the head. A verified jump
+    // can explicitly target its base copy, including for Shift selection.
+    return !(
+      pinned &&
+      side === "base" &&
+      options.checkedSide === "base" &&
+      rows.data.get(active)?.base?.selected
+    );
+  }
   function announce() {
     const data = rows.data.get(active);
     // A shared line can represent either side. Apply the same rule on
@@ -235,7 +249,7 @@ export function renderCode(
     }
     // A change jump has no explicit side and may land on a pure deletion.
     // Wait for its row, preserving explicit split choices and Shift anchors.
-    if (data && !selection && (!split || (pinned && chooseSide))) {
+    if (data && !selection && inferSide()) {
       side = data.head ? "head" : "base";
       chooseSide = false;
     }
@@ -421,7 +435,7 @@ export function renderCode(
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
     let pendingSide = selection?.pendingSide;
-    if ((!split || (pinned && chooseSide)) && !selection) {
+    if (!selection && inferSide()) {
       const row = active;
       const data = rows.data.get(row);
       if (data) anchor.side = data.head ? "head" : "base";

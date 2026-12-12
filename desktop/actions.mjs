@@ -199,6 +199,12 @@ export async function viewerActions(
     await panel.getByRole("button", { name: "Close locations" }).click();
   } else {
     await code.locator(".range").filter({ hasText: "old column" }).waitFor();
+    await press("d");
+    await row("old column").waitFor({ state: "detached" });
+    await row("new value").waitFor();
+    assert.equal(await code.locator(".range").count(), 0);
+    await press("Alt+ArrowLeft");
+    await code.locator(".range").filter({ hasText: "old column" }).waitFor();
     await press("Alt+ArrowLeft");
     await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
   }
@@ -259,6 +265,43 @@ export async function viewerActions(
   await marks.first().waitFor({ state: "detached" });
   await strip.first().waitFor({ state: "detached" });
   assert.deepEqual(agent("annotate", clear).notes, []);
+  if (exploring) {
+    // The strip already knows which notes share a display row. Hold the
+    // page back until after dismissal, then check a warm click as well.
+    const far = { path, lines: [4500, 4501], quote: "label 4496", body: "Far away" };
+    agent("annotate", { ...notes, notes: [far] });
+    await strip.waitFor();
+    const pattern = "**/owner/file_rows";
+    let held;
+    const delay = (route) => {
+      if (route.request().postDataJSON().offset > 4000) held = route;
+      else return route.continue();
+    };
+    await page.route(pattern, delay);
+    try {
+      const requested = page.waitForRequest(
+        (r) => r.url().endsWith("/owner/file_rows") && r.postDataJSON().offset > 4000,
+      );
+      await strip.click();
+      await requested;
+      await page.locator(".annotationBox").getByText(far.body).waitFor();
+      assert.ok(held);
+      await press("Escape");
+      await page.locator(".annotationBox").waitFor({ state: "detached" });
+    } finally {
+      await held?.continue();
+      await page.unroute(pattern, delay);
+    }
+    await row(far.quote).waitFor();
+    assert.equal(await page.locator(".annotationBox").count(), 0);
+    await strip.click();
+    await page.locator(".annotationBox").getByText(far.body).waitFor();
+    await press("Escape");
+    agent("annotate", clear);
+    await strip.waitFor({ state: "detached" });
+    await press("Home");
+    await row("日本語").waitFor();
+  }
   const flags = [
     "show",
     ...(exploring ? [] : ["--review", review.review_id]),
@@ -346,12 +389,87 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
     await field.waitFor({ state: "detached" });
   }
   await commentOnEarlier("submitted version");
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.locator(".code.split .source").first().waitFor();
+  await report(
+    page,
+    () => source("submitted version").click(),
+    (c) => c.target?.side === "head",
+  );
+  await page.mouse.move(5, 5);
+  const base = { path, lines: [1, 1], side: "base", quote: "earlier version" };
+  const press = (key) => page.keyboard.press(key);
+  const range = (text) => page.locator(".code .range").filter({ hasText: text });
+  const narration = page.locator(".narration");
+  async function checkBase() {
+    await range(base.quote).waitFor();
+    const { target } = agent("context", { review_id, view });
+    assert.equal(target.side, "base");
+    assert.equal(target.text, base.quote);
+    await press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill("From the checked side");
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  }
+  const reported = (text) =>
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/viewer_state") &&
+        r.ok() &&
+        r.request().postDataJSON().context.target?.text === text,
+    );
+  const sent = reported(base.quote);
+  mcp("show", { review_id, view, locations: [base] });
+  await sent;
+  await checkBase();
+  mcp("show", {
+    review_id,
+    view,
+    tour: true,
+    locations: [
+      { ...base, narration: "Original label" },
+      {
+        path: "selection-deletions.txt",
+        lines: [3, 3],
+        quote: "changed 3",
+        narration: "Other file",
+      },
+      { path, lines: [1, 1], quote: "submitted version", narration: "Updated label" },
+    ],
+  });
+  await page.locator(".agentPlace").first().waitFor();
+  await press("F8");
+  await narration.getByText("Original label").waitFor();
+  await checkBase();
+  await press("F8");
+  await range("changed 3").waitFor();
+  await press("Alt+ArrowLeft");
+  await range(base.quote).waitFor();
+  await narration.getByText("Original label").waitFor();
+  await press("Alt+ArrowRight");
+  await range("changed 3").waitFor();
+  await narration.getByText("Other file").waitFor();
+  await press("F8");
+  await range("submitted version").waitFor();
+  await page.getByRole("button", { name: "At", exact: true }).click();
+  const live = reported("live version");
+  await page.locator(".picker .choices button").filter({ hasText: "Working tree" }).click();
+  await source("live version").waitFor();
+  await live;
+  assert.equal(await page.locator(".code .range").count(), 0);
+  assert.equal(await narration.count(), 0);
+  const restored = reported("submitted version");
+  await press("Alt+ArrowLeft");
+  await range("submitted version").waitFor();
+  await narration.getByText("Updated label").waitFor();
+  await restored;
   run(["show", "--review", review_id, "--at", "working-tree"]);
   await commentOnEarlier("live version");
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
     .map((e) => e.thread);
-  assert.equal(threads.length, 2);
+  assert.equal(threads.length, 4);
   for (const thread of threads) {
     assert.equal(thread.revision, 1);
     assert.equal(thread.original.quote, "earlier version");

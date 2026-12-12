@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Comparison, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 
@@ -24,29 +24,45 @@ export interface LocationList {
 
 // Producers can replace a streaming list without making each batch a history entry.
 export function locationLists(
+  checkedId: () => string | undefined,
   visit: (snapshot: Comparison, location: Location) => void,
 ) {
   const [list, setList] = createSignal<LocationList>();
   const [earlier, setEarlier] = createSignal<LocationList[]>([]);
-  const [index, setIndex] = createSignal(-1);
+  const [cursor, setCursor] = createSignal(-1);
+  // Search has a streaming cursor. An agent list follows the checked
+  // target actually opened, including Back, Forward and cancelled jumps.
+  const index = createMemo(() => {
+    const current = list();
+    if (!current?.by) return cursor();
+    const id = checkedId();
+    return id
+      ? current.locations.findIndex((p) => p.target.checked?.id === id)
+      : -1;
+  });
+  // F8 can keep stepping during a load or after looking elsewhere.
+  // Returning to a stop in history resumes stepping from that stop.
+  createEffect(() => {
+    if (list()?.by && index() >= 0) setCursor(index());
+  });
   function show(next?: LocationList) {
     const old = list();
     if (old?.locations.length)
       setEarlier([old, ...earlier().filter((x) => x !== next)].slice(0, 8));
     else setEarlier(earlier().filter((x) => x !== next));
-    setIndex(-1);
+    setCursor(-1);
     setList(next);
   }
   function select(i: number) {
     const current = list();
     if (!current?.locations[i] || current.locations[i].status === "unverified")
       return;
-    setIndex(i);
+    setCursor(i);
     visit(current.snapshot, current.locations[i]);
   }
   function step(delta: number) {
     const entries = list()?.locations ?? [];
-    let i = index() < 0 && delta < 0 ? 0 : index();
+    let i = cursor() < 0 && delta < 0 ? 0 : cursor();
     for (let n = 0; n < entries.length; n++) {
       i = (i + delta + entries.length) % entries.length;
       if (entries[i].status !== "unverified") return select(i);

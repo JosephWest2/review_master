@@ -8,7 +8,7 @@ export interface Marker {
   title: string;
   kind: "comment" | "draft" | "resolved" | "annotation";
   unread?: boolean;
-  open(row: number): void;
+  open(row: number, stripLines?: Partial<Record<Side, number>>): void;
 }
 
 // Both the gutter and the overview use display offsets for this layout.
@@ -65,8 +65,14 @@ export function markerLayer(
       const index = (cycles.get(key) ?? 0) % items.length;
       const item = items[index];
       if (items.length > 1) cycles.set(key, index + 1);
-      if (top !== undefined) jump(item.row, item.mark.side);
-      item.mark.open(item.row);
+      if (top === undefined) return item.mark.open(item.row);
+      // The destination page may still be in flight. We already located
+      // both sides of every marked row, including rows sharing this slot.
+      const stripLines: Partial<Record<Side, number>> = {};
+      for (const { row, mark } of items)
+        if (row === item.row) stripLines[mark.side] = mark.line;
+      jump(item.row, item.mark.side);
+      item.mark.open(item.row, stripLines);
     };
     return mark;
   }
