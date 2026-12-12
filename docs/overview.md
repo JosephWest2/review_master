@@ -322,9 +322,9 @@ to contain a hostile one. That limit is stated where it matters, in
   remote images, and links that show where they go. The client runs under a content security policy
   that allows no remote resources.
 - **The assistant.** It is off until it is connected, and it uses only the key, login or local
-  model that was picked. Review Master never starts using a key or a login by itself: in its own
-  interface it asks, and an agent can set the connection as it can any setting. The daemon does
-  not search for credentials. Its tools read code and drive the view, and it has no
+  model that was picked. Review Master does not start using a key or a login by itself: the
+  assistant is off until a connection is set up, in the chat panel or as a setting. The daemon
+  does not go looking for credentials. Its tools read code and drive the view, and it has no
   network tools. The one thing it can change is settings, which is an open point
   ([D12](decisions.md#d12-settings)). A key stays in the daemon and is sent only to the address
   it was entered for. When it runs through a coding agent's client, that client is locked down

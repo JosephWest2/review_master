@@ -64,15 +64,14 @@ connect, and a shim that is newer than the running daemon restarts it.
 | **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
 | **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
 | **Appearance and keys** | A light and a dark theme following the system setting. Nothing to learn before starting: pointing and scrolling work as on a web page, and `?` lists the keys. | Themes. Rebinding any key. |
-| **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. Review Master never starts using a key or a login by itself. See below. | Any provider and model. |
+| **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. It does not start using a key or a login by itself. See below. | Any provider and model. |
 | **Voice** | The best available speech provider for the platform is chosen automatically. See [voice.md](voice.md). | Any provider, microphone, language and clean-up behaviour. |
 | **Settings** | No configuration file needs to exist. | Every setting can be changed by asking an agent, with `rvw config`, on the settings page, or in a file. See [configuration.md](configuration.md). |
 
 ## Connecting the assistant
 
-A model has to run somewhere, so the assistant is the one feature that cannot work with no step at
-all. The aim is that the step is a single click and that nothing is ever used without you choosing
-it.
+A model has to run somewhere, so the assistant is the one feature that needs a step. The step is
+one click.
 
 The first time you open the chat panel, it shows the ways to connect that are available on this
 machine, and you pick one:
@@ -84,28 +83,18 @@ machine, and you pick one:
 | **A local model** | A local model server answers on its default port | That server. Nothing leaves the machine when the model itself runs there. Some local servers can also pass requests to hosted models, so the panel shows which model is in use. |
 | **Paste a key** | Always | A key you enter, kept in the system keyring |
 
-**Nothing is taken.** A key or a login that exists on your machine was put there for some other
-purpose, and Review Master does not help itself to it. Until a connection is chosen, the
-assistant makes no calls.
+Until a connection is set up, the assistant is off. Review Master does not fill one in for you
+and start using it in the background, even when a key or an installed agent is right there.
+That is the whole rule. There is no confirmation dialog and nothing to agree to: picking an
+option is the setup.
 
-**Who chooses.** Review Master itself never does. Where it offers a connection in its own
-interface, it asks: the panel lists what is available and uses one only when you pick it,
-whether that is a key or a coding agent's client. The same choice is also a setting, and an
-agent can change any setting through the CLI or MCP with no confirmation
-([configuration.md](configuration.md#who-may-change-what)). An agent on your machine acts for
-you and is not Review Master's to police, so nothing tries to bar that. A change made that way
-shows the usual notice, with an undo.
+The connection is a setting like any other, so it can also be set from the command line or by an
+agent ([configuration.md](configuration.md#who-may-change-what)).
 
-**What "available" means, exactly.** To build that list Review Master checks three things and
-nothing else:
-
-- whether the two named environment variables are set. It notes the name only. A value is read
-  at the moment that option is picked, and not before;
-- whether the named agent commands are on the `PATH`;
-- whether a local model server answers on its default port.
-
-It does not search the disk. It does not read other programs' configuration files, credential
-stores or keychains, or shell history. It does not look for keys under other names.
+**How the list is built.** Three quick checks: whether the two environment variables are set
+(only that they exist; a value is read when you pick that option), whether the agent commands
+are on the `PATH`, and whether a local model server answers on its default port. It does not go
+looking anywhere else for keys.
 
 **Keys from the shell.** The daemon runs as a service and usually does not see variables
 exported in a shell profile. The `rvw` command does, because you run it in your shell. So when

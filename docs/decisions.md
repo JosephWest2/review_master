@@ -267,15 +267,13 @@ the read tools, the handles, the location check and the show tools. They differ 
 the conversation. Serving the tools over MCP is also the mechanism that would let an outside coding
 agent drive the viewer, so the second option does not add a separate design.
 
-**Credentials are never taken.** An earlier draft had the daemon find a key in the environment and
-use it after a consent click. The owner's concern was that a key on someone's machine was not put
-there for this, and that it must be plain that nothing is searched for. The rule now is: the chat
-panel lists what is available, and Review Master uses nothing until one is picked. In
-its own interface that takes the person's consent. An agent setting the connection through the
-CLI or MCP needs none, as for any setting ([D12](#d12-settings)). To build the list,
-Review Master checks only whether `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, whether the named agent
-commands are installed, and whether a local model server answers. It reads no other program's
-files or credential stores. See [zero-setup.md](zero-setup.md#connecting-the-assistant).
+**No connection is used silently.** An earlier draft had the daemon find a key in the environment
+and start using it. The owner's concern was that a key on someone's machine was not put there for
+this. So the assistant is off until a connection is set up: the chat panel lists what is
+available and you pick one, or the setting is changed like any other ([D12](#d12-settings)). To
+build the list, Review Master checks only whether `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set,
+whether the named agent commands are installed, and whether a local model server answers. See
+[zero-setup.md](zero-setup.md#connecting-the-assistant).
 
 **To confirm, for each coding agent, before its option ships.**
 
@@ -350,22 +348,17 @@ under. Keys can be set by an agent but are never returned by any path.
 **What would change it.** An agent being seen to loosen review rules in order to get its own work
 through. The remedy would be a confirmation on those specific settings.
 
-**Consent for credentials** ([D10](#d10-assistant-runtime)). Settled by the owner on 2026-12-11.
-Two statements looked as if they collided: any setting can be changed by an agent at once, and a
-key already on the machine is used only with the person's consent. They apply in different
-places.
+**Model connections** ([D10](#d10-assistant-runtime)). Settled by the owner on 2026-12-11. The
+assistant is off until a connection is set up, and Review Master does not pick up a key or a
+login and start using it by itself. That is ordinary application behaviour, like a program that
+shows a field for a key on first run. It is not a consent step, and there is no dialog asking
+for agreement. The connection is a setting, so an agent can set it like any other. The owner's
+words: this is an application, not a legal document.
 
-- **In Review Master's own interface, consent is asked.** When the application offers to use a
-  key or a coding agent's client, it uses it only when the person picks it. It never starts using
-  one by itself.
-- **Through the settings interface, consent is not asked.** An agent can set the connection as it
-  can set anything else. What an agent on the person's machine does is outside Review Master's
-  control, and barring it here would be a strange exception that stops nothing.
-
-A stricter rule, where only the person could make the first use of a credential found on the
-machine, was written in after a review and removed by the owner the same day. One fact stays
-fixed whoever makes a change: a stored key belongs to the address it was entered for and is
-never sent to another.
+A stricter rule, where only the person could make the first use of a key found on the machine,
+was written in after a review and removed by the owner the same day. One fact stays fixed
+whoever makes a change: a stored key belongs to the address it was entered for and is never sent
+to another.
 
 **Open: the built-in assistant and the few settings that run code or send data.** Raised in
 review, and the owner's to decide. The built-in assistant reads text from repositories, which

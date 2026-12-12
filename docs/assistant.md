@@ -250,10 +250,9 @@ to connect that are available on this machine, and you pick one:
 | **A local model** | A local model server answers on its default port | That server. Nothing leaves the machine when the model itself runs there. Some local servers can also pass requests to hosted models, so the panel shows which model is in use. |
 | **Paste a key** | Always | A key you enter, kept in the system keyring |
 
-Nothing is used before a connection is picked. Review Master works out what to offer by checking
-only whether those two named environment variables are set (the name, not the value), whether
-the named agent commands are installed, and whether a local model server answers. It does not
-search the disk or read other programs' credentials. The full statement is in [zero-setup.md](zero-setup.md#connecting-the-assistant).
+Nothing is used until a connection is set up. The list comes from three quick checks: whether
+those two environment variables are set, whether the agent commands are installed, and whether a
+local model server answers. The details are in [zero-setup.md](zero-setup.md#connecting-the-assistant).
 
 Everything is configurable afterwards:
 
