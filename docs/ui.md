@@ -427,24 +427,31 @@ is written.
 - **It is private to you.** A question and its answer are not a comment. They are not part of the
   review and are not sent to the submitting agent. One action turns an exchange into a comment
   draft when you do want the agent to act on it.
-- **It stays where you asked.** A closed blurb leaves a small marker in the margin for the rest of
-  the session, and the exchange is in the chat's history.
+- **It is answered where you asked.** Each question has its own box and its own answer, so
+  several can be open at once without running together. A closed blurb leaves a marker beside the
+  line and a mark in the strip at the right edge, and the exchange is in the chat's history.
+- **If you have moved on when the answer arrives**, a notice says so and takes you back to it. It
+  does not move your view by itself.
+- **One action continues it in the chat**, with the place attached, when the exchange outgrows
+  the box.
 - **With no assistant connected**, the blurb shows the list of ways to connect one, and nothing is
   used until you pick. See [zero-setup.md](zero-setup.md#connecting-the-assistant).
 
-In a review, the blurb can also send the question to the agent that submitted the change, which
-is the one to ask why something was done the way it was. *(Proposed. See
-[D16](decisions.md#d16-who-answers-a-question).)*
+A question box only ever asks the assistant
+([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)). To ask the
+agent that submitted the change why something was done the way it was, write a comment with `c`.
+It is answered when that agent next reads its feedback.
 
-Three things here are called a question, and they go to different places. `q` asks the built-in
-assistant and is answered now. A comment with the intent *question* asks the agent that wrote the
-change and is answered when that agent next reads its feedback. A *question review* is an agent
-asking you ([extensibility.md](extensibility.md#the-kinds-planned)).
+Two things here are called a question, and they go to different places. `q` asks the built-in
+assistant and is answered now. A *question review* is an agent asking you
+([extensibility.md](extensibility.md#the-kinds-planned)).
 
 ### The chat panel
 
 `a` opens the chat in the right panel, for a longer conversation or one that is not about a
-particular place. What matters for the UI:
+particular place. `Shift-q` opens it with the target attached, for asking about a place in the
+chat instead of in a box
+([D27](decisions.md#d27-questions-are-answered-where-they-are-asked)). What matters for the UI:
 
 - It opens with your current context attached: the file, the visible lines, the selection, the
   target.
@@ -487,7 +494,8 @@ the command palette lists every action with its current key.
 | Action | Key |
 | --- | --- |
 | Comment on the target | `c` |
-| Ask the assistant about the target | `q` |
+| Ask the assistant about the target, answered in place | `q` |
+| Ask about the target in the chat | `Shift-q` |
 | Go to definition | `g`, or `Ctrl`-click (`Cmd`-click on macOS) |
 | Go to implementation | `Shift-g` |
 | Where used | `w` |
