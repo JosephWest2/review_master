@@ -333,12 +333,14 @@ flowchart TB
     s1 -->|"yes"| r1["Jump<br/>marked scoped"]
     s1 -->|"no"| s2{"Defined at the top level<br/>of this file?"}
     s2 -->|"yes"| r1
-    s2 -->|"no"| s3{"Defined in the same package<br/>or module?"}
+    s2 -->|"no"| named{"Explicit type import binds this<br/>simple name in Java or PHP?"}
+    named -->|"yes"| s4
+    named -->|"no"| s3{"Defined in the same package<br/>or module?"}
     s3 -->|"yes"| r2["Jump to the definition"]
     s3 -->|"no"| s4{"Imported?<br/>Resolve the import to a file<br/>in the snapshot"}
     s4 -->|"resolved"| r2
     s4 -->|"points outside the repository"| r5["Say it is defined outside<br/>show the import"]
-    s4 -->|"not imported"| s5["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
+    s4 -->|"no import or unresolved"| s5["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
     s5 --> r3["Show a ranked list<br/>never jump on a guess"]
 ```
 
@@ -375,10 +377,31 @@ language server is the exception: it answers when asked, and its speed is its ow
 
 ### Tier 0: the parser
 
-Always on, no setup, works on both the base and the head side. The head snapshot is indexed in
-the background. On the base side, the files the change touches are parsed with it, and the rest
-are parsed when a base-side lookup first needs them. Most of them have the same contents as at
-the head and are already in the cache.
+The [viewer API](viewer-api.md#opening-a-file-with-navigation) starts the head index on the
+first tree or file request. A file or navigation request with a comparison also schedules
+the base. Each side has its own names and paths. They share parsed facts by content id and
+grammar, including when an unchanged file moves. Opening a file can race the index. The
+viewer receives rows first and can use partial links while the index fills.
+This applies to a review, an exploration and a custom comparison in either one.
+The viewer paints the first page before decoding the link record. Opening the
+next prefetched item reuses that record. The open file refreshes pending links
+from the beginning and appends continuation pages once the index settles.
+Pointer movement and signature display use the loaded spans. Following a ready
+jump needs no resolution request. Reading a destination outside the row cache
+can still require a file request.
+
+One background worker reads regular files in batches of up to 1,024 paths or 4 MiB.
+Up to four parsers run at once. Each file has the highlighting size and line limits, a
+500 ms deadline, a depth limit of 256, and limits of 100,000 names and 1,024 imports.
+An identifier can use up to 512 bytes. The index stops at an estimated 1 GiB per side.
+Two recent comparisons can stay in memory. Idle entries expire after about a minute.
+A partial index marks its answers incomplete and keeps package and import candidates in
+lists where missing files might change a jump.
+
+On Linux with glibc, the daemon sets a 1 MiB heap trim threshold at startup. This
+keeps large index allocations from raising the threshold and leaving free pages
+resident after eviction. The release test `navigation_idle_memory` measures daemon
+RSS after 75 seconds of inactivity and checks that navigation rebuilds on demand.
 
 For each blob the daemon extracts, with tree-sitter queries:
 
@@ -391,7 +414,11 @@ For each blob the daemon extracts, with tree-sitter queries:
 - **references**: identifier occurrences, with a syntactic role where the grammar gives one (call,
   type position, field access).
 
-Resolution follows the steps in the diagram. Each step is narrower and more certain than the next:
+Resolution follows the steps in the diagram. For a simple type name, a Java single-type
+import or a PHP class `use` (including an alias) takes precedence over another file in
+the same package or namespace. The resolver goes straight from step 2 to step 4 for
+that binding. If the target is missing, it cannot substitute a sibling or a wildcard
+match. Java package wildcards still come after the same package.
 
 1. **Local binding.** The name is a parameter or local variable in an enclosing scope. The result
    is marked *scoped*. It is right in the great majority of cases, and wrong where a language's
@@ -428,12 +455,43 @@ name, a name shadowed in a way the syntax does not settle, an alias, a type decl
 across files (C#'s partial types), a definition that exists under more than one build condition
 (`#ifdef`, `cfg`), and a name re-exported from more than one place.
 
+In Rust, a binding in an `if let` or `while let` is visible in later conditions and the
+body. Its initializer and any `else` branch still see the outer name. A match pattern
+binds names in its own guard and arm. If alternatives bind the same name in different
+places, navigation lists those places.
+
+In Python, a comprehension evaluates its first iterable in the enclosing scope. Each
+`for` target is visible in later clauses and in the result expression, including both
+the key and the value of a dictionary comprehension. These names stay inside the
+comprehension.
+
 Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
 constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of
 the things the first spike measures.
 
-The name index maps a name to the blobs that define it. Asking "where is `load` defined at this
-commit" intersects that list with the snapshot's set of blob ids. Nothing is rebuilt per commit.
+Each snapshot indexes its parsed blobs by language family and name. References point back
+to occurrences in those same blobs. Indexing another snapshot reuses the extracted facts
+while the earlier index is resident. Resolution stays specific to the snapshot and path.
+
+**Current import coverage.** These are parser rules. The proposed first-class levels below
+still need larger measurements.
+
+| Language | Evidence used for cross-file definitions |
+| --- | --- |
+| Rust | Simple and grouped `use` paths from `crate`, `self` and `super`, including aliases, with conventional source paths |
+| TypeScript and JavaScript | Relative named exports and namespace imports, including index files, and literal CommonJS bindings |
+| Python | Relative imports and modules at the repository or `src` root, including package initializers |
+| Go | Same-directory packages and direct imports under the root `go.mod` module or matching directories |
+| C and C++ | Direct quoted includes relative to the source. Header declarations are valid targets. |
+| Java | Same package, class imports and package wildcards |
+| C# | Declared namespaces, including file-scoped declarations, aliases, global and static using directives and partial types |
+| PHP | Declared namespaces, explicit class uses and aliases, and literal relative includes |
+
+Unresolved paths, build-specific search paths, generated symbols, complex re-exports and
+dynamic imports can fall back to a list or no target. The current index does not evaluate
+TypeScript project aliases or Composer autoload maps. A receiver type hint helps order a
+list. It cannot turn a name match into a jump. Syntactic uses are ordered by changed file
+first. They can include homonyms. A known local narrows uses to its scope.
 
 **What this costs to build.** Most tree-sitter grammars ship a query for definitions. Few ship a
 complete one for scopes, and none ship type relations or import resolution in the form needed here.
@@ -445,7 +503,7 @@ reached through an explicit import. In typical code that is most of what a revie
 
 **What it cannot know.** It has no types. For `x.load()` it cannot tell which of several `load`
 methods is meant, so it shows all of them, ranked. It does not see definitions generated by macros
-or build steps. It follows simple re-exports but not long chains of them. It does not see inside
+or build steps. Re-exports can require a name lookup. It does not see inside
 dependencies that are not in the repository.
 
 **How ambiguity is shown.** The list has each candidate's signature and path, best guess first,

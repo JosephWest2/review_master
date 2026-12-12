@@ -16,6 +16,14 @@ export async function request<T>(
   input: object = {},
   signal?: AbortSignal,
 ): Promise<T> {
+  return (await response(action, input, signal)).json();
+}
+
+export async function response(
+  action: string,
+  input: object,
+  signal?: AbortSignal,
+) {
   const response = await owner(action, input, signal);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -27,7 +35,7 @@ export async function request<T>(
       response.status,
     );
   }
-  return response.json();
+  return response;
 }
 export type Interval = [number, number];
 export type Side = "head" | "base";

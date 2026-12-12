@@ -1,0 +1,652 @@
+use rvw_intelligence::{
+    Grammar,
+    navigation::{Answer, Badge, Index},
+};
+use std::time::{Duration, Instant};
+
+fn add(index: &mut Index, path: &str, source: &str, changed: bool) {
+    let grammar = Grammar::detect(path, "").unwrap();
+    let symbols = grammar
+        .symbols(source, Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    index.insert(path.into(), symbols.into(), changed)
+}
+
+fn lookup<'a>(index: &'a Index, path: &str, source: &str, name: &str) -> Answer<'a> {
+    let (before, _) = source.rsplit_once(name).unwrap();
+    let line = before.matches('\n').count() as u32 + 1;
+    let column = before.rsplit('\n').next().unwrap().chars().count() as u32 + 1;
+    index.lookup(path, line, column)
+}
+
+// The tempting same-file function named get must not win for x.get().
+fn check(path: &str, source: &str, other: &str, dependency: &str) {
+    // Every language sees a non-BMP scalar and tab before the uses.
+    let prefix = if path.ends_with(".py") {
+        "'🍃';\t"
+    } else {
+        "/*🍃*/\t"
+    };
+    let marked = source.replace("same();", &format!("{prefix}same();"));
+    let source = marked.as_str();
+    let mut index = Index::default();
+    add(&mut index, path, source, false);
+    add(&mut index, other, dependency, true);
+    let at = |name| lookup(&index, path, source, name);
+    for name in ["local", "same"] {
+        let answer = at(name);
+        assert!(
+            matches!(&answer,Answer::Jump{badge:Badge::Scoped,target} if target.path==path && target.span.line < source.lines().count() as u32),
+            "{name} {answer:?}"
+        );
+    }
+    assert!(
+        matches!(at("Remote"),Answer::Jump{badge:Badge::Resolved,target} if target.path==other),
+        "{:?}",
+        at("Remote")
+    );
+    assert!(
+        matches!(
+            at("get"),
+            Answer::Matches {
+                badge: Badge::BestMatches,
+                ..
+            }
+        ),
+        "{:?}",
+        at("get")
+    );
+    if path.ends_with(".c") || path.ends_with(".cpp") {
+        assert!(matches!(at("External"), Answer::None));
+    } else {
+        assert!(
+            matches!(at("External"), Answer::Outside { line: Some(_), .. }),
+            "{path} {:?}",
+            at("External")
+        );
+    }
+    let links: Vec<_> = index.links(path).collect();
+    assert_eq!(links.len(), index.symbols(path).unwrap().len());
+    assert!(
+        links
+            .iter()
+            .any(|link| matches!(link.answer, Answer::NameOnly))
+    );
+    assert!(links.iter().any(|link| matches!(
+        link.answer,
+        Answer::Jump {
+            badge: Badge::Resolved,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn rust() {
+    check(
+        "src/lib.rs",
+        "use crate::dep::Remote; use std::io::External;\nfn same(){} fn get(){}\nfn run(x:T){let local=3;\n same(); x.get(); Remote(local); External();}",
+        "src/dep.rs",
+        "pub fn Remote(x:i32){}",
+    )
+}
+#[test]
+fn typescript() {
+    check(
+        "a.tsx",
+        "import {Remote} from './dep';import {External} from 'pkg';\nfunction same(){} function get(){}\nfunction run(x:T){const local=3;\n same(); x.get(); Remote(local); External();}",
+        "dep.ts",
+        "export function Remote(x:number){}",
+    )
+}
+#[test]
+fn javascript() {
+    check(
+        "a.jsx",
+        "import {Remote} from './dep.js';import {External} from 'pkg';\nfunction same(){} function get(){}\nfunction run(x){const local=3;\n same(); x.get(); Remote(local); External();}",
+        "dep.js",
+        "export function Remote(x){}",
+    )
+}
+#[test]
+fn python() {
+    check(
+        "pkg/a.py",
+        "from .dep import Remote\nfrom lib import External\ndef same(): pass\ndef get(): pass\ndef run(x):\n local=3\n same(); x.get(); Remote(local); External()",
+        "pkg/dep.py",
+        "def Remote(x): pass",
+    )
+}
+#[test]
+fn go() {
+    check(
+        "a.go",
+        "package p\nimport d \"dep\"\nimport e \"external\"\nfunc same(){}\nfunc get(){}\nfunc run(x T){local:=3\n same(); x.get(); d.Remote(local); e.External()}",
+        "dep/d.go",
+        "package dep\nfunc Remote(x int){}",
+    )
+}
+#[test]
+fn c() {
+    check(
+        "a.c",
+        "#include \"dep.h\"\n#include <vendor.h>\nvoid same(){} void get(){}\nvoid run(struct T *x){int local=3;\n same(); x->get(); Remote(local); External();}",
+        "dep.h",
+        "void Remote(int);",
+    )
+}
+#[test]
+fn cpp() {
+    check(
+        "a.cpp",
+        "#include \"dep.hpp\"\n#include <vendor>\nvoid same(){} void get(){}\nvoid run(T x){int local=3;\n same(); x.get(); Remote(local); External();}",
+        "dep.hpp",
+        "void Remote(int);",
+    )
+}
+#[test]
+fn java() {
+    check(
+        "A.java",
+        "package p; import q.Remote; import vendor.External;\nclass A {void same(){} void get(){}\nvoid run(T x){int local=3;\n same(); x.get(); new Remote(local); new External();}}",
+        "pkg/D.java",
+        "package q; public class Remote {}",
+    )
+}
+#[test]
+fn csharp() {
+    check(
+        "A.cs",
+        "using Q; using External=Lib.Other; namespace P;\nclass A {void same(){} void get(){}\nvoid Run(T x){int local=3;\n same(); x.get(); new Remote(local); new External();}}",
+        "unrelated/D.cs",
+        "namespace Q; public class Remote {}",
+    )
+}
+#[test]
+fn php() {
+    check(
+        "a.php",
+        "<?php namespace P; use Q\\Remote; use Vendor\\External;\nfunction same(){} function get(){}\nfunction run($x){$local=3;\n same(); $x->get(); new Remote($local); new External();}",
+        "d.php",
+        "<?php namespace Q; class Remote {}",
+    )
+}
+
+#[test]
+fn lexical_shadowing_and_unicode() {
+    let mut index = Index::default();
+    let path = "lib.rs";
+    let source = "fn main(雪:i32){\r\n {let 雪=2;\n let _s=\"🍐\";\tuse_it(雪);}\n use_it(雪);}";
+    add(&mut index, path, source, false);
+    let column = source.lines().nth(2).unwrap().find('雪').unwrap() - 3 + 1;
+    assert!(
+        matches!(index.lookup(path,3,column as u32),Answer::Jump{target,..} if target.span.line==2 && target.span.columns==[7,7])
+    );
+    assert!(matches!(index.lookup(path,4,9),Answer::Jump{target,..} if target.span.line==1));
+    assert!(matches!(index.lookup(path, 4, 10), Answer::None));
+    assert!(matches!(index.lookup(path, 0, 0), Answer::None));
+}
+
+// Each § marks a use. Check the target column too, since a comprehension or
+// match arm can put the declaration and all its uses on one line.
+fn scoped_uses(path: &str, marked: &str, expected: &[(u32, u32)]) {
+    let mut index = Index::default();
+    add(&mut index, path, &marked.replace('§', ""), false);
+    let mut actual = Vec::new();
+    for (row, line) in marked.lines().enumerate() {
+        let mut column = 1;
+        for part in line.split_inclusive('§') {
+            if let Some(prefix) = part.strip_suffix('§') {
+                column += prefix.chars().count() as u32;
+                let answer = index.lookup(path, row as u32 + 1, column);
+                let Answer::Jump {
+                    badge: Badge::Scoped,
+                    target,
+                } = answer
+                else {
+                    panic!("{line} at {column}: {answer:?}");
+                };
+                actual.push((target.span.line, target.span.columns[0]));
+            }
+        }
+    }
+    assert_eq!(actual, expected, "{marked}");
+}
+
+#[test]
+fn rust_conditional_bindings() {
+    scoped_uses(
+        "lib.rs",
+        "fn f(n: i32) {
+    if let Some(n) = Some(§n + 1) && §n > 0 {
+        use_it(§n);
+    } else { use_it(§n); }
+    while let Some(n) = next(§n) {
+        use_it(§n);
+    }
+    match next(§n) {
+        Some(n) if §n > 0 => use_it(§n),
+        Some(other) => use_it(§other),
+        _ => use_it(§n),
+    }
+    use_it(§n);
+}",
+        &[
+            (1, 6),
+            (2, 17),
+            (2, 17),
+            (1, 6),
+            (1, 6),
+            (5, 20),
+            (1, 6),
+            (9, 14),
+            (9, 14),
+            (10, 14),
+            (1, 6),
+            (1, 6),
+        ],
+    );
+}
+
+#[test]
+fn rust_guard_bindings_shadow_the_arm_only_after_their_initializer() {
+    scoped_uses(
+        "lib.rs",
+        "fn f(n: i32) {
+    match get(n) {
+        Some(Pair { item: n, other }) if let Some(n) = get(§n) => use_it(§n, §other),
+        _ => use_it(§n),
+    }
+}",
+        &[(3, 27), (3, 51), (3, 30), (1, 6)],
+    );
+}
+
+#[test]
+fn rust_alternative_bindings_are_listed() {
+    let mut index = Index::default();
+    let src = "fn f(n: i32) { match get() { Ok(n) | Err(n) => use_it(n) } }";
+    add(&mut index, "lib.rs", src, false);
+    let Answer::Matches {
+        badge: Badge::Scoped,
+        targets,
+        ..
+    } = lookup(&index, "lib.rs", src, "n")
+    else {
+        panic!("expected both pattern bindings");
+    };
+    assert_eq!(
+        targets
+            .iter()
+            .map(|t| t.span.columns[0])
+            .collect::<Vec<_>>(),
+        [33, 42]
+    );
+}
+
+#[test]
+fn python_comprehension_bindings() {
+    scoped_uses(
+        "a.py",
+        "def f(x, rows):
+    a = [§x for x in §x if §x]
+    b = {§x: §x for x in rows}
+    c = {§x for x in rows}
+    d = (§x for x in rows)
+    e = [(§x, §y)
+         for x in rows
+         for y in §x if §y]
+    f = [§x + §y for (x, y) in rows]
+    return §x",
+        &[
+            (2, 16),
+            (1, 7),
+            (2, 16),
+            (3, 19),
+            (3, 19),
+            (4, 16),
+            (5, 16),
+            (7, 14),
+            (8, 14),
+            (7, 14),
+            (8, 14),
+            (9, 21),
+            (9, 24),
+            (1, 7),
+        ],
+    );
+}
+
+#[test]
+fn python_comprehension_bindings_follow_evaluation_order() {
+    scoped_uses(
+        "a.py",
+        "def f(rows):
+    a = [[§x for x in §x] for x in rows]
+    b = [§x for x in rows if §x for x in §x]
+    c = [§tail for head, *tail in rows]",
+        &[(2, 17), (2, 29), (3, 35), (3, 16), (3, 16), (4, 26)],
+    );
+}
+
+#[test]
+fn partial_types_overloads_and_one_name_only() {
+    let mut index = Index::default();
+    let src = "namespace P; partial class Part {void F(int x){} void F(){} void G(){F();new Part(); Lonely();}}";
+    add(&mut index, "a.cs", src, false);
+    add(
+        &mut index,
+        "b.cs",
+        "namespace P; partial class Part {}",
+        true,
+    );
+    add(
+        &mut index,
+        "c.cs",
+        "namespace Q; class Other {void Lonely(){}}",
+        false,
+    );
+    for name in ["F", "Part"] {
+        assert!(
+            matches!(lookup(&index,"a.cs",src,name),Answer::Matches{targets,..} if targets.len()==2)
+        )
+    }
+    assert!(
+        matches!(lookup(&index,"a.cs",src,"Lonely"),Answer::Matches{badge:Badge::BestMatches,targets,..} if targets.len()==1)
+    )
+}
+#[test]
+fn references_rank_changed_files_and_filter_languages() {
+    let mut index = Index::default();
+    add(&mut index, "a.py", "def f(): pass\nf()", false);
+    add(&mut index, "b.py", "f()", true);
+    add(&mut index, "c.go", "package p\nfunc g(){f()}", true);
+    let Answer::Matches {
+        badge: Badge::Syntactic,
+        targets,
+        ..
+    } = index.references("a.py", 1, 5, 0)
+    else {
+        panic!()
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.path).collect::<Vec<_>>(),
+        ["b.py", "a.py"]
+    );
+}
+
+#[test]
+fn aliases_resolve_in_their_own_modules() {
+    for (path, source, other, dependency) in [
+        (
+            "src/a.rs",
+            "use crate::dep::Work as Alias; fn run(){Alias();}",
+            "src/dep.rs",
+            "pub fn Work(){}",
+        ),
+        (
+            "dir/app.ts",
+            "import {Work as Alias} from '../dep'; Alias()",
+            "dep.ts",
+            "export function Work(){}",
+        ),
+        (
+            "pkg/app.py",
+            "from .dep import Work as Alias\nAlias()",
+            "pkg/dep.py",
+            "def Work(): pass",
+        ),
+        (
+            "app.cs",
+            "using Alias = Other.Work; namespace P; class App { void Run(){new Alias();} }",
+            "any.cs",
+            "namespace Other {public class Work {}}",
+        ),
+        (
+            "app.php",
+            "<?php namespace P; use Other\\Work as Alias; new Alias();",
+            "any.php",
+            "<?php namespace Other; class Work {}",
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, source, false);
+        add(&mut index, other, dependency, false);
+        let result = lookup(&index, path, source, "Alias");
+        assert!(
+            matches!(&result,Answer::Jump{target,..} if target.path==other),
+            "{path}: {result:?}"
+        );
+    }
+}
+
+fn java_bills() -> Index {
+    let mut index = Index::default();
+    for package in ["report", "prices", "other"] {
+        add(
+            &mut index,
+            &format!("{package}/Bill.java"),
+            &format!("package {package}; public class Bill {{ public void Bill() {{}} }}"),
+            false,
+        );
+    }
+    index
+}
+
+#[test]
+fn java_single_type_import_precedes_siblings_and_wildcards() {
+    let path = "report/Printer.java";
+    let mut index = java_bills();
+    let src =
+        "package report; import prices.Bill; import other.*; import static java.lang.Math.abs;
+        class Printer { void print(Bill b, report.Bill local) { b.Bill(); abs(5); } }";
+    add(&mut index, path, src, false);
+    let result = lookup(&index, path, src, "Bill b");
+    assert!(
+        matches!(&result, Answer::Jump { badge: Badge::Resolved, target }
+        if target.path == "prices/Bill.java"),
+        "{result:?}"
+    );
+    for name in ["Bill()", "Bill local"] {
+        assert!(
+            !matches!(lookup(&index, path, src, name), Answer::Jump { .. }),
+            "{name}"
+        );
+    }
+    assert!(matches!(
+        lookup(&index, path, src, "abs("),
+        Answer::Outside { .. }
+    ));
+    for (p, import) in [("Wildcard.java", "import prices.*;"), ("Sibling.java", "")] {
+        let src = format!("package report; {import} class A {{ Bill b; }}");
+        add(&mut index, p, &src, false);
+        assert!(matches!(lookup(&index, p, &src, "Bill"),
+            Answer::Jump { target, .. } if target.path == "report/Bill.java"));
+    }
+    index.incomplete = true;
+    assert!(matches!(
+        lookup(&index, path, src, "Bill b"),
+        Answer::Matches {
+            badge: Badge::BestMatches,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn php_class_use_and_alias_precede_namespace_siblings() {
+    for (import, expected, line) in [
+        (r"use Pricing\Bill;", "Pricing/types.php", 2),
+        (r"use Pricing\Invoice as Bill;", "Pricing/types.php", 3),
+        (r"use Pricing\{Invoice as BILL};", "Pricing/types.php", 3),
+        (r"use Pricing\Bill as Invoice;", "Reports/Bill.php", 1),
+        (
+            r"use function Pricing\invoice as Bill;",
+            "Reports/Bill.php",
+            1,
+        ),
+        (r"use const Pricing\Bill;", "Reports/Bill.php", 1),
+        ("", "Reports/Bill.php", 1),
+    ] {
+        let path = "Reports/print.php";
+        let src = format!("<?php namespace Reports; {import} function report(Bill $b) {{}}");
+        let mut index = Index::default();
+        add(&mut index, path, &src, false);
+        add(
+            &mut index,
+            "Reports/Bill.php",
+            "<?php namespace Reports; class Bill {}",
+            false,
+        );
+        add(
+            &mut index,
+            "Pricing/types.php",
+            "<?php namespace Pricing;\nclass Bill {}\nclass Invoice {}",
+            false,
+        );
+        let result = lookup(&index, path, &src, "Bill");
+        assert!(
+            matches!(&result, Answer::Jump { badge: Badge::Resolved, target }
+            if target.path == expected && target.span.line == line),
+            "{import} {result:?}"
+        );
+    }
+}
+
+#[test]
+fn explicit_type_imports_do_not_guess_when_missing_or_ambiguous() {
+    let mut index = java_bills();
+    for (path, imports) in [
+        ("Missing.java", "import missing.Bill; import prices.*;"),
+        ("Partial.java", "import prices.Bill; import missing.Bill;"),
+        ("Conflict.java", "import prices.Bill; import other.Bill;"),
+    ] {
+        let src = format!("package report; {imports} class Printer {{ Bill b; }}");
+        add(&mut index, path, &src, false);
+        let result = lookup(&index, path, &src, "Bill");
+        assert!(
+            matches!(result, Answer::Matches { .. } | Answer::Outside { .. }),
+            "{imports} {result:?}"
+        );
+    }
+    let src =
+        r"<?php namespace Reports; use Vendor\Invoice as Bill; function printBill(Bill $b) {}";
+    add(
+        &mut index,
+        "Bill.php",
+        "<?php namespace Reports; class Bill {}",
+        false,
+    );
+    add(&mut index, "print.php", src, false);
+    assert!(matches!(
+        lookup(&index, "print.php", src, "Bill $b"),
+        Answer::Outside { .. }
+    ));
+}
+
+#[test]
+fn conditional_definitions_are_never_tiebroken_by_position() {
+    let src = "#ifdef A\nvoid work(){}\n#else\nvoid work(){}\n#endif\nvoid run(){work();}";
+    let mut index = Index::default();
+    add(&mut index, "app.c", src, false);
+    assert!(
+        matches!(lookup(&index,"app.c",src,"work"),Answer::Matches{targets,..} if targets.len()==2)
+    );
+}
+
+#[test]
+fn an_import_in_a_different_scope_cannot_capture_a_name() {
+    let src = "def first():\n from .dep import work\n work()\ndef second():\n work()";
+    let mut index = Index::default();
+    add(&mut index, "a.py", src, false);
+    add(&mut index, "dep.py", "def work(): pass", false);
+    assert!(matches!(index.lookup("a.py", 3, 2), Answer::Jump { .. }));
+    assert!(matches!(
+        index.lookup("a.py", 5, 2),
+        Answer::Matches {
+            badge: Badge::BestMatches,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn go_package_and_external_import_with_the_same_directory_suffix() {
+    let src = "package p\nimport x \"example.org/other/lib\"\nfunc run(){Work(); x.Find()}";
+    let mut index = Index::default();
+    index.set_go_module("example.org/project");
+    add(&mut index, "a.go", src, false);
+    add(&mut index, "b.go", "package p\nfunc Work(){}", false);
+    add(
+        &mut index,
+        "lib/lib.go",
+        "package lib\nfunc Find(){}",
+        false,
+    );
+    assert!(
+        matches!(lookup(&index,"a.go",src,"Work"),Answer::Jump{target,..} if target.path=="b.go")
+    );
+    assert!(matches!(
+        lookup(&index, "a.go", src, "Find"),
+        Answer::Outside { line: Some(2), .. }
+    ));
+}
+
+#[test]
+fn member_hints_rank_and_self_access_uses_the_owner() {
+    let src = "class A:\n def get(self): pass\n def run(self): return self.get()\nclass B:\n def get(self): pass\ndef run(b: B): return b.get()";
+    let mut index = Index::default();
+    add(&mut index, "app.py", src, false);
+    assert!(matches!(index.lookup("app.py",3,30),Answer::Jump{target,..} if target.span.line==2));
+    assert!(
+        matches!(lookup(&index,"app.py",src,"get"),Answer::Matches{targets,..} if targets[0].span.line==5)
+    );
+}
+
+#[test]
+fn incomplete_indices_do_not_assert_a_unique_import() {
+    let src = "from .dep import work\nwork()";
+    let mut index = Index::default();
+    index.incomplete = true;
+    add(&mut index, "app.py", src, false);
+    add(&mut index, "dep.py", "def work():pass", false);
+    assert!(matches!(
+        lookup(&index, "app.py", src, "work"),
+        Answer::Matches {
+            badge: Badge::BestMatches,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn no_lexical_jump_through_a_macro_member_or_a_shadowed_module() {
+    for (path, src) in [
+        ("main.rs", "fn get(){} fn f(){check!(x.get());}"),
+        ("a.js", "const x = require('./api'); function f(x){x.get()}"),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, src, false);
+        add(&mut index, "api.js", "export function get(){}", false);
+        assert!(
+            !matches!(lookup(&index, path, src, "get"), Answer::Jump { .. }),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn references_do_not_escape_local_scope_and_can_be_paged() {
+    let mut index = Index::default();
+    let src = format!(
+        "fn f(value:i32){{{}}} fn g(value:i32){{read(value);}}",
+        "read(value);".repeat(67)
+    );
+    add(&mut index, "a.rs", &src, false);
+    assert!(
+        matches!(index.references("a.rs",1,6,0),Answer::Matches{targets,truncated:true,..} if targets.len()==64)
+    );
+    assert!(
+        matches!(index.references("a.rs",1,6,64),Answer::Matches{targets,truncated:false,..} if targets.len()==3)
+    );
+}

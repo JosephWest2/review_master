@@ -17,6 +17,7 @@ import { _electron, chromium } from "playwright-core";
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
+import { codeFixture, followExploration, followNames, lateAnswers } from "./navigation.mjs";
 import { browserSelections } from "./selections.mjs";
 
 const mac = process.platform === "darwin";
@@ -302,6 +303,9 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   assert.equal(await window.evaluate((w) => w.isVisible()), true);
   assert.equal(app.windows().length, 1);
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
+  const code = codeFixture(root, env, rvw);
+  cli("open", code.review.review_id);
+  await followNames(page);
   const submission = fixture(root, env, rvw);
   cli("open", submission.review.review_id);
   await desktopComment(page);
@@ -309,6 +313,11 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   app = null;
 
   // With the window closed the link and the CLI work in the browser alone.
+  await tab.goto(code.review.items[0].url);
+  await followNames(tab);
+  await followExploration(tab, code);
+  await lateAnswers(tab, code.review);
+  code.withdraw();
   await browserSelections(tab, submission);
   await browserComments(tab, submission);
   const browserStart = performance.now();

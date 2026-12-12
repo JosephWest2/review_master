@@ -438,3 +438,5 @@ mod tests {
         assert_eq!(body.split_once("\r\n\r\n").unwrap().1.len(), SIZE);
     }
 }
+
+pub mod navigation;

@@ -3,6 +3,8 @@ import type { Comparison, Target } from "./api";
 
 export interface Location {
   target: Target;
+  column?: number;
+  badge?: string;
   preview?: string;
   reason?: string;
   group?: string;
@@ -13,6 +15,8 @@ export interface LocationList {
   snapshot: Comparison;
   locations: Location[];
   status?: string;
+  badge?: string;
+  more?: () => void;
 }
 
 // Producers can replace a streaming list without making each batch a history entry.

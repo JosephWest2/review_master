@@ -5,6 +5,7 @@ import {
   type Side,
   type Target,
 } from "../api";
+import { FileLinks } from "./links";
 export type Token = [number, number, string];
 export interface Cell {
   line: number;
@@ -60,6 +61,7 @@ export function query(
   snapshot: Comparison,
   target: Target,
   layout: Layout,
+  inComparison = false,
 ): Query {
   return {
     ...snapshot,
@@ -67,7 +69,10 @@ export function query(
     path: target.path,
     lines: target.lines,
     base_lines:
-      snapshot.base_revision === undefined ? target.base_lines : undefined,
+      snapshot.base_revision === undefined ||
+      (inComparison && snapshot.base_revision)
+        ? target.base_lines
+        : undefined,
   };
 }
 
@@ -79,6 +84,7 @@ export class Rows {
     head: new Map<number, number>(),
     base: new Map<number, number>(),
   };
+  readonly links = new FileLinks();
   readonly data = new Map<number, Row>();
   private pending = new Map<number, Promise<Page>>();
   readonly ready: Promise<Page>;
@@ -93,12 +99,14 @@ export class Rows {
     });
   }
   private load(offset?: number) {
-    const page = request<Page>("file_rows", {
-      ...this.input,
-      offset,
-      limit: offset === undefined ? 96 : Rows.pageSize,
-      marks: offset === undefined,
-    });
+    const page =
+      offset === undefined
+        ? this.links.open(this.input)
+        : request<Page>("file_rows", {
+            ...this.input,
+            offset,
+            limit: Rows.pageSize,
+          });
     return page.then((value) => {
       value.rows.forEach((row, i) => {
         this.data.set(value.offset + i, row);
@@ -125,8 +133,11 @@ export class Rows {
       i = page.next ?? total;
     }
   }
+  loaded(side: Side, line: number) {
+    return this.offsets[side].get(line);
+  }
   async locate(side: Side, line: number) {
-    const local = this.offsets[side].get(line);
+    const local = this.loaded(side, line);
     if (local !== undefined) return local;
     const page = await request<Page>("file_rows", {
       ...this.input,

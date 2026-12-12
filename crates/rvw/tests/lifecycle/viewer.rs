@@ -47,7 +47,7 @@ fn viewer_reads_only_saved_files_for_a_paired_owner() {
         assert!(result.starts_with("HTTP/1.1 400"), "{refused}");
         assert!(!result.contains("other contents"));
     }
-    for name in ["file_tree", "file_rows", "markdown"] {
+    for name in ["file_tree", "file_rows", "markdown", "navigation"] {
         let route = format!("/owner/{name}");
         assert!(get(address, &route, &address.to_string(), &headers).starts_with("HTTP/1.1 405"));
         for missing in [&origin, &auth] {
@@ -432,4 +432,207 @@ fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
     assert_eq!(view["revision"]["items"][0], *item);
     assert!(view["checks"]["first"].is_object());
     assert_eq!(view["list_title"], "Tour");
+}
+
+#[test]
+fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("a.py"), "from dep import greet\ngreet()\n").unwrap();
+    fs::write(repo.join("dep.py"), "def greet(): pass\n").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "first"]);
+    fs::write(repo.join("dep.py"), "\n\ndef greet(): pass\n").unwrap();
+    let receipt = h.rvw(&["submit", "--base", "HEAD", "--head", "WORKTREE"]);
+    fs::write(repo.join("dep.py"), "def unrelated(): pass\n").unwrap();
+    let id = &receipt["review_id"];
+    let session = h.pair();
+    let addr = h.connect().1;
+    let auth = format!("Origin: http://{addr}\r\nX-Rvw-Browser: {session}\r\n");
+    let fetch = |request: Value| {
+        let start = Instant::now();
+        loop {
+            let reply = h.post("owner/navigation", &auth, &request.to_string());
+            assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+            let data = parse(reply.split_once("\r\n\r\n").unwrap().1);
+            if data["pending"] == false {
+                return data;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    for (side, line) in [("base", 1), ("head", 3)] {
+        let query = json!({"review_id":id,"revision":1,"side":side,"path":"a.py","action":"definition","line":2,"column":2});
+        let data = fetch(query);
+        assert_eq!(data["answer"]["target"]["path"], "dep.py", "{data}");
+        assert_eq!(data["answer"]["target"]["line"], line);
+        assert_eq!(data["incomplete"], false);
+        let refs = fetch(
+            json!({"review_id":id,"revision":1,"side":side,"path":"dep.py","action":"references","line":line,"column":6}),
+        );
+        assert_eq!(refs["answer"]["badge"], "syntactic");
+        assert!(
+            refs["answer"]["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["path"] == "a.py" && t["line"] == 2)
+        );
+    }
+    let req = json!({"review_id":id,"revision":1,"path":"a.py","navigation":true,"limit":1});
+    let reply = h.post("owner/file_rows", &auth, &req.to_string());
+    assert!(reply.contains("application/x-ndjson"), "{reply}");
+    let mut body = reply.split_once("\r\n\r\n").unwrap().1;
+    let mut records = String::new();
+    loop {
+        let (hex, rest) = body.split_once("\r\n").unwrap();
+        let count = usize::from_str_radix(hex, 16).unwrap();
+        if count == 0 {
+            break;
+        }
+        records.push_str(&rest[..count]);
+        body = &rest[count + 2..];
+    }
+    let values = records.lines().map(parse).collect::<Vec<_>>();
+    assert_eq!(values[0]["rows"].as_array().unwrap().len(), 1);
+    for (side, line) in [("base", 1), ("head", 3)] {
+        let link = values[1][side]["links"].as_array().unwrap().last().unwrap();
+        assert_eq!(link["line"], 2);
+        assert_eq!(link["answer"]["target"]["line"], line);
+    }
+    let only = fetch(
+        json!({"review_id":id,"revision":1,"base_revision":null,"side":"head","action":"links","path":"a.py"}),
+    );
+    assert_eq!(
+        only["links"].as_array().unwrap().last().unwrap()["answer"]["target"]["line"],
+        3
+    );
+    // The consumer is unchanged again. Its answer must follow the selected
+    // revision of the dependency, even with an earlier head as the base.
+    fs::write(repo.join("dep.py"), "\ndef greet(): pass\n").unwrap();
+    h.rvw(&["revise", id.as_str().unwrap(), "--head", "WORKTREE"]);
+    for (side, line) in [("base", 3), ("head", 2)] {
+        let result = fetch(
+            json!({"review_id":id,"revision":2,"base_revision":1,"side":side,"path":"a.py","action":"definition","line":2,"column":1}),
+        );
+        assert_eq!(result["answer"]["target"]["line"], line);
+    }
+    let bad = json!({"review_id":id,"revision":1,"base_revision":null,"side":"base","action":"links","path":"a.py"});
+    assert!(
+        h.post("owner/navigation", &auth, &bad.to_string())
+            .starts_with("HTTP/1.1 400")
+    );
+}
+
+#[test]
+#[ignore = "Measure release owner navigation over loopback"]
+fn navigation_transport() {
+    let h = Home::repo();
+    let source=(0..1000).map(|i|format!("// Stock at {i}\npub fn stock_{i}(a: u32, b: u32) -> u32 {{\n    let n = a.min(b);\n    n\n}}\n")).collect::<String>();
+    fs::write(h.root.path().join("repo/stock.rs"), source).unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let session = h.pair();
+    let addr = h.connect().1;
+    let auth = format!("Origin: http://{addr}\r\nX-Rvw-Browser: {session}\r\n");
+    let req=json!({"review_id":receipt["review_id"],"revision":1,"path":"stock.rs","side":"head","action":"definition","line":4,"column":5}).to_string();
+    let rows=json!({"review_id":receipt["review_id"],"revision":1,"path":"stock.rs","limit":80,"navigation":true}).to_string();
+    let start = Instant::now();
+    let first = h.post("owner/file_rows", &auth, &rows);
+    println!(
+        "Cold rows and tail {:?} bytes {}",
+        start.elapsed(),
+        first.len()
+    );
+    let mut times = vec![];
+    while times.len() < 100 {
+        let now = Instant::now();
+        let reply = h.post("owner/navigation", &auth, &req);
+        let elapsed = now.elapsed();
+        let answer = parse(reply.split_once("\r\n\r\n").unwrap().1);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        if answer["pending"] == true {
+            continue;
+        }
+        assert_eq!(answer["answer"]["target"]["line"], 3);
+        times.push(elapsed);
+    }
+    times.sort();
+    println!(
+        "Warm owner lookup p95 {:?} over {} connections",
+        times[94],
+        times.len()
+    );
+    let start = Instant::now();
+    let reply = h.post("owner/file_rows", &auth, &rows);
+    println!(
+        "Warm rows and tail {:?} bytes {}",
+        start.elapsed(),
+        reply.len()
+    );
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[tokio::test]
+#[ignore = "Measure release daemon RSS across a full minute of navigation inactivity"]
+async fn navigation_idle_memory() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    for i in 0..5000 {
+        let source = (0..24)
+            .map(|j| format!("pub fn stock_{i}_{j}(count: u32) -> u32 {{\n    count + 1\n}}\n"))
+            .collect::<String>();
+        fs::write(repo.join(format!("stock_{i}.rs")), source).unwrap();
+    }
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "stock"]);
+    let receipt = h.rvw(&["submit", "--head", "HEAD"]);
+    let socket = tokio::net::UnixStream::connect(h.data().join("daemon.sock"))
+        .await
+        .unwrap();
+    let pid = socket.peer_cred().unwrap().pid().unwrap();
+    drop(socket);
+    let rss = || {
+        let stats = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap();
+        let line = stats.lines().find(|s| s.starts_with("Rss:")).unwrap();
+        line.split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            * 1024
+    };
+    let auth = format!(
+        "Origin: http://{}\r\nX-Rvw-Browser: {}\r\n",
+        h.connect().1,
+        h.pair()
+    );
+    let req = json!({"review_id":receipt["review_id"],"revision":1,"path":"stock_0.rs",
+        "side":"head","action":"definition","line":2,"column":6})
+    .to_string();
+    let lookup = || {
+        let reply = h.post("owner/navigation", &auth, &req);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        parse(reply.split_once("\r\n\r\n").unwrap().1)
+    };
+    for cycle in 0..2 {
+        let start = Instant::now();
+        let mut answer = lookup();
+        assert_eq!(answer["pending"], true);
+        while answer["pending"] == true {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            answer = lookup();
+        }
+        assert_eq!(answer["answer"]["target"]["line"], 1);
+        assert_eq!(answer["incomplete"], false);
+        println!("Ready in {:?}, {} bytes resident", start.elapsed(), rss());
+        if cycle == 0 {
+            // Expiry runs every ten seconds after a minute without requests.
+            tokio::time::sleep(Duration::from_secs(75)).await;
+            let idle = rss();
+            println!("Idle after eviction: {idle} bytes resident");
+            assert!(idle < 50_000_000);
+        }
+    }
 }

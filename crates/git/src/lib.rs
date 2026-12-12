@@ -356,6 +356,22 @@ impl Reader {
             op.commit(&id)
         }
     }
+    /// Batched immutable content for snapshot consumers. Only regular files in
+    /// this manifest qualify, under the same object checks and limits as rows.
+    pub fn contents(&self, snapshot: &Snapshot, paths: &[&str]) -> Result<Vec<Option<Arc<[u8]>>>> {
+        let mut op = self.operation();
+        let entry = |path: &&str| {
+            snapshot
+                .files
+                .get(*path)
+                .filter(|e| matches!(e.mode, 0o100644 | 0o100755))
+        };
+        op.load(snapshot, paths.iter().filter_map(entry))?;
+        Ok(paths
+            .iter()
+            .map(|path| entry(path).and_then(|e| op.blobs.get(&e.id).cloned()))
+            .collect())
+    }
     pub fn compare<'a>(
         &'a self,
         at: &'a Snapshot,

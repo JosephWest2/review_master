@@ -214,7 +214,7 @@ impl Cache {
         reader: &Reader,
         revision: &Revision,
         req: Request,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, String, String)> {
         let limit = req.limit.unwrap_or(128);
         if !(1..=512).contains(&limit) || req.lines.len() + req.base_lines.len() > 256 {
             return Err(invalid("Use 1 to 512 rows and at most 256 ranges"));
@@ -315,7 +315,7 @@ impl Cache {
                 Layout::Unified => mark_words(&mut rows, &data.split()),
             }
         }
-        json(Page {
+        let bytes = json(Page {
             path: &file.path,
             previous: file.previous.as_deref(),
             status: file.status,
@@ -330,7 +330,12 @@ impl Cache {
             next: (next < total).then_some(next),
             rows,
             marks,
-        })
+        })?;
+        Ok((
+            bytes,
+            file.path.clone(),
+            file.previous.clone().unwrap_or_else(|| file.path.clone()),
+        ))
     }
 }
 

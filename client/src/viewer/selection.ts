@@ -27,9 +27,10 @@ export function shade(
   rows: Rows,
   lines: Map<number, HTMLElement>,
   selection?: Selection,
+  name = "selection",
 ) {
   const layer = new Highlight();
-  CSS.highlights.set("selection", layer);
+  CSS.highlights.set(name, layer);
   if (!selection || selection.pendingSide) return;
   const { first: a, last: b, end } = selectionBounds(selection);
   const side = selection.anchor.side;
@@ -61,6 +62,7 @@ export function shade(
     }
     layer.add(range);
   }
+  return layer;
 }
 
 export function copy(

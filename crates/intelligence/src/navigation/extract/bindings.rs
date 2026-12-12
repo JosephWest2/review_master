@@ -1,0 +1,416 @@
+//! Identify declaration edges, then compute the enclosing visibility region.
+use super::*;
+impl<'t, 's> Site<'_, 't, 's> {
+    fn declarator(&self, n: &Occurrence) -> Option<(usize, Kind)> {
+        use Kind::*;
+        let g = self.grammar;
+        let mut i = self.ancestors.len().checked_sub(1)?;
+        let mut field = self.field;
+        let mut p = self.ancestors[i].node;
+        let mut callable = false;
+        // Follow declarator and binding patterns only on their binding edge.
+        while i > 0
+            && match p.kind() {
+                "parenthesized_declarator"
+                | "variable_name"
+                | "self_parameter"
+                | "expression_list"
+                | "tuple_pattern"
+                | "list_pattern"
+                | "pattern_list"
+                | "object_pattern"
+                | "array_pattern"
+                | "rest_pattern"
+                | "ref_pattern"
+                | "mut_pattern"
+                | "reference_declarator" => true,
+                "list_splat_pattern" if g == Grammar::Python => true,
+                "tuple_struct_pattern" | "struct_pattern" if g == Grammar::Rust => field != "type",
+                "field_pattern" if g == Grammar::Rust => {
+                    field == "pattern" || self.node.kind() == "shorthand_field_identifier"
+                }
+                "slice_pattern" | "reference_pattern" | "captured_pattern" | "or_pattern"
+                    if g == Grammar::Rust =>
+                {
+                    true
+                }
+                "pair"
+                    if g == Grammar::Php
+                        && self.ancestors[i - 1].node.kind() == "foreach_statement" =>
+                {
+                    true
+                }
+                "pair_pattern" => field == "value",
+                "assignment_pattern" => field == "left",
+                "function_declarator" if field == "declarator" => {
+                    callable = true;
+                    true
+                }
+                "pointer_declarator" | "array_declarator" | "init_declarator" => {
+                    field == "declarator"
+                }
+                _ => false,
+            }
+        {
+            field = self.ancestors[i].field;
+            i -= 1;
+            p = self.ancestors[i].node;
+        }
+        let k = p.kind();
+        let kind = match (k, field) {
+            ("function_definition", "declarator")
+            | ("function_signature" | "method_signature" | "method_elem", "name") => Function,
+            (k, "name") if function(k) => Function,
+            (
+                "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier",
+                "name",
+            ) if p.child_by_field_name("body").is_none() => return None,
+            (k, "name") if ty(k) => Type,
+            (
+                "type_alias_declaration" | "type_item" | "alias_declaration" | "type_parameter",
+                "name",
+            )
+            | ("type_definition", "declarator") => Type,
+            ("macro_definition" | "preproc_function_def" | "preproc_def", "name") => Macro,
+            ("mod_item", "name") => Module,
+            (
+                "const_item"
+                | "static_item"
+                | "const_spec"
+                | "enum_variant"
+                | "enumerator"
+                | "enum_constant"
+                | "enum_member_declaration",
+                "name",
+            ) => Constant,
+            ("field_declaration", "name" | "declarator")
+            | (
+                "property_declaration"
+                | "property_signature"
+                | "public_field_definition"
+                | "field_definition"
+                | "property_element"
+                | "property_promotion_parameter",
+                "name" | "property",
+            ) => Field,
+            ("labeled_statement", "label") => Label,
+            (
+                "parameters"
+                | "formal_parameters"
+                | "lambda_parameters"
+                | "closure_parameters"
+                | "inferred_parameters",
+                _,
+            )
+            | ("arrow_function", "parameter")
+            | (
+                "parameter"
+                | "formal_parameter"
+                | "simple_parameter"
+                | "required_parameter"
+                | "optional_parameter"
+                | "catch_formal_parameter"
+                | "parameter_declaration"
+                | "default_parameter"
+                | "typed_default_parameter"
+                | "catch_declaration",
+                "name" | "pattern" | "declarator",
+            )
+            | ("typed_parameter", "") => Parameter,
+            ("let_condition", "pattern") | ("match_pattern", "") if g == Grammar::Rust => {
+                // A bare path can also be a constant or unit variant (e.g. None).
+                if n.name.starts_with(char::is_uppercase) {
+                    return None;
+                }
+                Variable
+            }
+            ("for_in_clause", "left") if g == Grammar::Python => Variable,
+            ("let_declaration" | "for_expression", "pattern")
+            | ("var_spec" | "variable_declarator", "name")
+            | (
+                "short_var_declaration" | "range_clause" | "for_statement" | "for_in_statement",
+                "left",
+            )
+            | ("enhanced_for_statement", "name")
+            | ("foreach_statement", "left") => Variable,
+            ("foreach_statement", "")
+                if g == Grammar::Php
+                    && p.named_child(0)
+                        .is_some_and(|first| first.end_byte() <= self.node.start_byte()) =>
+            {
+                Variable
+            }
+            ("attribute", "attribute")
+                if g == Grammar::Python
+                    && self.ancestors[i].field == "left"
+                    && n.receiver.as_deref() == Some("self") =>
+            {
+                Field
+            }
+            ("assignment", "left") if g == Grammar::Python => Variable,
+            ("assignment_expression", "left") if g == Grammar::Php => Variable,
+            ("declaration", "declarator") => {
+                if callable {
+                    Declaration
+                } else {
+                    Variable
+                }
+            }
+            ("arrow_function", "parameters") => Parameter,
+            ("member_expression", "property")
+                if matches!(
+                    g,
+                    Grammar::Javascript | Grammar::Jsx | Grammar::Typescript | Grammar::Tsx
+                ) && self.ancestors[i].field == "left" =>
+            {
+                let obj = n.receiver.as_deref()?;
+                if !matches!(obj, "exports" | "module.exports" | "this")
+                    && !obj.ends_with(".prototype")
+                    && !self.ancestors[..i].iter().rev().take(3).any(|e| {
+                        e.node.kind() == "assignment_expression"
+                            && e.node.child_by_field_name("right").is_some_and(|v| {
+                                matches!(
+                                    v.kind(),
+                                    "function_expression"
+                                        | "arrow_function"
+                                        | "assignment_expression"
+                                )
+                            })
+                    })
+                {
+                    return None;
+                }
+                if obj == "this" { Field } else { Function }
+            }
+            _ => return None,
+        };
+        Some((i, kind))
+    }
+    pub(super) fn binding(&self, n: &Occurrence, pool: &mut Pool<'s>) -> Option<Definition> {
+        use Kind::*;
+        let (i, mut kind) = self.declarator(n)?;
+        let p = self.ancestors[i].node;
+        let k = p.kind();
+        let g = self.grammar;
+        let outer = &self.ancestors[..i];
+        let owner = outer
+            .iter()
+            .rev()
+            .find_map(|e| container(g, e.node, self.source))
+            .or_else(|| container(g, p, self.source).filter(|_| kind == Function));
+        let mut scope = 0..u32::MAX;
+        let mut local = false;
+        let mut inside_fn = false;
+        let mut scoped = false;
+        for e in outer.iter().rev() {
+            let block = e.node.kind();
+            if function(block) {
+                inside_fn = true;
+                if !scoped
+                    || matches!(kind, Parameter | Label)
+                    || matches!(g, Grammar::Python | Grammar::Php)
+                {
+                    scope = range(e.node);
+                }
+                local = true;
+                break;
+            }
+            if ty(block) || block == "impl_item" {
+                scope = range(e.node);
+                break;
+            }
+            if block == "namespace_declaration" {
+                break;
+            }
+            if block == "namespace_definition" && g == Grammar::Cpp {
+                scope = range(e.node);
+                break;
+            }
+            if !scoped
+                && matches!(
+                    block,
+                    "block"
+                        | "compound_statement"
+                        | "statement_block"
+                        | "for_statement"
+                        | "for_in_statement"
+                        | "catch_clause"
+                        | "if_statement"
+                        | "match_arm"
+                        | "mod_item"
+                        | "namespace_definition"
+                        | "switch_section"
+                )
+            {
+                scoped = true;
+                scope = range(e.node);
+                local = true;
+            }
+        }
+        if matches!(
+            k,
+            "for_statement"
+                | "for_expression"
+                | "for_in_statement"
+                | "enhanced_for_statement"
+                | "foreach_statement"
+                | "arrow_function"
+        ) {
+            scope = range(p);
+            local = true;
+        }
+        if kind == Parameter
+            && g == Grammar::Cpp
+            && outer
+                .last()
+                .is_some_and(|e| e.node.kind() == "template_parameter_list")
+            && let Some(t) = outer
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() == "template_declaration")
+        {
+            scope = range(t.node);
+            local = true;
+        } else if kind == Parameter {
+            local = true;
+            if !inside_fn && k != "arrow_function" {
+                return None;
+            }
+        }
+        let pattern_scope = match (g, k) {
+            (Grammar::Python, "for_in_clause") => {
+                // The result is written first but evaluated last. Each target is
+                // visible there and in the clauses following its own iterable.
+                let comprehension = outer.last()?.node;
+                let end = comprehension.child_by_field_name("body")?.end_byte() as u32;
+                Some((range(comprehension), end..p.end_byte() as u32))
+            }
+            (Grammar::Rust, "let_condition") => {
+                // A successful let extends through later conditions and the body,
+                // excluding the initializer and any else branch.
+                let parent = outer
+                    .iter()
+                    .rev()
+                    .find(|e| e.node.kind() != "let_chain")?
+                    .node;
+                let body = match parent.kind() {
+                    "if_expression" => parent.child_by_field_name("consequence")?,
+                    "while_expression" => parent.child_by_field_name("body")?,
+                    "match_pattern" => parent.parent()?.child_by_field_name("value")?,
+                    _ => return None,
+                };
+                Some((
+                    p.start_byte() as u32..body.end_byte() as u32,
+                    0..p.end_byte() as u32,
+                ))
+            }
+            (Grammar::Rust, "match_pattern") => {
+                let start = p
+                    .child_by_field_name("condition")
+                    .map_or(p.end_byte(), |guard| guard.start_byte())
+                    as u32;
+                Some((range(outer.last()?.node), 0..start))
+            }
+            _ => None,
+        };
+        if pattern_scope.is_some() {
+            local = true;
+        } else if owner.is_some() && !inside_fn {
+            if kind == Function {
+                kind = Method
+            }
+            if kind == Variable {
+                kind = Field
+            }
+            local = false;
+        }
+        if kind == Field || kind == Method {
+            local = false
+        }
+        if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) {
+            local = false;
+            scope = 0..u32::MAX
+        }
+        if matches!(
+            k,
+            "for_expression" | "enhanced_for_statement" | "for_in_statement"
+        ) && let Some(body) = p.child_by_field_name("body")
+        {
+            scope = range(body)
+        }
+        let exported = outer.iter().any(|e| e.node.kind() == "export_statement")
+            || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"));
+        let hint = field_text(p, "type", self.source)
+            .or_else(|| {
+                if matches!(k, "variable_declarator" | "property_element") {
+                    field_text(outer.last()?.node, "type", self.source)
+                } else {
+                    None
+                }
+            })
+            .map(simple)
+            .filter(|s| !s.is_empty() && *s != "var")
+            .map(|s| intern(pool, s));
+        let hidden = if let Some((region, gap)) = pattern_scope {
+            scope = region;
+            gap
+        } else if kind == Variable
+            && matches!(
+                g,
+                Grammar::Javascript | Grammar::Typescript | Grammar::Jsx | Grammar::Tsx
+            )
+        {
+            0..n.byte
+        } else if kind == Variable
+            && !matches!(g, Grammar::Python | Grammar::Php)
+            && !matches!(
+                k,
+                "for_expression" | "for_statement" | "for_in_statement" | "enhanced_for_statement"
+            )
+        {
+            0..p.end_byte() as u32
+        } else {
+            0..0
+        };
+        let start = self.node.start_byte() - self.node.start_position().column;
+        let line = self.source[start..].split('\n').next()?.trim();
+        let signature = if line.len() > 320 {
+            line.chars().take(160).collect::<String>().into()
+        } else {
+            intern(pool, line)
+        };
+        let owner = owner.or_else(|| {
+            if g != Grammar::Cpp || kind == Macro {
+                return None;
+            }
+            field_text(
+                outer
+                    .iter()
+                    .rev()
+                    .find(|e| e.node.kind() == "namespace_definition")?
+                    .node,
+                "name",
+                self.source,
+            )
+        });
+        let owner = if k == "member_expression"
+            && kind == Function
+            && !matches!(n.receiver.as_deref(), Some("exports" | "module.exports"))
+        {
+            n.receiver.clone()
+        } else {
+            owner.map(|s| intern(pool, s))
+        };
+        Some(Definition {
+            kind,
+            pos: 0,
+            scope,
+            hidden,
+            owner,
+            hint,
+            signature,
+            local,
+            exported,
+        })
+    }
+}

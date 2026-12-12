@@ -1,0 +1,343 @@
+mod bindings;
+use super::*;
+use crate::{
+    Limit,
+    tree_sitter::{Node, Tree},
+};
+use std::time::Instant;
+
+impl Grammar {
+    pub fn navigable(self) -> bool {
+        use Grammar::*;
+        matches!(
+            self,
+            Rust | Typescript
+                | Tsx
+                | Javascript
+                | Jsx
+                | Python
+                | Go
+                | C
+                | Cpp
+                | Java
+                | CSharp
+                | Php
+        )
+    }
+
+    pub fn symbols(self, source: &str, deadline: Instant) -> Result<Symbols, Limit> {
+        let tree = self.parse(source, deadline)?;
+        self.extract(source, &tree, deadline)
+    }
+
+    /// The tree must be the parse of this exact source and grammar.
+    pub fn extract(self, source: &str, tree: &Tree, deadline: Instant) -> Result<Symbols, Limit> {
+        // Macro arguments are opaque token trees. For parenthesized invocations
+        // containing closures, try the exact same text as an argument list.
+        // Keep this only if the entire alternative parse is clean. Replacing
+        // punctuation with a space preserves every position, including Unicode.
+        let alternate = if self == Grammar::Rust && source.contains('|') && source.contains("!(") {
+            imports::closure_arguments(source, tree, deadline)
+        } else {
+            None
+        };
+        let tree = alternate.as_ref().unwrap_or(tree);
+        let mut out = Symbols {
+            grammar: self,
+            package: String::new(),
+            names: vec![],
+            definitions: HashMap::new(),
+            containers: vec![],
+            imports: vec![],
+        };
+        if !self.navigable() {
+            return Ok(out);
+        }
+        out.read_imports(source, tree, deadline)?;
+        // A cursor retains the ancestry and field edges in one pass. In
+        // particular, don't search from the root for each identifier's parent.
+        let mut cursor = tree.walk();
+        let mut stack = Vec::new();
+        let mut pool = HashMap::new();
+        let mut count = 0;
+        let mut last = 0;
+        let mut column = 1;
+        loop {
+            let node = cursor.node();
+            let kind = node.kind();
+            count += 1;
+            if count % 512 == 0 && Instant::now() >= deadline {
+                return Err(Limit::Timeout);
+            }
+            if stack.len() > 256 || out.names.len() > 100_000 {
+                return Err(Limit::Captures);
+            }
+            let field = cursor.field_name().unwrap_or("");
+            if let Some(owner) = container(self, node, source) {
+                out.containers.push((range(node), intern(&mut pool, owner)));
+            }
+            if node.is_named()
+                && !node.is_missing()
+                && (is_name(kind)
+                    || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
+                && node.end_byte() > node.start_byte()
+                && node.end_byte() - node.start_byte() <= 512
+            {
+                let token = &source[node.byte_range()];
+                let point = node.start_position();
+                let start = node.start_byte() - point.column;
+                if last < start {
+                    last = start;
+                    column = 1
+                }
+                if node.start_byte() >= last && !token.contains('\n') {
+                    column += source[last..node.start_byte()].chars().count() as u32;
+                    let width = token.chars().count() as u32;
+                    let span = Span {
+                        line: point.row as u32 + 1,
+                        columns: [column, column + width - 1],
+                    };
+                    column += width;
+                    last = node.end_byte();
+                    let name = intern(&mut pool, token);
+                    let mut n = Occurrence {
+                        name,
+                        span,
+                        byte: node.start_byte() as u32,
+                        role: Role::Read,
+                        receiver: None,
+                        definition: false,
+                        qualified: false,
+                    };
+                    let site = Site {
+                        source,
+                        ancestors: &stack,
+                        field,
+                        node,
+                        grammar: self,
+                    };
+                    site.usage(&mut n, &mut pool);
+                    if let Some(mut def) = site.binding(&n, &mut pool) {
+                        def.pos = out.names.len() as u32;
+                        out.definitions.entry(n.name.clone()).or_default().push(def);
+                        n.definition = true;
+                    }
+                    out.names.push(n);
+                }
+            }
+            if cursor.goto_first_child() {
+                stack.push(Edge { node, field });
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return Ok(out);
+                }
+                stack.pop();
+            }
+        }
+    }
+}
+
+type Pool<'s> = HashMap<&'s str, Name>;
+fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
+    pool.entry(s).or_insert_with(|| s.into()).clone()
+}
+fn range(node: Node<'_>) -> std::ops::Range<u32> {
+    node.start_byte() as u32..node.end_byte() as u32
+}
+fn is_name(k: &str) -> bool {
+    matches!(
+        k,
+        "identifier"
+            | "type_identifier"
+            | "field_identifier"
+            | "property_identifier"
+            | "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "namespace_identifier"
+            | "package_identifier"
+            | "statement_identifier"
+            | "name"
+            | "self"
+            | "primitive_type"
+            | "nil"
+            | "this"
+    )
+}
+fn function(k: &str) -> bool {
+    matches!(
+        k,
+        "function_item"
+            | "function_signature_item"
+            | "function_definition"
+            | "function_declaration"
+            | "function_expression"
+            | "generator_function_declaration"
+            | "arrow_function"
+            | "lambda"
+            | "lambda_expression"
+            | "closure_expression"
+            | "method_definition"
+            | "method_declaration"
+            | "constructor_declaration"
+            | "anonymous_function"
+            | "anonymous_function_creation_expression"
+            | "func_literal"
+            | "local_function_statement"
+    )
+}
+fn ty(k: &str) -> bool {
+    matches!(
+        k,
+        "class_declaration"
+            | "class_definition"
+            | "class_specifier"
+            | "struct_specifier"
+            | "struct_item"
+            | "union_specifier"
+            | "union_item"
+            | "enum_specifier"
+            | "enum_item"
+            | "trait_item"
+            | "trait_declaration"
+            | "interface_declaration"
+            | "type_spec"
+            | "struct_declaration"
+            | "record_declaration"
+            | "enum_declaration"
+    )
+}
+fn field_text<'s>(node: Node<'_>, field: &str, source: &'s str) -> Option<&'s str> {
+    let r = node.child_by_field_name(field)?.byte_range();
+    (r.len() <= 512).then(|| &source[r])
+}
+fn simple(s: &str) -> &str {
+    s.trim_matches([' ', ':', '&', '*', '?', '(', ')'])
+        .split('<')
+        .next()
+        .unwrap_or("")
+        .rsplit(['.', ':', '\\', ' ', '*', '&'])
+        .next()
+        .unwrap_or("")
+}
+fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
+    let k = node.kind();
+    if ty(k) {
+        return field_text(node, "name", src);
+    }
+    if k == "impl_item" {
+        return field_text(node, "type", src).map(simple);
+    }
+    if g == Grammar::Go && k == "method_declaration" {
+        return field_text(node, "receiver", src).map(simple);
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+struct Edge<'t> {
+    node: Node<'t>,
+    field: &'static str,
+}
+struct Site<'a, 't, 's> {
+    source: &'s str,
+    ancestors: &'a [Edge<'t>],
+    field: &'static str,
+    node: Node<'t>,
+    grammar: Grammar,
+}
+impl<'t, 's> Site<'_, 't, 's> {
+    fn usage(&self, n: &mut Occurrence, pool: &mut Pool<'s>) {
+        let Some(parent) = self.ancestors.last() else {
+            return;
+        };
+        let p = parent.node;
+        let k = p.kind();
+        let field = self.field;
+        let receiver = match (k, field) {
+            ("member_expression", "property")
+            | ("attribute", "attribute")
+            | ("field_access", "field")
+            | ("method_invocation", "name")
+            | (
+                "member_call_expression"
+                | "member_access_expression"
+                | "nullsafe_member_call_expression"
+                | "nullsafe_member_access_expression",
+                "name",
+            ) => Some(if self.grammar == Grammar::CSharp {
+                "expression"
+            } else {
+                "object"
+            }),
+            (
+                "scoped_call_expression"
+                | "scoped_property_access_expression"
+                | "class_constant_access_expression",
+                "name",
+            )
+            | ("qualified_identifier", "name") => Some("scope"),
+            ("qualified_type", "name") => Some("package"),
+            ("selector_expression", "field") => Some("operand"),
+            ("field_expression", "field") => Some(if self.grammar == Grammar::Rust {
+                "value"
+            } else {
+                "argument"
+            }),
+            ("scoped_identifier" | "scoped_type_identifier", "name") => Some("path"),
+            // A qualified type's final component is not a simple imported name.
+            ("scoped_type_identifier", _) if self.grammar == Grammar::Java => Some(""),
+            ("qualified_name" | "relative_name", _) if self.grammar == Grammar::Php => Some(""),
+            ("token_tree", _)
+                if self
+                    .node
+                    .prev_sibling()
+                    .is_some_and(|v| matches!(v.kind(), "." | "::")) =>
+            {
+                Some("")
+            }
+            ("pair", "key") if self.grammar != Grammar::Python => Some(""),
+            ("keyword_argument", "name")
+            | ("field_designator" | "member_binding_expression" | "field_initializer", _) => {
+                Some("")
+            }
+            _ => None,
+        };
+        if let Some(key) = receiver
+            && !(k == "method_invocation" && p.child_by_field_name("object").is_none())
+        {
+            n.qualified = matches!(
+                k,
+                "qualified_identifier"
+                    | "scoped_identifier"
+                    | "scoped_type_identifier"
+                    | "qualified_type"
+            );
+            n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
+        }
+        n.role = if matches!(k, "goto_statement" | "labeled_statement") {
+            Role::Label
+        } else if k == "macro_invocation" {
+            Role::Macro
+        } else if self.node.kind() == "type_identifier"
+            || matches!(field, "type" | "returns")
+            || matches!(
+                k,
+                "named_type" | "object_creation_expression" | "new_expression" | "type"
+            )
+        {
+            Role::Type
+        } else if field == "function"
+            || matches!(
+                k,
+                "method_invocation" | "member_call_expression" | "scoped_call_expression"
+            ) && field == "name"
+            || n.receiver.is_some() && parent.field == "function"
+        {
+            Role::Call
+        } else {
+            Role::Read
+        };
+    }
+}

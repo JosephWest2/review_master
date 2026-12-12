@@ -438,16 +438,12 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
             Err(e) => api.respond(Err(e)),
         };
     }
-    if matches!(name.as_str(), "file_rows" | "file_tree" | "markdown") {
+    if matches!(
+        name.as_str(),
+        "file_rows" | "file_tree" | "markdown" | "navigation"
+    ) {
         return match api.viewer_request(&name, input).await {
-            Ok(bytes) => (
-                [
-                    (header::CONTENT_TYPE, "application/json"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                bytes,
-            )
-                .into_response(),
+            Ok(response) => response,
             Err(error) => api.respond(Err(error)),
         };
     }

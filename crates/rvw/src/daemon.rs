@@ -122,6 +122,12 @@ fn connection_limits(
 }
 
 pub async fn serve(detached: bool) -> Result<()> {
+    // SAFETY: the CLI uses a current-thread runtime. No log or service
+    // workers have been started yet.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        rvw_server::navigation::limit_idle_memory();
+    }
     let dir = data::directory()?;
     if !detached {
         return run(&dir, false, Build::current()?).await;

@@ -4,9 +4,9 @@ Use `owner(name, input)` from `/session.js` and read the JSON response. All call
 POSTs to `/owner/{name}`, with the existing exact origin and paired session checks.
 No GET serves code. Errors use the usual `{error:{code,message}}` envelope.
 
-Tree, row and search requests share a snapshot selector. Use `exploration_id` for an
-exploration. A review takes `review_id` and a positive `revision`. Add `exploration_id` to
-these when looking at a custom comparison in the same repository.
+Tree, row, search and navigation requests share a snapshot selector. Use
+`exploration_id` alone for an exploration, or `review_id` and a positive `revision`
+for a review. A custom comparison in a review includes all three fields.
 The default comparison is that revision's submitted base, if any. To compare with
 a previous revision instead, set `base_revision` to its number. Set it to null for
 the head alone. A path is an exact UTF-8 key in these saved snapshots, never a path
@@ -124,6 +124,81 @@ Both layouts compare the lines paired in split view, even across page
 boundaries. Identifiers, whitespace runs and individual punctuation marks
 are compared separately. Unpaired lines and pairs over 8 KiB or 512 tokens
 combined keep line-level highlighting only. Text and line endings stay intact.
+
+## Opening a file with navigation
+
+Set `navigation:true` on the first `file_rows` request for a file, including
+prefetches. Leave it off for subsequent scroll pages. Check `response.ok` first.
+Errors and ordinary pages still use JSON. A successful navigation page uses
+`application/x-ndjson` with two newline-terminated UTF-8 records. Split the
+decoded stream on newlines, since a network chunk can end anywhere.
+
+1. The normal page above. Paint it immediately.
+2. `{head,base}` with the whole file's links on each side, independent of row
+   offset, layout and filters. Base is null without a comparison. Use `path`
+   from the first record for head, and `previous ?? path` for base.
+
+Each side is `{links,pending,incomplete,next}`. Links are sorted by source
+position. A link has `line`, `columns:[first,last]` and `answer`. Use the same
+inclusive scalar coordinates as tokens. PHP variable names start after the dollar
+sign. Look up the pointed name locally, with no request on pointer movement.
+For a single jump, the target already includes the signature for hover. To peek,
+open a separate row page at that target. History can retain the original review,
+revision, comparison, side, path, source line and scroll position.
+
+- `pending` means the side is indexing. The first record is usable even if links
+  are still empty. Refresh with the links action below, replacing provisional
+  answers. A key press can request just one definition while waiting.
+- `incomplete` means the list may omit candidates. This is true while pending
+  and can remain true if a reader or parser limit was hit. Stop refreshing when
+  pending clears. Unparsed files have no links.
+- `next` is null unless the reply reached 4 MiB or the 40 ms work slice for one
+  side. Continue in the background with the links action and that identifier
+  offset. Restart at zero if the index was rebuilt. Do not wait for continuation
+  pages to paint the rows.
+
+## navigation
+
+Use the same snapshot selector as the file. For a review with a different comparison
+chosen in the pickers, keep its `exploration_id` with the review id and revision.
+Use `base_revision` only when no exploration is selected. Supply the
+exact path on the chosen side, `head` or `base`. The path is looked up only in
+that index. A missing or unindexed file gives empty results. A base lookup
+without a comparison is an error.
+
+```json
+{"review_id":"rv_1","revision":1,"path":"src/lib.rs","side":"head","action":"definition","line":14,"column":7}
+```
+
+- `action:"links"` returns the side object above. Omit line and column. Optional
+  `offset` starts at zero.
+- `action:"definition"` returns `{pending,incomplete,answer}` for any positive
+  source line and column inside the name. Use it for a name-only list or a
+  missing answer. A position between names gives `none`.
+- `action:"references"` takes the same point and returns the same envelope with
+  syntactic uses, changed files first. When truncated, increase `offset` by the
+  number received to page through uses. Reset paging when indexing finishes.
+
+An answer's `kind` determines the action.
+
+| kind | Fields and behaviour |
+| --- | --- |
+| `jump` | `badge`, `target`. Follow that location. |
+| `matches` | `badge`, ordered `targets`, `truncated`. Show a list even for one target. Up to 64 per reply. Definition lists keep the top 64. |
+| `name_only` | Fetch the ranked list on demand. Only present in file links. |
+| `outside` | Show “Defined outside this repository” with the import's `statement`, `path` and `line`. Built-ins have a description and null path and line. |
+| `none` | No known target. Do not underline. |
+
+Badge labels are `scoped` (Scoped), `resolved` (Resolved), `best_matches` (Best
+matches) and `syntactic` (Syntactic uses). A location has `path`, `line`,
+`columns` and `changed` (file in the comparison). Definitions also have `kind`,
+`signature` and optionally `container`. Render all strings as text. Locations
+inherit the request's snapshot selector and side. Use `[[line,line]]`
+in `lines` or `base_lines` for the shared location list. Keep the head and base
+answer sets separate even for unchanged rows. A different import destination can
+change an answer without changing the displayed file. A working-tree refresh gives
+the client a new selector. Discard outstanding lookups and reopen the row stream
+for that selector. Location lists retain the selector that produced them.
 
 ## markdown
 

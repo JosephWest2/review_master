@@ -50,6 +50,9 @@ export function Code(props: {
   mode: (rendered: boolean) => void;
   fail: (error: unknown) => void;
   ready: () => void;
+  follow: () => void;
+  moved: () => void;
+  delay: () => number;
 }) {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   const [message, setMessage] = createSignal("");
@@ -91,6 +94,7 @@ export function Code(props: {
       const info = page.notices.map((n) =>
         typeof n === "string" ? n : JSON.stringify(n),
       );
+      if (place.badge) info.push(place.badge);
       if (page.head.limit || page.base.limit)
         info.push(`Plain text · ${page.head.limit ?? page.base.limit}`);
       if (page.comparison && !page.status)
@@ -131,7 +135,13 @@ export function Code(props: {
         droppedRange && page.head.lines
           ? { side: "head", line: 1 }
           : place.position;
-      if (pos && page.head.lines && pos.baseId !== page.before?.id) {
+      // An explicit jump already names a line in the destination snapshot.
+      // Only positions captured from a previous base need translation.
+      if (
+        pos?.baseId !== undefined &&
+        page.head.lines &&
+        pos.baseId !== page.before?.id
+      ) {
         // Base coordinates belong to one blob. Only carry an active cell
         // across to the head if it was on the same display row.
         const active = pos.active;
@@ -161,7 +171,9 @@ export function Code(props: {
       const active = pos?.active;
       let row: number | undefined;
       if (active && active.line <= page[active.side].lines) {
-        row = await file.locate(active.side, active.line);
+        row =
+          file.loaded(active.side, active.line) ??
+          (await file.locate(active.side, active.line));
         if (row !== undefined && !file.data.has(row))
           await file.ensure(row, row + 1);
       }
@@ -173,6 +185,9 @@ export function Code(props: {
         start,
         position: pos,
         active: row,
+        follow: props.follow,
+        moved: props.moved,
+        delay: props.delay,
         fail: props.fail,
         report: (line, side) =>
           props.report(`${language} · ${side} line ${line}`),
