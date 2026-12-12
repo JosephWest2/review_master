@@ -294,8 +294,10 @@ People want different kinds of answer at different times: a two-line summary whi
 full detail when something matters. What the useful kinds are differs from person to person and
 will change as models do. So this is not a fixed feature. It is a thing you can add.
 
-A **selector** is a named choice that you define, shown as a small control in the chat panel and in
-question blurbs. Each of its options carries a piece of prompt. Whichever option is selected, its
+A **selector** is a named choice that you define, shown as a small control in the chat panel. A
+question box has no controls of its own and follows the panel or its own defaults
+([D28](decisions.md#d28-model-effort-and-selectors-are-set-in-the-assistant-panel)). Each of its
+options carries a piece of prompt. Whichever option is selected, its
 prompt goes to the built-in assistant with every question you ask.
 
 ```toml
@@ -384,8 +386,22 @@ Everything is configurable afterwards:
 [assistant]
 provider = "anthropic"
 model = "claude-opus-5-5"
+effort = "high"                   # where the connection has such a setting
 fast_model = "claude-haiku-5-5"   # optional: used for short navigation requests
+inline = "panel"                  # question boxes use what the panel is set to (the default)
+
+# Only read when inline = "own": what question boxes use instead.
+[assistant.inline_defaults]
+model = "claude-haiku-5-5"
+effort = "low"
+selectors = { explanation = "simple" }
 ```
+
+The model, the effort and the selectors can be changed in the chat panel, beside the message box.
+A change there is a change to these settings, so it is remembered. A question box has no controls:
+with `inline = "panel"` it uses whatever the panel is set to, and with `inline = "own"` it uses
+`inline_defaults`
+([D28](decisions.md#d28-model-effort-and-selectors-are-set-in-the-assistant-panel)).
 
 - A key is held by the daemon and never sent to the web client.
 - Code leaves your machine only when you use the assistant, and only to the connection in use.
