@@ -337,9 +337,9 @@ page("c1-panel-with-everything", C1, f"""<div class="app">{rail()}<header><span 
 # C2: the panel is only the chat; the summary drops from the title; the note is under the open item. No rail.
 C2 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/280px 1fr 320px}header,footer{grid-column:1/4}
 h1.ttl{display:flex;align-items:center;gap:7px;padding:4px 9px;border-radius:7px;background:#1b2030;border:1px solid #39425a}h1.ttl small{font-size:10px;color:var(--mut);font-weight:400}
-.sumpop{top:46px;left:118px;width:470px;z-index:8}.sumpop .bd{padding:11px 14px 4px;font-size:13px;line-height:1.6}.sumpop .facts{padding:6px 14px 10px;color:var(--mut);font-size:11.5px}
+.sumpop{top:46px;left:150px;width:470px;z-index:8}.sumpop .bd{padding:11px 14px 4px;font-size:13px;line-height:1.6}.sumpop .facts{padding:6px 14px 10px;color:var(--mut);font-size:11.5px}
 .sumpop .ans{border-top:1px solid var(--line);padding:9px 14px 11px;font-size:12px;line-height:1.7;color:#c5cbd8}.sumpop .ans b{color:#fff;font-weight:600}"""
-page("c2-chat-panel-summary-on-title", C2, f"""<div class="app"><header>{LBTN}<h1 class="ttl">Move sessions to the database <small>▾</small></h1><span class="badge">BLOCKING</span>{BTNS}<span class="tg on"></span></header>{side(True)}
+page("c2-chat-panel-summary-on-title", C2, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}<h1 class="ttl">Move sessions to the database <small>▾</small></h1><span class="badge">BLOCKING</span>{BTNS}<span class="tg on"></span></header>{side(True)}
 <main>{BAR}<div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}
 <div class="pop sumpop" style="--ax:40px"><i class="arrow"></i><div class="p-head"><span>Summary · from claude-code</span><span class="x" style="margin-left:auto">Esc</span></div>
@@ -352,7 +352,7 @@ C3 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/40px 1fr 40px}header,foot
 .ic{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--mut);font-size:13px;position:relative}.ic em{position:absolute;top:-3px;right:-4px;font-style:normal;background:#ffb454;color:#2b1c05;border-radius:99px;font-size:9px;font-weight:700;padding:0 4px}
 .notecard{position:absolute;z-index:4;top:12px;right:88px;width:330px;background:#171c28;border:1px solid #2f3850;border-radius:10px;padding:10px 13px 12px;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:12.5px;line-height:1.6}
 .notecard h3{margin:0 0 5px;font-size:10px;letter-spacing:.09em;color:var(--mut);display:flex;justify-content:space-between}.notecard h3 span:last-child{letter-spacing:0;font-weight:400;font-size:11px}.notecard small{display:block;color:var(--mut);font-size:11px;margin-top:4px}"""
-page("c3-both-sides-put-away", C3, f"""<div class="app"><header>{LBTN}<span class="tg l"></span>{TITLE}{BTNS}<span class="tg"></span></header>
+page("c3-both-sides-put-away", C3, f"""<div class="app"><header><span class="tg l"></span>{LBTN}{TITLE}{BTNS}<span class="tg"></span></header>
 <div class="thin l"><span class="ic">☰</span><span class="ic">✓</span><span class="ic">▤</span></div>
 <main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}<div class="notecard"><h3><span>SUMMARY · FROM CLAUDE-CODE</span><span>hide ▴</span></h3>{SUMMARY}<small>21 files · +1,840 −312 · revision 1</small></div></div></main>
@@ -369,8 +369,17 @@ def tour():
 BAR4 = '<div class="bar"><b>src / auth / session.rs</b><span>at</span><span class="sel">main 9c1e ▾</span><span>nothing to compare with</span><div class="seg"><i>Compare with… <kbd>Shift</kbd><kbd>d</kbd></i></div></div>'
 CHAT4 = '<div class="msg me">Make me a reading list for how login works.</div><div class="msg ai"><b>Assistant</b>Done. Six files, in the order a login runs. Start with <u>login.rs</u>, where the password is checked and the session is created.</div><div class="did">Reading list written · 6 items</div><div class="msg me">Why is there no cleanup of old sessions?</div><div class="msg ai"><b>Assistant</b>There used to be a sweeper in <u>expiry.rs</u>. It was removed last week. Expired rows are now skipped on read at <u>session.rs:60</u> and never deleted.</div>'
 C4 = CSSR + PCSS + ".app{grid-template:48px 1fr 26px/280px 1fr 320px}header,footer{grid-column:1/4}"
-page("c4-exploring-with-the-assistant", C4, f"""<div class="app"><header>{LBTN}<h1>app</h1><span class="hsub">exploring · main</span><span class="grow"></span><button class="btn quiet">Resolve</button><span class="tg on"></span></header>
+page("c4-exploring-with-the-assistant", C4, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}<h1>app</h1><span class="hsub">exploring · main</span><span class="grow"></span><button class="btn quiet">Resolve</button><span class="tg on"></span></header>
 <aside class="left">{tour()}<div class="filesbox">{files(status=False)}</div></aside>
 <main>{BAR4}<div class="codewrap nodiff">{code("gutter", diff=False, marks={56: ("an", "i", ""), 60: ("com", "1", "")})}{minimap(diff=False, marks=[(31, "com"), (56, "an"), (60, "com"), (150, "an")])}</div></main>
 <aside class="panel"><div class="ph"><span>NOTE · SESSION.RS</span><span>3 of 6</span></div><div class="pt">Sessions are rows in the database. <b>load</b> checks expiry as it reads, so nothing sweeps old rows. <b>touch</b> extends a session on every request.</div>{chat(CHAT4, "Ask about this repository…")}</aside>{FOOT.replace("Rust · revision 1 · ", "Rust · ")}</div>""")
+
+# C5: the C3 arrangement with both sides open
+C5 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/280px 1fr 320px}header,footer{grid-column:1/4}
+.notecard{position:absolute;z-index:4;top:12px;right:88px;width:330px;background:#171c28;border:1px solid #2f3850;border-radius:10px;padding:10px 13px 12px;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:12.5px;line-height:1.6}
+.notecard h3{margin:0 0 5px;font-size:10px;letter-spacing:.09em;color:var(--mut);display:flex;justify-content:space-between}.notecard h3 span:last-child{letter-spacing:0;font-weight:400;font-size:11px}.notecard small{display:block;color:var(--mut);font-size:11px;margin-top:4px}"""
+page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False)}
+<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}<div class="notecard"><h3><span>SUMMARY · FROM CLAUDE-CODE</span><span>hide ▴</span></h3>{SUMMARY}<small>21 files · +1,840 −312 · revision 1</small></div></div></main>
+<aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 print("ok")
