@@ -84,6 +84,7 @@ fn accepts(role: Role, kind: Kind) -> bool {
     use Kind::*;
     match role {
         Role::Type => matches!(kind, Type | Module),
+        Role::Qualifier => matches!(kind, Type | Parameter | Variable | Field | Constant),
         Role::Call => matches!(
             kind,
             Method | Function | Declaration | Type | Macro | Variable | Field | Parameter
@@ -232,9 +233,9 @@ impl Index {
         // ones. Bindings from the same pattern (e.g. Ok(x) | Err(x)) tie.
         if matches!(g, Rust | Python)
             && scoped.len() > 1
-            && scoped
-                .iter()
-                .all(|(_, d)| d.kind == Kind::Variable && d.local)
+            && scoped.iter().all(|(_, d)| {
+                d.kind == Kind::Variable && d.local && (g == Rust || d.hidden.start != 0)
+            })
         {
             let latest = scoped.last()?.1.hidden.end;
             scoped.retain(|(_, d)| d.hidden.end == latest);
@@ -254,12 +255,41 @@ impl Index {
             }
             scoped.clear();
         }
-        if !scoped.is_empty() && (!shared || scoped.iter().any(|(_, d)| d.local)) {
+        // A block use or function import binds the alias in that scope, even
+        // when resolution fails. Only the innermost imports can compete.
+        if matches!(g, Rust | Python) {
+            let local = f.symbols.imports.iter().filter(|i| {
+                i.local
+                    && i.scope.contains(&n.byte)
+                    && i.alias == name
+                    && (g == Rust || i.line <= n.span.line)
+            });
+            if let Some(width) = local.clone().map(|i| i.scope.len()).min()
+                && (width < depth || g == Python && width == depth && !n.definition)
+            {
+                // Python can assign or import the same local on different
+                // paths. Rust lets hide an item in the same block.
+                if width < depth {
+                    scoped.clear();
+                }
+                let imports = local.filter(|i| i.scope.len() == width).map(|i| (f, i));
+                return self.resolve_imports(f, n, None, imports, scoped);
+            }
+        }
+        if !scoped.is_empty()
+            && (!shared
+                || scoped
+                    .iter()
+                    .any(|(_, d)| d.local || n.role == Role::Qualifier && d.kind == Kind::Field))
+        {
             return Some(answer(scoped, Badge::Scoped));
         }
         // A single-type import binds the simple name even if its target is
         // missing. Neither a sibling nor a wildcard can fill in for it.
-        if matches!(g, Java | Php) && n.role == Role::Type && scoped.is_empty() {
+        if matches!(g, Java | Php)
+            && matches!(n.role, Role::Type | Role::Qualifier)
+            && scoped.is_empty()
+        {
             let mut explicit = f
                 .symbols
                 .imports
@@ -271,7 +301,7 @@ impl Index {
                 .map(|i| (f, i))
                 .peekable();
             if explicit.peek().is_some() {
-                return self.resolve_imports(f, n, None, explicit);
+                return self.resolve_imports(f, n, None, explicit, scoped);
             }
         }
         if shared && known {

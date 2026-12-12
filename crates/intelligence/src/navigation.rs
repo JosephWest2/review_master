@@ -33,6 +33,8 @@ enum Role {
     Read,
     Call,
     Type,
+    // The left side of a Java access can denote either a value or a type.
+    Qualifier,
     Label,
     Macro,
 }
@@ -81,6 +83,7 @@ struct Import {
     line: u32,
     statement: String,
     global: bool,
+    local: bool,
     scope: std::ops::Range<u32>,
 }
 

@@ -249,12 +249,28 @@ struct Site<'a, 't, 's> {
 }
 impl<'t, 's> Site<'_, 't, 's> {
     fn usage(&self, n: &mut Occurrence, pool: &mut Pool<'s>) {
-        let Some(parent) = self.ancestors.last() else {
+        // Generic member names sit one or two edges below the access. Follow
+        // only the name, never identifiers within its type arguments.
+        let mut ancestors = self.ancestors;
+        let mut field = self.field;
+        while let Some((edge, outer)) = ancestors.split_last()
+            && matches!(
+                (self.grammar, edge.node.kind()),
+                (Grammar::CSharp, "generic_name")
+                    | (
+                        Grammar::Cpp,
+                        "template_method" | "template_function" | "dependent_name"
+                    )
+            )
+        {
+            field = edge.field;
+            ancestors = outer;
+        }
+        let Some(parent) = ancestors.last() else {
             return;
         };
         let p = parent.node;
         let k = p.kind();
-        let field = self.field;
         let receiver = match (k, field) {
             ("member_expression", "property")
             | ("attribute", "attribute")
@@ -271,12 +287,14 @@ impl<'t, 's> Site<'_, 't, 's> {
             } else {
                 "object"
             }),
-            (
-                "scoped_call_expression"
-                | "scoped_property_access_expression"
-                | "class_constant_access_expression",
-                "name",
-            )
+            // PHP class constants and Java method references have no field
+            // labels on the two sides of ::.
+            ("class_constant_access_expression" | "method_reference", _)
+                if self.node.start_byte() > p.start_byte() =>
+            {
+                Some("")
+            }
+            ("scoped_call_expression" | "scoped_property_access_expression", "name")
             | ("qualified_identifier", "name") => Some("scope"),
             ("qualified_type", "name") => Some("package"),
             ("selector_expression", "field") => Some("operand"),
@@ -320,7 +338,19 @@ impl<'t, 's> Site<'_, 't, 's> {
             Role::Label
         } else if k == "macro_invocation" {
             Role::Macro
+        } else if self.grammar == Grammar::Java
+            && (matches!(k, "method_invocation" | "field_access") && field == "object"
+                || k == "method_reference" && self.node.start_byte() == p.start_byte())
+        {
+            Role::Qualifier
         } else if self.node.kind() == "type_identifier"
+            || self.grammar == Grammar::Php
+                && (matches!(
+                    k,
+                    "scoped_call_expression" | "scoped_property_access_expression"
+                ) && field == "scope"
+                    || k == "class_constant_access_expression"
+                        && self.node.start_byte() == p.start_byte())
             || matches!(field, "type" | "returns")
             || matches!(
                 k,

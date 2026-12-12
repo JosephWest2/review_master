@@ -95,18 +95,27 @@ impl Symbols {
             let text = src[node.byte_range()].trim().trim_end_matches(';');
             let global = text.starts_with("global using ");
             let mut scope = 0..u32::MAX;
+            let mut local = false;
             let mut parent = node.parent();
             while let Some(p) = parent {
-                if matches!(
-                    p.kind(),
-                    "block"
-                        | "statement_block"
-                        | "function_definition"
-                        | "class_definition"
-                        | "namespace_declaration"
-                        | "compound_statement"
-                ) {
+                // Python control-flow suites do not create lexical scopes.
+                if (self.grammar != Grammar::Python || p.kind() != "block")
+                    && matches!(
+                        p.kind(),
+                        "block"
+                            | "statement_block"
+                            | "function_definition"
+                            | "class_definition"
+                            | "namespace_declaration"
+                            | "compound_statement"
+                    )
+                {
                     scope = p.start_byte() as u32..p.end_byte() as u32;
+                    // A Python class attribute is not a local in its methods.
+                    local = matches!(
+                        (self.grammar, p.kind()),
+                        (Grammar::Rust, "block") | (Grammar::Python, "function_definition")
+                    );
                     break;
                 }
                 parent = p.parent();
@@ -124,6 +133,7 @@ impl Symbols {
                         line,
                         statement: text.chars().take(240).collect(),
                         global,
+                        local,
                         scope: scope.clone(),
                     });
                 }

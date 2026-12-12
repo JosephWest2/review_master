@@ -650,3 +650,259 @@ fn references_do_not_escape_local_scope_and_can_be_paged() {
         matches!(index.references("a.rs",1,6,64),Answer::Matches{targets,truncated:false,..} if targets.len()==3)
     );
 }
+
+#[test]
+fn java_qualifiers_can_be_imported_types_or_lexical_values() {
+    let mut index = java_bills();
+    let path = "report/Printer.java";
+    let src = "package report; import prices.Bill; import other.*;
+class Printer {
+  int run() { return Bill.cost() + Bill.tax; }
+  Object method() { return Bill::cost; }
+  int local(Invoice Bill) { return Bill.cost(); }
+}";
+    add(&mut index, path, src, false);
+    for name in ["Bill.cost() +", "Bill.tax", "Bill::cost"] {
+        let result = lookup(&index, path, src, name);
+        assert!(
+            matches!(&result, Answer::Jump {target,..} if target.path=="prices/Bill.java"),
+            "{name}: {result:?}"
+        );
+    }
+    assert!(
+        matches!(lookup(&index, path, src, "Bill.cost();"), Answer::Jump {target,..} if target.path==path && target.span.line==5)
+    );
+    let src = "package report; import prices.Bill; class Local {
+  Invoice Bill;
+  int read() {return Bill.cost();}
+}";
+    add(&mut index, "Local.java", src, false);
+    assert!(
+        matches!(lookup(&index, "Local.java", src, "Bill.cost"), Answer::Jump {target,..} if target.span.line==2)
+    );
+}
+
+#[test]
+fn php_class_qualifiers_are_distinct_from_dollar_variables() {
+    let mut index = Index::default();
+    let src = r"<?php namespace Report; use Prices\Invoice as BILL;
+function total($Bill) {
+  $cls = Bill::class;
+  return Bill::cost() + Bill::$tax + $Bill::cost();
+}";
+    add(&mut index, "print.php", src, false);
+    add(
+        &mut index,
+        "sibling.php",
+        "<?php namespace Report; class Bill {}",
+        false,
+    );
+    add(
+        &mut index,
+        "dep.php",
+        "<?php namespace Prices; class Invoice {}",
+        false,
+    );
+    for name in ["Bill::class", "Bill::cost() +", "Bill::$tax"] {
+        let result = lookup(&index, "print.php", src, name);
+        assert!(
+            matches!(&result, Answer::Jump {target,..} if target.path=="dep.php"),
+            "{name}: {result:?}"
+        );
+    }
+    assert!(
+        matches!(lookup(&index, "print.php", src, "Bill::cost();"), Answer::Jump {target,..} if target.span.line==2)
+    );
+}
+
+#[test]
+fn generic_members_keep_their_receivers() {
+    for (path, src, members, bare) in [
+        (
+            "a.cs",
+            "class A {void Print<T>() {} void Run(B obj) {
+         obj.Print(); obj.Print<int>(); obj?.Print<long>(); Print<string>(); }}",
+            &["Print()", "Print<int>", "Print<long>"][..],
+            "Print<string>",
+        ),
+        (
+            "a.cpp",
+            "template<class T> void get() {} template<class B> void run(B obj, B* p) {
+         obj.get(); obj.get<int>(); p->get<long>(); obj.template get<char>(); get<float>(); }",
+            &["get()", "get<int>", "get<long>", "get<char>"][..],
+            "get<float>",
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, src, false);
+        for name in members {
+            let result = lookup(&index, path, src, name);
+            assert!(
+                matches!(
+                    result,
+                    Answer::Matches {
+                        badge: Badge::BestMatches,
+                        ..
+                    }
+                ),
+                "{name}: {result:?}"
+            );
+        }
+        assert!(
+            matches!(lookup(&index, path, src, bare), Answer::Jump {target,..} if target.span.line==1)
+        );
+    }
+}
+
+#[test]
+fn catch_parameters_shadow_only_in_the_handler() {
+    scoped_uses(
+        "app.ts",
+        "function run(error: unknown) {
+  try {} catch (error: unknown) { log(§error); }
+  return §error;
+}",
+        &[(2, 17), (1, 14)],
+    );
+    scoped_uses(
+        "main.js",
+        "const error = 1;
+try {} catch (error) { log(§error); }
+try {} catch ({message: error}) { log(§error); }
+log(§error);",
+        &[(2, 15), (3, 25), (1, 7)],
+    );
+}
+
+#[test]
+fn local_imports_shadow_outer_names_only_in_scope() {
+    for (path, src, dep, other) in [
+        (
+            "src/lib.rs",
+            "fn run() {}
+fn caller() {
+  use crate::dep::run;
+  run();
+  { let run = || {}; run(); }
+}
+fn other() { run(); }",
+            "src/dep.rs",
+            "pub fn run() {}",
+        ),
+        (
+            "app.py",
+            "def run(): pass
+def caller():
+  from dep import run
+  run()
+  def inner(run): run()
+
+def other(): run()",
+            "dep.py",
+            "def run(): pass",
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, src, false);
+        add(&mut index, dep, other, false);
+        for (line, expected_path, expected_line) in [(4, dep, 1), (5, path, 5), (7, path, 1)] {
+            let row = src.lines().nth(line - 1).unwrap();
+            let result = index.lookup(path, line as u32, row.rfind("run()").unwrap() as u32 + 1);
+            assert!(
+                matches!(&result, Answer::Jump {target,..} if target.path==expected_path && target.span.line==expected_line),
+                "{path} {line}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn conflicting_local_imports_do_not_fall_back_to_a_global() {
+    let mut index = Index::default();
+    let src = "def run(): pass
+def caller(flag):
+  if flag:
+    from dep import work as run
+  else:
+    from other import run
+  run()";
+    add(&mut index, "app.py", src, false);
+    add(&mut index, "dep.py", "def work(): pass", false);
+    add(&mut index, "other.py", "def run(): pass", false);
+    assert!(
+        matches!(lookup(&index,"app.py",src,"run()"), Answer::Matches {targets,..} if targets.len()==2)
+    );
+    let src = "fn run() {} fn caller() { use crate::missing::run; run(); }";
+    add(&mut index, "src/lib.rs", src, false);
+    assert!(!matches!(
+        lookup(&index, "src/lib.rs", src, "run()"),
+        Answer::Jump { .. }
+    ));
+    let src = "def caller(run, flag):
+  if flag:
+    from other import run
+  run()";
+    add(&mut index, "conditional.py", src, false);
+    assert!(
+        matches!(lookup(&index,"conditional.py",src,"run()"), Answer::Matches {targets,..} if targets.len()==2)
+    );
+    let src = "def caller(run, flag):
+  if flag:
+    import other as run
+  return run";
+    add(&mut index, "module.py", src, false);
+    assert!(!matches!(
+        lookup(&index, "module.py", src, "run"),
+        Answer::Jump { .. }
+    ));
+}
+
+#[test]
+fn python_class_import_is_not_a_method_local() {
+    let mut index = Index::default();
+    let src = "def run(): pass
+class Service:
+  from dep import run
+  def call(self): run()";
+    add(&mut index, "app.py", src, false);
+    add(&mut index, "dep.py", "def run(): pass", false);
+    assert!(
+        matches!(lookup(&index,"app.py",src,"run()"), Answer::Jump{target,..} if target.path=="app.py" && target.span.line == 1)
+    );
+}
+
+#[test]
+fn python_loop_targets_survive_the_loop() {
+    scoped_uses(
+        "loop.py",
+        "x = 0
+def run(rows):
+  for x, y in rows:
+    print(§x)
+  return §x, §y
+print(§x)",
+        &[(3, 7), (3, 7), (3, 10), (1, 1)],
+    );
+    scoped_uses(
+        "iterable.py",
+        "def run(items):
+  for items in §items:
+    pass",
+        &[(1, 9)],
+    );
+}
+
+#[test]
+fn c_variables_are_visible_after_each_complete_declarator() {
+    for path in ["main.c", "main.cpp"] {
+        scoped_uses(
+            path,
+            "char count;
+int run() {
+  int count = sizeof(§count), next = sizeof(§count);
+  { char count[sizeof(§count)]; return sizeof(§count); }
+}",
+            &[(3, 7), (3, 7), (3, 7), (4, 10)],
+        );
+    }
+}

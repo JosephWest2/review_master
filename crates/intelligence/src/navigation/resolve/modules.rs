@@ -32,7 +32,7 @@ impl Index {
             (i.global || i.scope.contains(&n.byte))
                 && (i.alias == "*" || i.alias == receiver.unwrap_or(&n.name))
         });
-        self.resolve_imports(f, n, receiver, imports)
+        self.resolve_imports(f, n, receiver, imports, Vec::new())
     }
 
     pub(super) fn resolve_imports<'a>(
@@ -41,12 +41,14 @@ impl Index {
         n: &'a Occurrence,
         receiver: Option<&str>,
         imports: impl Iterator<Item = (&'a File, &'a Import)>,
+        mut hits: Vec<Hit<'a>>,
     ) -> Option<Answer<'a>> {
         let g = f.symbols.grammar;
         let name = &*n.name;
-        let mut hits: Vec<Hit<'_>> = Vec::new();
         let mut outside = None;
-        let mut unresolved = false;
+        // A competing local binding remains ambiguous even if the import
+        // names a module for which there is no declaration to list.
+        let mut unresolved = !hits.is_empty();
         for (origin, i) in imports {
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {

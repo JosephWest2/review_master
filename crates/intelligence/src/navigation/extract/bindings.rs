@@ -117,6 +117,14 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name" | "pattern" | "declarator",
             )
             | ("typed_parameter", "") => Parameter,
+            ("catch_clause", "parameter")
+                if matches!(
+                    g,
+                    Grammar::Javascript | Grammar::Jsx | Grammar::Typescript | Grammar::Tsx
+                ) =>
+            {
+                Parameter
+            }
             ("let_condition", "pattern") | ("match_pattern", "") if g == Grammar::Rust => {
                 // A bare path can also be a constant or unit variant (e.g. None).
                 if n.name.starts_with(char::is_uppercase) {
@@ -247,19 +255,24 @@ impl<'t, 's> Site<'_, 't, 's> {
                 local = true;
             }
         }
-        if matches!(
-            k,
-            "for_statement"
-                | "for_expression"
-                | "for_in_statement"
-                | "enhanced_for_statement"
-                | "foreach_statement"
-                | "arrow_function"
-        ) {
+        if g != Grammar::Python
+            && matches!(
+                k,
+                "for_statement"
+                    | "for_expression"
+                    | "for_in_statement"
+                    | "enhanced_for_statement"
+                    | "foreach_statement"
+                    | "arrow_function"
+            )
+        {
             scope = range(p);
             local = true;
         }
-        if kind == Parameter
+        if k == "catch_clause" {
+            scope = range(p);
+            local = true;
+        } else if kind == Parameter
             && g == Grammar::Cpp
             && outer
                 .last()
@@ -354,6 +367,20 @@ impl<'t, 's> Site<'_, 't, 's> {
         let hidden = if let Some((region, gap)) = pattern_scope {
             scope = region;
             gap
+        } else if g == Grammar::Python && k == "for_statement" {
+            // The iterable is evaluated before the first assignment. A normal
+            // for target, unlike a comprehension target, stays in this scope.
+            0..p.child_by_field_name("body")?.start_byte() as u32
+        } else if matches!(g, Grammar::C | Grammar::Cpp) && kind == Variable && k == "declaration" {
+            // The name becomes visible after its own declarator, including
+            // array bounds, but before its initializer or the next declarator.
+            let declarator = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
+            let end = if declarator.kind() == "init_declarator" {
+                declarator.child_by_field_name("declarator")?.end_byte()
+            } else {
+                declarator.end_byte()
+            };
+            0..end as u32
         } else if kind == Variable
             && matches!(
                 g,
