@@ -95,20 +95,30 @@ export function renderCode(
     host.focus({ preventScroll: true });
   }
   function position() {
-    const row = heights.row(host.scrollTop);
+    const current = visible(active) ? rows.data.get(active) : undefined;
+    const selected = current?.[side];
+    const first = heights.row(host.scrollTop);
+    // After a jump the page above the active row may still be in flight.
+    const row = selected && !rows.data.has(first) ? active : first;
     const data = rows.data.get(row);
     const cell = data?.head ?? data?.base;
-    const selected = rows.data.get(active)?.[side];
     if (cell)
       return {
         line: cell.line,
         side: data?.head ? ("head" as const) : ("base" as const),
+        comparison: page.comparison,
+        headAnchor: data?.head_anchor,
         offset: host.scrollTop - heights.top(row),
         left: host.scrollLeft,
-        active:
-          visible(active) && selected
-            ? { side, line: selected.line, column }
-            : undefined,
+        active: selected
+          ? {
+              side,
+              line: selected.line,
+              column,
+              offset: host.scrollTop - heights.top(active),
+              headLine: current?.head?.line,
+            }
+          : undefined,
       };
   }
   function selectionAt(row: number) {
@@ -620,7 +630,12 @@ export function renderCode(
     rail.draw();
   }
   size();
-  host.scrollTop = heights.top(options.start) + (options.position?.offset ?? 0);
+  // Toggling the comparison can insert or remove a whole hunk between
+  // the first and active rows. Anchor the visible target across that change.
+  host.scrollTop =
+    restored && options.position?.comparison !== page.comparison
+      ? heights.top(active) + restored.offset
+      : heights.top(options.start) + (options.position?.offset ?? 0);
   host.scrollLeft = options.position?.left ?? 0;
   draw();
   let width = host.clientWidth;

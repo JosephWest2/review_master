@@ -114,8 +114,8 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await press("Escape");
   // Absolute scrollTop depends on whether wrapped rows above the viewport
   // have been measured yet. Compare the same line within the viewport.
-  const position = () =>
-    source("label 75").evaluate(
+  const position = (line = source("label 75")) =>
+    line.evaluate(
       (node) =>
         node.getBoundingClientRect().top - node.closest(".code").getBoundingClientRect().top,
     );
@@ -142,6 +142,35 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
     await page.locator(".code").evaluate((node) => document.activeElement === node),
     true,
   );
+  // In unified view the 1,000 removed lines precede their replacements.
+  // A jump just into the replacements leaves a deletion at the top.
+  await row("selection-changes.txt").click();
+  await source("row 1").waitFor();
+  const jump = async (side, line) => {
+    await press("Control+g");
+    await page.getByLabel("Line side").selectOption(side);
+    await page.getByLabel("Line number").fill(String(line));
+    await press("Enter");
+    await page.locator(`.row.active[aria-label*="${side} line ${line},"]`).waitFor();
+  };
+  await jump("head", 104);
+  const target = page.locator(".code .row.active").filter({ hasText: "head 104" });
+  const top = await position(target);
+  assert.ok(top > 0);
+  for (const state of ["hidden", "visible"]) {
+    await press("d");
+    await button("Unified").waitFor({ state });
+    assert.ok(Math.abs((await position(target)) - top) <= 1);
+  }
+  // Even an entire viewport of deletions has a place in the head.
+  await jump("base", 600);
+  await press("d");
+  await button("Unified").waitFor({ state: "hidden" });
+  await page.locator(".code .row.active").filter({ hasText: "head 101" }).waitFor();
+  await press("d");
+  await button("Unified").waitFor();
+  await row(path).click();
+  await source("new value").waitFor();
   await page.locator(".startList").click();
   await page.locator('input[name="lines"]').fill("3");
   await page.locator("dialog").getByText("Add item", { exact: true }).click();

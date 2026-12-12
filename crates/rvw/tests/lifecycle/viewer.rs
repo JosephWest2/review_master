@@ -179,6 +179,10 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
     assert_eq!(first["head"]["words"], first["base"]["words"]);
     assert_eq!(row("unified", 1)["base"], first["base"]);
     assert_eq!(row("unified", 3)["head"], first["head"]);
+    // Each one-row page inside the deletion points to the same head line.
+    assert_eq!(row("unified", 1)["head_anchor"], 2);
+    assert_eq!(row("unified", 2)["head_anchor"], 2);
+    assert!(first.get("head_anchor").is_none());
     assert_eq!(row("unified", 2)["base"]["words"], json!([[12, 12]]));
     assert_eq!(row("unified", 4)["head"]["words"], json!([[12, 13]]));
     for (layout, offset) in [("split", 0), ("unified", 5), ("split", 3)] {

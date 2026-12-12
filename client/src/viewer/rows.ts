@@ -17,6 +17,7 @@ export interface Cell {
 export interface Row {
   head: Cell | null;
   base: Cell | null;
+  head_anchor?: number;
   changed: boolean;
 }
 export interface Marks {

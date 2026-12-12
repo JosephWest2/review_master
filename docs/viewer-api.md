@@ -108,7 +108,10 @@ means replacement characters and no parsing. Empty text has zero rows.
 A row has `base` and `head`, each null or a cell, and `changed` (boolean).
 In unified layout draw head when present, otherwise base. Unchanged context has
 both numbers in a comparison. In split layout draw both cells, leaving nulls
-blank. A cell has `line`, `text`, `ending` (LF, CRLF or empty), `selected` and
+blank. A row with only a base cell includes `head_anchor` if the head has any lines.
+It is the head line following the deletion, or the last line for a deletion at the
+end of the file. It keeps the viewer in place when the comparison is hidden.
+A cell has `line`, `text`, `ending` (LF, CRLF or empty), `selected` and
 `tokens`. Each token is `[first,last,class]`, ordered and disjoint. Columns are
 one-based inclusive Unicode scalar positions in text, including tabs as one
 character. In JavaScript use scalar iteration, not UTF-16 indexing. Classes are

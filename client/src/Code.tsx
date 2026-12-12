@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { Markdown } from "./Markdown";
-import type { Place } from "./navigation";
+import type { Place, Position } from "./navigation";
 import { renderCode } from "./viewer/render";
 import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
@@ -127,10 +127,32 @@ export function Code(props: {
         return;
       }
       let start = page.offset;
-      const pos =
+      let pos: Position | undefined =
         droppedRange && page.head.lines
-          ? { side: "head" as const, line: 1 }
+          ? { side: "head", line: 1 }
           : place.position;
+      if (pos && !page.base.lines && page.head.lines) {
+        // A split row may still have a head cell. A pure deletion only
+        // supplies a nearby scroll position, never a source cell.
+        const active = pos.active;
+        if (active?.side === "base" && active.headLine)
+          pos = {
+            ...pos,
+            active: {
+              ...active,
+              side: "head",
+              line: active.headLine,
+              column: 1,
+            },
+          };
+        if (pos.side === "base")
+          pos = {
+            ...pos,
+            side: "head",
+            line: pos.headAnchor ?? pos.line,
+            offset: 0,
+          };
+      }
       if (pos && page[pos.side].lines) {
         start =
           (await file.locate(

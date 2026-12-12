@@ -5,7 +5,15 @@ export interface Position {
   line: number;
   offset?: number;
   left?: number;
-  active?: { side: Side; line: number; column: number };
+  comparison?: boolean;
+  headAnchor?: number;
+  active?: {
+    side: Side;
+    line: number;
+    column: number;
+    offset: number;
+    headLine?: number;
+  };
 }
 export interface Place extends Comparison {
   item?: string;
