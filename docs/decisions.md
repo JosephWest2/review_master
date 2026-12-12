@@ -1218,3 +1218,38 @@ panel has one field each for Include, Exclude and Contains, a tick for Changed o
 about what the window shows, an agent can set too. Proposed: the same call later covers the
 other view choices (unified or split, changes only) if that is wanted.
 
+## D31: A pull request can be reviewed, and its description is the summary
+
+**Status.** From the owner, 2026-12-11. How it is done is proposed. Nothing here is built yet.
+
+**From the owner.**
+
+- Review Master should be usable for reviewing pull requests.
+- The summary of the whole review can be pulled from the pull request: its description goes where
+  an agent's summary would go.
+
+**Proposed form.**
+
+- `rvw pr <number or URL>`, run in the repository, opens a pull request as a review. The title is
+  the pull request's title, the summary is its description, and the two commits compared are its
+  base and its head. The summary card says it came from the pull request and links to it.
+- The description is Markdown and is rendered as Markdown is elsewhere.
+- There is no reading list until someone writes one
+  ([D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list)). The assistant can be asked
+  for one.
+- Running it again after the pull request has new commits adds a revision and refreshes the
+  summary.
+- An agent can already do the same by hand: it submits a review and passes the description as
+  `summary`. Nothing new is needed for that.
+- The pull request is read through the hosting service's own command-line tool that the owner
+  has signed in to (`gh` for GitHub, which comes first), run as the owner would run it. The
+  daemon does not look for or read tokens, in line with
+  [zero-setup.md](zero-setup.md#connecting-the-assistant).
+
+**Not decided.**
+
+- Whether anything goes back to the pull request: comments, or the answer as an approval. Until
+  that is decided nothing is written to the hosting service. This is the open question about a
+  hosting service in [roadmap.md](roadmap.md#open-questions).
+- Whether comments already on the pull request are shown.
+- When it is built. The proposal is after the first usable version.
