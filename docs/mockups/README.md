@@ -3,6 +3,56 @@
 Pictures for choosing a direction, not a specification. Where a mockup and [ui.md](../ui.md)
 disagree, ui.md is right.
 
+## Round 3: one list or a launcher, and plain boxes
+
+After round 2 the owner dropped the sidebar tabs and asked to see two ways of moving between
+reviews side by side ([D25](../decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
+Both keep everything from round 2. New in every screen: `c` opens a comment box and `q` a question
+box, and neither has anything to choose. There is no must-fix colour any more.
+
+### Option 1: one list
+
+A rail at the far left holds everything in one list, newest first: reviews, questions from agents,
+and repositories you are exploring. There are no sections. The filter field takes text, and
+clicking a repository name on any item filters to it. *Blocking* is a toggle. Resolved items are
+folded at the bottom. The rail collapses.
+
+A comment box is open. The note is one line above the code and the markers are on the right.
+
+![One list](b1-one-list.png)
+
+[Open the page](b1-one-list.html)
+
+Filtered to one repository, with the resolved items unfolded and *Resolve* showing on the item
+under the pointer. A question box is open, with the assistant's answer. The note is under the open
+item and the markers are on the left.
+
+![Filtered, with a question](b2-filter-and-question.png)
+
+[Open the page](b2-filter-and-question.html)
+
+A repository being explored is one more item in the list. It leaves the list when you resolve it.
+
+![Exploring in the list](b3-exploring-in-the-list.png)
+
+[Open the page](b3-exploring-in-the-list.html)
+
+### Option 2: a launcher
+
+There is no rail. A button at the top left opens a launcher that takes the whole window, with
+reviews on one side (open, then resolved) and repositories on the other. Exploring starts from
+the repository list, so it does not need to be an item among the reviews.
+
+![Launcher](b4-launcher.png)
+
+[Open the page](b4-launcher.html)
+
+The review screen that goes with it. The code gets the width the rail would have used.
+
+![No rail](b5-no-rail.png)
+
+[Open the page](b5-no-rail.html)
+
 ## Round 2: variants of Workbench
 
 The owner chose Workbench from round 1 and asked for changes
@@ -114,6 +164,7 @@ Each round is generated from one script so that its screens share their content:
 ```sh
 python3 docs/mockups/generate.py docs/mockups   # round 1
 python3 docs/mockups/round2.py docs/mockups     # round 2
+python3 docs/mockups/round3.py docs/mockups     # round 3
 ```
 
 The pages are 1440 by 900 and do not resize.

@@ -59,8 +59,9 @@ describes the layout and the interactions. Visual design comes later.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
   find-references, a search in all files, or the assistant.
 
-Where the note sits, and how you move between reviews and repositories, are being settled with
-[mockups](mockups/README.md). The rest of this section follows the owner's feedback on them
+Where the note sits, and how you move between reviews and repositories (one list in a rail, or
+a launcher that takes the whole window), are being settled with [mockups](mockups/README.md).
+Tabs on the sidebar were tried and dropped. The rest of this section follows the owner's feedback on them
 ([D24](decisions.md#d24-solid-code-a-plain-header-and-a-curated-reading-list)).
 
 Above all reviews sit two lists, across repositories and agents. The **queue** is everything
@@ -370,8 +371,9 @@ Commenting has to be as cheap as thinking the thought.
 
 - Point at a line and press `c`. A comment blurb opens over the code beside the line, ready to
   type or dictate into. With text selected, the selection is the anchor. Otherwise the line is.
-- The intent is must fix, suggestion, question or note, and the default is suggestion. `Tab`
-  moves from the text to the intent, where one letter picks it.
+- The box is a comment box and nothing else. It has no intent to pick and no way to turn into
+  a question: `c` is a comment for the agent, and `q` is a question for the assistant
+  ([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
 - `Enter` starts a new line and `Ctrl-Enter` posts. `Escape` closes the blurb and keeps the
   draft.
 - A thread shows as a marker beside its lines. Replies from the agent appear live, and the marker
