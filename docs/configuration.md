@@ -124,11 +124,9 @@ includes coding agents, and it includes the settings that govern reviews: the ga
 which changes need a blocking review, the model and speech providers. There is no confirmation
 step. Asking an agent to change something and then having to approve it would defeat the purpose.
 
-There is one exception. A key or a login that Review Master found on the machine is used for the
-first time only when you pick it yourself in the chat panel. Once a connection exists, switching
-to it is a setting like any other. See
-[zero-setup.md](zero-setup.md#connecting-the-assistant) and
-[D12](decisions.md#d12-settings).
+This includes the connection the assistant uses. Consent for a key or a login is asked where
+Review Master itself offers one, in the chat panel. It is not asked of an agent changing the
+setting. See [D12](decisions.md#d12-settings).
 
 What stands in for a confirmation is that nothing changes out of sight:
 

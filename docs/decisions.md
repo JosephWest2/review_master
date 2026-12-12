@@ -17,7 +17,7 @@ here. The table gives the state of each.
 | D9 | Git library | Proposed |
 | D10 | Assistant runtime | Proposed |
 | D11 | Voice providers | Proposed |
-| D12 | Settings | Accepted 2026-12-11 (two points open) |
+| D12 | Settings | Accepted 2026-12-11 (one point open) |
 | D13 | A diff is a layer | Accepted 2026-12-11 (the selector's form is proposed) |
 | D14 | Changing code from inside Review Master | Under consideration |
 | D15 | Pointing, not a cursor | Working design, from the owner 2026-12-11 (additions proposed) |
@@ -270,9 +270,9 @@ agent drive the viewer, so the second option does not add a separate design.
 **Credentials are never taken.** An earlier draft had the daemon find a key in the environment and
 use it after a consent click. The owner's concern was that a key on someone's machine was not put
 there for this, and that it must be plain that nothing is searched for. The rule now is: the chat
-panel lists what is available, and nothing is used until one is picked. For a
-credential found on the machine, the first pick is the person's own, in the panel, and is the one
-choice an agent cannot make ([D12](#d12-settings)). To build the list,
+panel lists what is available, and Review Master uses nothing until one is picked. In
+its own interface that takes the person's consent. An agent setting the connection through the
+CLI or MCP needs none, as for any setting ([D12](#d12-settings)). To build the list,
 Review Master checks only whether `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, whether the named agent
 commands are installed, and whether a local model server answers. It reads no other program's
 files or credential stores. See [zero-setup.md](zero-setup.md#connecting-the-assistant).
@@ -347,21 +347,22 @@ under. Keys can be set by an agent but are never returned by any path.
 **What would change it.** An agent being seen to loosen review rules in order to get its own work
 through. The remedy would be a confirmation on those specific settings.
 
-**The one exception: the first use of a credential found on the machine**
-([D10](#d10-assistant-runtime)). The owner accepted "any setting, applied at once" and afterwards
-said, about keys already on a machine, that using one "would have to be confirmed by the user".
-The later and narrower statement governs its own case. So the first use of one of the two
-environment keys, or of an installed coding agent's login, is picked by the person in the panel.
-Everything after that is an ordinary setting: an agent can switch among connections already
-made, change the model, or set a key it was given. The daemon checks this as a fact (was this
-source picked?) and not as a rule about how agents behave. One more fact is fixed whoever makes
-a change: a stored key belongs to the address it was entered for and is never sent to another.
+**Consent for credentials** ([D10](#d10-assistant-runtime)). Settled by the owner on 2026-12-11.
+Two statements looked as if they collided: any setting can be changed by an agent at once, and a
+key already on the machine is used only with the person's consent. They apply in different
+places.
 
-**Open: should an agent be able to make that first pick too?** The looser reading is that an
-agent you asked may connect a found credential, with the notice and undo as for any setting. It
-is simpler and matches the rest of this decision. Against it: the daemon cannot tell an agent
-that was asked from one that was not. The stricter reading is in force until the owner says
-otherwise, because loosening later is easy and tightening is not.
+- **In Review Master's own interface, consent is asked.** When the application offers to use a
+  key or a coding agent's client, it uses it only when the person picks it. It never starts using
+  one by itself.
+- **Through the settings interface, consent is not asked.** An agent can set the connection as it
+  can set anything else. What an agent on the person's machine does is outside Review Master's
+  control, and barring it here would be a strange exception that stops nothing.
+
+A stricter rule, where only the person could make the first use of a credential found on the
+machine, was written in after a review and removed by the owner the same day. One fact stays
+fixed whoever makes a change: a stored key belongs to the address it was entered for and is
+never sent to another.
 
 **Open: the built-in assistant and the few settings that run code or send data.** Raised in
 review, and the owner's to decide. The built-in assistant reads text from repositories, which

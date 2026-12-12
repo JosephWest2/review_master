@@ -417,7 +417,7 @@ most is the shortest one: `rvw .` in a project directory.
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
 | `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
 | `rvw status <review>` | Prints the current state as JSON |
-| `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon. Accepted only after you picked that option in the panel. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
+| `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
 | `rvw gate <commit>` | Exits 0 only if the commit's tree is the approved head of a blocking review. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
