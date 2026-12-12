@@ -1,5 +1,12 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { type Choice, checked, type Entry, request, type View } from "./api";
+import {
+  type Choice,
+  checked,
+  type Entry,
+  type Rubric,
+  request,
+  type View,
+} from "./api";
 import { Markdown } from "./Markdown";
 import { Overlay } from "./Overlay";
 
@@ -240,8 +247,36 @@ export function Summary(props: { view: View; close: () => void }) {
     </section>
   );
 }
+function Advice(props: { title: string; rubric?: Rubric | null }) {
+  // A rubric file contains Markdown. Settings give each piece of advice a name.
+  const entries = (): [string, string][] => {
+    const value = props.rubric;
+    return typeof value === "string"
+      ? [["", value]]
+      : Object.entries(value ?? {});
+  };
+  return (
+    <Show when={entries().length}>
+      <h3>{props.title}</h3>
+      <For each={entries()}>
+        {([name, text]) => (
+          <>
+            <Show when={name}>
+              <h4>
+                <bdi>{name}</bdi>
+              </h4>
+            </Show>
+            <Markdown text={text} />
+          </>
+        )}
+      </For>
+    </Show>
+  );
+}
+
 export function Policy(props: { view: View; close: () => void }) {
   const rev = () => props.view.revision;
+  const rules = () => rev().rules;
   return (
     <Overlay title="Rubric and policy" close={props.close}>
       <Show when={rev().payload.policy_notice}>
@@ -252,13 +287,15 @@ export function Policy(props: { view: View; close: () => void }) {
           </div>
         )}
       </Show>
-      <Show when={rev().rules.rubric}>
-        <Markdown text={rev().rules.rubric ?? ""} />
+      <Show
+        when={
+          JSON.stringify(rules().rubric) !==
+          JSON.stringify(rules().repository_rubric)
+        }
+      >
+        <Advice title="Rubric at submission" rubric={rules().rubric} />
       </Show>
-      <Show when={rev().rules.repository_rubric}>
-        <h3>Repository rubric</h3>
-        <Markdown text={rev().rules.repository_rubric ?? ""} />
-      </Show>
+      <Advice title="Repository rubric" rubric={rules().repository_rubric} />
       <h3>Rules at submission · Revision {rev().revision}</h3>
       <pre>
         {JSON.stringify(

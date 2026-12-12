@@ -86,6 +86,7 @@ interface Snapshot {
   untracked?: string[];
   omitted_count?: number;
 }
+export type Rubric = string | Record<string, string>;
 export interface Revision {
   revision: number;
   title: string;
@@ -97,8 +98,8 @@ export interface Revision {
   repository_options?: boolean;
   rules: {
     policy?: { require_read: boolean };
-    rubric?: string;
-    repository_rubric?: string;
+    rubric?: Rubric;
+    repository_rubric?: Rubric | null;
     [key: string]: unknown;
   };
   warnings: unknown[];

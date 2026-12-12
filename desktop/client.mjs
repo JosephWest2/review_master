@@ -36,7 +36,10 @@ export async function exerciseClient(page, rvw, root, env) {
     return git("rev-parse", "HEAD");
   };
   git("init", "-q", "-b", "main");
-  put(".review-master/config.toml", "review.require_read=true\n");
+  put(
+    ".review-master/config.toml",
+    'review.require_read=true\nreview.rubric={tour="Trace the **quantity**.",stock="Check the limit."}\n',
+  );
   put("src/plan.rs", 'fn pick() { count("🍐", 100); }\n');
   const context = "no change\n".repeat(14);
   put("extra", `Before\n${context}Before\n`);
@@ -130,6 +133,11 @@ Count all three.`,
   await find(".code:focus").waitFor();
   await button("Rubric and policy").click();
   await find("dialog").filter({ hasText: "require_read" }).waitFor();
+  await find("dialog .markdown strong").filter({ hasText: "quantity" }).first().waitFor();
+  const advice = find("dialog .markdown").filter({ hasText: "Check the limit." });
+  await advice.waitFor();
+  assert.equal(await advice.count(), 1);
+  assert.equal(await find("dialog").getByText("tour", { exact: true }).count(), 1);
   await press("Escape");
   await find('.file.current[data-path="src/plan.rs"]').waitFor();
   assert.deepEqual(await find(".items h3").allTextContents(), ["Δ → fruit", "Read second"]);
