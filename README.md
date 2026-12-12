@@ -33,9 +33,9 @@ measurement settles them.
 
 ## Trying the scaffold
 
-On Linux or macOS with GNU Make, stable Rust and Node 22.12+ with npm, run `make build` at the
+On Linux or macOS with GNU Make, rustup and Node 22.12+ with npm, run `make build` at the
 repository root. Run `target/release/rvw serve` to serve the client at <http://127.0.0.1:4810/>.
-The binary includes the client. See [AGENTS.md](AGENTS.md#development) for checks and layout.
+Stop it with `target/release/rvw stop`. The binary includes the client. See [AGENTS.md](AGENTS.md#development) for checks and layout.
 
 ## Documents
 

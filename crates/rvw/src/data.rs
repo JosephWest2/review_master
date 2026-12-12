@@ -1,7 +1,11 @@
 use std::{
     fs::{self, DirBuilder, File},
-    io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    io::{self, Write},
+    os::fd::AsFd,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        net::SocketAddr,
+    },
     path::{Path, PathBuf},
 };
 
@@ -9,22 +13,26 @@ use anyhow::{Context, Result, ensure};
 use tempfile::NamedTempFile;
 
 pub fn directory() -> Result<PathBuf> {
-    let path = dirs::data_local_dir()
-        .context("cannot locate the user data directory")?
-        .join("review-master");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&path)?;
+    let base = dirs::data_local_dir().context("cannot locate the user data directory")?;
+    fs::create_dir_all(&base)?;
+    let path = base.join("review-master");
+    if let Err(error) = DirBuilder::new().mode(0o700).create(&path)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
+    }
+    // Never chmod a target selected by a symlink.
     let metadata = fs::symlink_metadata(&path)?;
     ensure!(
         metadata.is_dir() && metadata.uid() == rustix::process::geteuid().as_raw(),
-        "expected a user-owned directory at {}",
+        "expected a user-owned directory at {} (no symlinks)",
         path.display()
     );
-    if metadata.mode() & 0o077 != 0 {
+    if metadata.mode() & 0o777 != 0o700 {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
     }
+    SocketAddr::from_pathname(path.join("daemon.sock"))
+        .context("data directory path is too long for daemon.sock, use a shorter data path")?;
     Ok(path)
 }
 
@@ -38,6 +46,20 @@ pub fn startup_lock(dir: &Path) -> Result<File> {
     Ok(lock)
 }
 
+// Only the launcher may bypass lock acquisition. Take ownership of its
+// duplicate so the same drop releases our share in both serving modes.
+pub fn inherited_lock(dir: &Path) -> Result<File> {
+    let lock = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
+    let actual = lock.metadata()?;
+    let expected = fs::metadata(dir.join("startup.lock"))?;
+    ensure!(
+        actual.dev() == expected.dev() && actual.ino() == expected.ino(),
+        "missing startup lock from launcher"
+    );
+    Ok(lock)
+}
+
 pub fn ensure_token(dir: &Path) -> Result<()> {
     let path = dir.join("token");
     if !path.try_exists()? {
@@ -48,14 +70,23 @@ pub fn ensure_token(dir: &Path) -> Result<()> {
         for byte in bytes {
             write!(file, "{byte:02x}")?;
         }
+        file.as_file().sync_all()?;
         file.persist_noclobber(&path)?;
     }
     let metadata = fs::symlink_metadata(&path)?;
     ensure!(
-        metadata.is_file()
-            && metadata.uid() == rustix::process::geteuid().as_raw()
-            && metadata.mode() & 0o077 == 0,
-        "expected a private, user-owned token at {}",
+        metadata.is_file() && metadata.uid() == rustix::process::geteuid().as_raw(),
+        "expected a regular, user-owned token at {}",
+        path.display()
+    );
+    ensure!(
+        metadata.mode() & 0o077 == 0,
+        "token at {} is accessible to others. Remove it to generate a new token or restore permissions with chmod 600",
+        path.display()
+    );
+    ensure!(
+        metadata.len() == 64 && fs::read(&path)?.iter().all(u8::is_ascii_hexdigit),
+        "invalid token at {}. Remove it to generate a new token",
         path.display()
     );
     Ok(())

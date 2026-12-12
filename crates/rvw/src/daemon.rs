@@ -1,33 +1,42 @@
-//! Only the launcher holds startup.lock, from the version check through readiness.
-//! A private Unix socket keeps lifecycle messages off the browser's HTTP port.
-
+//! Serialise the lifecycle from the first version check through readiness.
 use std::{
-    env, fs, io,
+    env, fs,
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
+    thread,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use semver::Version;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
+    io::AsyncWriteExt,
+    net::UnixListener,
+    signal::unix::{SignalKind, signal},
+    sync::oneshot,
     time::{sleep, timeout},
 };
 
-use crate::data;
+use crate::{
+    control::{self, Build, TIMEOUT},
+    data,
+    log::Log,
+};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
-const TIMEOUT: Duration = Duration::from_secs(5);
+pub async fn stop() -> Result<()> {
+    let dir = data::directory()?;
+    let _lock = data::startup_lock(&dir)?;
+    control::running(&dir.join("daemon.sock"), None).await?;
+    Ok(())
+}
 
 pub async fn ensure_running() -> Result<()> {
     let dir = data::directory()?;
-    let _lock = data::startup_lock(&dir)?;
+    let build = Build::current()?;
+    let lock = data::startup_lock(&dir)?;
     data::ensure_token(&dir)?;
     let socket = dir.join("daemon.sock");
-    if running(&socket).await? {
+    if control::running(&socket, Some(&build)).await? {
         return Ok(());
     }
 
@@ -35,7 +44,8 @@ pub async fn ensure_running() -> Result<()> {
     command
         .args(["serve", "--detached"])
         .current_dir(&dir)
-        .stdin(Stdio::null())
+        // The child keeps the lock until it binds, even if the launcher dies.
+        .stdin(lock.try_clone()?)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // SAFETY: setsid is async-signal-safe and the only call before exec.
@@ -45,136 +55,141 @@ pub async fn ensure_running() -> Result<()> {
         loop {
             if let Some(status) = child.try_wait()? {
                 bail!(
-                    "rvw serve exited ({status}). Check whether {} is in use or run rvw serve for details",
-                    rvw_server::ADDRESS
+                    "rvw serve exited ({status}). Check whether {} is in use and see {} for details",
+                    rvw_server::address(build.port), dir.join("daemon.log").display()
                 );
             }
-            if running(&socket).await? {
+            if control::running(&socket, Some(&build)).await? {
                 return Ok(());
             }
             sleep(Duration::from_millis(10)).await;
         }
-    })
-    .await;
-    if !matches!(ready, Ok(Ok(()))) {
+    }).await;
+    if matches!(ready, Ok(Ok(()))) {
+        // Long-lived launchers (such as the MCP shim) must reap their child.
+        thread::spawn(move || child.wait());
+    } else {
         let _ = child.kill();
         let _ = child.wait();
     }
     ready.context("timed out starting rvw serve")?
 }
 
-async fn running(socket: &Path) -> Result<bool> {
-    timeout(TIMEOUT, async {
-        let mut stream = match UnixStream::connect(socket).await {
-            Ok(stream) => stream,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                return Ok(false);
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let mut version = String::new();
-        BufReader::new(&mut stream).read_line(&mut version).await?;
-        let daemon = Version::parse(version.trim())?;
-        let cli = Version::parse(VERSION)?;
-        if daemon.cmp_precedence(&cli).is_lt() {
-            stream.write_all(b"stop\n").await?;
-            // The old process acknowledges only after releasing the HTTP listener.
-            ensure!(
-                stream.read_u8().await? == b'.',
-                "unexpected daemon response"
-            );
-            return Ok(false);
-        }
-        Ok(true)
-    })
-    .await
-    .context("daemon did not respond")?
-}
-
 pub async fn serve(detached: bool) -> Result<()> {
     let dir = data::directory()?;
+    if !detached {
+        return run(&dir, false, Build::current()?).await;
+    }
+    let log = Log::start(&dir)?;
+    let result = async { run(&dir, true, Build::current()?).await }.await;
+    if let Err(error) = &result {
+        eprintln!("rvw serve: {error:#}");
+    }
+    log.finish()?;
+    result
+}
+
+async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     let socket = dir.join("daemon.sock");
     let lock = if detached {
-        None
+        data::inherited_lock(dir)?
     } else {
-        let lock = data::startup_lock(&dir)?;
+        let lock = data::startup_lock(dir)?;
+        data::ensure_token(dir)?;
         ensure!(
-            !running(&socket).await?,
-            "rvw is already running at http://{}",
-            rvw_server::ADDRESS
+            !control::running(&socket, Some(&build)).await?,
+            "rvw is already running (use rvw stop to stop it)"
         );
-        Some(lock)
+        lock
     };
 
-    data::ensure_token(&dir)?;
-    let http = rvw_server::bind().await?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let http = rvw_server::bind(build.port).await?;
+    let address = http.local_addr()?;
     if socket.try_exists()? {
         fs::remove_file(&socket)?;
     }
     let control = UnixListener::bind(&socket)?;
     drop(lock);
-    eprintln!("Review Master listening at http://{}", rvw_server::ADDRESS);
+    eprintln!("Review Master listening at http://{address}");
 
+    let (shutdown, receiver) = oneshot::channel();
+    let server = rvw_server::serve(http, async move {
+        let _ = receiver.await;
+    });
+    tokio::pin!(server);
     let stopping = tokio::select! {
-        result = rvw_server::serve(http) => return result,
-        result = tokio::signal::ctrl_c() => { result?; None }
-        stream = wait_for_stop(control) => Some(stream?),
+        result = &mut server => {
+            fs::remove_file(socket)?;
+            return result;
+        }
+        _ = interrupt.recv() => Ok(None),
+        _ = terminate.recv() => Ok(None),
+        result = control::wait_for_stop(&control, build.greeting(address.port())) => result.map(Some),
     };
+    let _ = shutdown.send(());
+    // Allow requests to finish, but a stalled HTTP peer cannot block a restart.
+    let drained = timeout(Duration::from_secs(3), server).await;
     fs::remove_file(socket)?;
-    if let Some(mut stream) = stopping {
-        stream.write_all(b".").await?;
+    match drained {
+        Ok(result) => result?,
+        Err(_) => eprintln!("Timed out draining HTTP connections"),
+    }
+    if let Some(mut stream) = stopping? {
+        eprintln!("Stopping at the request of another rvw command");
+        stream.write_all(b".\n").await?;
     }
     Ok(())
-}
-
-async fn wait_for_stop(listener: UnixListener) -> Result<UnixStream> {
-    loop {
-        let (mut stream, _) = listener.accept().await?;
-        let request = async {
-            stream
-                .write_all(concat!(env!("CARGO_PKG_VERSION"), "\n").as_bytes())
-                .await?;
-            let mut message = [0; 5];
-            stream.read_exact(&mut message).await?;
-            io::Result::Ok(message == *b"stop\n")
-        };
-        // An interrupted command must not take down the daemon.
-        if matches!(timeout(TIMEOUT, request).await, Ok(Ok(true))) {
-            return Ok(stream);
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        net::UnixStream,
+    };
+
+    async fn ready(socket: &Path) -> Result<String> {
+        timeout(TIMEOUT, async {
+            while !socket.exists() {
+                tokio::task::yield_now().await;
+            }
+            let mut line = String::new();
+            let stream = UnixStream::connect(socket).await?;
+            BufReader::new(stream).read_line(&mut line).await?;
+            Ok(line)
+        })
+        .await?
+    }
 
     #[tokio::test]
-    async fn only_an_older_daemon_is_asked_to_stop() -> Result<()> {
-        for (version, replace) in [("0.0.1", true), (VERSION, false), ("999.0.0", false)] {
+    async fn replace_older_version_and_different_build_on_the_same_port() -> Result<()> {
+        for version in ["0.0.1", "0.1.0"] {
             let dir = tempfile::tempdir_in("/tmp")?;
             let socket = dir.path().join("daemon.sock");
-            let listener = UnixListener::bind(&socket)?;
-            let peer = async {
-                let (mut stream, _) = listener.accept().await?;
-                stream.write_all(format!("{version}\n").as_bytes()).await?;
-                if replace {
-                    let mut command = [0; 5];
-                    stream.read_exact(&mut command).await?;
-                    assert_eq!(&command, b"stop\n");
-                    stream.write_all(b".").await?;
-                } else {
-                    assert_eq!(stream.read(&mut [0]).await?, 0);
-                }
-                Ok(())
+            // Run both real foreground servers, supplying only their identities.
+            let start = |build| {
+                let path = dir.path().to_owned();
+                tokio::spawn(async move { run(&path, false, build).await })
             };
-            let (ready, ()) = tokio::try_join!(running(&socket), peer)?;
-            assert_eq!(ready, !replace);
+            let old = start(Build::fixture(version, "before"));
+            let greeting = ready(&socket).await?;
+            let mut new = Build::fixture("0.1.0", "after");
+            new.port = greeting.trim_end().rsplit_once('.').unwrap().1.parse()?;
+            let expected = new.greeting(new.port);
+            let replacement = start(new);
+            timeout(TIMEOUT, old).await???;
+            assert_eq!(ready(&socket).await?, expected);
+
+            for version in ["0.0.1", "0.1.0"] {
+                let compatible = Build::fixture(version, "after");
+                assert!(control::running(&socket, Some(&compatible)).await?);
+            }
+            control::running(&socket, None).await?;
+            replacement.await??;
+            assert!(!socket.exists());
         }
         Ok(())
     }

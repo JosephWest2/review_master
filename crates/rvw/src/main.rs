@@ -1,8 +1,10 @@
+mod control;
 mod daemon;
 mod data;
+mod log;
 
 use anyhow::Result;
-use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
+use clap::{CommandFactory, Parser, Subcommand};
 
 /// Review Master
 #[derive(Parser)]
@@ -14,6 +16,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Stop the local daemon if it is running.
+    Stop,
     /// Run the local daemon in the foreground.
     Serve {
         // The launching command owns the startup lock until this process is ready.
@@ -24,16 +28,8 @@ enum Command {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    // Clap normally exits on help and version. Both should start the daemon too.
-    let command = match Cli::try_parse() {
-        Ok(cli) => cli.command,
-        Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
-            daemon::ensure_running().await?;
-            e.exit()
-        }
-        Err(e) => e.exit(),
-    };
-    match command {
+    match Cli::parse().command {
+        Some(Command::Stop) => daemon::stop().await,
         Some(Command::Serve { detached }) => daemon::serve(detached).await,
         None => {
             daemon::ensure_running().await?;
