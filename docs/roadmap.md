@@ -212,7 +212,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | Question | Needed by |
 | --- | --- |
 | **Port.** What is the daemon's fixed port? | M1 |
-| **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? Until this is answered, `c` has nowhere to send a comment when there is no review. | M2 |
+| **Comments while exploring.** The proposal is that a comment made outside any review belongs to the repository, and agents pick it up from the repository's open threads ([D22](decisions.md#d22-exploring-and-reviewing-are-one-system)). Is that wanted? Until it is answered, `c` has nowhere to send a comment when there is no review. | M2 |
 | **Changing code from inside.** Asking an agent for a change from the viewer and reading the result as a diff is under consideration ([D14](decisions.md#d14-changing-code-from-inside-review-master)). Is it wanted? | After M5 |
 | **Where `q` goes.** The built-in assistant is a requirement ([D16](decisions.md#d16-who-answers-a-question)). Should a question blurb in a review also offer the agent that submitted the change? | M5 |
 | **Plain click.** Should a plain click on a name go to its definition, as a link does, or only `Ctrl`-click and `g`? ([D15](decisions.md#d15-pointing-not-a-cursor)) | M2 |

@@ -27,6 +27,7 @@ here. The table gives the state of each.
 | D19 | Mechanism in the core, behaviour in configuration | Working design, from the owner 2026-12-11 (additions proposed) |
 | D20 | The viewer's tools are open to any agent | Working design, from the owner 2026-12-11 (additions proposed) |
 | D21 | A queue and a history, and status that does not follow git | Queue and history from the owner 2026-12-11. The rest proposed |
+| D22 | Exploring and reviewing are one system | Proposed. The question is the owner's, 2026-12-11 |
 
 ## D1: Application shell
 
@@ -857,3 +858,52 @@ one to the other. See [review-model.md](review-model.md#queue-and-history).
 **Not settled.** Whether status should follow git at all is the owner's to decide: the proposal is
 that it does not. Whether a reply that asks you something should return a review to the queue.
 Whether a default age limit on history is wanted.
+
+## D22: Exploring and reviewing are one system
+
+**Status.** Proposed. The owner raised the question on 2026-12-11: opening a repository to learn it
+and reviewing an agent's change looked like two separate systems, and one would be preferable.
+
+**Question.** Are they two systems? If so, can they be joined, down to one state machine?
+
+**Answer.** They are one system with two optional parts: something to look at, and something asked
+of you. A code review has both. Exploring has only the first. A question has only the second. The
+picture and the table are in [overview.md](overview.md#exploring-and-reviewing-are-one-system).
+
+Most of this was already so. The viewer has no modes ([D13](#d13-a-diff-is-a-layer)). The tools
+that drive it take a repository or a review ([D20](#d20-the-viewers-tools-are-open-to-any-agent)).
+An item's note in a review is an annotation. What made it feel like two systems was that the
+documents never said it in one place, and two joins were missing.
+
+**One lifecycle, not a merged one.** The statuses and the queue belong to what is asked. Exploring
+asks nothing, so it has no status. That is the same machine with nothing in it, and not a second
+one. Giving an exploration a status, a placeholder option or an entry in the queue would make it
+look joined and add states that mean nothing. Threads keep their own small set of states in both
+cases, as they did before.
+
+**The joins (proposed).**
+
+| Addition | Why |
+| --- | --- |
+| **A comment made with no review belongs to the repository.** It is an ordinary thread, and agents find it in the repository's open threads. | `c` did nothing outside a review, which was the clearest sign of two systems. Notes you make while reading code are worth as much to the next agent as notes on a diff. |
+| **A repository open in the viewer shows the reviews waiting on it**, where the reading list would be. | The queue was the only way into a review. |
+| **Opening a review from a repository stays in the same window**, and a file in both stays open at the same place. Leaving the review puts the repository back. | A review is the repository at a particular comparison, with a list and a request added. It should feel like that. |
+
+**What stays different, on purpose.** A review's reading list is not only a list an agent showed
+you. It has priorities and check-offs, and the daemon checks it against the real diff so that no
+changed code is left out. That check needs a comparison, so it does not apply to a list an agent
+posts while you explore.
+
+**Costs.**
+
+- Comments with no review have no agent waiting for them. One may sit unread until an agent next
+  starts work in that repository.
+- The viewer's header and panels have to make clear whether a review is open, since the same
+  window now moves in and out of one.
+
+**Not settled.** Whether a repository you explored appears in the history, with the comments and
+annotation sets made there. [D21](#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)
+defines the history as reviews you dealt with, and this would widen it. It goes with the question
+[D20](#d20-the-viewers-tools-are-open-to-any-agent) left open, of how long annotation sets are kept
+outside a review. Also whether you can start a review yourself from what you are looking at, for
+example to ask an agent to look at a range of commits.

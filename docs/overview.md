@@ -147,6 +147,58 @@ commenting and answering are implemented once, in a core that is the same for ev
 Code is the first kind. Questions come next, and later kinds can be added as plugins. See
 [extensibility.md](extensibility.md).
 
+### Exploring and reviewing are one system
+
+Opening a repository to learn it and answering an agent's review can look like two products. They
+are one, made of two parts that are each optional.
+
+```mermaid
+flowchart LR
+    explore["Exploring: rvw ."]
+    code["A code review"]
+    question["A question"]
+    subgraph look["Something to look at"]
+        snap["A snapshot of a repository,<br/>compared with another or with nothing"]
+    end
+    subgraph ask["Something asked of you"]
+        req["Options, a mode, a status,<br/>a place in the queue"]
+    end
+    explore --> snap
+    code --> snap
+    code --> req
+    question --> req
+```
+
+| | Something to look at | Something asked of you |
+| --- | --- | --- |
+| Exploring, `rvw .` | Yes | No |
+| A code review | Yes | Yes |
+| A question | Not needed | Yes |
+
+**Looking is the same everywhere.** There is one viewer and it has no modes
+([ui.md](ui.md#one-viewer-with-or-without-a-diff)). Highlighting, navigation, search, the
+assistant, voice, location lists and annotations work the same with a review open and without
+one. The tools an agent uses to drive the viewer take a repository or a review
+([assistant.md](assistant.md#any-agent-can-drive-the-viewer)).
+
+**There is one lifecycle, and it belongs to what is asked.** The statuses, the queue and the
+history ([review-model.md](review-model.md#queue-and-history)) describe a request and your answer
+to it. Exploring asks nothing of you, so it has no status and is never in the queue. It is not a
+second lifecycle. It is the same system with no request in it. Giving it a status of its own would
+add states that mean nothing.
+
+**What a review adds to the viewer** is small: the comparison it was submitted with, a reading
+list with priorities and check-offs, a check that the list leaves no changed code out, and the
+options to answer with. Everything else on screen was already there.
+
+**Where the two were not yet joined**, and what is proposed
+([D22](decisions.md#d22-exploring-and-reviewing-are-one-system)):
+
+- A comment made with no review open had nowhere to go. It now belongs to the repository, and any
+  agent working there can pick it up.
+- Opening a repository shows the reviews waiting on it, and opening one of them happens in the
+  same window, on the same code.
+
 ### What happens when an agent submits a review
 
 ```mermaid
@@ -379,6 +431,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | A Markdown parser and a rendered display of Markdown, built in | [code-intelligence.md](code-intelligence.md#markdown), [ui.md](ui.md#markdown) |
 | The command line as a first-class interface for agents, equal to MCP | [mcp-api.md](mcp-api.md#the-command-line) |
 | A queue of what is waiting for you and a history of what you have dealt with, which you can go back to | [review-model.md](review-model.md#queue-and-history), [decisions.md](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git) |
+| Exploring a code base and reviewing a change as one system, not two | [overview.md](#exploring-and-reviewing-are-one-system), [decisions.md](decisions.md#d22-exploring-and-reviewing-are-one-system) |
 | Built like a shell: fixed mechanisms, with option sets and the guidance given to agents configurable by the person using it | [configuration.md](configuration.md#what-agents-are-told-is-configuration-too), [decisions.md](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration) |
 | Guidance and interfaces for agents that stay right as agents get better: goals and reasons, not rules written out of fear | [mcp-api.md](mcp-api.md#written-for-capable-agents), [decisions.md](decisions.md#d17-agent-facing-guidance-assumes-capable-agents) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |

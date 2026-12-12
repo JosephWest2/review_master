@@ -336,6 +336,13 @@ threads in its repository.
 **3. A callback (optional, later).** An orchestrator registers a URL with the review and the daemon
 posts each event to it. This suits agents that run outside an interactive session.
 
+**Comments made with no review** *(proposed)* belong to the repository
+([review-model.md](review-model.md#comments-with-no-review)). They reach agents the second way:
+`list_reviews` with `open_threads: true` returns them beside the reviews that have open threads,
+and the session-start hook mentions them. `reply_to_thread` works on them as on any thread, and
+`wait_for_feedback` can name a repository in place of a review, for an agent that wants to hear
+about new ones as they are made.
+
 ### What waiting costs
 
 A human may take hours to respond. Each time a wait runs out, the agent takes a model turn to call

@@ -101,6 +101,18 @@ of them, which is the usual case. Otherwise it is attached to the file, with the
 The exact form of the two selectors is open. What is fixed is that there is one viewer and that the
 comparison is optional.
 
+*(Proposed, the rest of this section.)*
+
+**With no review open**, the layout is the same with less in it. The header shows the repository
+and the two selectors, and no options. The left panel shows the file explorer. Where a review's
+reading list would be, it shows the reviews waiting on this repository, if there are any. The right
+panel shows the annotations and threads on the open file.
+
+**Opening a review from there does not leave the window.** The reading list and the options
+appear, the comparison changes to the review's, and a file that is in both stays open at the same
+place. Leaving the review puts the repository back as you had it. So a review is something you
+step into from a repository you are already reading, as well as something you open from the queue.
+
 ## Reading list
 
 Items grouped by priority, in the agent's order, then the unlisted items: changed files the agent
@@ -350,6 +362,10 @@ A comment is for the agent that submitted the review. It reaches that agent with
 feedback, as you go or held until you respond, as
 [review-model.md](review-model.md#feedback-as-you-go) describes. It is not answered on the spot.
 For an answer now, ask the assistant with `q`.
+
+With no review open, `c` works the same way. The comment belongs to the repository, and the next
+agent that works there picks it up
+([review-model.md](review-model.md#comments-with-no-review), proposed).
 
 Outside a review there is no agent waiting for comments. What `c` should do there is an
 [open question](roadmap.md#open-questions).

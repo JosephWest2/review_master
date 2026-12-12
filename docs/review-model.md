@@ -329,6 +329,10 @@ Every review, of every kind, has one of four statuses. `pending` is the queue. T
 the history, where the status is a label on the entry. What you answered is recorded with the
 response, as the option you chose.
 
+Status describes something asked of you. Opening a repository to explore it asks nothing, so it
+has no status and no place in the queue
+([overview.md](overview.md#exploring-and-reviewing-are-one-system)).
+
 ```mermaid
 stateDiagram-v2
     [*] --> pending: agent submits
@@ -457,6 +461,16 @@ quoted code, the intent, and the comments. That is enough to make the fix.
 
 **Suggested changes.** There is no editing, but a comment can carry a replacement for the anchored
 lines. The agent applies it. This is planned for after the first version.
+
+### Comments with no review
+
+*(Proposed. See [D22](decisions.md#d22-exploring-and-reviewing-are-one-system).)*
+
+A comment made while exploring, with no review open, belongs to the repository. It is a thread like
+any other: anchored to a snapshot, a path and the quoted text, with an intent and the same states.
+No agent submitted anything, so it is for whichever agent next works in that repository. An agent
+finds it where it finds comments left on a non-blocking review: in the repository's open threads.
+It claims the thread, replies, and marks it addressed, as it would on a review.
 
 ## Revisions
 
