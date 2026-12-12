@@ -52,6 +52,11 @@ impl Index {
         for (origin, i) in imports {
             unresolved |= i.conditional_at(n);
             let wild = i.alias == "*";
+            // A C# alias is a simple name. A generic use can still
+            // match a type from a namespace import of the same spelling.
+            if g == Grammar::CSharp && !wild && f.symbols.csharp.arity(n.byte) != 0 {
+                continue;
+            }
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 continue;
             }
@@ -94,9 +99,17 @@ impl Index {
                 }
                 continue;
             }
+            let type_arity = if g == Grammar::CSharp && wild {
+                f.symbols.csharp.arity(n.byte)
+            } else {
+                i.csharp_arity
+            };
             let mut found = false;
             for (other, d) in self.candidates(f, wanted) {
                 if !accepts(n.role, d.kind) {
+                    continue;
+                }
+                if g == Grammar::CSharp && !other.cs_accepts(d, type_arity) {
                     continue;
                 }
                 if g == Grammar::Go {
@@ -195,12 +208,16 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
     match family(f.symbols.grammar) {
         C | Php if i.alias == "*" => relative(dir, m).as_deref() == Some(path),
         Java | CSharp | Php => {
-            if i.name == "static" {
-                m.rsplit_once('.').is_some_and(|(ns, t)| {
-                    other.symbols.package == ns && d.owner.as_deref() == Some(t)
-                })
+            let namespace = if f.symbols.grammar == CSharp {
+                &other.cs_scope(d).namespace
             } else {
-                other.symbols.package == m
+                &other.symbols.package
+            };
+            if i.name == "static" {
+                m.rsplit_once('.')
+                    .is_some_and(|(ns, t)| namespace == ns && d.owner.as_deref() == Some(t))
+            } else {
+                namespace == m
             }
         }
 

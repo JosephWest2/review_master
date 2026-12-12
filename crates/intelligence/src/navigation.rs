@@ -1,5 +1,6 @@
 //! Snapshot-independent syntax facts, and a side-specific, in-memory name index.
 //! A blob may appear at several paths. Never cache an import destination on the blob.
+mod csharp;
 mod extract;
 mod imports;
 mod resolve;
@@ -90,6 +91,7 @@ impl Definition {
 
 struct Import {
     module: String,
+    csharp_arity: u32,
     name: String,
     alias: String,
     line: u32,
@@ -118,6 +120,7 @@ impl Import {
 pub struct Symbols {
     grammar: Grammar,
     package: String,
+    csharp: csharp::Facts,
     names: Vec<Occurrence>,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
@@ -149,6 +152,7 @@ impl Symbols {
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
+            + self.csharp.estimated_bytes()
             + 512
             + self.containers.capacity() * 64
     }

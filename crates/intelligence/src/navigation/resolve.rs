@@ -28,8 +28,6 @@ fn package(a: &File, b: &File) -> bool {
         && namespace == &b.symbols.package
         && match a.symbols.grammar {
             Go => !namespace.is_empty() && directory(&a.path) == directory(&b.path),
-            // C#'s global namespace spans directories just like a named one.
-            CSharp => true,
             Java | Php => !namespace.is_empty() || directory(&a.path) == directory(&b.path),
             _ => false,
         }
@@ -46,7 +44,10 @@ impl File {
             changed: self.changed,
         }
     }
-    fn named<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a Definition> + use<'a> {
+    pub(super) fn named<'a>(
+        &'a self,
+        name: &str,
+    ) -> impl Iterator<Item = &'a Definition> + use<'a> {
         self.symbols.definitions.get(name).into_iter().flatten()
     }
     fn owner(&self, n: &Occurrence) -> Option<&str> {
@@ -104,6 +105,9 @@ impl Index {
             .flatten()
             .map(|&id| &self.files[id])
             .flat_map(move |f| f.named(name).filter(|d| !d.local).map(move |d| (f, d)))
+            .filter(move |(other, d)| {
+                file.symbols.grammar != Grammar::CSharp || other.cs_visible_from(d, file)
+            })
     }
 
     pub(super) fn resolve<'a>(
@@ -132,35 +136,21 @@ impl Index {
                     )
             ) && let Some(owner) = f.owner(n)
             {
-                let mut hits = f
+                if g == CSharp {
+                    if let Some(answer) = self.csharp_definitions(f, n) {
+                        return answer;
+                    }
+                    return self.ranked(f, n, known, expand, Some(owner));
+                }
+                let hits = f
                     .named(name)
                     .filter(|d| {
                         !d.local && d.owner.as_deref() == Some(owner) && accepts(n.role, d.kind)
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
-                // A C# partial type can have overloads in other files.
-                if g == CSharp {
-                    hits.extend(
-                        self.candidates(f, name)
-                            .filter(|(other, d)| {
-                                other.path != f.path
-                                    && package(f, other)
-                                    && d.owner.as_deref() == Some(owner)
-                                    && accepts(n.role, d.kind)
-                            })
-                            .take(LIMIT + 1),
-                    );
-                }
                 if !hits.is_empty() {
-                    let badge = if g == CSharp && self.incomplete {
-                        Badge::BestMatches
-                    } else if hits[0].0.path == f.path {
-                        Badge::Scoped
-                    } else {
-                        Badge::Resolved
-                    };
-                    return answer(hits, badge);
+                    return answer(hits, Badge::Scoped);
                 }
                 hint = Some(owner)
             } else {
@@ -205,6 +195,9 @@ impl Index {
         let mut scoped = Vec::new();
         let mut depth = usize::MAX;
         for d in f.named(name) {
+            if g == CSharp && !d.local {
+                continue;
+            }
             if !d.scope.contains(&n.byte)
                 || (d.hidden_at(n) && f.symbols.names[d.pos as usize].byte != n.byte)
                 || !accepts(n.role, d.kind)
@@ -243,7 +236,12 @@ impl Index {
             let latest = scoped.last()?.1.hidden.end;
             scoped.retain(|(_, d)| d.hidden.end == latest);
         }
-        let shared = matches!(g, Go | Java | CSharp | Php);
+        if g == CSharp && scoped.is_empty() {
+            return self
+                .csharp_definitions(f, n)
+                .or_else(|| self.imported(f, n, None));
+        }
+        let shared = matches!(g, Go | Java | Php);
         if family(g) == Typescript
             && scoped.len() == 1
             && scoped[0].1.kind == Kind::Variable
@@ -330,7 +328,7 @@ impl Index {
                 if !std::ptr::eq(other, f)
                     && package(f, other)
                     && accepts(n.role, d.kind)
-                    && (d.owner.is_none() || (g == CSharp && d.owner.as_deref() == f.owner(n)))
+                    && d.owner.is_none()
                 {
                     scoped.push((other, d));
                     if scoped.len() > LIMIT {
@@ -355,6 +353,46 @@ impl Index {
             }
         }
         self.imported(f, n, None)
+    }
+
+    // A partial type can span files and separate blocks of the same namespace.
+    // Apply the same owner check to this.M and bare M after local lookup.
+    fn csharp_definitions<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
+        let here = f.symbols.csharp.scope(n.byte);
+        let count = f.symbols.csharp.arity(n.byte);
+        let mut hits = Vec::new();
+        for (other, d) in self.candidates(f, &n.name) {
+            if !accepts(n.role, d.kind) || !other.cs_accepts(d, count) {
+                continue;
+            }
+            let scope = other.cs_scope(d);
+            if here.namespace != scope.namespace {
+                continue;
+            }
+            if d.owner.is_some() {
+                if here.owner != scope.owner || here.file_local != scope.file_local {
+                    continue;
+                }
+            } else if n.receiver.is_some() {
+                continue;
+            }
+            hits.push((other, d));
+            if hits.len() > LIMIT {
+                break;
+            }
+        }
+        if hits.is_empty() {
+            return None;
+        }
+        hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
+        let badge = if self.incomplete {
+            Badge::BestMatches
+        } else if std::ptr::eq(hits.last()?.0, f) {
+            Badge::Scoped
+        } else {
+            Badge::Resolved
+        };
+        Some(answer(hits, badge))
     }
 
     fn ranked<'a>(
@@ -383,7 +421,10 @@ impl Index {
         }
         let mut hits = self
             .candidates(f, name)
-            .filter(|(_, d)| accepts(n.role, d.kind))
+            .filter(|(other, d)| {
+                accepts(n.role, d.kind)
+                    && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
+            })
             .collect::<Vec<_>>();
         if hits.is_empty() {
             return Answer::None;
@@ -410,7 +451,11 @@ impl Index {
                 )),
                 Reverse(other.path == f.path),
                 Reverse(same_dir),
-                Reverse(package(f, other)),
+                Reverse(if g == Grammar::CSharp {
+                    f.symbols.csharp.scope(n.byte).namespace == other.cs_scope(d).namespace
+                } else {
+                    package(f, other)
+                }),
                 Reverse(common),
                 Reverse(other.changed),
                 &other.path,

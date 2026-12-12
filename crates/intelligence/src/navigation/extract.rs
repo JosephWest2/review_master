@@ -45,6 +45,7 @@ impl Grammar {
         let mut out = Symbols {
             grammar: self,
             package: String::new(),
+            csharp: Default::default(),
             names: vec![],
             definitions: HashMap::new(),
             containers: vec![],
@@ -73,6 +74,9 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             let field = cursor.field_name().unwrap_or("");
+            if self == Grammar::CSharp {
+                out.csharp.record(node, source, ty(kind))?;
+            }
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }

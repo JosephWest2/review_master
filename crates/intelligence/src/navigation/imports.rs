@@ -29,9 +29,7 @@ fn query(g: Grammar) -> &'static Query {
         C => statements!("(preproc_include)"),
         Cpp => statements!("(preproc_include)"),
         Java => statements!("[(package_declaration) (import_declaration)]"),
-        CSharp => statements!(
-            "[(namespace_declaration) (file_scoped_namespace_declaration) (using_directive)]"
-        ),
+        CSharp => statements!("(using_directive)"),
         Php => statements!(
             "[(namespace_definition) (namespace_use_declaration) (require_expression) (require_once_expression) (include_expression) (include_once_expression)]"
         ),
@@ -71,11 +69,7 @@ impl Symbols {
             let k = node.kind();
             if matches!(
                 k,
-                "namespace_definition"
-                    | "namespace_declaration"
-                    | "file_scoped_namespace_declaration"
-                    | "package_clause"
-                    | "package_declaration"
+                "namespace_definition" | "package_clause" | "package_declaration"
             ) {
                 let package = field("name")
                     .or_else(|| node.named_child(0).map(|n| &src[n.byte_range()]))
@@ -123,6 +117,9 @@ impl Symbols {
                 }
                 parent = p.parent();
             }
+            let cs_alias = (self.grammar == Grammar::CSharp && field("name").is_some())
+                .then(|| csharp::alias(node, src))
+                .flatten();
             let mut add = |module: &str, name: &str, alias: &str| {
                 if self.imports.len() < 1024
                     && module.len() <= 512
@@ -131,6 +128,7 @@ impl Symbols {
                 {
                     self.imports.push(Import {
                         module: module.into(),
+                        csharp_arity: cs_alias.map_or(0, |(_, _, arity)| arity),
                         name: name.into(),
                         alias: alias.into(),
                         line,
@@ -252,10 +250,8 @@ impl Symbols {
                         .trim_start_matches("global ")
                         .trim_start_matches("using ")
                         .trim();
-                    if let Some((alias, path)) = s.split_once('=') {
-                        let (package, name) =
-                            path.trim().rsplit_once('.').unwrap_or(("", path.trim()));
-                        add(package, name, alias.trim())
+                    if let (Some(alias), Some((package, name, _))) = (field("name"), cs_alias) {
+                        add(package, name, alias)
                     } else if let Some(t) = s.strip_prefix("static ") {
                         add(t, "static", "*")
                     } else {
