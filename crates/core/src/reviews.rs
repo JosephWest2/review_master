@@ -423,11 +423,21 @@ impl Store {
         .await
     }
 
+    /// Check by current id. For a previously displayed item use [Self::check_item].
     pub async fn check(&self, id: Id, n: u32, item: String, read: bool) -> Result<()> {
+        self.set_review_check(id, n, item, None, read).await
+    }
+
+    pub(super) async fn set_review_check(
+        &self,
+        id: Id,
+        n: u32,
+        item: String,
+        expected: Option<Value>,
+        read: bool,
+    ) -> Result<()> {
         self.run(move |db| {
-            if !db.revision(id, n)?.items.iter().any(|i| i.id == item) {
-                return Err(Error::Missing(Missing::Item));
-            }
+            lists::require_item(&db.revision(id, n)?.items, &item, expected.as_ref())?;
             if read {
                 db.sql.execute(
                     "INSERT OR IGNORE INTO checks VALUES(?,?,?,?,0)",

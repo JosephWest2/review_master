@@ -108,6 +108,8 @@ pub enum Conflict {
     Stale(Box<Summary>),
     #[error("The repository reading list changed during the operation")]
     StaleList,
+    #[error("The item now points somewhere else. Refresh the reading list.")]
+    StaleItem,
     #[error("Only the reader can remove their own items")]
     ReaderItems,
     #[error("Review has ended")]

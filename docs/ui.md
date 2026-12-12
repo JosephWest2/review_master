@@ -176,6 +176,11 @@ A repository with no review can have a reading list too, written by an agent whe
 `x` checks the current item off and moves to the next. A check-off means you have read the item.
 It says nothing about what you thought of it: that goes in a comment.
 
+For #8, send the [target shown in the row](mcp-api.md#the-uis-api) with each check or
+uncheck. If the item changed or disappeared, refresh the list, checkboxes and progress
+count. Explain the change and leave the next action to the reader. This also applies to
+`x`, which advances only after a successful check.
+
 The rubric is one click away from the list so you can see the guidance the agent received.
 
 ## Responding

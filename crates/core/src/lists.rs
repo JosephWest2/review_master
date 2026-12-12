@@ -352,11 +352,39 @@ impl Store {
         .await
     }
 
-    pub async fn check_list_item(&self, scope: String, item: String, read: bool) -> Result<()> {
-        self.run(move |db| {
-            if !db.reading_list(&scope)?.items.iter().any(|i| i.id == item) {
-                return Err(Error::Missing(Missing::Item));
+    /// Apply a checkbox action to the prepared target shown in the owner view.
+    pub async fn check_item(
+        &self,
+        destination: Target,
+        item: String,
+        expected: Value,
+        read: bool,
+    ) -> Result<()> {
+        match destination {
+            Target::Review { review, revision } => {
+                self.set_review_check(review, revision, item, Some(expected), read)
+                    .await
             }
+            Target::Scope { scope, .. } => {
+                self.set_list_check(scope, item, Some(expected), read).await
+            }
+        }
+    }
+
+    /// Check by current id. For a previously displayed item use [Self::check_item].
+    pub async fn check_list_item(&self, scope: String, item: String, read: bool) -> Result<()> {
+        self.set_list_check(scope, item, None, read).await
+    }
+
+    async fn set_list_check(
+        &self,
+        scope: String,
+        item: String,
+        expected: Option<Value>,
+        read: bool,
+    ) -> Result<()> {
+        self.run(move |db| {
+            require_item(&db.reading_list(&scope)?.items, &item, expected.as_ref())?;
             let mut checks = db.list_checks(&scope)?;
             if read {
                 checks.entry(item).or_insert(CheckOff {
@@ -374,6 +402,17 @@ impl Store {
         })
         .await
     }
+}
+
+pub(super) fn require_item(items: &[Item], id: &str, expected: Option<&Value>) -> Result<()> {
+    let item = items
+        .iter()
+        .find(|i| i.id == id)
+        .ok_or(Error::Missing(Missing::Item))?;
+    if expected.is_some_and(|target| target != &item.target) {
+        return Err(Conflict::StaleItem.into());
+    }
+    Ok(())
 }
 
 // An addition to an existing section goes after its last item. New

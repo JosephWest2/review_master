@@ -85,6 +85,9 @@ impl Home {
             .to_owned()
     }
     fn owner(&self, action: &str, args: Value) -> Value {
+        self.owner_status(action, args, 200)
+    }
+    fn owner_status(&self, action: &str, args: Value, status: u16) -> Value {
         let result = self.post(
             &format!("owner/{action}"),
             &format!(
@@ -94,7 +97,10 @@ impl Home {
             ),
             &args.to_string(),
         );
-        assert!(result.starts_with("HTTP/1.1 200"), "{result}");
+        assert!(
+            result.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{result}"
+        );
         parse(result.split_once("\r\n\r\n").unwrap().1)
     }
     fn gate(&self, expected: bool) {
@@ -2906,6 +2912,104 @@ fn settings_bare_repository_edits_and_undo_audit_policy_and_warnings() {
     }
 }
 
+fn reject_stale_check(home: &Home, mut request: Value) {
+    home.owner_status("check_item", request.clone(), 409);
+    request["target"] = Value::Null;
+    home.owner_status("check_item", request.clone(), 400);
+    request.as_object_mut().unwrap().remove("target");
+    home.owner_status("check_item", request, 400);
+}
+
+#[test]
+fn check_item_after_amendment() {
+    let home = Home::repo();
+    home.project("review.require_read=true");
+    let repo = home.root.path().join("repo");
+    fs::write(repo.join("query.rs"), "query").unwrap();
+    fs::write(repo.join("checks.rs"), "checks").unwrap();
+    home.git(&["add", "query.rs", "checks.rs"]);
+    home.git(&["commit", "-qm", "sources"]);
+    let mut agent = Agent {
+        home: &home,
+        mcp: None,
+        pending: None,
+    };
+    let submitted = agent.call(
+        "submit_review",
+        json!({"repo":repo,"base":"HEAD~1","head":"HEAD","mode":"blocking",
+               "items":[{"id":"one","path":"query.rs"}]}),
+    );
+    let id = &submitted["review_id"];
+    let view = || home.owner("get_review", json!({"review_id":id,"revision":1}));
+    let old = view();
+    let mut stale = json!({"review_id":id,"revision":1,"item":"one","read":true,
+                           "target":old["revision"]["items"][0]["target"]});
+    agent.call(
+        "amend_review",
+        json!({"review_id":id,"revision":1,"items":[{"id":"one","path":"checks.rs"}]}),
+    );
+    let approve = json!({"review_id":id,"revision":1,"option":"approve"});
+    home.owner_status("respond", approve.clone(), 409);
+    reject_stale_check(&home, stale.clone());
+    home.owner_status("respond", approve.clone(), 409);
+    let current = view();
+    assert_eq!(current["checks"], json!({}));
+    let mut fresh = stale.clone();
+    fresh["target"] = current["revision"]["items"][0]["target"].clone();
+    agent.call(
+        "amend_review",
+        json!({"review_id":id,"revision":1,"items":[{"id":"one","path":"checks.rs","section":"Tests"}]}),
+    );
+    home.owner("check_item", fresh.clone());
+    stale["read"] = json!(false);
+    reject_stale_check(&home, stale);
+    assert!(view()["checks"]["one"].is_object());
+    fresh["read"] = json!(false);
+    home.owner("check_item", fresh.clone());
+    home.owner_status("respond", approve.clone(), 409);
+    fresh["read"] = json!(true);
+    home.owner("check_item", fresh);
+    home.owner("respond", approve);
+}
+
+#[test]
+fn check_item_after_list_replacement() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    let mut agent = Agent {
+        home: &home,
+        mcp: None,
+        pending: None,
+    };
+    let mut replace = |item: Value| {
+        agent.call(
+            "set_reading_list",
+            json!({"repo":repo,"title":"Explore","items":[item]}),
+        );
+    };
+    let view = || home.owner("get_reading_list", json!({"repo":repo}));
+    replace(json!({"id":"one","path":"f"}));
+    let old = view();
+    let mut stale =
+        json!({"repo":repo,"item":"one","read":true,"target":old["list"]["items"][0]["target"]});
+    replace(json!({"id":"one","path":"f","lines":[[1,1]]}));
+    reject_stale_check(&home, stale.clone());
+    let current = view();
+    assert_eq!(current["checks"], json!({}));
+    let mut fresh = json!({"repo":repo,"item":"one","read":true,"target":current["list"]["items"][0]["target"]});
+    replace(json!({"id":"one","path":"f","lines":[[1,1]],"section":"Follow Δ","note":"New note"}));
+    home.owner("check_item", fresh.clone());
+    let checked = view()["checks"].clone();
+    assert!(checked["one"].is_object());
+    home.owner("check_item", fresh.clone());
+    stale["read"] = json!(false);
+    reject_stale_check(&home, stale);
+    assert_eq!(view()["checks"], checked);
+    fresh["read"] = json!(false);
+    home.owner("check_item", fresh);
+    assert_eq!(view()["checks"], json!({}));
+}
+
 #[test]
 fn sections_through_cli_and_mcp() {
     for stdio in [false, true] {
@@ -2955,10 +3059,11 @@ fn sections_through_cli_and_mcp() {
         let added = home.owner("add_items", add.clone());
         assert_eq!(home.owner("add_items", add), added);
         assert_eq!(added["items"][0]["added_by"]["by"], "human");
-        for item in ["a", "mine"] {
+        let before = home.owner("get_review", json!({"review_id":id}));
+        for item in [&before["revision"]["items"][0], &added["items"][0]] {
             home.owner(
                 "check_item",
-                json!({"review_id":id,"revision":1,"item":item,"read":true}),
+                json!({"review_id":id,"revision":1,"item":item["id"],"target":item["target"],"read":true}),
             );
         }
         let view = home.owner("get_review", json!({"review_id":id}));
@@ -3005,12 +3110,16 @@ fn sections_through_cli_and_mcp() {
         );
         check(&list["items"]);
         assert_eq!(agent.call("get_reading_list", json!({"repo":repo})), list);
-        home.owner(
+        let added = home.owner(
             "add_items",
             json!({"repo":repo,"items":[{"path":"f","lines":[[1,1]],"id":"mine"}]}),
         );
-        for item in ["a", "mine"] {
-            home.owner("check_item", json!({"repo":repo,"item":item,"read":true}));
+        let before = home.owner("get_reading_list", json!({"repo":repo}));
+        for item in [&before["list"]["items"][0], &added["items"][0]] {
+            home.owner(
+                "check_item",
+                json!({"repo":repo,"item":item["id"],"target":item["target"],"read":true}),
+            );
         }
         agent.call(
             "add_items",

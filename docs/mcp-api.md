@@ -890,8 +890,19 @@ The client uses same-origin fetch with cookies omitted and redirects disabled.
 takes `repo` and returns `list` and `checks`. The owner views keep the code location under
 `target` alongside each item's optional `section`. `/owner/add_items` accepts the same flat
 items and destination as `add_items`, records human authorship and returns the added core
-items. `/owner/check_item` takes the same destination (`repo` or `review_id` and `revision`),
-the item id in `item` and a boolean `read`.
+items.
+
+`/owner/check_item` takes the destination (`repo` or both `review_id` and `revision`), the id
+in `item`, a boolean `read` and the complete `target` object from the row the reader saw.
+Copy it from `revision.items` or `list.items` in the owner view, or from the owner addition
+result. For example, to clear a check-off on a range, send
+`{"review_id":"rv_1","revision":1,"item":"one","target":{"path":"checks.rs","lines":[[1,3]]},"read":false}`.
+
+Both checking and unchecking require `target` (400 if absent or not an object). The store
+compares it with the item's prepared target in the same transaction as the change. A changed
+target returns 409 and a removed item returns 404. In either case refresh the list and checks
+with `/owner/get_review` for that revision or `/owner/get_reading_list` for that repository.
+Let the reader decide again after seeing the new list.
 
 `/owner/comment` takes `review_id`, `revision`, `intent`, `body` and an optional code
 `anchor`, and returns `thread_id`. `/owner/respond` takes `review_id`, `revision`, the

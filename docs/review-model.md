@@ -274,6 +274,11 @@ blocking when the caller leaves it out *(proposed)*.
 As you read, you check items off. A check-off means "I have read this". The reading list shows
 how many of its items you have read.
 
+On both kinds of list, checking and unchecking apply to the item id and the place you saw.
+If an amendment or replacement reuses the id for a different file or range, a click from
+the old view leaves the new item's read state untouched. Moving the item between sections
+or editing its note alone leaves the action valid.
+
 A check-off is not a judgement. There is no accept or reject on an item. What you think of a piece
 of code goes in a comment on it, and what you decide about the whole goes in your response.
 

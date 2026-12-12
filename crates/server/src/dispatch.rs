@@ -568,14 +568,11 @@ impl Api {
             if action == "check_item" {
                 let item = decode(v["item"].take())?;
                 let read = decode(v["read"].take())?;
-                match target {
-                    Target::Review { review, revision } => {
-                        self.store.check(review, revision, item, read).await?
-                    }
-                    Target::Scope { scope, .. } => {
-                        self.store.check_list_item(scope, item, read).await?
-                    }
+                let expected = v["target"].take();
+                if !expected.is_object() {
+                    return Err(invalid("Include the item's target from the owner view"));
                 }
+                self.store.check_item(target, item, expected, read).await?;
                 return Ok(json!({"received":true}));
             }
             return Err(invalid("Supply a repository path"));
