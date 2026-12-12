@@ -803,7 +803,9 @@ the union of main-thread event dispatch, style, layout, pre-paint and paint span
 scrolls. It records blank samples and animation frame intervals separately. A 60 Hz
 display has nominal 16.67 ms intervals even with little processing. The trace excludes GPU
 work. Timing is diagnostic and depends on the machine. CI runs the behavioural tests
-without a wall-clock threshold. The browser test holds successive requests for 30 and 72
-scroll movements of 180 pixels (500 and 1,200 ms at 60 Hz). It checks every visible row.
-It also jumps into the file and holds a preceding page while scrolling back through
-uncached rows.
+without a wall-clock threshold. The browser test holds a page for 30 scroll movements
+of 180 pixels, then tests a 72-movement hold after sustained scrolling. It waits for
+the intervening pages to render before starting the second run. A test clock advances
+by one 60 Hz interval per movement (500 and 1,200 ms for the two holds). The test checks
+the text of every visible row and the mounted row count on each step. It also jumps
+into the file and holds a preceding page while scrolling back through uncached rows.

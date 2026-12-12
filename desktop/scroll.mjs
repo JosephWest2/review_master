@@ -26,47 +26,76 @@ export async function latePage(page, { repo, put, agent }) {
       .waitFor();
   }
 
-  async function scroll(delta, movements, from = 97) {
-    let held;
-    const pause = async (route) => {
-      const { offset } = route.request().postDataJSON();
-      if (offset >= from && !held) held = route;
-      else await route.continue();
-    };
-    await page.route("**/owner/file_rows", pause);
-    try {
-      const step = () =>
-        code.evaluate(async (el, delta) => {
-          el.scrollTop += delta;
-          await new Promise(requestAnimationFrame);
-          const line = parseFloat(getComputedStyle(el).lineHeight);
-          const first = Math.floor(el.scrollTop / line);
-          const last = Math.floor((el.scrollTop + el.clientHeight - 1) / line);
-          for (let i = first; i <= last; i++) {
-            if (!document.getElementById(`row-${i}`)) throw Error(`Missing visible row ${i}`);
+  async function move(delta, steps, edge) {
+    await code.evaluate(
+      async (el, { delta, steps, edge }) => {
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        // Model continuous 60 Hz motion even if a busy runner pauses for
+        // over 100 ms between frames. Keep real scroll events and rendering.
+        let now = performance.now();
+        performance.now = () => now;
+        try {
+          for (let step = 0; step < steps; step++) {
+            now += 1000 / 60;
+            const before = el.scrollTop;
+            el.scrollTop += delta;
+            await new Promise(requestAnimationFrame);
+            if (el.scrollTop !== before + delta) throw Error("Scroll did not advance");
+            const first = Math.floor(el.scrollTop / line);
+            const last = Math.floor((el.scrollTop + el.clientHeight - 1) / line);
+            for (let i = first; i <= last; i++) {
+              const source = document.getElementById(`row-${i}`)?.querySelector(".source");
+              if (source?.textContent !== `Line ${i + 1}`) throw Error(`Wrong or missing row ${i}`);
+            }
+            if (el.querySelectorAll(".row").length > 62) throw Error("Too many mounted rows");
+            if (edge !== undefined && document.getElementById(`row-${edge}`)) return;
           }
-          return el.querySelectorAll(".row").length;
-        }, delta);
-      for (let i = 0; i < 100 && !held; i++) await step();
-      assert.ok(held, "Expected a request for the next page");
-      for (let i = 0; i < movements; i++) assert.ok((await step()) <= 62);
+          if (edge !== undefined) throw Error(`Did not reach row ${edge}`);
+        } finally {
+          delete performance.now;
+        }
+      },
+      { delta, steps, edge },
+    );
+  }
+
+  async function scroll(delta, movements, edge) {
+    const match = "**/owner/file_rows";
+    let held;
+    const pause = (route) => {
+      held = route;
+    };
+    await page.route(match, pause, { times: 1 });
+    try {
+      // Stop at the expected lead. Waiting for the request here costs no
+      // further movements, however long the driver takes to observe it.
+      const [request] = await Promise.all([
+        page.waitForRequest(match),
+        move(delta, edge === undefined ? 1 : 100, edge),
+      ]);
+      await move(delta, movements);
+      assert.equal(held?.request(), request, "Expected to hold the requested page");
+      return request.postDataJSON().offset;
     } finally {
       await held?.continue();
-      await page.unroute("**/owner/file_rows", pause);
+      await page.unroute(match, pause);
     }
-    return held.request().postDataJSON().offset;
   }
 
   // The initial 96 rows and one follow-up cover rows 0..479. Withhold
-  // the next page for 30 movements (500 ms at 60 Hz), then cross into it.
+  // the next page from the first movement, before travel reaches two screens.
   await jump(55);
   await code.locator("#row-96").waitFor();
   assert.equal(await scroll(180, 30), 480);
   await jump(480);
 
-  // Keep moving across two more pages. Delay a later request by 72
-  // movements (1.2 s at 60 Hz), longer than a single page takes to cross.
-  assert.equal(await scroll(180, 72, 1632), 1632);
+  // See both intervening pages rendered before starting a fresh run.
+  // From row 480 it takes more than two screens to mount row 864.
+  // At that point the 768-row lead should reach the next gap at 1632.
+  await jump(864);
+  await jump(1248);
+  await jump(480);
+  assert.equal(await scroll(180, 72, 1632 - 768), 1632);
   await jump(1632);
 
   // Jump across an uncached region. Only 128 extra rows precede the window.
