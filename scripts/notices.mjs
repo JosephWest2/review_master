@@ -10,7 +10,7 @@ const run = (command, ...args) =>
 
 function notice(dir, name, version, license) {
   const files = readdirSync(dir, { withFileTypes: true })
-    .filter((f) => f.isFile() && /^(licen[cs]e|notice|copying)\b/i.test(f.name))
+    .filter((f) => f.isFile() && /^(licen[cs]e|notice|copying)(?:\b|_)/i.test(f.name))
     .map((f) => join(dir, f.name))
     .sort();
 
