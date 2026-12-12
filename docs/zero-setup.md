@@ -197,6 +197,11 @@ while copying the private data directory. SQLite normally merges the log into
 last connection closes. After an interruption the log can hold committed changes
 that are missing from the main file. Keep any companion files together with the
 database under their original names so SQLite can recover on the next start.
+If the new filesystem cannot map the WAL index into shared memory, SQLite needs
+exclusive access to recover the store. The daemon checks the schema and applies
+any upgrade under that lock, then SQLite merges the log into the database and
+switches to a rollback journal. If another reader keeps the lock from being
+acquired, close that reader and start the daemon again.
 
 **Later, with a service manager.** A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
 might be killed when the agent's session ends. So the daemon is a per-user service (a systemd user

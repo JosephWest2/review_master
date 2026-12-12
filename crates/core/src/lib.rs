@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, config::DbConfig, ffi, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, from_value, json};
 use tokio::sync::{oneshot, watch};
@@ -185,11 +185,78 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 const SCHEMA: i64 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn connect(path: &Path) -> Result<Connection> {
-    let mut sql = Connection::open(path)?;
+fn open_database(path: &Path) -> Result<Connection> {
+    let sql = Connection::open(path)?;
     sql.busy_timeout(BUSY_TIMEOUT)?;
     sql.pragma_update(None, "foreign_keys", true)?;
-    let tx = sql.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // A rejected schema may itself be in the WAL. Leave its commits there.
+    sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    Ok(sql)
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    let mut sql = open_database(path)?;
+    let retry = match sql.transaction_with_behavior(TransactionBehavior::Immediate) {
+        Ok(tx) => {
+            migrate(tx)?;
+            None
+        }
+        Err(e) if wal_unavailable(&e) => Some(e),
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(error) = retry {
+        drop(sql);
+        sql = open_database(path)?;
+        if !recover_wal(&mut sql)? {
+            return Err(error.into());
+        }
+    } else {
+        // The journal mode persists in the file. Validate and migrate first.
+        prefer_wal(&sql)?;
+    }
+    sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
+    // Setting synchronous also loads the schema. Do it after the immediate
+    // transaction so concurrent openers can't cache an uninitialized schema.
+    sql.pragma_update(None, "synchronous", "FULL")?;
+    sql.execute_batch(
+        "CREATE TEMP TABLE waiting(session TEXT PRIMARY KEY, count INTEGER NOT NULL)",
+    )?;
+    Ok(sql)
+}
+
+// A VFS without shared-memory methods reports CANTOPEN. Other VFSes
+// discover the limitation only when they try to map the WAL index.
+fn wal_unavailable(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error().map(|e| e.extended_code),
+        Some(
+            ffi::SQLITE_CANTOPEN
+                | ffi::SQLITE_IOERR_SHMOPEN
+                | ffi::SQLITE_IOERR_SHMSIZE
+                | ffi::SQLITE_IOERR_SHMMAP
+        )
+    )
+}
+
+// A moved store may already be in WAL mode. Before the first read, ask
+// SQLite to build the index in memory under an exclusive database lock.
+// SQLite must obtain that lock even if another connection is only reading.
+fn recover_wal(sql: &mut Connection) -> Result<bool> {
+    sql.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    let tx = sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    migrate(tx)?;
+    // SQLite checkpoints committed frames before leaving WAL. This is a
+    // no-op if another opener completed recovery while we waited for the lock.
+    let mode: String = sql.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
+    if mode != "delete" {
+        return Ok(false);
+    }
+    // NORMAL releases the exclusive lock only on the next database access.
+    sql.execute_batch("PRAGMA locking_mode=NORMAL; SELECT 1 FROM sqlite_schema LIMIT 1")?;
+    Ok(true)
+}
+
+fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
     let found: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if found == 0
         && !tx
@@ -238,15 +305,7 @@ fn connect(path: &Path) -> Result<Connection> {
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
     tx.commit()?;
-    // The journal mode persists in the file. Validate and migrate first.
-    prefer_wal(&sql)?;
-    // Setting synchronous also loads the schema. Do it after the immediate
-    // transaction so concurrent openers can't cache an uninitialized schema.
-    sql.pragma_update(None, "synchronous", "FULL")?;
-    sql.execute_batch(
-        "CREATE TEMP TABLE waiting(session TEXT PRIMARY KEY, count INTEGER NOT NULL)",
-    )?;
-    Ok(sql)
+    Ok(())
 }
 
 // SQLite can persist WAL mode before it first tries to map shared memory.
@@ -939,6 +998,127 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The dot-file VFS can lock the database but has no shared-memory methods.
+    fn moved_wal(interrupted: bool, version: i64) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("store");
+        let sql = connect(&file).unwrap();
+        sql.execute_batch("INSERT INTO scopes VALUES('before'); PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        // Leave the last commit in the log, as after an interrupted shutdown.
+        sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, interrupted)
+            .unwrap();
+        sql.execute("INSERT INTO scopes VALUES('last')", [])
+            .unwrap();
+        sql.pragma_update(None, "user_version", version).unwrap();
+        drop(sql);
+        assert_eq!(dir.path().join("store-wal").exists(), interrupted);
+        let moved = format!("file:{}?vfs=unix-dotfile", file.display());
+        (dir, moved.into())
+    }
+
+    fn check_moved_wal(interrupted: bool) {
+        let (_dir, path) = moved_wal(interrupted, SCHEMA);
+        let sql = connect(&path).unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader.busy_timeout(Duration::ZERO).unwrap();
+        reader.execute_batch("SELECT * FROM scopes").unwrap();
+        drop(reader);
+        for (pragma, value) in [("journal_mode", "delete"), ("locking_mode", "normal")] {
+            assert_eq!(
+                sql.pragma_query_value(None, pragma, |r| r.get::<_, String>(0))
+                    .unwrap(),
+                value
+            );
+        }
+        for (pragma, value) in [
+            ("synchronous", 2),
+            ("busy_timeout", 5000),
+            ("foreign_keys", 1),
+        ] {
+            assert_eq!(
+                sql.pragma_query_value(None, pragma, |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                value
+            );
+        }
+        sql.execute("INSERT INTO scopes VALUES('after')", [])
+            .unwrap();
+        drop(sql);
+        let sql = connect(&path).unwrap();
+        assert_eq!(
+            sql.query_row(
+                "SELECT group_concat(name ORDER BY name) FROM scopes",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "after,before,last"
+        );
+    }
+
+    #[test]
+    fn moved_wal_after_clean_stop() {
+        check_moved_wal(false);
+    }
+
+    #[test]
+    fn moved_wal_after_interruption() {
+        check_moved_wal(true);
+    }
+
+    #[test]
+    fn moved_wal_can_be_recovered_by_another_opener_before_retry() {
+        let (_dir, path) = moved_wal(true, SCHEMA);
+        let first = connect(&path).unwrap();
+        let mut retry = open_database(&path).unwrap();
+        assert!(recover_wal(&mut retry).unwrap());
+        first
+            .execute("INSERT INTO scopes VALUES('one')", [])
+            .unwrap();
+        retry
+            .execute("INSERT INTO scopes VALUES('two')", [])
+            .unwrap();
+    }
+
+    #[test]
+    fn moved_wal_recovery_respects_an_active_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("store");
+        let reader = connect(&file).unwrap();
+        reader.execute_batch("BEGIN; SELECT * FROM scopes").unwrap();
+        // Normal WAL writers can still commit alongside this reader.
+        let writer = connect(&file).unwrap();
+        writer
+            .execute("INSERT INTO scopes VALUES('new')", [])
+            .unwrap();
+        drop(writer);
+
+        let mut recovery = open_database(&file).unwrap();
+        recovery.busy_timeout(Duration::ZERO).unwrap();
+        assert!(matches!(
+            recover_wal(&mut recovery),
+            Err(Error::Sql(e)) if e.sqlite_error_code() == Some(ffi::ErrorCode::DatabaseBusy)
+        ));
+        let mut rows = reader.prepare("SELECT * FROM scopes").unwrap();
+        assert!(!rows.exists([]).unwrap());
+        reader.execute_batch("COMMIT").unwrap();
+        assert!(rows.exists([]).unwrap());
+    }
+
+    #[test]
+    fn moved_wal_rejects_unknown_schema_in_log_without_checkpointing() {
+        let (dir, path) = moved_wal(true, 99);
+        let files =
+            || ["store", "store-wal"].map(|name| std::fs::read(dir.path().join(name)).unwrap());
+        let before = files();
+        assert!(matches!(
+            connect(&path),
+            Err(Error::Schema { found: 99, .. })
+        ));
+        assert_eq!(files(), before);
+    }
 
     #[test]
     fn disk_store_uses_full_sync_even_when_wal_is_unavailable() {
