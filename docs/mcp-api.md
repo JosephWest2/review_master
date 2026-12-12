@@ -592,7 +592,7 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
 | `rvw guidance show` | Prints everything an agent is told |
 | `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
-| `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review, your latest answer to such a review is a go-ahead, and no blocking review of that tree is still pending. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
+| `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review that has a go-ahead, and no blocking review of that tree is still pending. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 

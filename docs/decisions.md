@@ -138,17 +138,18 @@ need for it.
 has the same head tree as the commit. It exits 0 only if all three of these hold *(proposed, after
 an outside review on 2026-12-11)*:
 
-- there is at least one such review;
-- no blocking one among them is still pending;
-- among those whose options included a go-ahead, the response given most recently is a go-ahead.
+- at least one of them has a go-ahead as the response to its latest revision;
+- no blocking one among them is still pending.
 
-So a commit that is in no review fails. A tree with one approved review and a second blocking
-review still waiting fails. A tree that was approved in one review and then answered with
-*Request changes* in a later one fails, and the other way round it passes, because your latest
-word decides. A review that offered no go-ahead counts neither for nor against once it is
-answered: a question, or a review that only asked whether to carry on, does not stop a later
-approval of the same tree, and cannot stand in for one. An answer to an earlier revision does not
-count.
+So a commit that is in no review fails, and so does a tree with one approved review and a second
+blocking review still waiting. A review that offered no go-ahead cannot stand in for an approval,
+and once it is answered it does not stop one: a review that only asked whether to carry on is an
+example. An answer to an earlier revision does not count.
+
+The flag is read by the gate and by nothing else. The agent that submitted a review wrote its
+options and knows what each one means, so it needs no flag to understand your answer. The gate is
+a separate program that knows nothing about the labels, which is the only reason an option says
+whether it is a go-ahead.
 Anything added, amended or rebased after approval fails too, unless the result has the same tree. Comparing trees and
 not commit ids means a rebase or squash that changes nothing passes. A response still inside its
 undo window does not count. A review of uncommitted work approves the snapshot's tree, so the commit
@@ -967,7 +968,7 @@ checked against the documents before anything was changed, and all seven of the 
 
 | Finding | Change |
 | --- | --- |
-| A go-ahead did not say what it allowed. *Go on* could have let a merge through, and an old review of a tree could pass the gate while a new blocking one waited. | A go-ahead means the revision answered may land. The gate looks at every code review of the tree: none may be blocking and still pending, and the latest answer among those that offered a go-ahead has to be one. [D4](#d4-enforcing-a-blocking-review), [review-model.md](review-model.md#responding) |
+| A go-ahead did not say what it allowed. *Go on* could have let a merge through, and an old review of a tree could pass the gate while a new blocking one waited. | A go-ahead means the revision answered may land. The gate looks at every code review of the tree: one has to have a go-ahead, and none may be blocking and still pending. [D4](#d4-enforcing-a-blocking-review), [review-model.md](review-model.md#responding) |
 | A revision arriving inside the undo window had no defined outcome. | A response is for one named revision, a held response is stored, and each case has one outcome. [review-model.md](review-model.md#status) |
 | Items hung off the review, so an earlier revision could not be reopened as it was. Threads with no review could not be stored. | Each revision keeps its own list, check-offs, options and rules. Threads and events can belong to a repository. [review-model.md](review-model.md#vocabulary) |
 | A waiting agent could miss the end of a review, and one position across several reviews could lose events. | The default wait wakes on anything that changes whether to wait. The cursor is opaque and holds a position per review. [mcp-api.md](mcp-api.md#wait_for_feedback) |
