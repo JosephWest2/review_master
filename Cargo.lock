@@ -1836,7 +1836,6 @@ dependencies = [
 name = "rvw-intelligence"
 version = "0.1.0"
 dependencies = [
- "pulldown-cmark",
  "serde",
  "tree-sitter",
  "tree-sitter-bash",
@@ -1873,7 +1872,10 @@ dependencies = [
  "hyper-util",
  "include_dir",
  "keyring",
+ "libc",
  "mime_guess",
+ "pulldown-cmark",
+ "regex",
  "rvw-core",
  "rvw-git",
  "rvw-intelligence",

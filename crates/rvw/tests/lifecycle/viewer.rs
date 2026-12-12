@@ -1,0 +1,214 @@
+use super::*;
+use std::os::unix::fs::symlink;
+
+#[test]
+fn cookie_headers_on_both_browser_landings() {
+    let home = Home::repo();
+    home.rvw(&["submit", "--head", "HEAD"]);
+    let address = home.connect().1;
+    let cookie = format!("Cookie: local={}\r\n", "x".repeat(19 * 1024));
+    for path in ["/", "/pair"] {
+        let result = get(address, path, &address.to_string(), &cookie);
+        assert!(result.starts_with("HTTP/1.1 200"));
+        assert!(!result.contains("local="));
+    }
+}
+
+#[test]
+fn viewer_reads_only_saved_files_for_a_paired_owner() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    fs::write(h.root.path().join("outside"), "other contents").unwrap();
+    symlink("../outside", repo.join("file_link")).unwrap();
+    symlink("..", repo.join("directory_link")).unwrap();
+    let path = "🍐 雪\t\\file\n.rs";
+    fs::write(repo.join(path), "fn pear() {}\r\n// next").unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
+    fs::remove_file(repo.join(path)).unwrap();
+    symlink("../outside", repo.join(path)).unwrap();
+    fs::write(repo.join("new"), "later").unwrap();
+    let request = |p: &str| json!({"review_id":receipt["review_id"],"revision":1,"path":p});
+    let browser = h.pair();
+    let address = h.connect().1;
+    let origin = format!("Origin: http://{address}\r\n");
+    let auth = format!("X-Rvw-Browser: {browser}\r\n");
+    let headers = format!("{origin}{auth}");
+    let post = |p: &str, headers: &str| h.post("owner/file_rows", headers, &request(p).to_string());
+    for refused in [
+        "../outside",
+        "dir/../../outside",
+        "file_link",
+        "directory_link/outside",
+        ".git/config",
+        "new",
+        h.root.path().join("outside").to_str().unwrap(),
+    ] {
+        let result = post(refused, &headers);
+        assert!(result.starts_with("HTTP/1.1 400"), "{refused}");
+        assert!(!result.contains("other contents"));
+    }
+    for name in ["file_tree", "file_rows", "markdown"] {
+        let route = format!("/owner/{name}");
+        assert!(get(address, &route, &address.to_string(), &headers).starts_with("HTTP/1.1 405"));
+        for missing in [&origin, &auth] {
+            assert!(
+                h.post(&route[1..], missing, "{}")
+                    .starts_with("HTTP/1.1 401")
+            );
+        }
+    }
+    let page = h.owner("file_rows", request(path));
+    assert_eq!(page["comparison"], false);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["path"], path);
+    assert_eq!(page["rows"][0]["head"]["text"], "fn pear() {}");
+    assert_eq!(page["rows"][0]["head"]["ending"], "\r\n");
+    assert_eq!(
+        page["rows"][0]["head"]["tokens"][0],
+        json!([1, 2, "keyword"])
+    );
+    assert_eq!(page["rows"][1]["head"]["ending"], "");
+    assert_eq!(page["rows"][1]["changed"], false);
+    assert!(page["rows"][0]["base"].is_null());
+    assert!(post(path, &headers).starts_with("HTTP/1.1 200"));
+    h.rvw(&["sessions", "revoke", "all"]);
+    assert!(post(path, &headers).starts_with("HTTP/1.1 401"));
+}
+
+#[test]
+fn pages_match_both_sides_and_explorer_even_outside_the_list() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let old = (1..=20000)
+        .map(|i| format!("row {i}\n"))
+        .collect::<String>();
+    fs::write(repo.join("lines"), &old).unwrap();
+    fs::write(repo.join("deleted"), "gone").unwrap();
+    fs::write(repo.join("old.rs"), "fn pear() {}").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "before"]);
+    fs::write(
+        repo.join("lines"),
+        old.replace("row 17770\n", "new\nextra\n"),
+    )
+    .unwrap();
+    fs::remove_file(repo.join("deleted")).unwrap();
+    fs::rename(repo.join("old.rs"), repo.join("new.py")).unwrap();
+    fs::write(repo.join("binary"), b"\0file").unwrap();
+    fs::write(repo.join("huge"), vec![b'a'; (2 << 20) + 1]).unwrap();
+    h.git(&["add", "-A"]);
+    h.git(&["commit", "-qm", "after"]);
+    let receipt = h.rvw(&[
+        "submit",
+        "--head",
+        "HEAD",
+        "--base",
+        "HEAD~1",
+        "--items",
+        r#"[{"path":"lines","id":"focus","priority":"high"}]"#,
+    ]);
+    let id = &receipt["review_id"];
+    let mut request = json!({"review_id":id,"revision":1});
+    let tree = h.owner("file_tree", request.clone());
+    let files = tree["files"].as_array().unwrap();
+    assert_eq!(files.len(), 6);
+    assert_eq!(files[0]["status"], "Added");
+    assert_eq!(files[1]["status"], "Deleted");
+    assert_eq!(files[2]["status"], Value::Null);
+    assert_eq!(files[4]["items"], json!(["focus"]));
+    assert_eq!(files[5]["status"], "Renamed");
+    assert_eq!(files[5]["previous"], "old.rs");
+    let filtered=h.owner("file_tree",json!({"review_id":id,"revision":1,"changed_only":true,"include":"old|lines|binary|^f$","exclude":"binary","limit":1}));
+    assert_eq!(filtered["total"], 2);
+    assert_eq!(filtered["next"], 1);
+    assert_eq!(filtered["files"][0]["path"], "lines");
+    let page = |p: &str| h.owner("file_rows", json!({"review_id":id,"revision":1,"path":p}));
+    let rename = page("old.rs");
+    assert_eq!(rename["path"], "new.py");
+    assert_eq!(rename["base"]["language"], "rust");
+    assert_eq!(rename["head"]["language"], "python");
+    assert_ne!(
+        rename["rows"][0]["base"]["tokens"],
+        rename["rows"][0]["head"]["tokens"]
+    );
+    assert_eq!(page("deleted")["rows"][0]["base"]["text"], "gone");
+    assert_eq!(page("f")["rows"][0]["changed"], false);
+    for (path, notice) in [("binary", "Binary"), ("huge", "Large")] {
+        let p = page(path);
+        assert_eq!(p["notices"], json!([notice]));
+        assert_eq!(p["rows"], json!([]));
+        assert!(p["after"]["size"].as_u64().unwrap() > 0);
+    }
+    request["path"] = json!("lines");
+    request["marks"] = json!(true);
+    request["limit"] = json!(2);
+    request["offset"] = json!(0);
+    request["lines"] = json!([[17770, 17772]]);
+    request["base_lines"] = json!([[17770, 17770]]);
+    let rows = |req: &Value| h.owner("file_rows", req.clone());
+    let first = rows(&request);
+    assert_eq!(first["next"], 2);
+    assert_eq!(first["total"], 20002);
+    assert_eq!(
+        first["marks"],
+        json!({"changes":[[17769,17771]],"head":[[17770,17772]],"base":[[17769,17769]]})
+    );
+    request.as_object_mut().unwrap().remove("offset");
+    for (layout, head_offset, total) in [("unified", 17770, 9), ("split", 17769, 8)] {
+        request["layout"] = json!(layout);
+        request["base_lines"] = json!([[17770, 17770]]);
+        request["changes_only"] = json!(false);
+        let base = rows(&request);
+        assert_eq!(base["offset"], 17769);
+        assert_eq!(base["rows"][0]["base"]["selected"], true);
+        assert_eq!(base["rows"][0]["base"]["text"], "row 17770");
+        request["base_lines"] = json!([]);
+        let head = rows(&request);
+        assert_eq!(head["offset"], head_offset);
+        assert_eq!(head["rows"][0]["head"]["text"], "new");
+        assert_eq!(head["rows"][1]["head"]["text"], "extra");
+        request["changes_only"] = json!(true);
+        assert_eq!(rows(&request)["total"], total);
+    }
+    request["base_revision"] = Value::Null;
+    assert_eq!(rows(&request)["total"], 20001);
+    request["base_revision"] = json!(1);
+    assert_eq!(rows(&request)["total"], 0);
+}
+
+#[test]
+#[ignore = "Run in release mode to measure first-screen service over loopback"]
+fn first_screen() {
+    let h = Home::repo();
+    let path = h.root.path().join("repo/stock.rs");
+    let source=(0..1000).map(|i|format!("// Stock at {i}\npub fn stock_{i}(a: u32, b: u32) -> u32 {{\n    let n = a.min(b);\n    n\n}}\n")).collect::<String>();
+    fs::write(&path, &source).unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "stock"]);
+    fs::write(&path, source.replacen("a.min(b)", "b.min(a)", 1)).unwrap();
+    h.git(&["commit", "-qam", "update"]);
+    let receipt = h.rvw(&["submit", "--base", "HEAD~1", "--head", "HEAD"]);
+    let req=json!({"review_id":receipt["review_id"],"revision":1,"path":"stock.rs","marks":true,"limit":80}).to_string();
+    let headers = format!(
+        "Origin: http://{}\r\nX-Rvw-Browser: {}\r\n",
+        h.connect().1,
+        h.pair()
+    );
+    let measure = || {
+        let start = Instant::now();
+        let reply = h.post("owner/file_rows", &headers, &req);
+        let elapsed = start.elapsed();
+        let page = parse(reply.split_once("\r\n\r\n").unwrap().1);
+        assert_eq!(page["head"]["lines"], 5000);
+        assert_eq!(page["rows"].as_array().unwrap().len(), 80);
+        assert_eq!(page["rows"][0]["head"]["tokens"][0][2], "comment");
+        elapsed
+    };
+    let cold = measure();
+    let mut warm = [(); 11].map(|_| measure());
+    warm.sort();
+    println!(
+        "5,000 lines, 80 rows, cold {cold:?}, cached median {:?}",
+        warm[5]
+    );
+}

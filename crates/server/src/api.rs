@@ -36,6 +36,7 @@ fn random_key() -> Result<String> {
 pub struct Api {
     pub(super) store: Store,
     pub(super) code: Arc<Code>,
+    pub(super) viewer: Arc<viewer::Viewer>,
     pub(super) origin: String,
     pub(super) wait_limit: Option<Duration>,
     pub(super) settings: Arc<settings::Manager>,
@@ -69,6 +70,7 @@ impl Api {
             store: settings.store.clone(),
             settings,
             code,
+            viewer: Default::default(),
             agent: agent.into(),
             directory: dir.to_owned(),
             origin: format!("http://{}", address(port)),
@@ -380,6 +382,19 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
                 .await
                 .map(|events| json!({"events":events})),
         );
+    }
+    if matches!(name.as_str(), "file_rows" | "file_tree" | "markdown") {
+        return match api.viewer_request(&name, input).await {
+            Ok(bytes) => (
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                bytes,
+            )
+                .into_response(),
+            Err(error) => api.respond(Err(error)),
+        };
     }
     api.respond(api.owner(browser, &name, input).await)
 }

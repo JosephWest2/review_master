@@ -1,0 +1,397 @@
+use super::*;
+use rvw_git::{Budgets, Entry, FileRows, Notice, Row, SplitRow, Status};
+use rvw_intelligence::{Grammar, Limit, QUERY_VERSION, Styles, Token};
+use std::{
+    collections::VecDeque,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Layout {
+    #[default]
+    Unified,
+    Split,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Request {
+    path: String,
+    #[serde(default)]
+    layout: Layout,
+    #[serde(default)]
+    changes_only: bool,
+    #[serde(default)]
+    lines: Vec<[usize; 2]>,
+    #[serde(default)]
+    base_lines: Vec<[usize; 2]>,
+    #[serde(default)]
+    marks: bool,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+#[derive(PartialEq)]
+struct FileKey {
+    head: String,
+    base: Option<String>,
+    path: String,
+    budgets: Budgets,
+}
+
+struct File {
+    path: String,
+    previous: Option<String>,
+    status: Option<Status>,
+    comparison: bool,
+    data: FileRows,
+    base: Side,
+    head: Side,
+}
+
+// Small, byte-bounded LRU lists shared across sessions. No lock held
+// while reading objects, computing diffs, parsing, or serializing a page.
+struct Lru<K, V>(Mutex<VecDeque<(K, Arc<V>, usize)>>);
+impl<K, V> Default for Lru<K, V> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+impl<K: PartialEq, V> Lru<K, V> {
+    fn get(&self, key: &K) -> Option<Arc<V>> {
+        let mut list = self.0.lock().unwrap();
+        let i = list.iter().position(|(k, _, _)| k == key)?;
+        let item = list.remove(i)?;
+        let result = item.1.clone();
+        list.push_front(item);
+        Some(result)
+    }
+    fn insert(&self, key: K, value: V, cost: usize, budget: usize) -> Arc<V> {
+        let value = Arc::new(value);
+        if cost <= budget {
+            let mut list = self.0.lock().unwrap();
+            list.retain(|(k, _, _)| *k != key);
+            let mut bytes = list.iter().map(|x| x.2).sum::<usize>() + cost;
+            while bytes > budget || list.len() >= 64 {
+                bytes -= list.pop_back().unwrap().2;
+            }
+            list.push_front((key, value.clone(), cost));
+        }
+        value
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    files: Lru<FileKey, File>,
+    tokens: Lru<(String, Grammar, u32), Styles>,
+}
+
+impl Cache {
+    fn file(&self, reader: &Reader, revision: &Revision, path: &str) -> Result<Arc<File>> {
+        let key = FileKey {
+            head: revision.payload["head"]["manifest"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing snapshot"))?
+                .into(),
+            base: revision.payload["base"]["manifest"]
+                .as_str()
+                .map(String::from),
+            path: path.into(),
+            budgets: reader.budgets().clone(),
+        };
+        if let Some(file) = self.files.get(&key) {
+            return Ok(file);
+        }
+        let file = with_view(reader, revision, |view| {
+            let path = view.canonical(path);
+            let (before, after) = view.entries(path);
+            if (before.is_none() && after.is_none())
+                || before.into_iter().chain(after).any(|e| e.mode == 0o120000)
+            {
+                return Err(invalid(
+                    "Choose a file in this snapshot, not a symbolic link",
+                ));
+            }
+            let change = view.changed_paths().and_then(|c| c.get(path));
+            let previous = change.and_then(|c| c.previous.clone());
+            let data = view.rows(path).map_err(read_error)?;
+            let left = || {
+                self.side(previous.as_deref().unwrap_or(path), before, &data, |r| {
+                    r.base
+                })
+            };
+            let right = || self.side(path, after, &data, |r| r.head);
+            // A large comparison needs two independent parses. Join before
+            // publishing the page so the two viewer permits bound all work.
+            let (base, head) = if data.rows.len() >= 2000
+                && before.zip(after).is_some_and(|(a, b)| a.id != b.id)
+            {
+                std::thread::scope(|scope| {
+                    let worker = std::thread::Builder::new().spawn_scoped(scope, left);
+                    let head = right();
+                    let base = worker.ok().and_then(|w| w.join().ok()).unwrap_or_else(left);
+                    (base, head)
+                })
+            } else {
+                (left(), right())
+            };
+            Ok(File {
+                path: path.into(),
+                previous,
+                base,
+                head,
+                status: change.map(|c| c.status),
+                comparison: view.base.is_some(),
+                data,
+            })
+        })?;
+        let rows = &file.data.rows;
+        let size = file.base.styles.as_ref().map_or(0, |s| s.bytes())
+            + file.head.styles.as_ref().map_or(0, |s| s.bytes())
+            + rows.capacity() * size_of::<Row>()
+            + rows
+                .iter()
+                .map(|r| r.text.capacity() + r.ending.capacity() + 32)
+                .sum::<usize>();
+        Ok(self.files.insert(key, file, size, 10 << 20))
+    }
+
+    fn side(
+        &self,
+        path: &str,
+        entry: Option<&Entry>,
+        file: &FileRows,
+        number: fn(&Row) -> Option<usize>,
+    ) -> Side {
+        let mut side = Side::default();
+        let Some(entry) = entry else {
+            return side;
+        };
+        let rows = || file.rows.iter().filter(|r| number(r).is_some());
+        side.lines = rows().next_back().and_then(number).unwrap_or(0);
+        side.language = Grammar::detect(path, rows().next().map_or("", |r| &r.text));
+        let Some(grammar) = side.language else {
+            return side;
+        };
+        if side.lines == 0 || file.notices.contains(&Notice::InvalidUtf8) {
+            return side;
+        }
+        let key = (entry.id.clone(), grammar, QUERY_VERSION);
+        if let Some(styles) = self.tokens.get(&key) {
+            side.styles = Some(styles);
+            return side;
+        }
+        let mut source = String::new();
+        for row in rows() {
+            source.push_str(&row.text);
+            source.push_str(&row.ending);
+        }
+        match grammar.highlight(&source, Instant::now() + Duration::from_millis(500)) {
+            Ok(styles) => {
+                let cost = styles.bytes();
+                side.styles = Some(self.tokens.insert(key, styles, cost, 4 << 20));
+            }
+            Err(reason) => side.limit = Some(reason),
+        }
+        side
+    }
+
+    pub(super) fn page(
+        &self,
+        reader: &Reader,
+        revision: &Revision,
+        req: Request,
+    ) -> Result<Vec<u8>> {
+        let limit = req.limit.unwrap_or(128);
+        if !(1..=512).contains(&limit) || req.lines.len() + req.base_lines.len() > 256 {
+            return Err(invalid("Use 1 to 512 rows and at most 256 ranges"));
+        }
+        let file = self.file(reader, revision, &req.path)?;
+        let data = &file.data;
+        let (base, head) = (&file.base, &file.head);
+        let before = selection(base.lines, req.base_lines)?;
+        let after = selection(head.lines, req.lines)?;
+        let mut layout = match req.layout {
+            Layout::Split if file.comparison => data.split(),
+            _ => data
+                .rows
+                .iter()
+                .map(|r| SplitRow {
+                    left: r.base.map(|_| r),
+                    right: r.head.map(|_| r),
+                })
+                .collect(),
+        };
+        let changed = |r: &SplitRow| {
+            file.comparison
+                && r.left
+                    .or(r.right)
+                    .is_some_and(|v| v.base.is_none() || v.head.is_none())
+        };
+        if req.changes_only && file.comparison {
+            let mut keep = vec![false; layout.len()];
+            for (i, row) in layout.iter().enumerate() {
+                if changed(row) {
+                    keep[i.saturating_sub(3)..(i + 4).min(layout.len())].fill(true);
+                }
+            }
+            let mut flags = keep.into_iter();
+            layout.retain(|_| flags.next().unwrap());
+        }
+        let total = layout.len();
+        let selected = |r: &SplitRow| {
+            (
+                r.left.and_then(|v| v.base).is_some_and(|n| before[n]),
+                r.right.and_then(|v| v.head).is_some_and(|n| after[n]),
+            )
+        };
+        let offset = req
+            .offset
+            .unwrap_or_else(|| {
+                layout
+                    .iter()
+                    .position(|r| selected(r) != (false, false))
+                    .unwrap_or(0)
+            })
+            .min(total);
+        let marks = req.marks.then(|| {
+            let mut marks = Marks::default();
+            for (i, row) in layout.iter().enumerate() {
+                let (a, b) = selected(row);
+                if a {
+                    mark(&mut marks.base, i);
+                }
+                if b {
+                    mark(&mut marks.head, i);
+                }
+                if changed(row) {
+                    mark(&mut marks.changes, i);
+                }
+            }
+            marks
+        });
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        for r in layout.iter().skip(offset).take(limit) {
+            if bytes >= 256 * 1024 {
+                break;
+            }
+            let (a, b) = selected(r);
+            bytes += r.left.map_or(0, |v| v.text.len()) + r.right.map_or(0, |v| v.text.len());
+            rows.push(DisplayRow {
+                changed: changed(r),
+                base: r.left.map(|v| base.cell(v, v.base.unwrap(), a)),
+                head: r.right.map(|v| head.cell(v, v.head.unwrap(), b)),
+            });
+        }
+        let next = offset + rows.len();
+        json(Page {
+            path: &file.path,
+            previous: file.previous.as_deref(),
+            status: file.status,
+            comparison: file.comparison,
+            before: &data.before,
+            after: &data.after,
+            notices: &data.notices,
+            base,
+            head,
+            offset,
+            total,
+            next: (next < total).then_some(next),
+            rows,
+            marks,
+        })
+    }
+}
+
+fn selection(count: usize, mut ranges: Vec<[usize; 2]>) -> Result<Vec<bool>> {
+    let mut result = vec![false; count + 1];
+    ranges.sort_unstable();
+    let mut last = 0;
+    for [a, b] in ranges {
+        if a == 0 || a > b || b > count {
+            return Err(invalid("Range is outside the file"));
+        }
+        if b > last {
+            result[a.max(last + 1)..=b].fill(true);
+            last = b;
+        }
+    }
+    Ok(result)
+}
+
+fn mark(ranges: &mut Vec<[usize; 2]>, i: usize) {
+    if let Some([_, last]) = ranges.last_mut()
+        && *last + 1 == i
+    {
+        *last = i;
+    } else {
+        ranges.push([i, i]);
+    }
+}
+
+#[derive(Serialize, Default)]
+struct Marks {
+    changes: Vec<[usize; 2]>,
+    base: Vec<[usize; 2]>,
+    head: Vec<[usize; 2]>,
+}
+
+#[derive(Serialize, Default)]
+struct Side {
+    language: Option<Grammar>,
+    lines: usize,
+    limit: Option<Limit>,
+    #[serde(skip)]
+    styles: Option<Arc<Styles>>,
+}
+impl Side {
+    fn cell<'a>(&self, r: &'a Row, line: usize, selected: bool) -> Cell<'a> {
+        Cell {
+            line,
+            selected,
+            text: &r.text,
+            ending: &r.ending,
+            tokens: self
+                .styles
+                .as_ref()
+                .map_or_else(Vec::new, |s| s.tokens(line, &r.text)),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Cell<'a> {
+    line: usize,
+    selected: bool,
+    text: &'a str,
+    ending: &'a str,
+    tokens: Vec<Token>,
+}
+#[derive(Serialize)]
+struct DisplayRow<'a> {
+    changed: bool,
+    base: Option<Cell<'a>>,
+    head: Option<Cell<'a>>,
+}
+#[derive(Serialize)]
+struct Page<'a> {
+    path: &'a str,
+    previous: Option<&'a str>,
+    status: Option<Status>,
+    comparison: bool,
+    before: &'a Option<Entry>,
+    after: &'a Option<Entry>,
+    notices: &'a [Notice],
+    base: &'a Side,
+    head: &'a Side,
+    offset: usize,
+    total: usize,
+    next: Option<usize>,
+    rows: Vec<DisplayRow<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    marks: Option<Marks>,
+}

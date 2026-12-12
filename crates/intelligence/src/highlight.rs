@@ -1,0 +1,290 @@
+use super::*;
+use tree_sitter::{QueryCursor, QueryCursorOptions, QueryCursorState, StreamingIterator};
+
+/// A one-based, inclusive range of Unicode scalars and its capture name.
+pub type Token = (usize, usize, &'static str);
+
+/// A byte per source byte including line terminators. Only convert the
+/// requested lines to wire tokens. No trees or source strings in this cache.
+pub struct Styles {
+    names: &'static [&'static str],
+    classes: Vec<u8>,
+    starts: Vec<u32>,
+}
+
+impl Styles {
+    pub fn bytes(&self) -> usize {
+        self.classes.capacity() + self.starts.capacity() * size_of::<u32>()
+    }
+    pub fn tokens(&self, line: usize, text: &str) -> Vec<Token> {
+        let start = self.starts[line - 1] as usize;
+        let styles = &self.classes[start..start + text.len()];
+        let mut tokens = Vec::new();
+        let mut last = 0;
+        let mut first = 0;
+        for (col, style) in text
+            .char_indices()
+            .map(|(i, _)| styles[i])
+            .chain([0])
+            .enumerate()
+        {
+            if style != last {
+                if last != 0 {
+                    tokens.push((first, col, self.names[last as usize - 1]));
+                }
+                last = style;
+                first = col + 1;
+            }
+        }
+        tokens
+    }
+}
+
+impl Grammar {
+    pub fn highlight(self, source: &str, deadline: Instant) -> Result<Styles, Limit> {
+        // The block grammar expects a line terminator on ATX headings.
+        // Supply it only to the parser. Cells keep the original ending.
+        let padded;
+        let source = if self == Self::Markdown && !source.ends_with('\n') {
+            padded = format!("{source}\n");
+            &padded
+        } else {
+            source
+        };
+        let tree = self.parse(source, deadline)?;
+        let query = self.highlights();
+        let names = query.capture_names();
+        let mut classes = vec![0; source.len()];
+        let mut cursor = QueryCursor::new();
+        let mut check = |_: &QueryCursorState| progress(deadline);
+        let mut captures = cursor.captures_with_options(
+            query,
+            tree.root_node(),
+            source.as_bytes(),
+            QueryCursorOptions::new().progress_callback(&mut check),
+        );
+        // Captures arrive in source order. Inner captures (e.g. escapes)
+        // override the enclosing string. Bound work even for deeply nested input.
+        let mut remaining = 8 << 20;
+        while let Some((m, index)) = captures.next() {
+            let c = m.captures[*index];
+            let range = c.node.byte_range();
+            if range.len() > remaining {
+                return Err(Limit::Captures);
+            }
+            remaining -= range.len();
+            let class = if names[c.index as usize] == "none" {
+                0
+            } else {
+                c.index + 1
+            };
+            classes[range].fill(class.try_into().map_err(|_| Limit::Captures)?);
+        }
+        drop(captures);
+        if Instant::now() >= deadline {
+            return Err(Limit::Timeout);
+        }
+        if cursor.did_exceed_match_limit() {
+            return Err(Limit::Captures);
+        }
+        let starts = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(i, _)| (i + 1) as u32))
+            .collect();
+        Ok(Styles {
+            names,
+            classes,
+            starts,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn languages_and_positions() {
+        let cases = [
+            (
+                "file.rs",
+                "fn f() { let x = 42; }",
+                "fn",
+                "keyword",
+                "42",
+                "constant",
+            ),
+            (
+                "file.ts",
+                "export function f(a: number) { return 1; }",
+                "export",
+                "keyword",
+                "number",
+                "type",
+            ),
+            (
+                "file.tsx",
+                "const f = () => <b>x</b>;",
+                "const",
+                "keyword",
+                "b",
+                "tag",
+            ),
+            (
+                "file.jsx",
+                "function f() { return <b/>; }",
+                "return",
+                "keyword",
+                "b",
+                "tag",
+            ),
+            (
+                "file.js",
+                "function f() { return 42; }",
+                "function",
+                "keyword",
+                "42",
+                "number",
+            ),
+            (
+                "file.py",
+                "def f(): return 1",
+                "def",
+                "keyword",
+                "return",
+                "keyword",
+            ),
+            (
+                "file.go",
+                "package p\nfunc f() int { return 42 }",
+                "func",
+                "keyword",
+                "return",
+                "keyword",
+            ),
+            (
+                "x.c",
+                "int f() { return 1; }",
+                "int",
+                "type",
+                "return",
+                "keyword",
+            ),
+            (
+                "file.cpp",
+                "constexpr int f(){ return 42; }",
+                "constexpr",
+                "keyword",
+                "return",
+                "keyword",
+            ),
+            (
+                "F.java",
+                "public class F { int x = 1; }",
+                "class",
+                "keyword",
+                "int",
+                "type",
+            ),
+            (
+                "F.cs",
+                "public class F { int f(){ return 1; } }",
+                "class",
+                "keyword",
+                "return",
+                "keyword",
+            ),
+            (
+                "f.php",
+                "<?php function f(){ return 1; }",
+                "function",
+                "keyword",
+                "return",
+                "keyword",
+            ),
+            ("f.md", "# Title", "#", "punctuation", "Title", "text.title"),
+            (
+                "f.json",
+                r#"{"k":42,"b":true}"#,
+                "42",
+                "number",
+                "true",
+                "constant",
+            ),
+            (
+                "Cargo.lock",
+                "k = 42 # note",
+                "42",
+                "number",
+                "#",
+                "comment",
+            ),
+            ("f.yaml", "k: 42 # note", "42", "number", "#", "comment"),
+            (
+                "f.html",
+                r#"<b class="test">x</b>"#,
+                "b",
+                "tag",
+                "class",
+                "attribute",
+            ),
+            (
+                "f.css",
+                "p { color: red; }",
+                "p",
+                "tag",
+                "color",
+                "property",
+            ),
+            (
+                "run",
+                "#!/usr/bin/env bash\nif true; then echo yes; fi",
+                "if",
+                "keyword",
+                "then",
+                "keyword",
+            ),
+        ];
+        for (path, source, a, ca, b, cb) in cases {
+            let g = Grammar::detect(path, source.lines().next().unwrap()).unwrap();
+            let styles = g
+                .highlight(source, Instant::now() + Duration::from_secs(3))
+                .unwrap();
+            for (word, class) in [(a, ca), (b, cb)] {
+                let byte = source.find(word).unwrap();
+                let line = source[..byte].matches('\n').count() + 1;
+                let col = source[..byte].rsplit('\n').next().unwrap().chars().count() + 1;
+                let tokens = styles.tokens(line, source.lines().nth(line - 1).unwrap());
+                assert!(
+                    tokens
+                        .iter()
+                        .any(|&(s, e, c)| s <= col && col <= e && c.starts_with(class)),
+                    "{path} {word} {tokens:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_columns_across_crlf_and_limits() {
+        let g = Grammar::Rust;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let s = "/* 🥝\r\n🍐e\u{301} */ fn x() {}";
+        let h = g.highlight(s, deadline).unwrap();
+        let tokens = h.tokens(2, s.lines().nth(1).unwrap());
+        assert_eq!(tokens[0], (1, 6, "comment"));
+        assert_eq!(tokens[1], (8, 9, "keyword"));
+        assert!(matches!(
+            g.highlight(s, Instant::now()),
+            Err(Limit::Timeout)
+        ));
+        for long in ["x".repeat(16385), "x\n".repeat(524289)] {
+            assert!(matches!(g.highlight(&long, deadline), Err(Limit::Size)));
+        }
+        assert_eq!(
+            Grammar::detect("run", "#!/usr/bin/env -S python3.11 -u"),
+            Some(Grammar::Python)
+        );
+        assert_eq!(Grammar::detect("run", "plain"), None);
+    }
+}

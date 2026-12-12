@@ -185,7 +185,9 @@ flowchart LR
     t5 --> b1
 ```
 
-The changed files are ready when `submit_review` returns. The rest of the snapshot is indexed in the
+This diagram shows the intended indexing pipeline. Today the daemon prepares a file
+when the [viewer](viewer-api.md) first requests it, including a prefetch. In the planned
+pipeline the changed files are ready when `submit_review` returns. The rest of the snapshot is indexed in the
 background, nearest files first. Navigation works at once and gets more complete over the next
 seconds. The UI shows when indexing is still running.
 
@@ -218,6 +220,20 @@ as a deletion plus an addition.
 The daemon parses each blob with tree-sitter and runs the grammar's highlight query. The result is a
 compact list of tokens per line, cached by blob id and grammar version. The client applies the
 tokens as it draws rows. It never parses.
+
+The daemon ships grammars for the ten proposed first-class languages, JSX and TSX,
+Markdown blocks, JSON, TOML, YAML, HTML, CSS and shell. It uses the filename or
+extension first and then checks the first line for an interpreter or PHP opening tag.
+The current parser ceiling is 1 MiB and 16 KiB per line. Parsing and querying share a
+500 ms deadline per side and an 8 MiB ceiling on cumulative capture lengths. Exceeding
+a limit gives plain text and an explicit reason. These limits leave the Git reader's
+larger line comparison limits intact.
+
+An in-memory LRU holds up to 4 MiB of styles by blob id, language and query version.
+The grammar version is fixed for the life of the process. A second LRU holds up to
+10 MiB of file rows and styles by the saved manifests, path and reader budgets. Neither
+holds more than 64 entries. Up to two viewer requests prepare data at once. A large
+diff can parse the two versions concurrently.
 
 The same parse tree also yields:
 
@@ -259,8 +275,9 @@ every place Markdown appears. *(Proposed: a CommonMark parser with the GitHub ex
   READMEs commonly use are kept (line breaks, `details`, keyboard keys, images from the
   repository). Everything else is shown as text. Scripts, styles and frames never reach the page.
 
-Text written by agents (titles, notes, replies, answers) goes through the same renderer with a
-tighter setting: no HTML at all and no images.
+The [restricted renderer](viewer-api.md#markdown) for agent text uses pulldown-cmark.
+It discards HTML, uses only image descriptions and provides link destinations as
+inert text. Rich repository document rendering and diagram drawing are later work.
 
 How it looks in the viewer is in [ui.md](ui.md#markdown).
 

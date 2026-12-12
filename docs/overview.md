@@ -406,12 +406,11 @@ The daemon reads source code, takes input from agents and may hold a model key.
   applies at once. This is deliberate. Every change is shown in the UI with who made it and an undo,
   and a review records the rules it was submitted under. Keys can be set but never read back.
 
-**To be specified before the daemon serves code** *(raised by an outside review, 2026-12-11)*:
-
-- that a path can never lead outside the repository or directory that was opened, symbolic links
-  included;
-- how links and images in rendered Markdown are handled, so that showing a document sends nothing
-  anywhere.
+The [viewer API](viewer-api.md) accepts only paths in the saved snapshots of the selected
+review revisions. It reads content by id. A symlink can appear in the explorer, but the
+viewer refuses to open or follow it. Restricted Markdown produces text and layout events.
+Links show their destinations as text and images contribute only their descriptions.
+Opening a document makes no requests to those destinations.
 
 ## Where each requirement is addressed
 

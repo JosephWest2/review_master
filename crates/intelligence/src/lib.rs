@@ -1,4 +1,6 @@
 //! Parsing, highlighting and navigation within a snapshot.
+mod highlight;
+pub use highlight::{Styles, Token};
 use serde::Serialize;
 use std::{ops::ControlFlow, sync::OnceLock, time::Instant};
 pub use tree_sitter;

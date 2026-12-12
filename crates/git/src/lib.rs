@@ -341,6 +341,12 @@ impl Reader {
         self.timeout = self.timeout.min(timeout);
         self
     }
+    pub fn budgets(&self) -> &Budgets {
+        &self.budgets
+    }
+    pub fn saved(&self, revision: &rvw_core::Revision) -> Result<(Snapshot, Option<Snapshot>)> {
+        self.operation().snapshots(revision)
+    }
     pub fn snapshot(&self, at: &str) -> Result<Snapshot> {
         let mut op = self.operation();
         if at == "WORKTREE" {

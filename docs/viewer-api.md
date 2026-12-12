@@ -28,7 +28,7 @@ and `after`. An entry on either side is null or `{id,mode,size}` with numeric Gi
 mode and byte size. An empty id means omitted bytes. Split paths at slash to build
 directories and count non-null statuses under each directory. Deletions remain
 visible and renames appear once at the new path. Without a comparison changed-only
-has no effect.
+has no effect. A page stops after 256 KiB of path bytes, including old names.
 
 ## file_rows
 
@@ -47,6 +47,14 @@ has no effect.
   to 512. To prefetch the next item, request its first page with its ranges, then
   use `next` as the offset for the following page. Keep revision, comparison, path,
   layout, filter and ranges fixed while paging.
+
+Set `marks:true` to also receive `marks:{changes,base,head}`. Each array contains
+zero-based inclusive display-row intervals across the **entire** filtered layout.
+`changes` marks changed rows. `base` and `head` mark the requested source ranges on
+their respective sides. To locate one source line, omit `offset` and send just
+`lines:[[n,n]]` or `base_lines:[[n,n]]`. Rows excluded by the filter have no
+display position. A page stops after 256 KiB of cell text, counting both sides.
+A row is always complete even when that takes the page over the threshold.
 
 The response has `path`, `previous`, `status`, `before`, `after`, `comparison`,
 `notices`, `offset`, `next`, `total` and `rows`. The counts are display rows after
@@ -77,3 +85,10 @@ Draw text literally. Nothing is HTML and no event requests a resource.
   alongside the label. It is inert text. Images reduce to their description.
 - `text` and `code` carry `text`. Other kinds are `soft_break`, `break`, `rule`
   and `task` (with `checked`). Raw HTML is omitted.
+
+
+A fenced code_block start can have `language` and `tokens` (an array of token lists,
+one per line of the concatenated text events in that block). Highlighting uses up to
+64 KiB of code and 500 ms per document. Outside that budget code stays plain.
+The parser accepts up to 1 MiB of Markdown, 32,768 events and 2 MiB of expanded link
+destinations per call. A larger request returns an error.
