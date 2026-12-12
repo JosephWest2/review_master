@@ -291,6 +291,13 @@ with those turned off: no hooks, no filters, no external diff or text conversion
 prompts, no fetching of objects that are missing, and system and global configuration ignored
 where they could name a program.
 
+**As built, 2026-12-12.** The hardened Git binary resolves revisions and merge bases,
+reads raw objects, index entries, attributes and ignore rules, and updates pin refs.
+This lets the reader stop a stalled operation even during pack decompression. Gitoxide
+decodes commits and trees, hashes and encodes objects, and computes histogram diffs.
+A working revision pins the existing checkout commit and reuses its blobs. The daemon
+stores other captured content and the manifest outside the repository. It creates no commit.
+
 ## D10: Assistant runtime
 
 **Question.** The built-in assistant is a model with tools. What runs the loop, and where do the

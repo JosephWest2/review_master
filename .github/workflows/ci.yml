@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -25,5 +25,19 @@ jobs:
       - run: rustc --version
       - run: make lint
       - run: make test
+      - name: Exercise the pre-2.45 transport guard with Ubuntu's Git
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          version=$(apt-cache madison git | awk '$3 ~ /^1:2[.]43[.]/ {print $3; exit}')
+          test -n "$version"
+          (
+            cd "$RUNNER_TEMP"
+            apt-get download "git=$version"
+            dpkg-deb -x git_*.deb distro
+          )
+          export PATH="$RUNNER_TEMP/distro/usr/bin:$PATH"
+          git --version
+          cargo test --locked -p rvw-git
       - run: make build
       - run: make notices

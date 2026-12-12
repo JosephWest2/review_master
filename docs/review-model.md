@@ -113,8 +113,8 @@ The viewer can show any snapshot of the code, compared with any other or with no
 [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons)). A review pins one such
 view, so that the reading list, the check-offs and the response all refer to the same thing.
 
-A revision names a **head** and, almost always, a **base**. The agent may pass any git revision (a branch, a tag,
-`HEAD~20`, a commit id). The daemon resolves both to commit ids when the review is submitted and
+A revision names a **head** and, almost always, a **base**. The agent can name a branch, a tag,
+`HEAD~20` or a commit id. The daemon resolves both to commit ids when the review is submitted and
 uses those ids from then on, so the review does not move if a branch moves.
 
 There are two ways to compare:
@@ -142,18 +142,23 @@ work submits the two ends.
 
 **Work that is not committed** can be submitted too, with `head: "WORKTREE"`. Agents often finish
 with a dirty tree, and many are told not to commit without being asked. The daemon snapshots the
-working tree (tracked changes and untracked files that are not ignored) into a commit object that is
-on no branch. It does not touch the index, the working tree or any branch. Untracked files are
-included only up to a size and count limit. Anything over the limit is left out and named in a
-warning, which keeps build output out. The limits do not recognise a secret: a small untracked
-file that is not ignored, such as a stray credentials file, is included like any other. So the
+working tree (tracked changes and untracked files that are not ignored) in a store it owns
+(proposed). It computes the captured tree id in memory when all content ids are known.
+Capturing leaves the working tree, index, objects and refs untouched. Files over the content
+budget keep their size and mode. Untracked paths beyond the count limit are omitted with a
+count and a sample of names. The limits do not recognise a secret. A small untracked file
+that is not ignored, such as a stray credentials file, is included like any other. So the
 result of the submission lists the untracked files that went in, and the review shows them.
 
 **Pinning.** The daemon creates a ref for each commit under `refs/review-master/` in the repository.
 Without it, git could delete the commits during garbage collection once a branch is rebased or
 removed. The refs are kept for as long as the review is in your history, and deleted when it is
-removed from it. Those refs, and the snapshot commit
-above, are the only things the daemon writes to a repository.
+removed from it. These refs are the only repository writes. Each revision has its own refs
+for the committed head, effective base and, if different, the requested base (proposed).
+For a working tree, the head ref protects the checkout's existing `HEAD` at capture time.
+That same commit is the parent for merge-base comparisons. Files outside its tree are
+kept in the daemon's store within the [reader limits](code-intelligence.md#reader-limits-proposed).
+A snapshot with omissions, unavailable bytes or raw filtered changes cannot satisfy the gate.
 
 ## Items
 
@@ -189,17 +194,19 @@ the answer and status alone.
 
 *(Proposed.)* Only you can remove an item you added. When an agent amends a list or supplies
 one for a new revision, it replaces the items agents added. Your items stay on the list with
-their check-offs. If the agent names the same target, the list shows one entry at the agent's
-chosen position, with the new note and priority. It keeps your id and shows you as the author.
+their check-offs. The first match after target preparation sets the position,
+note and priority. An agent returning your item's id keeps your mapped target. It keeps your id and shows you as the author.
 Your other items follow in their previous order. Check-offs still follow the content when the
 subject changes.
 
-The code kind can check coverage on submission, revision and amendment. An amendment with
-a list replaces the advice saved for that revision. Only the caller sees it in the result.
+The code kind checks coverage on submission, revision and amendments with items.
+Only the calling session sees that advice, in the receipt for that call.
 A file item covers the whole file, including a mode change, rename, binary change or empty file. A
 range covers only the changed lines inside it. A single line inside a large addition leaves the
 other lines uncovered. An unchanged file or range is valid context. Coverage creates no items,
-reader warnings or counts.
+reader warnings or counts. The code kind checks removed lines on the base side and added
+lines on the head side. A path with even one uncovered change appears once in the advice
+(proposed). An item that points only to context stays valid.
 
 ### A reading list while exploring
 
@@ -586,8 +593,10 @@ Your work carries forward by content, not by position:
 - **Items.** Each revision has its own copy. Omitting the list carries forward every item,
   including additions made while the revision was being prepared. The kind maps ranges to
   the new head. An explicit list replaces the agents' items, even if empty, and keeps
-  [your additions](#who-chooses-the-list) *(proposed)*. If an addition arrives while the
-  agent's replacement is being prepared, the caller gets a stale result and can try again.
+  [your additions](#who-chooses-the-list) *(proposed)*. If an addition arrives during revision preparation,
+  the store repeats the list merge against the latest list using the already prepared subject.
+  An inherited item whose target has gone stays on the list marked as no longer present.
+  It loses its check-off and never blocks a revision.
   Items that keep their ids keep their authors. The earlier revision keeps its list as it was.
 - **Check-offs.** A check-off carries over when everything the item pointed at is the same in the
   new revision. For changed lines that means the same removed lines and the same added lines, and
@@ -596,6 +605,12 @@ Your work carries forward by content, not by position:
   same text. So a check-off survives a rebase and edits elsewhere in the file, and a context file
   that was rewritten has to be read again. Otherwise the item returns to unread, with a badge
   saying it changed since you read it.
+  The code kind maps head ranges between heads and base ranges between bases (proposed).
+  It pairs replacement lines in order, as split view does. A range that loses an endpoint,
+  or an unavailable file, gets `missing: true` on its target. For a range over replaced
+  lines it compares the selected text and the opposite half of the replacement. For a
+  whole changed file it compares the additions, removals, status and modes. A binary or
+  summarised change uses the two exact file versions.
 - **Options.** A revision inherits the previous choices and whether they came from defaults,
   unless the agent supplies new ones. If policy changes the mode, inherited defaults follow it
   *(proposed)*.
@@ -634,7 +649,8 @@ response that is still inside its undo window. An agent reads how far you have r
 | `review.submitted`, `review.opened` | The agent submits; you open it for the first time |
 | `review.amended` | The agent changes the title or summary. Carries the fields that changed. |
 | `items.added` | You or an agent append items. Carries their ids and, for a review, the revision number. |
-| `reading_list.set`, `reading_list.removed` | An agent writes or replaces a repository list, or removes it. The set event includes its title and item ids. |
+| `reading_list.set`, `reading_list.removed` | An agent writes or replaces a repository list. You can remove it, or an agent can if none of the items are yours. The set event includes its title and item ids. |
+| `item.removed` | You remove one of your items and its check-off. Carries the item id and, for a review, the revision number. |
 | `items.amended` | The agent changes the reading list. Lists items whose priority was lowered or that were removed after you checked them off. |
 | `thread.created`, `comment.added` | You or an agent comment |
 | `thread.claimed` | An agent session claims a thread, or a claim lapses |
