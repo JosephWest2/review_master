@@ -294,7 +294,9 @@ People want different kinds of answer at different times: a two-line summary whi
 full detail when something matters. What the useful kinds are differs from person to person and
 will change as models do. So this is not a fixed feature. It is a thing you can add.
 
-A **selector** is a named choice that you define, shown as a small control in the chat panel. A
+A **selector** is a named choice that you define, shown in the chat panel as a drop-down list of
+its options. A list is used whatever the number of options, since a selector is a list and not a
+switch. A
 question box has no controls of its own and follows the panel or its own defaults
 ([D28](decisions.md#d28-model-effort-and-selectors-are-set-in-the-assistant-panel)). Each of its
 options carries a piece of prompt. Whichever option is selected, its
@@ -310,7 +312,8 @@ options = [
 ]
 ```
 
-That is the owner's example: a level of explanation with two settings. The second option's prompt
+That is the owner's example: a level of explanation. It has two options here, and a real one may
+well have more. The second option's prompt
 is empty, which is allowed. It means "say nothing extra", and with models as wordy as they are
 now, that may be all a detailed setting needs.
 

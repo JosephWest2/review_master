@@ -457,9 +457,9 @@ chat instead of in a box
   target.
 - Questions asked in place appear in it too, each with a link back to where it was asked.
 - The model and the effort are chosen by the message box. So are any
-  [selectors](assistant.md#selectors-your-own-switches-for-how-it-answers) you have added: small
-  controls of your own making, such as *Simple* or *Detailed*, each adding its text to what the
-  assistant is asked. There are none until you add one.
+  [selectors](assistant.md#selectors-your-own-switches-for-how-it-answers) you have added: each
+  is a drop-down list of options of your own making, such as *Simple* and *Detailed*, and the
+  chosen option adds its text to what the assistant is asked. There are none until you add one.
 - A question box has none of these controls. It uses what the panel is set to, or defaults of its
   own if you have chosen that
   ([D28](decisions.md#d28-model-effort-and-selectors-are-set-in-the-assistant-panel)).

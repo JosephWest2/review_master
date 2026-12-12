@@ -1139,6 +1139,8 @@ also be sent to the submitting agent. A box never changes what it is
 
 - The assistant panel has a place to pick the model and the effort, and to change any selectors
   you have set up (a verbosity choice, for example). It is beside the message box.
+- A selector is shown as a drop-down list. It is a list of options, not a pair of buttons, and it
+  may have any number of them.
 - A question box is never configured when you open it. Pressing `q` and then choosing a model
   would be a nuisance.
 - What a question box uses is one of two things, chosen by a setting:
