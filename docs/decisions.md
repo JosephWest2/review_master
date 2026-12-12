@@ -1094,7 +1094,8 @@ list above the fold. Nothing in the stored statuses changes.
 at or clicking the title shows it, or a card at the top right that is shown by default and can be
 hidden. Round 4 draws three arrangements.
 
-**What this needs from the model.** A review needs a summary field, written by the submitting
-agent, beside its title. The assistant needs an operation that writes or adds to a reading list,
-which is the same operation issue #17 adds for agents and for the reader.
+**What this needs from the model.** Nothing new for the summary: a review already carries one,
+written by the submitting agent ([mcp-api.md](mcp-api.md)). The assistant needs an operation that
+writes or adds to a reading list, which is the same operation issue #17 adds for agents and for
+the reader.
 
