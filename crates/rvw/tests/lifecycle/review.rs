@@ -2976,6 +2976,130 @@ fn check_item_after_amendment() {
 }
 
 #[test]
+fn missing_range_amendment_keeps_reader_item_distinct() {
+    for comparison in [false, true] {
+        amend_missing_range(comparison, true);
+    }
+}
+
+#[test]
+fn missing_range_amendment_keeps_check_until_retargeted() {
+    for comparison in [false, true] {
+        amend_missing_range(comparison, false);
+    }
+}
+
+fn amend_missing_range(comparison: bool, reader: bool) {
+    let home = Home::repo();
+    home.project("review.require_read=true");
+    home.change("a\nc\n");
+    if comparison {
+        home.git(&["mv", "f", "original"]);
+        home.git(&["commit", "-qm", "comparison base"]);
+        home.git(&["mv", "original", "f"]);
+    }
+    home.change("a\ndeleted\nb\nc\n");
+    let mut agent = Agent {
+        home: &home,
+        mcp: None,
+        pending: None,
+    };
+    let base = comparison.then_some("HEAD~1");
+    let first = agent.call(
+        "submit_review",
+        json!({"repo":home.root.path().join("repo"),"base":base,"head":"HEAD","mode":"blocking",
+               "items":[{"id":"lost","path":"f","lines":[[2,2]],"note":"Deleted text"}]}),
+    );
+    let id = &first["review_id"];
+    if reader {
+        home.owner(
+            "add_items",
+            json!({"review_id":id,"revision":1,
+                   "items":[{"id":"mine","path":"f","lines":[[3,3]],"note":"Read b"}]}),
+        );
+    }
+    home.change("a\nb\nc\n");
+    let revised = agent.call("submit_revision", json!({"review_id":id,"head":"HEAD"}));
+    let view = || home.owner("get_review", json!({"review_id":id,"revision":2}));
+    let approve = json!({"review_id":id,"revision":2,"option":"approve"});
+    let current = view();
+    let items = &current["revision"]["items"];
+    assert_eq!(
+        items[0]["target"],
+        json!({"path":"f","lines":[[2,2]],"missing":true})
+    );
+    if reader {
+        assert_eq!(items[1]["target"], json!({"path":"f","lines":[[2,2]]}));
+        assert_eq!(items[1]["added_by"]["by"], "human");
+    }
+    let check = |item: &Value| {
+        home.owner(
+            "check_item",
+            json!({"review_id":id,"revision":2,"item":item["id"],"target":item["target"],"read":true}),
+        );
+    };
+    let checked = if reader { &items[1] } else { &items[0] };
+    check(checked);
+    let checks = view()["checks"].clone();
+    assert!(checks[checked["id"].as_str().unwrap()].is_object());
+    if reader {
+        home.owner_status("respond", approve.clone(), 409);
+    }
+
+    let mut expected = revised["items"].clone();
+    expected[0]["section"] = json!("Moved");
+    let mut echo = expected.clone();
+    for item in echo.as_array_mut().unwrap() {
+        let fields = item.as_object_mut().unwrap();
+        fields.remove("added_by");
+        fields.remove("url");
+    }
+    let edit = json!({"review_id":id,"revision":2,"items":echo,"key":"move"});
+    let moved = agent.call("amend_review", edit.clone());
+    if reader {
+        home.owner_status("respond", approve.clone(), 409);
+    }
+    assert_eq!(view()["checks"], checks);
+    assert_eq!(moved["items"], expected);
+    assert_eq!(moved["warnings"], revised["warnings"]);
+    if comparison && !reader {
+        assert_eq!(moved["warnings"][0]["code"], "unlisted_changes");
+    }
+
+    // Omitting computed state and normalising the range also keeps the target.
+    let mut note = echo.clone();
+    note[0].as_object_mut().unwrap().remove("missing");
+    note[0]["path"] = json!(if comparison { "original" } else { "./f" });
+    note[0]["lines"] = json!([[2, 2], [2, 2]]);
+    note[0]["note"] = json!("New note");
+    expected[0]["note"] = note[0]["note"].clone();
+    let edited = agent.call(
+        "amend_review",
+        json!({"review_id":id,"revision":2,"items":note}),
+    );
+    assert_eq!(edited["items"], expected);
+    assert_eq!(view()["checks"], checks);
+
+    // An actual target edit must validate the new range even with the old flag.
+    echo[0]["lines"] = json!([[3, 3]]);
+    let changed = agent.call(
+        "amend_review",
+        json!({"review_id":id,"revision":2,"items":echo}),
+    );
+    assert!(changed["items"][0].get("missing").is_none());
+    assert_eq!(changed["items"][0]["lines"], json!([[3, 3]]));
+    if comparison {
+        assert_eq!(changed["warnings"][0]["code"], "range_outside_change");
+    }
+    assert_eq!(agent.call("amend_review", edit), moved);
+    let after = view();
+    assert!(after["checks"].get("lost").is_none());
+    home.owner_status("respond", approve.clone(), 409);
+    check(&after["revision"]["items"][0]);
+    home.owner("respond", approve);
+}
+
+#[test]
 fn check_item_after_list_replacement() {
     let home = Home::repo();
     let repo = home.root.path().join("repo");

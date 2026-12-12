@@ -256,7 +256,7 @@ impl Store {
                     None,
                     &mut list.items,
                     &keep,
-                    &previous,
+                    ItemSource::Addition(&previous),
                 )?;
             }
             validate_items(&list.items)?;

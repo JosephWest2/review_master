@@ -276,7 +276,9 @@ how many of its items you have read.
 
 Within a revision, an amendment keeps a check-off when the item id and prepared target
 stay the same. This includes moves and note edits even when the file was too large to
-capture. A different file or range starts unread even if the edits look identical.
+capture. A missing range stays missing when you move the item or edit its note, even
+if another line now occupies its old position. An item pointing to that line stays
+separate. A different file or range starts unread even if the edits look identical.
 Across revisions, [check-offs follow the content](#revisions).
 
 On both kinds of list, checking and unchecking apply to the item id and the place you saw.

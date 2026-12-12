@@ -329,7 +329,7 @@ impl Store {
                     Some(&base.revision),
                     &mut items,
                     &reader_items(&base.revision.items),
-                    &base.revision.items,
+                    ItemSource::Amendment(&base.revision.items),
                 )?;
                 let changes = base.kind.prepare_items(
                     &base.review.scope,
@@ -797,7 +797,7 @@ pub(super) fn merge_reader_items(
     revision: Option<&Revision>,
     items: &mut Vec<Item>,
     keep: &[Item],
-    existing: &[Item],
+    source: ItemSource<'_>,
 ) -> Result<()> {
     if keep.is_empty() {
         return Ok(());
@@ -811,14 +811,9 @@ pub(super) fn merge_reader_items(
         .filter(|i| !by_id.contains_key(&i.id))
         .cloned()
         .collect();
-    // Candidates can echo earlier items too. Preserve their provenance during
-    // normalization, even when only the owner's items are guaranteed to survive.
-    kind.prepare_items(
-        scope,
-        revision,
-        ItemSource::Addition(existing),
-        &mut candidates,
-    )?;
+    // An amendment must preserve missing targets before matching by place.
+    // A live reader range can now occupy the same line numbers.
+    kind.prepare_items(scope, revision, source, &mut candidates)?;
     let mut candidates = candidates.into_iter();
     let mut matched = BTreeSet::new();
     items.retain_mut(|item| {
@@ -926,7 +921,7 @@ impl RevisionPlan {
                     Some(&self.revision),
                     &mut items,
                     &keep,
-                    &self.base.revision.items,
+                    ItemSource::Addition(&self.base.revision.items),
                 )?;
             }
         }
