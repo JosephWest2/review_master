@@ -29,6 +29,14 @@ be:
   repository. Ignore files are honoured where they exist, and commits and comparisons are simply
   not available where there is no repository.
 
+A working tree changes, so it is handled as a series of fixed states. Each state is identified by
+its contents, and everything said about a snapshot (a location, a go-to-definition answer, a
+handle the assistant holds) is about one state. When files change on disk the daemon makes the
+next state. Files you are not looking at update quietly. The file you have open does not change
+under you: a notice says it changed on disk, and you switch when you choose. A location from an
+earlier state is carried forward by its quoted text, as a thread's anchor is, and is shown as
+moved or gone if the text is no longer there.
+
 Highlighting, outlines, the explorer, search, go-to-definition, references and the assistant all
 work on a snapshot. None of them needs anything else.
 
@@ -53,9 +61,10 @@ assume that a comparison exists.
 
 ## Reading git without a checkout
 
-The daemon opens the repository's object database and reads file contents by id. It never touches
-the working tree or the index, so it does not disturb an agent that is working in the same
-repository, and it works on a bare repository or any worktree.
+The daemon opens the repository's object database and reads file contents by id. It never writes
+to the working tree or the index, and reads the working tree only for a working-tree snapshot. So
+it does not disturb an agent that is working in the same repository, and it works on a bare
+repository or any worktree.
 
 A commit points to a tree, which maps each path to a blob id. A blob id is a hash of the file's
 contents. Two consequences follow:
@@ -163,8 +172,8 @@ Go-to-definition has to feel instant, so the work is moved ahead of the request 
 | When | What is done | Cost |
 | --- | --- | --- |
 | **Indexing**, in the background, once per file version | Parsing. Extracting definitions, scopes, imports and type relations. Adding names to the name index. | The expensive part. Cached by content id and never repeated. |
-| **When a file is served to the viewer** | Every identifier in that file is resolved through the steps in the diagram, and the answers are sent with the file's tokens. | A few lookups per identifier in data that is already in memory. Done for the open file, and ahead of time for the next item in the reading list. |
-| **When you press the key** | The client reads the answer it already has and navigates. | No request to the daemon. |
+| **When a file is served to the viewer** | Every identifier in that file is resolved through the steps in the diagram. The answers follow the file's tokens in the same response, so they never hold up the first paint. For a name matched by name alone, what is sent is that fact and not the candidates. | A few lookups per identifier in data that is already in memory. Done for the open file, and ahead of time for the next item in the reading list. |
+| **When you press the key** | The client reads the answer it already has and navigates. | No request to the daemon, except for a name-only match, whose list of candidates is one lookup. |
 
 So the decision steps in the diagram do run per identifier, but they run when the file is loaded,
 not when you ask, and each step is a lookup in a table that indexing already built. Nothing is
@@ -175,8 +184,9 @@ Two cases still go to the daemon when you ask, and each is a single lookup with 
 
 - **A file whose answers are not ready yet**, for example one opened a moment ago in a large
   repository.
-- **A name-only match while the background index is still filling.** The answer sent with the file
-  is marked provisional, and asking again fetches the current one.
+- **A name matched by name alone.** The file's answers record that it is a name-only match. The
+  list of candidates is fetched when you ask, which also means it is current while the
+  background index is still filling.
 
 Having the answers in the client is what makes pointing work. There is no text cursor: the code
 under the mouse pointer is what a key acts on ([ui.md](ui.md#pointing-not-a-cursor)). As the
@@ -188,7 +198,10 @@ language server is the exception: it answers when asked, and its speed is its ow
 
 ### Tier 0: the parser
 
-Always on, no setup, works on both the base and the head side.
+Always on, no setup, works on both the base and the head side. The head snapshot is indexed in
+the background. On the base side, the files the change touches are parsed with it, and the rest
+are parsed when a base-side lookup first needs them. Most of them have the same contents as at
+the head and are already in the cache.
 
 For each blob the daemon extracts, with tree-sitter queries:
 
@@ -296,10 +309,16 @@ Precision should not need a command when the means for it are already on the mac
 snapshot is opened, the daemon looks for two things.
 
 **An index file that already exists.** If the repository or working tree contains an index in a
-standard format (a SCIP or LSIF file in the usual place, or a `tags` file), the daemon uses it
-without being asked. It applies the same check as for an attached index, file by file: the index is
-trusted for a file only where it matches that file's contents in the snapshot, so a stale index
-helps where it is still right and is ignored where it is not.
+standard format (a SCIP or LSIF file in the usual place), the daemon uses it without being asked.
+An index found inside the snapshot is repository content like any other file, so it is checked
+before it is believed, at both ends of every answer: the file the name is in has to match what
+the index recorded, and so does the file the answer points into. Where either does not match,
+tier 0 answers. So a stale index helps where it is still right and is ignored where it is not.
+Answers from a found index are labelled as coming from an index in the repository, which is a
+different label from one that you or your agent attached.
+
+A `tags` file, where there is one, is one more source of name matches. It records names and not
+meaning, so its answers are lists, like any other lookup by name.
 
 This will not find much. Most toolchains do not leave a portable index on disk. At the time of
 writing, rust-analyzer keeps its analysis in memory, clangd's on-disk index is in its own format,
@@ -336,7 +355,8 @@ definition, reference and hover requests to it.
 
 Costs: a warm-up of seconds to minutes, significant memory, and nothing for the base side. Some
 language servers run build scripts and macros from the repository, which means executing code from
-the change being reviewed. This tier is therefore enabled per repository, by you.
+the change being reviewed. This tier is therefore off until it is turned on for a repository.
+That is a setting, so you can turn it on or ask an agent to.
 
 ### Prior art
 
@@ -441,5 +461,5 @@ Proposed bar for a first-class language:
 | Lookup time with a warm index | under 50 ms at the 95th percentile |
 
 A language that misses the bar is not listed as first class. It still gets tier 0, and its results
-are labelled as best matches more often. The UI does not push the optional tiers: they are there for
-people who look for them.
+are labelled as best matches more often. The UI does not push the optional tiers. The most it does is the
+small offer described under [Using what is already there](#using-what-is-already-there).

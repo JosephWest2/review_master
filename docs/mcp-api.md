@@ -81,7 +81,7 @@ and `session` fields in `submit_review` are labels for the UI on top of that.
 | `get_guidelines` | Returns the priority rubric, the suggested note length and the gate rules for a repository. Worth reading once per repository. Not required before submitting. |
 | `submit_review` | Submits a code change for review |
 | `amend_review` | Changes the title, summary or items of a review that has no response yet |
-| `submit_revision` | Adds a new pair of commits to an existing review, after fixes |
+| `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
 | `get_review` | Returns the current state: status, marks, threads, response |
 | `wait_for_feedback` | Waits for events past a cursor, on one or more reviews |
 | `reply_to_thread` | Claims a thread, replies to it, or marks it addressed or declined |
@@ -412,10 +412,12 @@ most is the shortest one: `rvw .` in a project directory.
 | `rvw mcp` | Runs the stdio MCP shim |
 | `rvw <path>` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
 | `rvw` | With no arguments, opens the UI on the inbox |
-| `rvw open <review>` | Opens a review. With `--at <revision>` and `--compare <revision>`, opens a repository at any commit, compared with any other. |
+| `rvw open <review>` | Opens a review |
+| `rvw <path> --at <revision> --compare <revision>` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
 | `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
 | `rvw status <review>` | Prints the current state as JSON |
+| `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, after you picked that option. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
 | `rvw gate <commit>` | Exits 0 only if the commit's tree is the approved head of a blocking review. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |

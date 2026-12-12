@@ -53,12 +53,12 @@ approach does it best?
 
 **Method.** A static page fed by rows and tokens exported from spike 1. Build the custom renderer,
 and the same view in CodeMirror 6 as one read-only document with removed lines interleaved. Both
-must have: the target under the pointer (found through wrapped lines, tabs, split view and removed
-lines, and kept correct while scrolling), a blurb that opens under any line, selection and copy
+must have: the target under the pointer (found through wrapped lines, tabs, text that is not
+ASCII, split view and removed lines, and kept correct while scrolling), a blurb that opens under any line, selection and copy
 across off-screen rows, search in the file, wrapped lines, unified and split view. Measure time to
 paint, time to paint from a cold page load, frame times while scrolling, and frame times while
 moving the pointer across code, on files of 500, 5,000 and 20,000 lines, in Chromium, Firefox and
-WebKitGTK. Try each with a screen reader and with the keyboard alone, and note what is missing
+WebKitGTK, and in Safari on macOS. Try each with a screen reader and with the keyboard alone, and note what is missing
 ([D15](decisions.md#d15-pointing-not-a-cursor)).
 
 **Decides.** [D2](decisions.md#d2-code-viewer), and gives the first evidence for
@@ -100,7 +100,8 @@ A non-blocking review, end to end.
 - The web client: inbox, reading list with priorities and notes, the code viewer in the default
   view, the file explorer with reveal. A desktop notification when a review arrives.
 - The settings registry exists from the first commit, with `rvw config`, `find_settings` and
-  `change_settings`. Nothing reads a tunable constant from anywhere else.
+  `change_settings`, and with the change notice and its undo, since the notice is what stands in
+  for a confirmation. Nothing reads a tunable constant from anywhere else.
 - The core schema and the kind interface exist from the first commit, with `code` as the only
   implementation. Before the schema is fixed, the interface is written out on paper for `question`
   and `plan`, to catch assumptions about code early.
@@ -122,8 +123,11 @@ tool.
   `reply_to_thread`, `list_reviews`.
   Agent presence in the header.
 - Changes-only and split views, the file finder, the command palette.
-- The keymap, with every action a named, rebindable command.
-- The settings page, and the change notice with undo.
+- The remaining view commands: the whitespace, fold and wrap toggles, go to a line, and the
+  signature shown when the pointer rests on a name.
+- The keymap, with every action a named, rebindable command, and its defaults tested in each
+  browser and on each platform.
+- The settings page.
 
 **Done when** the owner leaves comments on a non-blocking review and an agent picks them up and
 replies without the owner pasting anything into chat.
@@ -136,7 +140,8 @@ in each candidate.
 - Marks, the gate, verdicts with the undo window, live feedback and held drafts.
 - Revisions: `submit_revision`, carrying items, marks and threads forward by content, interdiff.
 - `amend_review`, `withdraw_review`, `rvw gate`.
-- Repository rubric and policy under `.review-master/`, read from the default branch.
+- Repository rubric and policy under `.review-master/`, read from the default branch. The record
+  in a review's header of the rules it was submitted under.
 
 **Done when** a change goes from submission through requested changes to approval with the agent
 waiting the whole time and no manual relay.
@@ -156,7 +161,8 @@ answer.
 - Connecting the assistant: the chat panel lists what is available and you pick. Nothing is used
   before that.
 - Running through a coding agent's client, for each agent that passes the checks in
-  [D10](decisions.md#d10-assistant-runtime): terms, lock-down and cost.
+  [D10](decisions.md#d10-assistant-runtime): terms, lock-down and cost. The credential made for
+  one started session.
 - The assistant loop, its read tools with handles, its show tools, and the location check.
 - Asking in place with `q`, the chat panel, view context, highlights and tours.
 - A set of test questions with known answers on a real review, to measure the correctness of
@@ -177,7 +183,8 @@ reading it in an editor.
 - Moved-block detection, suggested changes in comments.
 - Packaging in the shell chosen after M2, if one was chosen.
 - Callbacks for orchestrators.
-- Show tools over MCP, so an outside agent can offer locations and tours.
+- Show tools over MCP, so an outside agent can offer locations and tours, with the rule for
+  consent.
 
 ### M7: plugins
 
@@ -195,7 +202,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Port.** What is the daemon's fixed port? | M1 |
 | **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? Until this is answered, `c` has nowhere to send a comment when there is no review. | M2 |
 | **Changing code from inside.** Asking an agent for a change from the viewer and reading the result as a diff is under consideration ([D14](decisions.md#d14-changing-code-from-inside-review-master)). Is it wanted? | After M5 |
-| **Who answers questions.** Should questions go to the submitting agent, or an attached one, with no model run by Review Master itself? ([D16](decisions.md#d16-who-answers-a-question)) | Spike 3 for the evidence; M2 for the answer, since it decides what `q` does |
+| **Who answers questions.** Should questions go to the submitting agent, or an attached one, with no model run by Review Master itself? ([D16](decisions.md#d16-who-answers-a-question)) | Spike 3 for the evidence; M2 for the answer, since it decides whether `q` ships in M2 with comments or in M5 with a built-in assistant |
 | **Plain click.** Should a plain click on a name go to its definition, as a link does, or only `Ctrl`-click and `g`? ([D15](decisions.md#d15-pointing-not-a-cursor)) | M2 |
 | **Without a pointer.** Is a target set by jumps and search enough for keyboard-only use and for a screen reader? ([D15](decisions.md#d15-pointing-not-a-cursor)) | Spike 2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |

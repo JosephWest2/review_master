@@ -97,7 +97,7 @@ flowchart TB
     client <-->|"HTTP and event stream"| api
     git --> repo
     intel -.->|"optional"| precise["SCIP index or language server"]
-    asst -.->|"optional, your key"| provider["Model provider"]
+    asst -.->|"optional, the connection you chose"| provider["Model provider"]
 ```
 
 ### The seven ideas the design rests on
@@ -113,7 +113,7 @@ diff. Comparing it with nothing is just as valid, so exploring a code base and r
 are the same viewer. See [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons).
 
 **2. The agent supplies the reading order; the tool guarantees nothing is hidden.** The agent
-submits a list of files and line ranges at high, medium or low priority, each with a note of at most
+submits a list of files and line ranges at high, medium or low priority, each with a note of about
 three sentences. The daemon compares that list against the real diff. Any changed code the agent
 left out still appears, marked *unlisted*, and has to be checked like the rest. The rubric for what high, medium and low mean is shared
 between you and the agents. See [review-model.md](review-model.md).
@@ -201,7 +201,8 @@ exists and can be measured in each candidate. Full reasoning: [decisions.md](dec
 
 ## Decisions that need the owner
 
-Everything in these documents is a proposal. These six choices shape the most work. Each has a
+Most of what is in these documents is a proposal. The exceptions are the decisions marked
+accepted in [decisions.md](decisions.md). These six choices shape the most work. Each has a
 recommendation, and the reasoning is in [decisions.md](decisions.md) under the same number.
 
 | | Decision | Recommendation |
@@ -305,10 +306,13 @@ to contain a hostile one. That limit is stated where it matters, in
 [D4](decisions.md#d4-enforcing-a-blocking-review).
 
 - **Network.** It listens on the loopback interface only and checks the `Host` and `Origin` headers.
-- **Two credentials.** Agents use a token that the MCP shim reads from a file only you can read. The
-  browser uses a separate session, set up once by pairing. The token is the boundary for which
-  repositories can be read: a repository is registered the first time a holder of the token submits
-  a review for it, and the daemon can also be restricted to listed directories.
+- **Separate credentials.** Agents use a token that the MCP shim reads from a file only you can
+  read. The browser uses a separate session, set up once by pairing. A coding agent's client
+  that Review Master itself starts gets a third kind, made for one session, which opens the
+  assistant's tools and nothing else. The agents' token is the boundary for which repositories
+  can be read: a repository is registered the first time a holder of the token submits a review
+  for it, or you open it with `rvw`, and the daemon can also be restricted to listed
+  directories.
 - **No repository code runs.** The parser tier and the attached-index tier never execute anything
   from a repository. When the daemon has to call the `git` binary, it does so with hooks, filters
   and external programs turned off. The live language server tier can run repository code (build
@@ -317,10 +321,13 @@ to contain a hostile one. That limit is stated where it matters, in
   (titles, notes, replies, answers, plans) is rendered as a restricted form of markdown: no HTML, no
   remote images, and links that show where they go. The client runs under a content security policy
   that allows no remote resources.
-- **The assistant.** It is off until you connect it, and it uses only the key, login or local
-  model you picked. The daemon does not search for credentials. Its tools are read-only and it has
-  no network tools. A key stays in the daemon. When it runs through a coding agent's client, that
-  client's own tools are switched off and it is started outside the repository. Code is sent to a
+- **The assistant.** It is off until it is connected, and it uses only the key, login or local
+  model that was picked, by you or by an agent you asked. Review Master never picks one itself
+  and does not search for credentials. Its tools read code and drive the view, and it has no
+  network tools. The one thing it can change is settings, which is an open point
+  ([D12](decisions.md#d12-settings)). A key stays in the daemon and is sent only to the address
+  it was entered for. When it runs through a coding agent's client, that client is locked down
+  ([assistant.md](assistant.md#through-a-coding-agents-client)). Code is sent to a
   provider only when you use the assistant. It cannot post comments. It drafts them, marked as its
   own.
 - **Settings.** An agent can change any setting, including the gate and the rubric, and the change

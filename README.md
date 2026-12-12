@@ -19,8 +19,8 @@ by hand. Review Master leaves that out and spends the budget on speed.
 It works out of the box. There is no language to configure and no compiler or language server to
 install: you can review Java on a machine with no JDK.
 
-Two things sit beside the code review loop. A built-in assistant, running on your own model provider
-and key, answers questions by taking you to the code: it opens files at exact lines and lists places
+Two things sit beside the code review loop. A built-in assistant, on a model connection
+you choose, answers questions by taking you to the code: it opens files at exact lines and lists places
 for you to click through. And code is only the first kind of review: the same loop is designed to
 carry questions, decisions and, through plugins, things like images and 3D models.
 

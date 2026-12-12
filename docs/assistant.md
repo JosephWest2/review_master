@@ -5,8 +5,8 @@ for that, and it works the same whether you are in a review or just looking arou
 open a file at exact lines, highlight ranges, put a list of places in a box for you to click
 through, and explain what you are looking at.
 
-It runs on a model provider and API key that you configure. It is separate from the coding agents
-that submit reviews.
+It runs on a model connection that you choose: a coding agent you already use, a key, or a local
+model. It is separate from the coding agents that submit reviews.
 
 > **Under consideration.** Whether Review Master should run a model itself at all is open. The
 > alternative is that questions go to an agent that is already there: the one that submitted the
@@ -70,7 +70,8 @@ to your question, which is why every entry carries the assistant's reason for yo
 
 ## How it works
 
-The assistant is an agent loop inside the daemon. It has two groups of tools. The first group reads
+The assistant is an agent loop, run by the daemon or by a coding agent's client
+([two ways to run it](#two-ways-to-run-it)). Either way it has two groups of tools. The first group reads
 through the same code intelligence the viewer uses. The second group drives the view.
 
 ```mermaid
@@ -190,7 +191,8 @@ Three points keep this from being confused with commenting:
 - **It is answered now, by the built-in assistant.** A comment (`c`) goes to the agent that
   submitted the review, with your other feedback, and is answered when that agent reads it.
 - **It is private.** A question and its answer are not a thread. They are not stored in the review,
-  they produce no events, and the submitting agent cannot read them.
+  they produce no events, and they are not delivered to the submitting agent. (Where the
+  conversation is stored, and for how long, is an [open point](#open-points).)
 - **It can become a comment.** One action turns an exchange into a comment draft. Text the
   assistant wrote keeps its mark as drafted by the assistant, as any draft of its does.
 
@@ -217,13 +219,19 @@ and whether an agent started from the viewer may change code is a separate quest
 
 That last point matters for safety. The code under review and the submitting agent's notes are
 untrusted text that the assistant reads, and they could contain instructions aimed at it. Read-only
-tools, checked locations and no way to send data out limit what a hostile file can do to two
+tools, checked locations and no way to send data out limit what a hostile file can do to three
 things:
 
 - **A misleading answer.** The defence is that every claim comes with locations you can open.
 - **A misleading comment draft.** If you post it, the coding agent receives it. So a draft is
   visibly marked as the assistant's in the comment blurb, the mark stays on the posted comment, and the
   agent is told the comment was drafted by a model. The assistant cannot post anything itself.
+- **A changed setting.** The assistant can change settings, so text aimed at it could ask for a
+  change. Most settings only alter how things look, and every change shows a notice with an
+  undo. A few do more: they let a tool run code from the repository (building an index
+  automatically, a live language server) or send code or audio somewhere new (a provider, an
+  address). How the assistant should handle those few is an open point, recorded in
+  [D12](decisions.md#d12-settings).
 
 Answers are rendered as a restricted form of markdown: no HTML, no images, and links only to
 locations.
@@ -237,13 +245,13 @@ to connect that are available on this machine, and you pick one:
 | --- | --- | --- |
 | **A coding agent you already use** (Claude Code, Codex, Antigravity) | Its command is installed | That agent's own command-line client, run by Review Master. It uses the login and the subscription you already have with it. No key. |
 | **The key in your environment** | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set | That key, with the provider's API directly |
-| **A local model** | A local model server answers on its default port | That server. Nothing leaves the machine. |
+| **A local model** | A local model server answers on its default port | That server. Nothing leaves the machine when the model itself runs there. Some local servers can also pass requests to hosted models, so the panel shows which model is in use. |
 | **Paste a key** | Always | A key you enter, kept in the system keyring |
 
-Nothing is used before you pick. The daemon works out what to offer by checking only whether those
-two named environment variables are set, whether the named agent commands are installed, and
-whether a local model server answers. It does not search the disk or read other programs'
-credentials. The full statement is in [zero-setup.md](zero-setup.md#connecting-the-assistant).
+Nothing is used before a connection is picked. Review Master works out what to offer by checking
+only whether those two named environment variables are set (the name, not the value), whether
+the named agent commands are installed, and whether a local model server answers. It does not
+search the disk or read other programs' credentials. The full statement is in [zero-setup.md](zero-setup.md#connecting-the-assistant).
 
 Everything is configurable afterwards:
 
@@ -286,10 +294,22 @@ What differs:
 - **It uses your subscription's limits**, shared with your normal use of that agent.
 - **Less control.** The model, the way context is managed, and how output streams are the
   client's.
-- **It has to be locked down.** A coding agent's client can edit files and run commands. Run as
-  the assistant, it gets only Review Master's tools: its own tools are switched off, and it is
-  started in an empty directory, not in your repository. A client that cannot be restricted this
-  way is not offered.
+- **It has to be locked down.** A coding agent's client can edit files and run commands, and by
+  default it loads whatever its user has configured. Run as the assistant, it gets Review
+  Master's tools and nothing else. For each client, and each version of it, that means:
+  - its built-in tools are off: file edits, the shell, the web, browser and computer control;
+  - nothing from the user's own configuration is loaded: MCP servers, hooks, skills,
+    instruction files;
+  - it is started in an empty directory, not in your repository;
+  - provider keys are removed from its environment;
+  - it keeps no session file, or keeps it only where Review Master put it;
+  - it reaches the daemon with a credential made for that one session, which opens the
+    assistant's tools and nothing else.
+
+  A client that cannot be restricted in all of these ways is not offered. At the time of
+  writing the three clients differ in how much of this their options allow: one has no option
+  to turn its built-in tools off, and the mode of another that skips user configuration does
+  not use the subscription login. This list is the main risk to the option.
 
 It is more machinery than the job needs. It is offered because many people would sooner use the
 subscription they already pay for than set up an API key, and for most questions it is good enough.

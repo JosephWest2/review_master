@@ -292,7 +292,9 @@ frame stepping, a level map. A renderer plugin adds a web bundle to a manifest.
   is what blocks network requests. Navigation of the frame is blocked as well, since a frame that
   can navigate itself can leak data through the address.
 - It talks to the host through a small message API: get the payload, get an attachment, create an
-  anchor, focus an anchor, report the response.
+  anchor, focus an anchor, report the target under the pointer, report the response.
+- A frame that has focus receives the keys. The plugin passes on the keys it does not use, so the
+  host's keys (`c`, `q`, the palette) work over a plugin's view as they do over code.
 - **Anchors are the plugin's own.** A 3D viewer's anchor might be a point on the mesh and a camera
   pose. The core stores it without interpreting it. Because an agent cannot read a camera pose, the
   plugin must also give each anchor a **text summary**, and may give a **snapshot image**. The agent

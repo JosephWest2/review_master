@@ -56,7 +56,7 @@ never have to choose.
 
 **Default.** The daemon picks the best provider that works on this machine without sending audio
 anywhere: the operating system's where it is good, otherwise the local model. A cloud provider is
-used only if you select it. The choice per platform is settled by measurement (see
+used only if it is selected, by you or by an agent you asked. The choice per platform is settled by measurement (see
 [decisions.md](decisions.md#d11-voice-providers)).
 
 **Configurable.** The provider, the model, the microphone, the language (automatic by default),

@@ -55,7 +55,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | --- | --- | --- |
 | **Languages** | Every file's language is detected from its name, extension and first line. Grammars and queries for all supported languages are compiled into the binary. | `.gitattributes` overrides are honoured. |
 | **Navigation** | Go-to-definition, go-to-implementation, find-references and outlines come from the built-in parser tier for every supported language. No toolchain is used. | More precision from a precise index. One that already exists in the project is used automatically. Where a language tool and a built project are already on the machine, building one is offered in one click. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there). |
-| **Repositories** | A repository is registered the first time an agent submits a review for it. | Restrict the daemon to listed directories. |
+| **Repositories** | A repository is registered the first time an agent submits a review for it, or the first time you open it with `rvw`. | Restrict the daemon to listed directories. |
 | **The daemon** | `rvw install` registers it as a per-user service that the system starts when something connects. A fixed default port. If the port is taken, it says so clearly and does not move, because moving would break links. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |
 | **The browser** | `rvw install` opens the UI once, which pairs the browser with the daemon. Links work from then on. | |
@@ -63,8 +63,8 @@ connect, and a shim that is newer than the running daemon restarts it.
 | **Uncommitted work** | An agent can submit a dirty working tree. Nothing has to be committed first. | |
 | **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
 | **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
-| **Appearance and keys** | A light and a dark theme following the system setting. A standard keymap that needs no learning. | Themes. Rebinding any key. |
-| **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. It never uses a key or a login you have not picked. See below. | Any provider and model. |
+| **Appearance and keys** | A light and a dark theme following the system setting. Nothing to learn before starting: pointing and scrolling work as on a web page, and `?` lists the keys. | Themes. Rebinding any key. |
+| **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. Review Master never picks a key or a login itself. See below. | Any provider and model. |
 | **Voice** | The best available speech provider for the platform is chosen automatically. See [voice.md](voice.md). | Any provider, microphone, language and clean-up behaviour. |
 | **Settings** | No configuration file needs to exist. | Every setting can be changed by asking an agent, with `rvw config`, on the settings page, or in a file. See [configuration.md](configuration.md). |
 
@@ -81,32 +81,39 @@ machine, and you pick one:
 | --- | --- | --- |
 | **A coding agent you already use** (Claude Code, Codex, Antigravity) | Its command is installed | That agent's own command-line client, run by Review Master. It uses the login and the subscription you already have with it. No key. |
 | **The key in your environment** | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set | That key, with the provider's API directly |
-| **A local model** | A local model server answers on its default port | That server. Nothing leaves the machine. |
+| **A local model** | A local model server answers on its default port | That server. Nothing leaves the machine when the model itself runs there. Some local servers can also pass requests to hosted models, so the panel shows which model is in use. |
 | **Paste a key** | Always | A key you enter, kept in the system keyring |
 
 **Nothing is taken.** A key or a login that exists on your machine was put there for some other
-purpose, and Review Master does not help itself to it. Until you pick, the assistant makes no
-calls. Your choice is a setting like any other and can be changed later.
+purpose, and Review Master does not help itself to it. Until a connection is chosen, the
+assistant makes no calls. The choice is yours. It is also a setting like any other, so you can
+make it in the panel or ask an agent to make it, and a change made by an agent shows a notice
+with an undo ([configuration.md](configuration.md#who-may-change-what)).
 
-**What "available" means, exactly.** To build that list the daemon checks three things and nothing
-else:
+**What "available" means, exactly.** To build that list Review Master checks three things and
+nothing else:
 
-- whether the two named environment variables are set. It notes that they exist. It does not read
-  a value until you pick that option;
+- whether the two named environment variables are set. It notes the name only. A value is read
+  at the moment that option is picked, and not before;
 - whether the named agent commands are on the `PATH`;
 - whether a local model server answers on its default port.
 
 It does not search the disk. It does not read other programs' configuration files, credential
 stores or keychains, or shell history. It does not look for keys under other names.
 
-**Keys from the shell.** The daemon runs as a service and does not see variables exported in a
-shell profile. So the environment-key option is offered by `rvw install`, which you run in your
-shell: if one of the two variables is set there, it asks whether to use it, and if you say yes it
-copies the key into the system keyring. If you say no, it is not asked again.
+**Keys from the shell.** The daemon runs as a service and usually does not see variables
+exported in a shell profile. The `rvw` command does, because you run it in your shell. So when
+`rvw` opens a window it tells the daemon which of the two names are set, without their values,
+and the option appears in the list. If you pick it and the daemon cannot see the variable
+itself, the panel shows the one command that hands the key over from your shell:
+`rvw assistant connect --from-env ANTHROPIC_API_KEY`. `rvw install` asks nothing about keys and
+copies nothing.
 
 **Using a coding agent you already have.** This is the option that needs no key at all, and it
-lets the assistant run on a subscription. It works differently from the others, and its limits are
-described in [assistant.md](assistant.md#through-a-coding-agents-client). Whether it can be offered
+lets the assistant run on a subscription. Review Master starts the client with provider keys
+removed from its environment, because a client that finds an API key there may bill that key
+and not the subscription, which is not what was picked. It works differently from the others,
+and its limits are described in [assistant.md](assistant.md#through-a-coding-agents-client). Whether it can be offered
 for each agent depends on that agent's terms, which is recorded in
 [decisions.md](decisions.md#d10-assistant-runtime).
 
@@ -114,7 +121,8 @@ for each agent depends on that agent's terms, which is recorded in
 
 The attached index and the live language server need a toolchain, because precise type-aware
 analysis needs one. They are extras for people who want them. Nothing in the normal review flow
-depends on either, and the UI never asks for them.
+depends on either, and the UI never stops to ask for them. The most it does is a small offer
+beside a best-match result, where a precise answer could be had in one click.
 
 ## Keeping it true
 

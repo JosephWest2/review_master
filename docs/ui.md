@@ -88,6 +88,9 @@ repository opens the same way: it is a snapshot of the files on disk, with every
 comparisons. Opening a review starts with the review's head compared with its base, and adds the
 reading list, marks and threads. In a review you can still change the comparison to look around.
 The review itself stays tied to the comparison it was submitted with, and that is one click away.
+Marks and the verdict always belong to that comparison, whatever is on screen. A comment made
+while looking at something else is anchored to the review's head or base when its line is in one
+of them, which is the usual case. Otherwise it is attached to the file, with the line quoted.
 
 The exact form of the two selectors is open. What is fixed is that there is one viewer and that the
 comparison is optional.
@@ -104,8 +107,9 @@ low mean.
 
 ## File explorer
 
-The explorer shows the tree of the head snapshot. It is read from git, so it shows exactly what is
-in the commit and nothing else.
+The explorer shows the tree of the snapshot. For a commit it is read from git, so it shows exactly
+what is in the commit and nothing else. For a working tree it is read from the files on disk,
+leaving out what the ignore files leave out.
 
 - Changed files carry a status letter and a dot in their priority colour. Directories show a count
   of changed files beneath them.
@@ -121,7 +125,8 @@ lines in red in the place they were removed from, changed words marked inside ch
 the unified view of a normal git diff, except that the whole file is there, so you read the change
 in its context and can scroll anywhere.
 
-Toggles, each bound to a key:
+Toggles, each a named command. Split and changes-only have keys by default. The others are in
+the command palette and can be given keys:
 
 | Toggle | Effect |
 | --- | --- |
@@ -142,8 +147,9 @@ In the gutter and margins:
 - A scrollbar overview showing where the changes, the agent's ranges and the threads are in the
   file.
 
-Files that are not part of the change open in the same viewer, at the head snapshot, with a banner
-saying so. That is where go-to-definition usually lands.
+Files that are not part of the change open in the same viewer, at the snapshot you came from (the
+head, unless you followed a name from the base side), with a banner saying so. That is where
+go-to-definition usually lands.
 
 ### Pointing, not a cursor
 
@@ -157,19 +163,39 @@ marked, and a name that can be followed is underlined. The answers for every nam
 arrived with the file ([code-intelligence.md](code-intelligence.md#what-is-computed-when)), so
 showing the target takes no request and keeps up with the pointer.
 
-The rules are few:
+The target is the first of these that applies:
 
-- **A selection wins.** If text is selected, the selection is the target, wherever the pointer is.
-- **Scrolling moves the target too.** It is recomputed when the code moves under a pointer that is
-  holding still, not only when the pointer moves.
-- **Opening a blurb fixes the target.** Once a comment or a question is open on a place, moving the
-  pointer does not move it.
-- **Removed lines can be targets.** Pointing at a removed line targets the base side, so you can
-  comment on what was deleted or follow a name in it.
-- **A jump sets the target.** *(Proposed.)* When a key takes you somewhere (the next change, a
-  search match, an entry in the symbols list or the location list), that place is marked and is the
-  target until the pointer next moves. This is what lets the same keys work with no pointer over
-  the code, and it is the basis for using the viewer from the keyboard alone.
+1. **An open blurb keeps its own place.** A comment or a question stays on the code it was opened
+   on, whatever the pointer does afterwards. This holds for that blurb only. Other keys go on
+   following the pointer.
+2. **A selection, while the pointer is on it.** With text selected and the pointer on the selection
+   or on its lines, the selection is the target. A selection the pointer has left, or one that has
+   scrolled out of view, stays selected for copying and stops being the target.
+3. **A place a key jumped to**, until the pointer moves. *(Proposed.)* When a key takes you
+   somewhere (the next change, a search match, a line number, an entry in the symbols list or the
+   location list), that place is marked and is the target. A movement of a few pixels does not
+   count, so a nudged mouse does not lose it.
+4. **The code under the pointer.**
+5. **The last code target**, when the pointer is somewhere else: on a panel, in the chat, on the
+   header. This is what the chat and the voice key mean by the target.
+
+Four more rules cover the cases those leave open:
+
+- **Scrolling changes what is under the pointer**, so the target is recomputed as the code moves
+  and not only when the pointer does. A jump is the exception, by rule 3.
+- **Every target has a side.** In the unified view a removed line is on the base side and every
+  other line is on the head side. In split view the left column is the base side and the right
+  column the head side, for unchanged lines too. A comment has one side: a selection that spans
+  both is anchored to the side it started on, and the quoted text carries the rest. Following a
+  name from a base-side target looks it up in the base snapshot and opens the result there, with a
+  banner saying which snapshot it is.
+- **`c` and `q` take a selection of any length.** The navigation keys need one name. They use the
+  selection when it is a single name, and otherwise the name under the pointer.
+- **The code does not move under the pointer.** When something is inserted above what you are
+  reading (a reply arriving in a thread, a blurb opening, an answer growing, a setting that changes
+  the layout), the row under the pointer stays where it is on screen. Replies that arrive while you
+  are reading come in folded to one line. If an answer moves your view away from the blurb it is
+  written in, it carries on in the chat panel, and the blurb keeps a link to it.
 
 Keys act on the target:
 
@@ -270,8 +296,10 @@ Commenting has to be as cheap as thinking the thought.
 
 - Point at a line and press `c`. A comment blurb opens under the line, ready to type or dictate
   into. With text selected, the selection is the anchor. Otherwise the line is.
-- Choose the intent with one key: must fix, suggestion, question, note. The default is suggestion.
-- A second key posts. Escape keeps the draft.
+- The intent is must fix, suggestion, question or note, and the default is suggestion. `Tab`
+  moves from the text to the intent, where one letter picks it.
+- `Enter` starts a new line and `Ctrl-Enter` posts. `Escape` closes the blurb and keeps the
+  draft.
 - Threads show inline under their lines and in the right panel. Replies from the agent appear live.
 - Comments can also be left on a whole file or on the review.
 
@@ -294,7 +322,7 @@ The assistant answers questions about the code and takes you to it. It is descri
 ### Asking in place
 
 Point at code and press `q`. A question blurb opens under the line. Type or dictate the question
-and press `Enter`. It goes to the assistant at once, with the target attached: the token, the line,
+and press `Enter` (`Shift-Enter` starts a new line). It goes to the assistant at once, with the target attached: the token, the line,
 the function around it, and the selection if there is one. The answer appears in the blurb as it
 is written.
 
@@ -305,7 +333,7 @@ is written.
 - **An empty question means "explain this".** Pressing `Enter` straight away asks for an
   explanation of the target.
 - **It is private to you.** A question and its answer are not a comment. They are not part of the
-  review and the submitting agent never sees them. One action turns an exchange into a comment
+  review and are not sent to the submitting agent. One action turns an exchange into a comment
   draft when you do want the agent to act on it.
 - **It stays where you asked.** A closed blurb leaves a small marker in the margin for the rest of
   the session, and the exchange is in the chat's history.
@@ -363,7 +391,7 @@ the command palette lists every action with its current key.
 | --- | --- |
 | Comment on the target | `c` |
 | Ask the assistant about the target | `q` |
-| Go to definition | `g`, or `Ctrl`-click |
+| Go to definition | `g`, or `Ctrl`-click (`Cmd`-click on macOS) |
 | Go to implementation | `Shift-g` |
 | Where used | `w` |
 | Peek the definition | `v` |
@@ -372,6 +400,7 @@ the command palette lists every action with its current key.
 | Next / previous change in the file | `Alt-Down` / `Alt-Up` |
 | Next / previous entry in the location list | `F8` / `Shift-F8` |
 | Next / previous item in the reading list | `j` / `k` |
+| Return to the current item | `b` |
 | Accept the item and move to the next | `x` |
 | Mark the item needs changes | `r` |
 | Open the assistant chat | `a` |
@@ -388,7 +417,7 @@ the command palette lists every action with its current key.
 | Scroll | The wheel, the arrow keys, `PageUp` `PageDown`, `Home` `End` |
 | Select text | Drag, or double-click a word |
 | Copy the selection | `Ctrl-c` |
-| Command palette | `Ctrl-Shift-p` |
+| Command palette | `p`, or `Ctrl-Shift-p`, or the button in the header |
 | Dictate (hold or tap) | `Ctrl-Space` |
 | Settings | `Ctrl-,` |
 | Show all keys | `?` |
@@ -404,18 +433,38 @@ inputs to the [shell decision](decisions.md#d1-application-shell). The editor fu
 (`F12` and its variants) are left out of the defaults for the same reason: in a browser tab `F12`
 opens the developer tools.
 
+The palette is the way to anything whose key is unavailable, so it has a plain letter and a
+button as well as the familiar shortcut, which some browsers keep for themselves.
+
+Platforms differ too. On macOS `Cmd` takes the place of `Ctrl` in this table, as it does in
+browsers, and `Ctrl`-click is left alone because it opens the context menu there. `Ctrl-Space`
+is used for switching input sources or input methods on some systems, so the dictation key's
+default is settled per platform, and every text field has a microphone button as well.
+
 Single letters can be actions because nothing can be typed into the code. Inside a text field (a
 comment or question blurb, the chat, an answer box) keys type text as usual, and `Escape` returns
-to the code.
+to the code. While an input method is composing text, `Enter` belongs to it. Nothing takes focus
+away from a field you are typing in: a reply arriving or a notice appearing never moves focus,
+so text meant for a field cannot land on the code as commands.
 
 ### Without a pointer
 
 The design is pointer-first, and it must not be pointer-only. Every action is a named command in
-the palette. The keys that jump (next change, next search match, an entry in the symbols list or
-the location list, the next item) set the target, so `c`, `q`, `g` and the rest work on the place
-you jumped to. What this gives up, compared with an editor, is moving to an arbitrary token with
-the keyboard alone: you reach the line by a jump or a search and act on the line or on a name in
-it. Whether that is enough, and what a screen reader needs, is recorded as open in
+the palette. The keys that jump (next change, next search match, go to a line, an entry in the
+symbols list or the location list, the next item) set the target, so `c`, `q`, `g` and the rest
+work on the place you jumped to.
+
+*(Proposed.)* Once a jump has set a target, the arrow keys move it: `Up` and `Down` by line, `Left`
+and `Right` through the names on the line, with the view following. `Shift` with `Up` or `Down`
+selects whole lines. Moving the mouse hands the target back to the pointer, and with no jump-set
+target the arrow keys scroll. This is enough to comment on any line or range and to follow any name
+from the keyboard. It is slower than an editor's cursor for getting to an arbitrary place, and
+that is accepted.
+
+A screen reader is a harder problem than targeting, and it is not solved here. Rows that are off
+screen are not in the page, there is no caret for a reader to follow, and single-letter keys
+collide with a reader's own keys for moving through a page. The likely shape is a reading mode
+that puts the file in the page as plain text with the letter keys off. It is not designed. See
 [D15](decisions.md#d15-pointing-not-a-cursor).
 
 ### Considered and dropped: a Vim mode
@@ -431,7 +480,8 @@ jump history cover what the motions were wanted for.
   not measured. The exceptions (wrapped lines, inline threads, blurbs, pinned notes, peek panels)
   are measured once and kept in an index of offsets.
 - The target is found from the pointer by arithmetic on those offsets and on the row's tokens. It
-  is not looked up in the DOM and it needs no request.
+  is not looked up in the DOM and it needs no request. Rows with tabs, wide characters or
+  combining marks are measured, since arithmetic on a fixed width is wrong for them.
 - Opening a link from cold has its own budget, because a click in a chat window opens a new tab
   each time.
 - The next item in the reading list is fetched before you ask for it.

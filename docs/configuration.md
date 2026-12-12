@@ -89,8 +89,9 @@ A value that is not accepted is refused with the list of values that are. Nothin
 
 **See and undo.** Every change is logged with who made it (which agent session, the settings page,
 or the file), when, and the old and new values. The UI shows a brief notice, "2 settings changed by
-claude-code", with an undo. `rvw config log` lists changes and `rvw config undo` reverts the last
-one.
+claude-code", with an undo. `rvw config log` lists changes, each with an id. `rvw config undo`
+reverts the most recent one, or the one whose id is given, which is what to use when several
+agents are changing things.
 
 ### The commands
 
@@ -102,7 +103,7 @@ one.
 | `rvw config unset <key>` | Returns a setting to its default |
 | `rvw config list --modified` | Shows only what differs from the defaults |
 | `rvw config schema --json` | Prints the whole registry, for tools |
-| `rvw config log`, `rvw config undo` | Shows the change history; reverts the last change |
+| `rvw config log`, `rvw config undo [id]` | Shows the change history; reverts the most recent change, or the one named |
 
 ### The MCP tools
 
@@ -127,24 +128,34 @@ What stands in for a confirmation is that nothing changes out of sight:
 
 - Every change raises a notice in the UI saying what changed and who changed it, with an undo.
 - Every change is in the log, and `rvw config undo` reverts it.
-- A review records the gate and rubric it was submitted under, and its header says so if they
-  differ from the current ones. You can always see what rules a given approval was given under.
+- A review records the gate and rubric it was submitted under. Its header says so when they
+  differ from the defaults, from the repository's own policy or from what they are now, and names
+  who changed them and when. So rules loosened just before a submission show on that review, and
+  you can always see what rules a given approval was given under.
 
 **Keys are write-only.** A provider key is a setting like any other and an agent can set it. But
 its value is never returned, by any path: not by `find_settings`, not by `rvw config get`, not by
-the settings page. From the CLI a key can be read from standard input so that it does not appear in
+the settings page, and not in the change log, which records only that a key was set. A key is
+stored with the address it was entered for and is sent nowhere else. Changing a provider's
+address does not carry the key along: it is entered again for the new address. From the CLI a key can be read from standard input so that it does not appear in
 the command line.
 
 ## Layers
 
 A setting's value comes from the first of these that has one:
 
-1. **This review or window**, for view state such as "split view for this file". Not stored.
+1. **This window**, for view state that belongs to one file or one review, such as a fold or the
+   comparison chosen. Not stored. A toggle such as split view is not this: changing it changes
+   your setting.
 2. **Your setting for one repository.**
 3. **Your setting for everything.**
 4. **The repository's own file**, `.review-master/config.toml`, for the settings a project may set
    for everyone who reviews it. It is read from the default branch, never from a change under
-   review. See [review-model.md](review-model.md#changing-the-rules).
+   review. It may set review policy and view defaults only: the rubric, which paths need a
+   blocking review, a suggested layout. It cannot set anything that runs a tool, names a
+   provider or an address, or changes keys, because a repository you opened to look at is
+   untrusted and so is its settings file. See
+   [review-model.md](review-model.md#changing-the-rules).
 5. **The built-in default.**
 
 For policy that a repository sets to be stricter (for example, paths that always need a blocking
@@ -167,6 +178,9 @@ non_blocking = false
 [repo."/home/me/dev/app"]
 viewer.fold_unchanged = true
 ```
+
+A repository is named by the path of its main working tree. Its other worktrees are the same
+repository and take the same settings.
 
 You can edit it by hand or keep it in version control. The daemon notices edits and applies them
 without a restart. An edit that fails validation is reported and the previous value is kept. Keys

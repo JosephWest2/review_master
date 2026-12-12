@@ -270,20 +270,25 @@ agent drive the viewer, so the second option does not add a separate design.
 **Credentials are never taken.** An earlier draft had the daemon find a key in the environment and
 use it after a consent click. The owner's concern was that a key on someone's machine was not put
 there for this, and that it must be plain that nothing is searched for. The rule now is: the chat
-panel lists what is available, and nothing is used until one is picked. To build the list, the
-daemon checks only whether `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, whether the named agent
+panel lists what is available, and nothing is used until one is picked, by the person or by an
+agent they asked ([D12](#d12-settings)). Review Master never picks for itself. To build the list,
+Review Master checks only whether `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, whether the named agent
 commands are installed, and whether a local model server answers. It reads no other program's
 files or credential stores. See [zero-setup.md](zero-setup.md#connecting-the-assistant).
 
 **To confirm, for each coding agent, before its option ships.**
 
 - **Terms.** Whether another tool may run the agent's client on the person's own login. At the time
-  of writing, Anthropic's terms say third-party developers may not offer Claude.ai login or its
-  rate limits in their own products without approval, and also that a person may sign in to the
-  unmodified client with their own subscription. Running the person's own installed, unmodified
-  client sits between those two statements, and other tools do it. It needs a clear answer for a
-  public tool, per agent. If the answer is no for one of them, that agent is not offered.
-- **Lock-down.** That the client can be run with its own tools off and outside the repository.
+  of writing, Anthropic's page on this allows a product to offer Claude Code under conditions:
+  the client is unmodified, its ways of signing in are not restricted, and each person uses their
+  own credentials. Running the person's own installed client meets the first and the third. The
+  second needs a careful reading, because the lock-down removes provider keys from the client's
+  environment. These pages change, so the terms are read again for each agent before its option
+  ships. If the answer is no for one of them, that agent is not offered.
+- **Lock-down.** That the client passes every point of the list in
+  [assistant.md](assistant.md#through-a-coding-agents-client): built-in tools off, no user
+  configuration loaded, an empty directory, no provider keys in its environment, no stray
+  session file, and a credential of its own.
 - **Cost.** The added time to the first visible action and the tokens per request, measured.
 
 **What would change it.** If no agent's client passes the three checks, the second option is
@@ -340,6 +345,27 @@ under. Keys can be set by an agent but are never returned by any path.
 
 **What would change it.** An agent being seen to loosen review rules in order to get its own work
 through. The remedy would be a confirmation on those specific settings.
+
+**How this fits with "nothing is used until it is picked"** ([D10](#d10-assistant-runtime)).
+That rule is about what Review Master does of its own accord: it never chooses a key, a login or
+a destination for itself. A choice is made by you, or by an agent you asked, and an agent's
+change shows a notice with an undo like any other. One fact is fixed whoever makes the change: a
+stored key belongs to the address it was entered for and is never sent to another.
+
+**Open: the built-in assistant and the few settings that run code or send data.** Raised in
+review, and the owner's to decide. The built-in assistant reads text from repositories, which
+may be written to mislead it, and it is otherwise unable to affect the machine. Settings are its
+one way to do so: a file could talk it into turning on automatic index builds, which run code
+from the project, or into pointing a provider at another address. A coding agent is a different
+case, since it already runs commands as you and a setting gives it nothing new.
+
+| Option | Effect |
+| --- | --- |
+| **Leave it.** The assistant changes any setting, like every other caller. | Simplest, and what this decision says today. The notice and the undo are the only defence. |
+| **Narrow the assistant only.** For the handful of settings that run repository code or add a destination, the assistant shows the change for one click. Everything else it applies at once. Coding agents are unaffected. | Closes the path. It is not the guarded class rejected above: it applies to one caller and to four or five settings. |
+| **No built-in assistant.** | The question goes away if [D16](#d16-who-answers-a-question) removes it. |
+
+The recommendation is the second, unless D16 makes it moot.
 
 ## D13: A diff is a layer
 
@@ -439,8 +465,9 @@ are. Removing it removes the step between seeing something and acting on it.
 
 | Point | State |
 | --- | --- |
-| **Use without a pointer.** There is no way to reach an arbitrary token from the keyboard alone. Jumps and search reach a line or a name. | Accepted for now. Revisit if it gets in the way. |
-| **Accessibility.** A screen reader has no caret to follow. The jump-set target and the symbols list are the intended basis, and they are untested. | Open. Checked in spike 2. |
+| **Use without a pointer.** A jump or a search sets the target, and the arrow keys then move it by line and by name. That reaches any line or name, more slowly than an editor's cursor would. | Proposed. Tried in spike 2. |
+| **Screen readers.** Not solved. Rows off screen are not in the page, there is no caret to follow, and single-letter keys collide with a reader's own. A plain-text reading mode is the likely answer and is not designed. | Open. |
+| **Platform keys.** `Ctrl`-click is the context menu on macOS, `Ctrl-Space` switches input sources or methods on some systems, and some browsers keep `Ctrl-Shift-p`. | Defaults are settled per platform and browser by testing. The palette has a plain letter and a button. |
 | **Plain click to follow a name.** Fastest, but it competes with double-click and drag selection and makes accidental jumps. | Open. `Ctrl`-click and `g` by default, plain click as a setting to try. |
 | **Touch screens.** There is no hover on a touch screen. | Out of scope. This is a desktop tool. |
 | **`c` outside a review.** There is no agent to receive the comment. | Open, with "comments while exploring" in [roadmap.md](roadmap.md#open-questions). |
@@ -515,6 +542,23 @@ already describes.
   code. The question intent says that an answer is wanted and a change is not. Whether that is
   enough is seen in use, and a rule is added only if it is not
   ([D17](#d17-agent-facing-guidance-assumes-capable-agents)).
+
+**Not yet worked out for B.**
+
+- **It leans on D10's second option.** When exploring, B starts a session through a coding
+  agent's client. If no client passes D10's checks, exploring has no answerer unless you attach a
+  session yourself.
+- **Lock-down.** An agent attached to answer questions about a repository you do not know reads
+  untrusted text. Whether a session started for that is locked down as the assistant's client is,
+  or runs as a normal agent, is not decided.
+- **Consent to move the view.** A question is a request, so the answering agent may move your
+  view. Anything an agent shows you unasked should still arrive as an offer
+  ([assistant.md](assistant.md#the-same-tools-for-outside-agents)).
+- **A tree that has moved on.** The submitting agent may have changed its working tree since the
+  revision you are reading. Its answers have to be about the snapshot under review, so a question
+  carries the snapshot, and an answer's locations are checked against it like any others.
+- **The roadmap.** Under B, `q` belongs in M2 with comments, and M5 loses the provider interface.
+  Under A it stays in M5.
 
 ## D17: Agent-facing guidance assumes capable agents
 

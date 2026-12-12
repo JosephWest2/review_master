@@ -13,7 +13,7 @@ that are the same for every kind, and how other kinds plug in, are in
 | --- | --- |
 | Review | One request for a human to look at something an agent did. Has a kind, a mode, a status and one or more revisions. |
 | Kind | What is being reviewed. `code` here; `question` and others later. |
-| Revision | One pair of commits to compare. A review gets a new revision each time the agent pushes fixes. |
+| Revision | One snapshot to read and, usually, a base to compare it with. A review gets a new revision each time the agent pushes fixes. |
 | Item | An entry in the reading list: a file, optional line ranges, a priority and a note. |
 | Unlisted item | Changed code the agent did not put in the reading list. The daemon adds it. |
 | Mark | Your decision on an item: accepted or needs changes. |
@@ -167,7 +167,7 @@ daemon compares the items against the real diff:
 ## Priorities and the rubric
 
 Priorities only help if you and the agents mean the same thing by them. The rubric is the shared
-definition. Agents fetch it over MCP before they submit, and the UI shows it next to the reading list.
+definition. Agents can fetch it over MCP, and the UI shows it next to the reading list.
 
 ### Default rubric
 
@@ -198,9 +198,9 @@ files, snapshots, boilerplate, fixtures.
 
 ### Changing the rules
 
-The defaults need no setup. Two places can override them:
+The defaults need no setup. These can override them:
 
-- your own settings, which apply to every repository;
+- your own settings, for every repository or for one, changed by you or by an agent you asked;
 - files in a repository: `.review-master/rubric.md` for the rubric and `.review-master/config.toml`
   for gate rules and for policy, such as paths that always need a blocking review.
 
