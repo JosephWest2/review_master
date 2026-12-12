@@ -189,13 +189,13 @@ the answer and status alone.
 
 *(Proposed.)* Only you can remove an item you added. When an agent amends a list or supplies
 one for a new revision, it replaces the items agents added. Your items stay on the list with
-their check-offs. If the agent names the same target, the list shows one entry at the agent's
-chosen position, with the new note and priority. It keeps your id and shows you as the author.
+their check-offs. The first match after target preparation sets the position,
+note and priority. An agent returning your item's id keeps your mapped target. It keeps your id and shows you as the author.
 Your other items follow in their previous order. Check-offs still follow the content when the
 subject changes.
 
-The code kind can check coverage on submission, revision and amendment. An amendment with
-a list replaces the advice saved for that revision. Only the caller sees it in the result.
+The code kind checks coverage on submission, revision and amendments with items.
+Only the calling session sees that advice, in the receipt for that call.
 A file item covers the whole file, including a mode change, rename, binary change or empty file. A
 range covers only the changed lines inside it. A single line inside a large addition leaves the
 other lines uncovered. An unchanged file or range is valid context. Coverage creates no items,
@@ -586,8 +586,10 @@ Your work carries forward by content, not by position:
 - **Items.** Each revision has its own copy. Omitting the list carries forward every item,
   including additions made while the revision was being prepared. The kind maps ranges to
   the new head. An explicit list replaces the agents' items, even if empty, and keeps
-  [your additions](#who-chooses-the-list) *(proposed)*. If an addition arrives while the
-  agent's replacement is being prepared, the caller gets a stale result and can try again.
+  [your additions](#who-chooses-the-list) *(proposed)*. If an addition arrives during revision preparation,
+  the store repeats the list merge against the latest list using the already prepared subject.
+  An inherited item whose target has gone stays on the list marked as no longer present.
+  It loses its check-off and never blocks a revision.
   Items that keep their ids keep their authors. The earlier revision keeps its list as it was.
 - **Check-offs.** A check-off carries over when everything the item pointed at is the same in the
   new revision. For changed lines that means the same removed lines and the same added lines, and
@@ -634,7 +636,8 @@ response that is still inside its undo window. An agent reads how far you have r
 | `review.submitted`, `review.opened` | The agent submits; you open it for the first time |
 | `review.amended` | The agent changes the title or summary. Carries the fields that changed. |
 | `items.added` | You or an agent append items. Carries their ids and, for a review, the revision number. |
-| `reading_list.set`, `reading_list.removed` | An agent writes or replaces a repository list, or removes it. The set event includes its title and item ids. |
+| `reading_list.set`, `reading_list.removed` | An agent writes or replaces a repository list. You can remove it, or an agent can if none of the items are yours. The set event includes its title and item ids. |
+| `item.removed` | You remove one of your items and its check-off. Carries the item id and, for a review, the revision number. |
 | `items.amended` | The agent changes the reading list. Lists items whose priority was lowered or that were removed after you checked them off. |
 | `thread.created`, `comment.added` | You or an agent comment |
 | `thread.claimed` | An agent session claims a thread, or a claim lapses |

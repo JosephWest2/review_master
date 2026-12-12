@@ -123,8 +123,8 @@ impl Store {
                     ],
                 )?;
                 attribute(&mut revision.items, &[], &call.author());
-                revision.warnings = warnings;
                 db.insert_revision(id, &revision, &storage)?;
+                revision.warnings = warnings;
                 db.event(
                     id,
                     &call.actor(),
@@ -184,7 +184,7 @@ impl Store {
             Continue(plan) => plan,
         };
         let number = base.revision.number + 1;
-        let inherit = input.items.is_none();
+        let replacement = input.items;
         let mut plan = blocking(move || {
             let scope = &base.review.scope;
             let prepared = base.kind.prepare(Prepare {
@@ -231,14 +231,14 @@ impl Store {
                 mapped,
                 call,
                 addresses: input.addresses,
-                inherit,
+                replacement,
             })
         })
         .await?;
-        let mut replacement = input.items;
+
         loop {
             let warnings;
-            (plan, warnings) = blocking(move || plan.prepare_list(replacement)).await?;
+            (plan, warnings) = blocking(move || plan.prepare_list()).await?;
             let result = self
                 .dispatch(
                     move |db| match db.transaction(|db| plan.commit(db, warnings))? {
@@ -252,7 +252,6 @@ impl Store {
                 Break(pin) => return pin.finish().await,
                 Continue(updated) => {
                     plan = *updated;
-                    replacement = None;
                 }
             }
         }
@@ -289,7 +288,13 @@ impl Store {
         let (base, prepared) = if let Some(mut items) = input.items {
             let author = call.author();
             blocking(move || {
-                merge_reader_items(&mut items, &reader_items(&base.revision.items))?;
+                merge_reader_items(
+                    base.kind.as_ref(),
+                    &base.review.scope,
+                    Some(&base.revision),
+                    &mut items,
+                    &reader_items(&base.revision.items),
+                )?;
                 let changes = base.kind.prepare_items(
                     &base.review.scope,
                     Some(&base.revision),
@@ -325,10 +330,10 @@ impl Store {
                 fields["summary"] = json!(summary);
                 revision.summary = summary;
             }
-            if let Some((_, changes)) = &prepared {
-                retain_resource_warnings(&mut revision);
-                revision.warnings.extend_from_slice(&changes.warnings);
-            }
+            retain_resource_warnings(&mut revision);
+            let advice = prepared
+                .as_ref()
+                .map(|(_, changes)| changes.warnings.clone());
             let prepared = prepared.filter(|(items, _)| *items != revision.items);
             if fields.get("title").is_some() || fields.get("summary").is_some() {
                 db.event(id, &call.actor(), "review.amended", fields)?;
@@ -366,6 +371,9 @@ impl Store {
             }
             db.replace_revision(id, &revision)?;
             db.bump_generation(id)?;
+            if let Some(advice) = advice {
+                revision.warnings.extend(advice);
+            }
             call.save(
                 db,
                 Some(id),
@@ -723,29 +731,46 @@ pub(super) fn reader_items(items: &[Item]) -> Vec<Item> {
 
 // Match on the target in the destination snapshot. The agent supplies the
 // new note and priority, while the reader keeps the id and its check-off.
-pub(super) fn merge_reader_items(items: &mut Vec<Item>, keep: &[Item]) -> Result<()> {
+pub(super) fn merge_reader_items(
+    kind: &dyn Kind,
+    scope: &str,
+    revision: Option<&Revision>,
+    items: &mut Vec<Item>,
+    keep: &[Item],
+) -> Result<()> {
     if keep.is_empty() {
         return Ok(());
     }
-    let by_id: BTreeMap<_, _> = keep.iter().map(|i| (&i.id, &i.target)).collect();
-    let by_target: HashMap<_, _> = keep.iter().map(|i| (&i.target, &i.id)).collect();
-    for item in items.iter() {
-        if let Some(target) = by_id.get(&item.id)
-            && **target != item.target
-        {
-            return Err(Conflict::ReaderItems.into());
-        }
-    }
+    let by_id: BTreeMap<_, _> = keep.iter().map(|i| (&i.id, i)).collect();
+    let by_target: HashMap<_, _> = keep.iter().map(|i| (&i.target, i)).collect();
+    // A returned owner id may still name yesterday's path. Never try to
+    // resolve it against today's snapshot. Reserve those ids during assignment.
+    let mut candidates: Vec<_> = items
+        .iter()
+        .filter(|i| !by_id.contains_key(&i.id))
+        .cloned()
+        .collect();
+    kind.prepare_items(scope, revision, ItemSource::Addition(keep), &mut candidates)?;
+    let mut candidates = candidates.into_iter();
     let mut matched = BTreeSet::new();
     items.retain_mut(|item| {
-        let Some(&id) = by_target.get(&item.target) else {
-            return true;
+        let owner = if let Some(owner) = by_id.get(&item.id) {
+            owner
+        } else {
+            *item = candidates
+                .next()
+                .expect("one prepared candidate per non-owner id");
+            let Some(owner) = by_target.get(&item.target) else {
+                return true;
+            };
+            owner
         };
-        item.id.clone_from(id);
-        matched.insert(id)
+        item.id.clone_from(&owner.id);
+        item.target.clone_from(&owner.target);
+        matched.insert(&owner.id)
     });
     items.extend(keep.iter().filter(|i| !matched.contains(&i.id)).cloned());
-    Ok(())
+    validate_items(items)
 }
 
 pub(super) fn submitted_items(items: &[Item]) -> Result<()> {
@@ -783,7 +808,7 @@ struct RevisionPlan {
     mapped: BTreeMap<Id, Option<Anchor>>,
     call: Call,
     addresses: Vec<Id>,
-    inherit: bool,
+    replacement: Option<Vec<Item>>,
 }
 
 enum RevisionCommit {
@@ -793,10 +818,13 @@ enum RevisionCommit {
 }
 
 impl RevisionPlan {
-    fn prepare_list(mut self, replacement: Option<Vec<Item>>) -> Result<(Self, Vec<Value>)> {
-        let mut items = replacement.unwrap_or_else(|| self.base.revision.items.clone());
+    fn prepare_list(mut self) -> Result<(Self, Vec<Value>)> {
+        let mut items = self
+            .replacement
+            .clone()
+            .unwrap_or_else(|| self.base.revision.items.clone());
         let mut mapped_changes = BTreeSet::new();
-        if !self.inherit {
+        if self.replacement.is_some() {
             let mut keep = reader_items(&self.base.revision.items);
             if !keep.is_empty() {
                 mapped_changes = self
@@ -809,13 +837,19 @@ impl RevisionPlan {
                         &mut keep,
                     )?
                     .changed;
-                merge_reader_items(&mut items, &keep)?;
+                merge_reader_items(
+                    self.base.kind.as_ref(),
+                    &self.base.review.scope,
+                    Some(&self.revision),
+                    &mut items,
+                    &keep,
+                )?;
             }
         }
         let changes = self.base.kind.prepare_items(
             &self.base.review.scope,
             Some(&self.revision),
-            if self.inherit {
+            if self.replacement.is_none() {
                 ItemSource::Inherited(&self.base.revision)
             } else {
                 ItemSource::Replacement(&self.base.revision)
@@ -837,11 +871,8 @@ impl RevisionPlan {
         let review = self.base.check(db)?;
         let id = review.id;
         // Only appends can change this list without changing generation.
-        // Re-map the inherited list without resolving the subject again.
+        // Re-merge the list without resolving the subject again.
         if review.items.read + review.items.unread > self.base.revision.items.len() {
-            if !self.inherit {
-                return Err(Conflict::Stale(Box::new(review)).into());
-            }
             self.base.revision = db.revision(id, review.latest_revision)?;
             self.revision.items.clear();
             self.revision.changed.clear();
@@ -865,8 +896,8 @@ impl RevisionPlan {
                 json!({"mode":mode,"cause":call.session}),
             )?;
         }
-        revision.warnings = warnings;
         db.insert_revision(id, &revision, &storage)?;
+        revision.warnings = warnings;
         let mut carried = vec![];
         let checks = db.checks(id, review.latest_revision)?;
         for item in &revision.items {

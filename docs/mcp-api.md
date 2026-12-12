@@ -91,6 +91,9 @@ The official Rust SDK, `rmcp`, provides both transports.
 forwards, and an HTTP client sends one as a header. The daemon uses it to record who claimed a
 thread, to leave an agent's own actions out of its wait results, and to show presence. The `agent`
 and `session` fields in `submit_review` are labels for the UI on top of that.
+The store reserves calls without a session for the owner. MCP and command-line agent calls
+must supply a nonempty session and must never expose owner-only operations, including
+removing one of the owner's items.
 
 ## Tools
 
@@ -256,12 +259,14 @@ An agent's explicit `items` in `amend_review`, `submit_revision` or `set_reading
 the items agents added. Only the reader can remove their own additions. A matching target
 appears once, in the agent's position with the agent's new note and priority. It keeps the
 reader's id, `added_by` and check-off. Other reader additions follow in their existing order.
-On a new revision, a change to the content still resets the check-off. An addition that lands
-while a replacement is being prepared makes that replacement stale.
+The first match wins after the kind prepares the targets. Returning a reader id keeps the
+reader's mapped target, even when the supplied path is old. On a new revision a content
+change still resets the check-off. A concurrent addition makes an amendment with items
+or a repository replacement stale. A revision instead repeats the list merge.
 
 An `amend_review` that supplies items returns fresh coverage advice, including any
-`unlisted_changes`. This replaces the advice saved for that revision. A keyed retry still
-returns the original receipt.
+`unlisted_changes`. Advice belongs only to that call. A keyed retry in the same
+session returns the original receipt. A title or summary edit returns no coverage advice.
 
 ### Repository reading lists
 

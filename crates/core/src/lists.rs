@@ -7,6 +7,67 @@ use std::{
 };
 
 impl Store {
+    /// Owner-only entry point, never exposed to agent sessions.
+    pub async fn remove_own_item(
+        &self,
+        key: Option<String>,
+        target: Target,
+        item: String,
+    ) -> Result<()> {
+        let call = Call::with_caller(None, "remove_own_item", key, &(&target, &item))?;
+        self.run(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            let remove = |items: &mut Vec<Item>| -> Result<()> {
+                let index = items
+                    .iter()
+                    .position(|i| i.id == item)
+                    .ok_or(Error::Missing(Missing::Item))?;
+                if !matches!(items[index].added_by, Some(Author::Human { .. })) {
+                    return Err(Error::Invalid("Choose an item you added".into()));
+                }
+                items.remove(index);
+                Ok(())
+            };
+            let owner = match target {
+                Target::Review { review, revision } => {
+                    db.latest_list(review, revision)?;
+                    let mut current = db.revision(review, revision)?;
+                    remove(&mut current.items)?;
+                    current.changed.remove(&item);
+                    db.replace_revision(review, &current)?;
+                    db.sql.execute(
+                        "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
+                        params![review, revision, item],
+                    )?;
+                    db.bump_generation(review)?;
+                    db.event(
+                        review,
+                        &call.actor(),
+                        "item.removed",
+                        json!({"revision":revision,"item":item}),
+                    )?;
+                    Some(review)
+                }
+                Target::Scope { scope, kind } => {
+                    let mut list = db.scope_list(&scope, &kind)?;
+                    remove(&mut list.items)?;
+                    let mut checks = db.list_checks(&scope)?;
+                    checks.remove(&item);
+                    db.sql.execute(
+                        "UPDATE reading_lists SET document=?,checks=? WHERE scope=?",
+                        params![json!(list), json!(checks), scope],
+                    )?;
+                    db.list_event(&list, &call.actor(), "item.removed", json!({"item":item}))?;
+                    None
+                }
+            };
+            call.save(db, owner, ())
+        })
+        .await
+    }
+
     /// A reader passes no session. Either caller can supply a key.
     pub async fn add_items(
         &self,
@@ -33,7 +94,7 @@ impl Store {
                             db.kind(&summary.kind)?,
                             Some(db.revision(*review, *revision)?),
                             Vec::new(),
-                            db.generation(*review)?,
+                            0,
                         )
                     }
                     Target::Scope { scope, kind } => {
@@ -81,7 +142,7 @@ impl Store {
                 Target::Review { review, revision } => {
                     let summary = db.latest_list(review, revision)?;
                     let mut current = db.revision(review, revision)?;
-                    if db.generation(review)? != version || overlaps(&current.items, &items) {
+                    if overlaps(&current.items, &items) {
                         return Err(Conflict::Stale(Box::new(summary)).into());
                     }
                     current.items.extend_from_slice(&items);
@@ -157,8 +218,11 @@ impl Store {
         let author = call.author();
         let reader_ids: BTreeSet<_> = keep.iter().map(|i| i.id.clone()).collect();
         let list = blocking(move || {
-            merge_reader_items(&mut list.items, &keep)?;
-            kind.prepare_items(&list.scope, None, ItemSource::New, &mut list.items)?;
+            if keep.is_empty() {
+                kind.prepare_items(&list.scope, None, ItemSource::New, &mut list.items)?;
+            } else {
+                merge_reader_items(kind.as_ref(), &list.scope, None, &mut list.items, &keep)?;
+            }
             validate_items(&list.items)?;
             attribute(&mut list.items, &keep, &author);
             Ok(list)
@@ -290,7 +354,7 @@ impl Db {
     fn list_version(&self, scope: &str, include_additions: bool) -> Result<i64> {
         Ok(self.sql.query_row(
             "SELECT coalesce(max(seq),0) FROM events WHERE scope=? AND review IS NULL
-             AND (name IN ('reading_list.set','reading_list.removed') OR (? AND name='items.added'))",
+             AND (name IN ('reading_list.set','reading_list.removed') OR (? AND name IN ('items.added','item.removed')))",
             params![scope, include_additions], |r| r.get(0),
         )?)
     }

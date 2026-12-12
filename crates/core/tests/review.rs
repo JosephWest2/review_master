@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Default)]
 struct Sample {
+    alternate: bool,
     prepares: AtomicI64,
     entered: tokio::sync::Notify,
     pause: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
@@ -24,7 +25,11 @@ struct Sample {
 }
 impl Kind for Sample {
     fn name(&self) -> &str {
-        "sample"
+        if self.alternate {
+            "alternate"
+        } else {
+            "sample"
+        }
     }
 
     fn options(&self, _: &str) -> OptionSets {
@@ -114,6 +119,8 @@ impl Kind for Sample {
             let Some(target) = item.target.as_str() else {
                 return Err(Error::Invalid("Invalid target".into()));
             };
+            let target = target.trim_start_matches("./").to_owned();
+            item.target = json!(target);
             if item.id.is_empty() {
                 if self.number_ids.load(Ordering::SeqCst) {
                     loop {
@@ -130,7 +137,11 @@ impl Kind for Sample {
             if matches!(source, ItemSource::Inherited(_))
                 && let Some(new) = revision.and_then(|r| r.payload["changed"].get(&item.id))
             {
-                item.target = new.clone();
+                item.target = if new.is_null() {
+                    json!(format!("gone:{target}"))
+                } else {
+                    new.clone()
+                };
                 result.changed.insert(item.id.clone());
             }
         }
@@ -3332,10 +3343,8 @@ async fn explicit_review_lists_keep_reader_targets_and_progress() {
     let mut stolen = extra("mine");
     stolen.target = json!("unrelated.rs");
     edit.items = Some(vec![stolen]);
-    assert!(matches!(
-        db.amend("s".into(), None, edit.clone()).await,
-        Err(Error::Conflict(Conflict::ReaderItems))
-    ));
+    let kept = db.amend("s".into(), None, edit.clone()).await.unwrap();
+    assert_eq!(kept.revision.items[0].target, "time.rs");
     edit.items = Some(replacement_items());
     let result = db.amend("s".into(), None, edit).await.unwrap();
     assert_reader_items(&result.revision.items);
@@ -3391,7 +3400,7 @@ async fn explicit_repository_list_keeps_reader_targets_and_progress() {
 }
 
 #[tokio::test]
-async fn explicit_replacements_refuse_intervening_reader_additions() {
+async fn explicit_revision_remerges_but_repository_replacement_refuses_stale_list() {
     let (db, kind) = list_store().await;
     let id = submit(&db, "a").await;
     let worker = db.clone();
@@ -3405,10 +3414,9 @@ async fn explicit_replacements_refuse_intervening_reader_additions() {
         .await
         .unwrap();
     release.send(()).unwrap();
-    assert!(matches!(
-        task.await.unwrap(),
-        Err(Error::Conflict(Conflict::Stale(_)))
-    ));
+    let revised = task.await.unwrap().unwrap();
+    assert_eq!(revised.revision.items.len(), 2);
+    assert_eq!(kind.prepares.load(Ordering::SeqCst), 2);
 
     db.set_reading_list("s".into(), None, reading_list())
         .await
@@ -3476,7 +3484,7 @@ async fn reader_keys_replay_separately_from_agent_sessions() {
 }
 
 #[tokio::test]
-async fn amendments_replace_saved_coverage_advice_without_losing_pin_warnings() {
+async fn amendments_keep_advice_in_receipts_and_preserve_pin_warnings() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let kind = Arc::new(Sample::default());
     kind.fail_pin.store(true, Ordering::SeqCst);
@@ -3510,7 +3518,7 @@ async fn amendments_replace_saved_coverage_advice_without_losing_pin_warnings() 
     assert_eq!(warnings.len(), 2);
     assert_eq!(warnings[0]["code"], "pin_failed");
     assert_eq!(warnings[1]["code"], "unlisted_changes");
-    assert_eq!(saved(), json!(warnings));
+    assert_eq!(saved(), json!([warnings[0]]));
     let mut covered = amendment(id);
     covered.items = Some(vec![extra("clock")]);
     let result = db.amend("s".into(), None, covered).await.unwrap();
@@ -3521,4 +3529,261 @@ async fn amendments_replace_saved_coverage_advice_without_losing_pin_warnings() 
         .await
         .unwrap();
     assert_eq!(replay.revision.warnings, warnings);
+}
+
+#[tokio::test]
+async fn owner_normalised_review_matches() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    db.add_items(None, None, on_review(id), reader_pair())
+        .await
+        .unwrap();
+    let mut edit = amendment(id);
+    let mut items = replacement_items();
+    items[0].target = json!("./time.rs");
+    edit.items = Some(items.clone());
+    assert_reader_items(
+        &db.amend("s".into(), None, edit)
+            .await
+            .unwrap()
+            .revision
+            .items,
+    );
+    let mut rev = next(id);
+    rev.items = Some(items);
+    assert_reader_items(
+        &db.revise("s".into(), None, rev)
+            .await
+            .unwrap()
+            .revision
+            .items,
+    );
+}
+
+#[tokio::test]
+async fn owner_normalised_scope_matches() {
+    let db = Clock::default().memory().await;
+    let mut list = reading_list();
+    db.set_reading_list("s".into(), None, list.clone())
+        .await
+        .unwrap();
+    db.add_items(None, None, repo_target(), reader_pair())
+        .await
+        .unwrap();
+    list.items = replacement_items();
+    list.items[0].target = json!("./time.rs");
+    assert_reader_items(
+        &db.set_reading_list("s".into(), None, list)
+            .await
+            .unwrap()
+            .items,
+    );
+}
+
+#[tokio::test]
+async fn owner_first_matching_note_wins() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    db.add_items(None, None, on_review(id), reader_pair())
+        .await
+        .unwrap();
+    let mut edit = amendment(id);
+    let mut items = replacement_items();
+    items.push(extra("again"));
+    edit.items = Some(items);
+    assert_reader_items(
+        &db.amend("s".into(), None, edit)
+            .await
+            .unwrap()
+            .revision
+            .items,
+    );
+}
+
+#[tokio::test]
+async fn owner_id_from_get_review_keeps_mapped_target() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    db.add_items(None, None, on_review(id), reader_pair())
+        .await
+        .unwrap();
+    let mut rev = next(id);
+    rev.items = Some(db.get_review(id).await.unwrap().revision.items);
+    rev.payload = json!({"identity":"b","changed":{"other":"new.rs"}});
+    let result = db.revise("s".into(), None, rev).await.unwrap();
+    assert_eq!(result.revision.items[2].target, "new.rs");
+}
+
+#[tokio::test]
+async fn owner_comment_does_not_invalidate_addition() {
+    let (db, kind) = list_store().await;
+    let id = submit(&db, "a").await;
+    let worker = db.clone();
+    let (release, task) = pause_items(&kind, async move {
+        worker
+            .add_items(None, None, on_review(id), reader_pair())
+            .await
+    })
+    .await;
+    comment(&db, id).await;
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn owner_title_amend_has_no_other_sessions_advice() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "partial").await;
+    let mut edit = amendment(id);
+    edit.title = Some("updated".into());
+    assert!(
+        db.amend("other".into(), None, edit)
+            .await
+            .unwrap()
+            .revision
+            .warnings
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn owner_scope_generated_ids_cannot_race() {
+    let (db, kind) = list_store().await;
+    let mut list = reading_list();
+    list.items[0].id = "it_1".into();
+    db.set_reading_list("s".into(), None, list).await.unwrap();
+    let worker = db.clone();
+    let (release, task) = pause_items(&kind, async move {
+        worker
+            .add_items(None, None, repo_target(), vec![extra("")])
+            .await
+    })
+    .await;
+    db.add_items(None, None, repo_target(), vec![extra("")])
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(Error::Conflict(Conflict::StaleList))
+    ));
+}
+
+#[tokio::test]
+async fn owner_id_checked_after_preparation() {
+    let db = Clock::default().memory().await;
+    db.set_reading_list(
+        "s".into(),
+        None,
+        ReadingList {
+            items: vec![extra("item-time.rs")],
+            ..reading_list()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        db.add_items(None, None, repo_target(), vec![extra("")])
+            .await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn owner_scope_kind_cannot_change() {
+    let db = Store::open(
+        ":memory:",
+        vec![
+            Arc::new(Sample::default()),
+            Arc::new(Sample {
+                alternate: true,
+                ..Sample::default()
+            }),
+        ],
+        Settings::default(),
+    )
+    .await
+    .unwrap();
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    db.add_items(None, None, repo_target(), reader_pair())
+        .await
+        .unwrap();
+    let mut list = reading_list();
+    list.kind = "alternate".into();
+    assert!(matches!(
+        db.set_reading_list("s".into(), None, list).await,
+        Err(Error::Conflict(Conflict::ReaderItems))
+    ));
+}
+
+#[tokio::test]
+async fn owner_removes_review_item_and_check() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    db.add_items(None, None, on_review(id), reader_pair())
+        .await
+        .unwrap();
+    db.check(id, 1, "mine".into(), true).await.unwrap();
+    assert!(
+        db.remove_own_item(None, on_review(id), "it_1".into())
+            .await
+            .is_err()
+    );
+    db.remove_own_item(None, on_review(id), "mine".into())
+        .await
+        .unwrap();
+    let view = db.view(id, None).await.unwrap();
+    assert_eq!(view.revision.items.len(), 2);
+    assert!(view.checks.is_empty());
+    assert_eq!(
+        names(&poll(&db, id, Until::Any).await).last(),
+        Some(&"item.removed")
+    );
+}
+
+#[tokio::test]
+async fn owner_removes_repository_item_and_check() {
+    let db = Clock::default().memory().await;
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    db.add_items(None, None, repo_target(), reader_pair())
+        .await
+        .unwrap();
+    db.check_list_item("example".into(), "mine".into(), true)
+        .await
+        .unwrap();
+    db.remove_own_item(None, repo_target(), "mine".into())
+        .await
+        .unwrap();
+    let view = db.list_view("example".into()).await.unwrap();
+    assert_eq!(view.list.items.len(), 2);
+    assert!(view.checks.is_empty());
+}
+
+#[tokio::test]
+async fn owner_vanished_target_stays_unread_with_or_without_replacement() {
+    for replacement in [None, Some(vec![])] {
+        let db = Clock::default().memory().await;
+        let id = submit(&db, "a").await;
+        db.add_items(None, None, on_review(id), reader_pair())
+            .await
+            .unwrap();
+        db.check(id, 1, "mine".into(), true).await.unwrap();
+        let mut rev = next(id);
+        rev.items = replacement;
+        rev.payload = json!({"identity":"b","changed":{"mine":null}});
+        let result = db.revise("s".into(), None, rev).await.unwrap();
+        let mine = result
+            .revision
+            .items
+            .iter()
+            .find(|i| i.id == "mine")
+            .unwrap();
+        assert_eq!(mine.target, "gone:time.rs");
+        assert!(result.carried.is_empty());
+        assert!(result.revision.changed.contains("mine"));
+    }
 }
