@@ -401,7 +401,7 @@ page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class=
 
 # C6: the comparison control open
 C6 = C5 + """.cmpmenu{top:36px;left:306px;width:260px;z-index:9;padding-bottom:6px}.cmpmenu h4{margin:0;padding:10px 14px 4px;font-size:10.5px;letter-spacing:.09em;color:var(--mut);font-weight:600}
-.cmpmenu .o{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;padding:6px 14px;font-size:12.5px}.cmpmenu .o small{color:var(--mut);font-size:11.5px}.cmpmenu .o i{width:9px;height:9px;border-radius:50%;border:1.5px solid #5b6475}.cmpmenu .o.on i{background:var(--accent);border-color:var(--accent)}.cmpmenu .o.on{background:#1a2238}
+.cmpmenu .o{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;padding:6px 14px;font-size:12.5px}.cmpmenu .o small{color:var(--mut);font-size:11.5px}.cmpmenu .o i{width:9px;height:9px;border-radius:50%;border:1.5px solid #5b6475}.cmpmenu .o.on i{background:var(--accent);border-color:var(--accent)}.cmpmenu .o.on{background:#1a2238}.cmpmenu .o.none span{color:var(--mut)}
 .cmpmenu .srch{margin:4px 12px 6px;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:#11141a;color:#5f687a;font-size:12.5px}"""
 def opt(on, name, sub, key=""):
     return f'<div class="o{" on" if on else ""}"><i></i><span>{name} <small>{sub}</small></span><span>{key}</span></div>'
@@ -409,7 +409,7 @@ page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class=
 <main style="position:relative">{BAR.replace('<span class="vs">vs</span><span class="cmp">', '<span class="vs">vs</span><span class="cmp open">')}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div>
 <div class="pop cmpmenu" style="--ax:28px"><i class="arrow"></i>
-<h4>COMPARE WITH</h4><div class="srch">Search…</div>{opt(False, "None", "")}{opt(True, "main", "")}{opt(False, "sessions-to-db", "")}{opt(False, "fix-login-test", "")}{opt(False, "rate-limit-per-token", "")}{opt(False, "release-1.4", "")}</div></main>
+<h4>COMPARE WITH</h4><div class="srch">Search…</div>{opt(False, "None", "").replace('class="o"', 'class="o none"')}{opt(True, "main", "")}{opt(False, "sessions-to-db", "")}{opt(False, "fix-login-test", "")}{opt(False, "rate-limit-per-token", "")}{opt(False, "release-1.4", "")}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 # C7: the file filters open
 page("c7-file-filters-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False, flt=True)}

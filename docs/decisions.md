@@ -1169,7 +1169,8 @@ does not let the model be chosen per request shows what it is using and offers n
 
 **Form.** Two pickers side by side with "vs" between them: `[sessions-to-db] vs [main]`. The
 first is what you are looking at, the second what it is compared with, and each is picked on its
-own. With no comparison the second reads *None*. Each shows only a name.
+own. With no comparison the second reads *None*, in a different colour from a branch name so
+that it is not taken for a branch called "None" (from the owner). Each shows only a name.
 
 **The menu.** A first drawing of the second picker's menu listed kinds of comparison (nothing,
 the parent commit, the branch point, the review's base), each with a description and a commit id.
