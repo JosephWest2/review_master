@@ -223,10 +223,10 @@ impl<'a> Comparison<'a> {
     pub fn changed_paths(&self) -> Option<&BTreeMap<String, Change>> {
         self.base.map(|_| &self.changes)
     }
-    pub(super) fn canonical<'b>(&'b self, path: &'b str) -> &'b str {
+    pub fn canonical<'b>(&'b self, path: &'b str) -> &'b str {
         self.aliases.get(path).map_or(path, String::as_str)
     }
-    pub(super) fn entries(&self, path: &str) -> (Option<&'a Entry>, Option<&'a Entry>) {
+    pub fn entries(&self, path: &str) -> (Option<&'a Entry>, Option<&'a Entry>) {
         let path = self.canonical(path);
         let previous = self
             .changes

@@ -1,3 +1,6 @@
+#[path = "viewer.rs"]
+mod viewer;
+
 use super::*;
 use rvw_server::operations::OPERATIONS;
 use serde_json::{Value, json};

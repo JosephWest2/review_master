@@ -57,7 +57,7 @@ impl Code {
         revision: &Revision,
     ) -> Result<(Snapshot, Option<Snapshot>)> {
         let reader = self.reader(scope)?;
-        reader.operation().snapshots(revision)
+        reader.saved(revision)
     }
 }
 
@@ -121,7 +121,10 @@ impl Operation<'_> {
         self.check()?;
         Ok(result)
     }
-    fn snapshots(&mut self, revision: &Revision) -> Result<(Snapshot, Option<Snapshot>)> {
+    pub(super) fn snapshots(
+        &mut self,
+        revision: &Revision,
+    ) -> Result<(Snapshot, Option<Snapshot>)> {
         let head = self.read(&revision.payload["head"])?;
         let base = &revision.payload["base"];
         Ok((

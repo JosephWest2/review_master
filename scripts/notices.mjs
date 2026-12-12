@@ -30,6 +30,11 @@ function notice(dir, name, version, license) {
       }
     }
   }
+  // Some grammar archives omit LICENSE. Copies come from the repositories
+  // and commits in Cargo.toml and .cargo_vcs_info.json of those exact crates.
+  if (!files.length && name.startsWith("tree-sitter-")) {
+    files.push(`scripts/licenses/${name}-${version}`);
+  }
   if (!files.length) throw new Error(`Missing license text for ${name} ${version}`);
 
   console.log(`\n=== ${name} ${version} (${license}) ===\n`);

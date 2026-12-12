@@ -88,7 +88,7 @@ in your browser by hand if needed. A Snap or Flatpak browser may be unable to re
 the file. Use a browser with access to the data directory, keeping the file private.
 If launching fails after installation, the client changes remain in place. Run
 `rvw open --browser` to try again or get a fresh file.
-Review links contain only ids. The viewer is separate work.
+Review links contain only ids. The [viewer API](viewer-api.md) uses the paired session.
 
 A page on another origin cannot use the API or read reviews. The daemon checks Host,
 Origin and fetch site. Across sites the public pairing page requires a top-level navigation. Review and item
@@ -159,10 +159,13 @@ to 4,096 held private waits by default. At capacity a private wait still checks 
 The CLI and shim honour the retry delay on an empty poll. Short requests can still queue
 behind other commands or Git work. The reserve separates them from held waits.
 
-The HTTP header buffer is 16 KiB. Public connections get five seconds to send headers.
+Public connections get five seconds and a 64 KiB buffer for headers. This leaves room
+for cookies from other loopback ports. Private requests keep a 16 KiB buffer.
 Private connections serve one request and get 500 ms each for headers and body by default.
-The blocked-write timer is five seconds. Waiting for feedback or the next event does
-not start that timer.
+While a public write is blocked, the daemon checks every 30 seconds whether the TCP
+send queue has shrunk. This leaves time for a browser to consume buffered chunks. A
+positive write restarts the clock. A full interval without progress ends the connection.
+Private writes keep a five-second deadline. Neither timer runs during a quiet event stream.
 
 A newer command replaces an older daemon. At the same version only a changed executable
 triggers replacement. Before stopping the old daemon the launcher checks whether it can

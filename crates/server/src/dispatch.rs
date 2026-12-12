@@ -15,7 +15,7 @@ fn invalid(message: impl Into<String>) -> Error {
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| invalid(e.to_string()))
 }
-fn review(v: &Value) -> Result<Id> {
+pub(super) fn review(v: &Value) -> Result<Id> {
     core::review_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
         .map_err(|_| invalid("Expected a review id such as rv_1"))
 }

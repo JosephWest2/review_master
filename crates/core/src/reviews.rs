@@ -673,6 +673,18 @@ impl Store {
         .await
     }
 
+    /// Load a saved subject without fetching threads, answers or check-offs.
+    pub async fn subject(&self, id: Id, number: u32) -> Result<(String, Revision)> {
+        self.run(move |db| {
+            let revision = db.revision(id, number)?;
+            let scope = db
+                .sql
+                .query_row("SELECT scope FROM reviews WHERE id=?", [id], |r| r.get(0))?;
+            Ok((scope, revision))
+        })
+        .await
+    }
+
     /// Human view. None selects the latest revision.
     pub async fn view(&self, id: Id, number: Option<u32>) -> Result<View> {
         self.run(move |db| {

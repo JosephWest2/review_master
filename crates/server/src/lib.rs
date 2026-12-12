@@ -5,8 +5,10 @@ mod desktop;
 mod dispatch;
 pub mod operations;
 pub mod settings;
+mod viewer;
 mod write_deadline;
 pub use api::Api;
+use write_deadline::WriteDeadline;
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -237,13 +239,13 @@ pub async fn serve(
             _ = connections.join_next(), if !connections.is_empty() => {},
             _ = commands.join_next(), if !commands.is_empty() => {},
             Some(stream) = private.recv(), if commands.len()<limits.waits + limits.short => {
-                commands.spawn(connection(stream,private_app.clone(),drain.clone(),Some(Duration::from_millis(settings.snapshot().number("server.private_read_ms") as u64))));
+                commands.spawn(connection(WriteDeadline::new(stream),private_app.clone(),drain.clone(),Some(Duration::from_millis(settings.snapshot().number("server.private_read_ms") as u64))));
             }
             (stream,_) = retry.accept(|| listener.accept()) => {
                 // An idle peer can observe EOF before join_next wins the select.
                 while connections.try_join_next().is_some() {}
                 if connections.len()<limits.public {
-                    connections.spawn(connection(stream,app.clone(),drain.clone(),None));
+                    connections.spawn(connection(WriteDeadline::tcp(stream),app.clone(),drain.clone(),None));
                 }
             }
         }
@@ -265,13 +267,14 @@ async fn connection(
     let connection = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         // Bound Hyper's adaptive read buffer too, including during discard.
-        .max_buf_size(16 * 1024)
+        .max_buf_size(if private.is_some() {
+            16 * 1024
+        } else {
+            64 * 1024
+        })
         .keep_alive(private.is_none())
         .header_read_timeout(private.unwrap_or(Duration::from_secs(5)))
-        .serve_connection(
-            TokioIo::new(write_deadline::WriteDeadline::new(stream)),
-            TowerToHyperService::new(app),
-        );
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
     tokio::pin!(connection);
     tokio::select! {
         _ = &mut connection => {},
@@ -380,7 +383,12 @@ mod tests {
             peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
                 .await
                 .unwrap();
-            let task = tokio::spawn(connection(socket, app.clone(), drain.clone(), None));
+            let task = tokio::spawn(connection(
+                WriteDeadline::new(socket),
+                app.clone(),
+                drain.clone(),
+                None,
+            ));
             let start = tokio::time::Instant::now();
             if reads {
                 let mut response = String::new();
@@ -393,5 +401,31 @@ mod tests {
                 .unwrap();
             assert_eq!(start.elapsed().as_secs(), if reads { 45 } else { 50 });
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_reader_gets_the_whole_large_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const SIZE: usize = 18_000_000;
+        let app = Router::new().route("/", get(async || "v".repeat(SIZE)));
+        let (_stop, drain) = watch::channel(());
+        let (mut peer, socket) = tokio::io::duplex(64 * 1024);
+        peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let task = tokio::spawn(connection(WriteDeadline::new(socket), app, drain, None));
+        let mut response = Vec::new();
+        let mut buf = [0; 40 * 1024];
+        loop {
+            let n = peer.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            response.extend_from_slice(&buf[..n]);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        task.await.unwrap();
+        let body = String::from_utf8(response).unwrap();
+        assert_eq!(body.split_once("\r\n\r\n").unwrap().1.len(), SIZE);
     }
 }

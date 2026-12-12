@@ -6,7 +6,7 @@ use serde_json::Value;
 mod refs;
 pub use refs::ProjectRevision;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Budgets {
     pub timeout_ms: usize,
     pub bytes: usize,
