@@ -22,10 +22,10 @@ struct Pending {
 }
 
 impl Pending {
-    fn new(deadline: Option<Instant>) -> Self {
+    fn new(timeout_ms: u32) -> Self {
         Self {
             retry: Backoff::default(),
-            deadline,
+            deadline: Some(Instant::now() + Duration::from_millis(timeout_ms.into())),
             first: Some(watch::channel(None).0),
         }
     }
@@ -45,7 +45,11 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    pub(super) fn load(sql: &Connection, jobs: Weak<mpsc::Sender<Job>>) -> Result<Self> {
+    pub(super) fn load(
+        sql: &Connection,
+        jobs: Weak<mpsc::Sender<Job>>,
+        timeout_ms: u32,
+    ) -> Result<Self> {
         let pending = sql
             .prepare(
                 "SELECT review,number FROM revisions WHERE pin_pending
@@ -57,7 +61,7 @@ impl Queue {
                         id: r.get(0)?,
                         revision: r.get(1)?,
                     },
-                    Pending::new(None),
+                    Pending::new(timeout_ms),
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -161,7 +165,7 @@ impl Db {
     fn enqueue(&mut self, key: Effect) {
         self.effects
             .pending
-            .insert(key, Pending::new(Some(self.effect_deadline())));
+            .insert(key, Pending::new(self.settings.effect_timeout_ms));
     }
 
     pub(super) fn enqueue_cleanup(&mut self, id: Id) -> Reply {

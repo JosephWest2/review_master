@@ -661,7 +661,9 @@ impl Store {
             .dispatch(move |db| {
                 db.transaction(|db| {
                     let review = db.summary(id)?;
-                    if review.status == Status::Pending && !db.deliveries.contains_key(&id) {
+                    if review.status == Status::Pending && (!db.deliveries.contains_key(&id)
+                        || !db.sql.prepare_cached("SELECT 1 FROM responses WHERE review=? AND revision=? AND state='held'")?
+                            .exists(params![id, review.latest_revision])?) {
                         return Err(Conflict::Pending.into());
                     }
                     db.sql.execute(

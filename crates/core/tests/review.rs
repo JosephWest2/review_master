@@ -2478,7 +2478,107 @@ async fn delivery_backoff_is_local_to_one_review() {
     sql.execute_batch("CREATE TRIGGER fail_first BEFORE INSERT ON events WHEN NEW.name='response.set' AND NEW.review=1 BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
     clock.advance(14_500);
     assert_eq!(db.get(first).await.unwrap().status, Status::Pending);
+    // A different due response wakes the timer during the first retry delay.
+    sql.execute_batch("DROP TRIGGER fail_first").unwrap();
     clock.advance(500);
     assert_eq!(db.get(second).await.unwrap().status, Status::Responded);
     assert_eq!(db.get(first).await.unwrap().status, Status::Pending);
+    clock.advance(499);
+    assert_eq!(db.get(first).await.unwrap().status, Status::Pending);
+    clock.advance(1);
+    assert_eq!(db.get(first).await.unwrap().status, Status::Responded);
+}
+
+#[tokio::test]
+async fn restarted_replay_times_out_behind_an_earlier_pin() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let db = Clock::default().open(file.path()).await;
+    let id = submit(&db, "pin_pause").await;
+    db.revise("s".into(), Some("revision".into()), next(id))
+        .await
+        .unwrap();
+    drop(db);
+    rusqlite::Connection::open(file.path())
+        .unwrap()
+        .execute("UPDATE revisions SET pin_pending=1", [])
+        .unwrap();
+
+    let kind = Arc::new(Sample::default());
+    let (release, pause) = std::sync::mpsc::channel();
+    *kind.pause.lock().unwrap() = Some(pause);
+    let db = Store::open(
+        file.path(),
+        vec![kind.clone()],
+        Settings {
+            effect_timeout_ms: 100,
+            ..Settings::default()
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), kind.entered.notified())
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        db.revise("s".into(), Some("revision".into()), next(id)),
+    )
+    .await;
+    release.send(()).unwrap();
+    let receipt = result.expect("replay waited for the earlier pin").unwrap();
+    assert_eq!(receipt.revision.warnings[0]["code"], "pin_failed");
+    db.wait_effects_idle().await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_for_an_older_hold_does_not_allow_queue_removal() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let id = submit(&db, "held").await;
+    approve(&db, id, 1).await;
+    db.revise("s".into(), None, next(id)).await.unwrap();
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch("CREATE TRIGGER fail_due BEFORE INSERT ON events WHEN NEW.name='response.set' BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+    clock.advance(15_000);
+    assert!(matches!(
+        db.remove(id).await,
+        Err(Error::Conflict(Conflict::Pending))
+    ));
+    assert_eq!(db.inbox().await.unwrap().0[0].review.id, id);
+}
+
+#[tokio::test]
+async fn broken_claim_expiry_does_not_block_delivery() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let id = submit(&db, "held").await;
+    let thread = comment(&db, id).await;
+    db.reply(
+        "other".into(),
+        None,
+        Reply {
+            thread,
+            claim: true,
+            ..Reply::default()
+        },
+    )
+    .await
+    .unwrap();
+    approve(&db, id, 1).await;
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER fail_expiry BEFORE UPDATE OF claimed_by ON threads
+        WHEN NEW.claimed_by IS NULL BEGIN SELECT RAISE(ABORT,'fault'); END;",
+    )
+    .unwrap();
+    clock.advance(1_800_000);
+    assert_eq!(db.get(id).await.unwrap().status, Status::Responded);
+    assert_eq!(
+        db.get_review(id).await.unwrap().threads[0]
+            .claimed_by
+            .as_deref(),
+        Some("other")
+    );
 }

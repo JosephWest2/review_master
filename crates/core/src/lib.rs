@@ -223,6 +223,7 @@ struct Db {
     settings: Settings,
     now: Time,
     deliveries: BTreeMap<Id, Backoff>,
+    claim_retry: Backoff,
     notify: watch::Sender<()>,
     changed: Cell<bool>,
     #[cfg(test)]
@@ -247,11 +248,12 @@ impl Store {
                 let init = || -> Result<Db> {
                     let sql = connect(&path)?;
                     Ok(Db {
-                        effects: effects::Queue::load(&sql, callbacks)?,
+                        effects: effects::Queue::load(&sql, callbacks, settings.effect_timeout_ms)?,
                         sql,
                         kinds,
                         now: (settings.clock)(),
                         deliveries: BTreeMap::new(),
+                        claim_retry: Backoff::default(),
                         settings,
                         notify,
                         changed: Cell::new(false),
@@ -464,7 +466,8 @@ impl Db {
                             Ok(())
                         });
                     }
-                    Duration::from_millis(timer_failure.delay as u64)
+                    let retry = Duration::from_millis(timer_failure.delay as u64);
+                    guarded(|| Ok(self.run_effects())).map_or(retry, |delay| retry.min(delay))
                 }
             };
         }
@@ -478,10 +481,12 @@ impl Db {
             .prepare_cached(
                 "SELECT min(t) FROM (SELECT min(due) t FROM responses WHERE due IS NOT NULL
              AND review NOT IN (SELECT value FROM json_each(?))
-             UNION ALL SELECT min(expires) FROM threads WHERE expires IS NOT NULL
+             UNION ALL SELECT max(?,min(expires)) FROM threads WHERE expires IS NOT NULL
              UNION ALL SELECT ?)",
             )?
-            .query_row(params![json!(failed), retry], |r| r.get(0))?)
+            .query_row(params![json!(failed), self.claim_retry.next, retry], |r| {
+                r.get(0)
+            })?)
     }
 
     fn end_delivery_retry(&mut self, id: Id, outcome: &str) {
@@ -500,7 +505,28 @@ impl Db {
             .prepare_cached("SELECT review FROM responses WHERE due<=? ORDER BY due,review")?
             .query_map([self.now], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<Id>>>()?;
-        self.transaction(|db| db.expire_claims())?;
+        // Undo can remove a hold after a backwards clock step. Its retry
+        // would otherwise remain the earliest deadline forever.
+        for id in self.deliveries.keys().copied().collect::<Vec<_>>() {
+            if !self
+                .sql
+                .prepare_cached("SELECT 1 FROM responses WHERE review=? AND state='held'")?
+                .exists([id])?
+            {
+                self.end_delivery_retry(id, "hold cancelled");
+            }
+        }
+        if self.now >= self.claim_retry.next {
+            match guarded(|| self.transaction(|db| db.expire_claims())) {
+                Ok(()) => self.claim_retry = Backoff::default(),
+                Err(error) => {
+                    if self.claim_retry.delay == 0 {
+                        eprintln!("Claim expiry failed, retrying: {error}");
+                    }
+                    self.claim_retry.fail(self.now);
+                }
+            }
+        }
         for id in ids {
             if self.deliveries.get(&id).is_some_and(|b| b.next > self.now) {
                 continue;
@@ -580,5 +606,22 @@ mod tests {
         }).await.unwrap();
         store.heartbeat("s".into()).await.unwrap();
         store.heartbeat("s".into()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_retry_leaves_no_deadline_after_a_hold_disappears() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        store
+            .dispatch(|db| {
+                // Undo after a backwards clock step can leave a retry without a hold.
+                db.deliveries.insert(42, Backoff::default());
+                db.expire()?;
+                assert_eq!(db.next_deadline()?, None);
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 }
