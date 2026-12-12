@@ -148,7 +148,7 @@ erDiagram
         string option "chosen from those offered"
         string note "optional"
         json data "optional, validated by the kind"
-        string state "held or delivered"
+        string state "held, delivered or unsent"
     }
     EVENT {
         int seq "one sequence for the whole daemon"
@@ -177,15 +177,31 @@ data:
   "review": "rv_81c2",
   "kind": "question",
   "by": "human",
-  "response": {
-    "options": ["stream"],
-    "note": "Stream, but cap the export at a million rows."
-  }
+  "revision": 1,
+  "option": { "id": "stream", "label": "Stream", "go_ahead": false },
+  "note": "Stream, but cap the export at a million rows."
 }
 ```
 
 So an agent waits for the answer to a question with the same `wait_for_feedback` call it uses for a
 code review, and can wait on both at once.
+
+### Trying the store interface on two other kinds
+
+The daemon supplies the store with a kind. Its preparation step checks the payload and item
+targets, fills gaps in the list and reports which previous items changed. The kind also validates
+anchors and response data. It can supply an opaque identity for the gate. Leaving it out keeps
+the review out of that query. The kind supplies schemas for callers. Guidance and rendering belong at the edges.
+
+| Store operation | Question | Plan |
+| --- | --- | --- |
+| Prepare | Check the question and optional context. Return no items. Refuse a revision. | Store the Markdown and validate section targets. Fill gaps with unlisted sections. |
+| Default options | *Answer* with a note | *Proceed* or *Revise* |
+| Carry a list | Nothing to carry | Keep a section id when it moves. Report changed text so the core drops its check-off. |
+| Anchor | The question itself, summarised by its title | A paragraph id and text span, with a quote and a heading for the summary |
+| Move an anchor | No revisions | Find the span in the new paragraph, or report it outdated. The original quote stays. |
+| Response data | No extra data | No extra data |
+| Gate and cleanup | No identity or resources | No identity. Release any attachments when the entry is removed. |
 
 ## The kinds planned
 

@@ -135,7 +135,7 @@ need for it.
 **What the gate checks.** An approval covers one exact tree: the head of the revision you approved.
 `rvw gate <commit>` looks at every code review that was not withdrawn
 ([D21](#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)) and whose latest revision
-has the same head tree as the commit. It exits 0 only if all three of these hold *(proposed, after
+has the same head tree as the commit. It exits 0 only if both of these hold *(proposed, after
 an outside review on 2026-12-11)*:
 
 - at least one of them has a go-ahead as the response to its latest revision;

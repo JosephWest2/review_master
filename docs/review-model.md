@@ -85,7 +85,7 @@ erDiagram
     RESPONSE {
         string option "the option chosen"
         string note "optional"
-        string state "held or delivered"
+        string state "held, delivered or unsent"
         string due "when a held response is delivered"
     }
     EVENT {
@@ -302,6 +302,10 @@ ahead) and *Request changes* for a blocking review, and *Seen* for a non-blockin
 and which is the default, are settings that you or a repository can change
 ([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)).
 
+An option list needs at least one choice. Each has a nonempty label and a nonempty id unique
+within that list. A mode change leaves the offered options alone. Policy applies before the
+initial default is chosen.
+
 **Nothing has to be checked off first.** Every option is available from the start. Beside the
 options the header shows what you have not read, what the agent did not list, and how many must-fix
 threads are open, so choosing a go-ahead with things unread is something you see yourself doing. A
@@ -341,6 +345,10 @@ is only for what needs an answer from you.
 **Both lists follow what you and the agent did in Review Master, and nothing else.** A review does
 not move because a branch was merged, rebased or deleted. See
 [D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git).
+
+Within each mode the queue shows the most recently submitted revision first. History uses the
+time of the response or the end of the review. A reply marks the entry until you open it.
+Opening is an explicit action. Fetching the review alone leaves the mark in place.
 
 **History is kept.** An entry keeps everything stored with the review: its description, reading
 list, notes, threads with the text they quote, your response and the event log. Its pinned commits
@@ -408,11 +416,20 @@ one held response per review. What happens to it in each case:
 | You close the review | The held response is delivered at once, and then the review is closed. |
 | The daemon stops | When it starts again, a held response that is due is delivered then. One that is not due carries on waiting. |
 
+At the deadline delivery comes first, even if an undo or withdrawal arrives at that instant.
+A replacement can name a different revision. It replaces the one hold for the whole review.
+A delivered answer cannot be replaced. A hold on an older revision leaves the latest revision
+where it was in the two lists. A hold on the latest moves the entry to history immediately,
+where it can be removed once delivery has finished.
+
 **Responding while a newer revision exists.** A revision that arrives while you are reading does
 not change what is on screen. You can still respond on the revision you have open. The response is
 recorded for that revision, the header says which revision it answers and that a newer one is
 waiting, and the review stays in the queue. An agent's `amend_review` names the revision it
-changes, and is refused with the current state if a later one exists.
+changes, and is refused with the current state if a later one exists or that revision already
+has a delivered response. While a response is held the agent can still amend the list, title
+and summary. The subject and options stay fixed. A requirement to read every item is checked
+when you choose a go-ahead. An amendment drops check-offs for removed or changed targets.
 
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
 options, such as *Seen*, and you can also close it without responding.
@@ -452,7 +469,10 @@ Two rules keep that from disrupting you:
   comments are saved as drafts. Drafts are not part of the review's state yet: they produce no
   events and agents cannot read them. **Publish** makes them real all at once and appends their
   events then. Responding publishes any drafts with the response, when it is delivered. The default for the switch is a user
-  setting.
+  setting. Turning the switch off affects future comments. Drafts stay private until published,
+  including replies on a draft thread. Publishing sends all drafts in the review in the order
+  written, even across revisions. Closing without a held response leaves drafts for you to publish
+  separately. Withdrawal keeps them private permanently.
 
 ## Threads and comments
 
@@ -494,7 +514,9 @@ resolve addressed threads automatically when the anchored lines changed in the n
 **Claims.** Several agents may work in one repository. Before working on a thread an agent claims
 it, and a claimed thread is not offered to others. A claim is a field on the thread, not a state.
 It records the claiming session, and it lapses when that session has made no call for 30 minutes
-(a setting).
+(a setting). Leaving the open state releases the claim. Answering on a thread and listing it
+as addressed in a revision both respect another session's claim. A claim that expires at the
+same time as a call lapses first.
 
 **Authorship.** A comment records who wrote it. A comment that the built-in assistant drafted and
 you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that

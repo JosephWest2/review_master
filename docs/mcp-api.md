@@ -194,8 +194,8 @@ The response:
   "base": { "requested": "main", "commit": "9c1e…", "compare": "merge_base" },
   "head": { "requested": "HEAD", "commit": "4b77…", "tree": "e02a…" },
   "options": [
-    { "id": "approve", "label": "Approve", "go_ahead": true },
-    { "id": "reject", "label": "Request changes" }
+    { "id": "approve", "label": "Approve", "detail": "I will merge this to main.", "go_ahead": true },
+    { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." }
   ],
   "stats": { "files": 21, "added": 1840, "removed": 312 },
   "items": [
@@ -276,6 +276,10 @@ wait, and the rule for an agent is one line: pass back the cursor from your last
   the daemon.
 - A cursor does not expire. Events are kept as long as their review is. A review that was removed
   from the history is reported as `removed`.
+- A page advances each position only to the last matching event returned for that target.
+  Switching filters starts there. Positions outside this wait stay in the cursor. A repository
+  position tracks its standalone threads. Removal is reported once per cursor, even on a
+  session wait.
 - The state returned beside the events is read in the same step as they are, so the two never
   disagree.
 
@@ -320,7 +324,7 @@ When the response arrives, the event carries all of it:
   "type": "response.set",
   "review": "rv_7f3a",
   "revision": 1,
-  "option": { "id": "reject", "label": "Request changes", "go_ahead": false },
+  "option": { "id": "rework", "label": "Request changes", "go_ahead": false, "detail": "I will fix what you comment on and send a revision." },
   "note": "Fix the expired rows, then I'm happy."
 }
 ```
@@ -341,7 +345,7 @@ comment will be acted on now or picked up later.
 To claim a thread before starting on it:
 
 ```json
-{ "thread_id": "th_9", "claim": true }
+{ "thread_id": "th_9", "claim": true, "key": "take-th-9" }
 ```
 
 To reply and change its state:
@@ -364,7 +368,9 @@ with the same key and the same content returns the first result. The same key wi
 content is refused, since it means two different calls were given one name. The session is a name
 the agent's client carries, from its environment or `--session`, and not the MCP connection. So an
 agent keeps its claims and its keys across a reconnect, and when it moves between tool calls and
-commands.
+commands. Keys also cover amendments, claims and withdrawals. A failed call leaves its key
+available. Removing a review erases its saved requests and results. Retrying one of its keys
+then reports the removal, so a delayed retry cannot recreate the review.
 
 ### submit_revision
 
