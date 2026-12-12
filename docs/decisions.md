@@ -30,7 +30,7 @@ here. The table gives the state of each.
 | D22 | Exploring and reviewing are one system | Proposed. The question is the owner's, 2026-12-11 |
 | D23 | Changes from the outside review of 2026-12-11 | Proposed |
 | D24 | Solid code, a plain header and a curated reading list | From the owner 2026-12-11. Two placements still open |
-| D25 | One list of everything, and plain comment and question boxes | From the owner 2026-12-11. Rail or launcher still open. Dropping intents from the model is proposed |
+| D25 | One list of everything, and plain comment and question boxes | From the owner 2026-12-11. The launcher is the working reference. Dropping intents from the model is proposed |
 | D26 | A right panel that can be put away | From the owner 2026-12-11. What goes where is still open |
 
 ## D1: Application shell
@@ -1066,13 +1066,12 @@ list above the fold. Nothing in the stored statuses changes.
 
 **Still open.**
 
-- **Rail or launcher.** Either a rail at the far left that holds the one list and can collapse, or
-  no rail and a launcher that opens from the top left and takes the whole window. The launcher has
-  room to show reviews and repositories side by side, which departs from "no sections". Both are
-  drawn in round 3.
-- **Exploring.** With the rail, a repository you are exploring is one more item in the list and
-  leaves it when you resolve it. With the launcher, exploring starts from the repository list and
-  is not an item among the reviews.
+- **Rail or launcher.** Round 3 drew both: a rail at the far left that holds the one list, and a
+  launcher that opens from the top left and takes the whole window. The owner chose the launcher
+  as the reference for now (2026-12-11). It has room to show reviews (open, then resolved) beside
+  repositories, and the review screen keeps the width a rail would use.
+- **Exploring.** With the launcher, exploring starts from the repository list and is not an item
+  among the reviews. Whether an exploration is something you resolve is not settled.
 
 ## D26: A right panel that can be put away
 

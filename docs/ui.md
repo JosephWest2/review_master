@@ -61,9 +61,10 @@ describes the layout and the interactions. Visual design comes later.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
   find-references, a search in all files, or the assistant.
 
-Where the note sits, and how you move between reviews and repositories (one list in a rail, or
-a launcher that takes the whole window), are being settled with [mockups](mockups/README.md).
-Tabs on the sidebar were tried and dropped. The rest of this section follows the owner's feedback on them
+You move between reviews and repositories with a launcher: a button at the top left opens it
+over the whole window, with reviews (open, then resolved) beside repositories. This is the working
+reference, chosen from the [mockups](mockups/README.md) over a rail and over sidebar tabs. Where
+the note and the summary sit is still being settled there. The rest of this section follows the owner's feedback on them
 ([D24](decisions.md#d24-solid-code-a-plain-header-and-a-curated-reading-list)).
 
 Above all reviews sit two lists, across repositories and agents. The **queue** is everything
