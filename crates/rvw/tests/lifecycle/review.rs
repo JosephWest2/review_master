@@ -1640,9 +1640,13 @@ fn settings_restart_preserves_claims_and_applies_offline_edits_once() {
                 .unwrap()
         };
         let original = deadline();
+        let repo = h.root.path().join("repo").canonicalize().unwrap();
         for (file, timeout) in [
             ("[bad".to_owned(), saved),
-            (format!("review.claim_ms={edited}"), edited),
+            (
+                format!("review.claim_ms={edited}\n[repo.{repo:?}]\nreview.require_read=true"),
+                edited,
+            ),
         ] {
             for _ in 0..2 {
                 h.stop();
@@ -2141,6 +2145,115 @@ fn settings_scoped_file_edits_audit_both_branches() {
             );
         }
     }
+}
+
+#[test]
+fn settings_scoped_file_edit_does_not_wait_for_git_at_startup() {
+    let h = Home::repo();
+    let other = Home::repo();
+    h.git(&["branch", "topic"]);
+    h.project("review.require_blocking=true\nunknown.key=1");
+    h.rvw(&["config", "set", "server.waits=1"]);
+    h.stop();
+
+    // Hold the first audit read past the launcher's deadline on a regression.
+    // Only the edited checkout stalls. The second repo must remain usable.
+    let root = h.root.path();
+    let repo = root.join("repo").canonicalize().unwrap();
+    let wrapper = root.join("git");
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  *for-each-ref*) if [ -f hold ]; then
+    echo started >> reads
+    while [ -f hold ]; do /bin/sleep 0.02; done
+  fi ;;
+esac
+exec '{}' "$@"
+"#,
+            git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(repo.join("hold"), "").unwrap();
+    let global = "server.waits=0\nserver.wait_ms=600\nserver.retry_ms=150\n";
+    let file = format!(
+        "{global}[repo.{repo:?}]\nrepository.default_branch='topic'\nreview.require_blocking=false\n"
+    );
+    fs::write(h.config_file(), file).unwrap();
+    let start = Instant::now();
+    let config = parse(&success(
+        h.agent()
+            .env("PATH", root)
+            .args(["config", "get", "server.waits"])
+            .output()
+            .unwrap(),
+    ));
+    assert_eq!(config["settings"][0]["value"], 0);
+    while !repo.join("reads").exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        h.rvw(&["wait", "--watch-session", "other"])["retry_after_ms"],
+        150
+    );
+    h.rvw(&[
+        "submit",
+        "--repo",
+        other.root.path().join("repo").to_str().unwrap(),
+        "--head",
+        "HEAD",
+    ]);
+
+    // A later file edit and command must survive the earlier comparison.
+    fs::write(h.config_file(), global).unwrap();
+    let last = h.rvw(&["config", "set", "review.undo_ms=321"]);
+    // A notice cursor cannot pass the unfinished batch. Restart during
+    // the read and recover both edits, with the original ids and order.
+    let notices = h.owner("settings_events", json!({"after":0}));
+    assert_eq!(notices["events"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read_to_string(repo.join("reads")).unwrap(), "started\n");
+    h.stop();
+    fs::remove_file(repo.join("hold")).unwrap();
+    let log = h.rvw(&["config", "log"]);
+    let events = log["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    for (event, blocking) in [(&events[1], false), (&events[2], true)] {
+        assert_eq!(event["by"], "file");
+        let policy = event["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["key"] == "review.require_blocking")
+            .unwrap();
+        assert_eq!(policy["before"], !blocking);
+        assert_eq!(policy["after"], blocking);
+    }
+    assert_eq!(events[3]["id"], last["id"]);
+    let resumed = h.owner(
+        "settings_events",
+        json!({"after":notices["events"][0]["id"]}),
+    );
+    let published = resumed["events"].as_array().unwrap();
+    assert_eq!(&published[..3], &events[1..]);
+    assert_eq!(published.len(), 4);
+    assert_eq!(
+        published[3]["warnings"][0]["repository"]["key"],
+        "unknown.key"
+    );
+    assert_eq!(h.rvw(&["guidelines"])["policy"]["require_blocking"], true);
+    assert_eq!(
+        h.rvw(&["config", "get", "review.undo_ms"])["settings"][0]["value"],
+        321
+    );
 }
 
 #[test]

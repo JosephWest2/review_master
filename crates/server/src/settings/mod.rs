@@ -85,6 +85,7 @@ pub struct Manager {
     current: Arc<RwLock<Snapshot>>,
     // One writer covers file reloads, compare-and-undo and the durable event.
     writer: tokio::sync::Mutex<Pending>,
+    audit: tokio::sync::watch::Sender<()>,
     keyring: Arc<dyn Vault>,
     pub(crate) store: Store,
     code: Arc<Code>,
@@ -169,6 +170,20 @@ fn at<'a>(user: &'a User, scope: &str, key: &str) -> &'a Value {
         .unwrap_or(&Value::Null)
 }
 
+fn compare(change: &mut Value, old: &User, next: &User, projects: &[(&Project, &Project)]) {
+    let scope = change["scope"].as_str().unwrap();
+    let key = change["key"].as_str().unwrap();
+    let effective = |user: &User, project: Option<&Project>| {
+        let view = project.map_or_else(|| View::new(user, scope), |p| View::project(user, p));
+        view.public_value(key).0
+    };
+    let pair = projects.iter().find(|(p, _)| p.scope == scope);
+    let before = effective(old, pair.map(|p| p.0));
+    let after = effective(next, pair.map(|p| p.1));
+    change["before"] = before;
+    change["after"] = after;
+}
+
 impl Manager {
     pub async fn open(
         dir: PathBuf,
@@ -208,15 +223,18 @@ impl Manager {
         keyring: Arc<dyn Vault>,
     ) -> Result<Arc<Self>> {
         let live = current.clone();
-        let (store, pending) =
+        let (store, (pending, resume)) =
             Store::open_with_settings(database, vec![code.clone()], move |events| {
+                let resume = events.iter().any(|event| event["pending"] == true);
                 let (saved, pending) = Self::restore(events);
                 let runtime = saved.runtime();
                 *live.write().unwrap() = saved;
-                (runtime, pending)
+                (runtime, (pending, resume))
             })
             .await?;
+        let (audit, mut edits) = tokio::sync::watch::channel(());
         let manager = Arc::new(Self {
+            audit,
             dir,
             store,
             code,
@@ -225,6 +243,22 @@ impl Manager {
             keyring,
         });
         let _ = manager.reload().await;
+        // One reader handles file batches in order, even across a restart. The
+        // database is the queue, so notifications and retries can coalesce.
+        if resume {
+            edits.mark_changed();
+        }
+        let weak = Arc::downgrade(&manager);
+        tokio::spawn(async move {
+            while edits.changed().await.is_ok() {
+                let Some(manager) = weak.upgrade() else { break };
+                if let Err(error) = manager.audit_files().await {
+                    eprintln!("Cannot finish settings history: {error}");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    edits.mark_changed();
+                }
+            }
+        });
         let weak = Arc::downgrade(&manager);
         tokio::spawn(async move {
             loop {
@@ -275,37 +309,61 @@ impl Manager {
         Ok(file)
     }
 
-    async fn refresh<'a>(&'a self, mut lock: Writer<'a>) -> Result<Writer<'a>> {
-        loop {
-            let old = self.snapshot().0;
-            let file = self.read_file(&old).await?;
-            if old == file {
-                return Ok(lock);
-            }
-            let scopes: BTreeSet<_> = old
-                .0
-                .keys()
-                .chain(file.0.keys())
-                .filter(|s| !s.is_empty() && old.0.get(*s) != file.0.get(*s))
-                .cloned()
-                .collect();
-            if scopes.is_empty() {
-                self.commit(lock, "file".into(), file, None, &[], None)
-                    .await?;
-            } else {
-                drop(lock);
-                let (file, projects) = self.project_changes(old.clone(), file, scopes).await?;
-                lock = self.writer.lock().await;
-                // Another writer or a later hand edit may have replaced either
-                // side of the comparison while Git was reading the policies.
-                if self.snapshot().0 != old || self.read_file(&old).await? != file {
-                    continue;
-                }
-                self.commit_scoped(lock, "file".into(), file, &projects, None)
-                    .await?;
-            }
-            return Ok(self.writer.lock().await);
+    async fn refresh<'a>(&'a self, lock: Writer<'a>) -> Result<Writer<'a>> {
+        let old = self.snapshot().0;
+        let file = self.read_file(&old).await?;
+        if old == file {
+            return Ok(lock);
         }
+        self.commit(lock, "file".into(), file, None, &[], None)
+            .await?;
+        Ok(self.writer.lock().await)
+    }
+
+    // Apply the file before serving requests. Only the historical comparison
+    // needs Git. Replay the exact layers surrounding each edit, never the
+    // current file, which a later edit may already have replaced.
+    async fn audit_files(&self) -> Result<()> {
+        let mut user = User::default();
+        for mut event in self.store.settings_batches().await? {
+            let changes = event["changes"].as_array().unwrap();
+            if event["pending"] != true {
+                apply_changes(&mut user, changes);
+                continue;
+            }
+            let old = user.clone();
+            apply_changes(&mut user, changes);
+            let scopes = changes
+                .iter()
+                .filter_map(|c| {
+                    c["scope"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect();
+            let (next, projects) = self.project_changes(old.clone(), user, scopes).await?;
+            user = next;
+            let pairs = projects.iter().map(|(a, b)| (a, b)).collect::<Vec<_>>();
+            for change in event["changes"].as_array_mut().unwrap() {
+                if change["scope"] != "" {
+                    compare(change, &old, &user, &pairs);
+                }
+            }
+            let warnings = projects
+                .iter()
+                .filter(|(_, p)| !p.warnings.is_empty())
+                .map(|(_, p)| json!({"repo":p.scope,"warnings":p.warnings}))
+                .collect();
+            self.store
+                .publish_settings(
+                    event["id"].as_i64().unwrap(),
+                    event["changes"].take(),
+                    warnings,
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     // Both undo and a file edit can change several repository sections at once.
@@ -317,9 +375,15 @@ impl Manager {
         scopes: BTreeSet<String>,
     ) -> Result<(User, Vec<(Project, Project)>)> {
         let code = self.code.clone();
+        // Runtime shutdown drops the waiting future. Finish at most the
+        // current repository instead of draining the entire file on exit.
+        let (cancelled, _guard) = tokio::sync::oneshot::channel::<()>();
         tokio::task::spawn_blocking(move || {
             let mut projects = Vec::new();
             for scope in scopes {
+                if cancelled.is_closed() {
+                    return Err(Error::Stopped);
+                }
                 // A repository may have been removed since the change.
                 if matches!(rvw_git::repository_exists(Path::new(&scope)), Ok(false)) {
                     continue;
@@ -396,6 +460,7 @@ impl Manager {
         next.validate()?;
 
         let mut changes = vec![];
+        let mut pending = false;
         let mut restart = false;
         let mut keyring = false;
         let mut write = false;
@@ -415,19 +480,14 @@ impl Manager {
             restart |= d.restart;
             keyring |= d.secret;
             write |= !d.secret;
-            let effective = |u: &User, project: Option<&Project>| {
-                let view = if let Some(p) = project {
-                    View::project(u, p)
-                } else {
-                    View::new(u, scope)
-                };
-                view.public_value(key).0
-            };
-            let pair = projects.iter().find(|(p, _)| p.scope == *scope);
-            let before = effective(&old, pair.map(|p| p.0));
-            let after = effective(&next, pair.map(|p| p.1));
-            changes.push(json!({"scope":scope,"key":key,"old":previous,"new":new,
-                "before":before,"after":after,"restart":d.restart}));
+            let mut change = json!({"scope":scope,"key":key,"old":previous,"new":new,
+                "restart":d.restart});
+            if by == "file" && !scope.is_empty() {
+                pending = true;
+            } else {
+                compare(&mut change, &old, &next, projects);
+            }
+            changes.push(change);
         }
         if changes.is_empty() {
             return Ok(json!({"id":0,"changes":[],"restart":false}));
@@ -487,6 +547,9 @@ impl Manager {
         }
         let mut next = Snapshot(next, self.snapshot().1);
         let mut data = json!({"changes":changes,"restart":restart,"undo_of":undo});
+        if pending {
+            data["pending"] = json!(true);
+        }
         let id = self
             .store
             .apply_settings(next.runtime(), Some((by, data.clone())))
@@ -496,6 +559,9 @@ impl Manager {
         }
         next.record(&data["changes"], id);
         *self.current.write().unwrap() = next;
+        if pending {
+            self.audit.send_replace(());
+        }
         if restart {
             data["message"] =
                 json!("Changes marked for restart take effect the next time the daemon starts.");
@@ -516,7 +582,7 @@ impl Manager {
         id: Option<i64>,
         mut next: User,
     ) -> Result<(i64, User, BTreeSet<String>)> {
-        let log = self.store.settings_changes().await?;
+        let log = self.store.settings_batches().await?;
         let index = log
             .iter()
             .rposition(|e| id.is_none_or(|n| e["id"] == n))

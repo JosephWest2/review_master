@@ -247,6 +247,14 @@ comments. Long or multiline guidance is saved in Markdown files beside the TOML 
 referenced as `{ markdown = "name.md" }`. Keys
 are not kept in this file. They are in the system keyring.
 
+When a hand edit changes repository overrides, the daemon saves the batch and applies
+it before looking up the two branches for the log. This lets the daemon start and
+other repositories accept submissions while Git is busy. One background task reads
+the affected repositories in turn. The change keeps its original id and time.
+`rvw config log` waits for the comparisons, and the notice stream delivers changes
+in order once their comparisons are ready. After a restart the daemon resumes any
+unfinished comparisons without applying the changes again.
+
 ## What agents are told is configuration too
 
 Review Master is built like a shell: a small set of fixed mechanisms, and around them behaviour

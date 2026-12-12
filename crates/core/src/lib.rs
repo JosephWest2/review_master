@@ -275,7 +275,16 @@ fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value
         data["name"] = json!(row.get::<_, String>(4)?);
         Ok(data)
     })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut events = Vec::new();
+    for row in rows {
+        let data = row?;
+        // Never let a notice cursor skip a batch awaiting its repository policy.
+        if notices && data["pending"] == true {
+            break;
+        }
+        events.push(data);
+    }
+    Ok(events)
 }
 
 impl Store {
@@ -419,12 +428,47 @@ impl Store {
         self.run(move |db| db.settings_warning(data)).await
     }
 
-    pub async fn settings_events(&self, after: Id, wait: Duration) -> Result<Vec<Value>> {
-        self.settings_log(after, wait, true).await
+    /// Includes applied batches whose repository comparisons are still pending.
+    /// Their stored overrides and ids are final and sufficient for replay and undo.
+    pub async fn settings_batches(&self) -> Result<Vec<Value>> {
+        self.run(|db| read_settings(&db.sql, 0, false)).await
+    }
+
+    /// Publish the comparison and its warnings together, retaining the original
+    /// change id and timestamp. A restart can safely retry an interrupted read.
+    pub async fn publish_settings(
+        &self,
+        id: Id,
+        changes: Value,
+        warnings: Vec<Value>,
+    ) -> Result<()> {
+        self.run(move |db| {
+            let updated = db.sql.execute(
+                "UPDATE events SET data=json_remove(json_set(data,'$.changes',json(?)),'$.pending')
+                 WHERE seq=? AND name='settings.changed' AND data->>'pending'=1",
+                params![changes, id],
+            )?;
+            if updated != 0 {
+                for warning in warnings {
+                    db.settings_warning(warning)?;
+                }
+                db.changed.set(true);
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn settings_changes(&self) -> Result<Vec<Value>> {
-        self.settings_log(0, Duration::ZERO, false).await
+        let mut changed = self.changed.clone();
+        loop {
+            changed.borrow_and_update();
+            let events = self.settings_batches().await?;
+            if !events.iter().any(|event| event["pending"] == true) {
+                return Ok(events);
+            }
+            changed.changed().await.map_err(|_| Error::Stopped)?;
+        }
     }
 
     /// A launcher needs the last explicit choice before opening the daemon's store.
@@ -445,13 +489,13 @@ impl Store {
         Ok(saved.unwrap_or_default())
     }
 
-    async fn settings_log(&self, after: Id, wait: Duration, notices: bool) -> Result<Vec<Value>> {
+    pub async fn settings_events(&self, after: Id, wait: Duration) -> Result<Vec<Value>> {
         let mut changed = self.changed.clone();
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             changed.borrow_and_update();
             let events = self
-                .run(move |db| read_settings(&db.sql, after, notices))
+                .run(move |db| read_settings(&db.sql, after, true))
                 .await?;
             if !events.is_empty()
                 || wait.is_zero()
