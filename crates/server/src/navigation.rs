@@ -90,7 +90,6 @@ impl Blobs {
     ) -> anyhow::Result<Stats> {
         self.parsed.retain(|_, s| s.strong_count() > 0);
         index.write().unwrap().incomplete = true;
-        let mut incomplete = snapshot.omitted_count() > 0;
         if snapshot
             .files()
             .get("go.mod")
@@ -113,9 +112,7 @@ impl Blobs {
         let mut entries = snapshot
             .files()
             .iter()
-            .filter(|(_, e)| {
-                matches!(e.mode, 0o100644 | 0o100755) && !e.unavailable() && e.size <= 1 << 20
-            })
+            .filter(|(_, e)| matches!(e.mode, 0o100644 | 0o100755))
             .peekable();
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
         while entries.peek().is_some() {
@@ -127,6 +124,15 @@ impl Blobs {
             let mut batch = vec![];
             let limit = reader.budgets().bytes.min(4 << 20);
             while let Some(&(path, e)) = entries.peek() {
+                if e.unavailable() || e.size > 1 << 20 {
+                    // Count source files skipped before parsing too. A missing
+                    // overload can make the remaining candidate look unique.
+                    if Grammar::detect(path, "").is_some_and(Grammar::navigable) {
+                        stats.skipped += 1;
+                    }
+                    entries.next();
+                    continue;
+                }
                 if !batch.is_empty()
                     && (batch.len() >= 1024 || bytes + e.size as usize + 100 > limit)
                 {
@@ -135,6 +141,9 @@ impl Blobs {
                 entries.next();
                 bytes += e.size as usize + 100;
                 batch.push((path.as_str(), e.id.as_str()));
+            }
+            if batch.is_empty() {
+                break;
             }
             let paths = batch.iter().map(|(path, _)| *path).collect::<Vec<_>>();
             let data = reader.contents(snapshot, &paths)?;
@@ -175,7 +184,6 @@ impl Blobs {
                     Ok(None) => continue,
                     Err(()) => {
                         stats.skipped += 1;
-                        incomplete = true;
                         continue;
                     }
                 };
@@ -193,7 +201,69 @@ impl Blobs {
                     .insert(path.into(), symbols, changed.contains(path));
             }
         }
-        index.write().unwrap().incomplete = incomplete;
+        index.write().unwrap().incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
         Ok(stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rvw_git::{Budgets, DirectoryStore};
+    use rvw_intelligence::navigation::{Answer, Badge};
+    use std::fs;
+
+    #[test]
+    fn an_unindexed_overload_cannot_turn_a_list_into_a_jump() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        let call = "namespace N; partial class Widget { void Run(){ this.Print(3); } }";
+        let column = call.find("Print").unwrap() as u32 + 1;
+        fs::write(root.path().join("Run.cs"), call).unwrap();
+        fs::write(
+            root.path().join("Widget.cs"),
+            "namespace N; partial class Widget { void Print(double x) {} }",
+        )
+        .unwrap();
+        let mut more = b"namespace N; partial class Widget { void Print(int x) {} }".to_vec();
+        let mut blobs = Blobs::default();
+        for (size, capture_limit, skipped) in
+            [(256, 512, 0), (256, 128, 1), ((1 << 20) + 1, 2 << 20, 1)]
+        {
+            more.resize(size, b'\n');
+            fs::write(root.path().join("More.cs"), &more).unwrap();
+            let reader = reader.clone().with_budgets(Budgets {
+                file_bytes: capture_limit,
+                ..Default::default()
+            });
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            assert_eq!(shot.files()["More.cs"].unavailable(), size > capture_limit);
+            let index = RwLock::new(Index::default());
+            let stats = blobs
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            let index = index.into_inner().unwrap();
+            let answer = index.lookup("Run.cs", 1, column);
+            let Answer::Matches { targets, .. } = &answer else {
+                panic!("expected overload candidates for {size} bytes, got {answer:?}");
+            };
+            assert_eq!(targets.len(), 2 - skipped);
+            assert_eq!(stats.skipped, skipped);
+            assert_eq!(index.incomplete, skipped != 0);
+            if skipped != 0 {
+                assert!(matches!(
+                    answer,
+                    Answer::Matches {
+                        badge: Badge::BestMatches,
+                        ..
+                    }
+                ));
+            }
+        }
     }
 }

@@ -396,7 +396,9 @@ Up to four parsers run at once. Each file has the highlighting size and line lim
 An identifier can use up to 512 bytes. The index stops at an estimated 1 GiB per side.
 Two recent comparisons can stay in memory. Idle entries expire after about a minute.
 A partial index marks its answers incomplete and keeps package and import candidates in
-lists where missing files might change a jump.
+lists where missing files might change a jump. Source files identified by their path
+count as skipped even when the snapshot could not capture them or the 1 MiB limit
+prevents reading them. An unseen overload in another file can change the answer.
 
 On Linux with glibc, the daemon sets a 1 MiB heap trim threshold at startup. This
 keeps large index allocations from raising the threshold and leaving free pages
