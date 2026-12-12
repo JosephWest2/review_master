@@ -226,10 +226,11 @@ impl SnapshotStore for DirectoryStore {
             data.len() <= limit.min(MAX_OUTPUT),
             "snapshot object too large"
         );
-        ensure!(
-            hash(&data, repository::hash_kind(id))? == id,
-            "corrupt stored object"
-        );
+        // A failed hash leaves us with no usable copy. History can
+        // tolerate that just as it tolerates a pruned object.
+        if hash(&data, repository::hash_kind(id))? != id {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        }
         Ok(data)
     }
 }

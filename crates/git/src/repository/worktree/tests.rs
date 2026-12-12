@@ -463,3 +463,34 @@ fn timed_out_hashing_retains_completed_files_and_rechecks_missing_blobs() {
     assert_eq!(op.file_bytes, 2);
     assert_eq!(store.get(id, 10).unwrap(), b"a");
 }
+
+#[test]
+fn large_touched_file_matches_index_in_one_pass() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let path = root.join("log");
+    let file = fs::File::create(&path).unwrap();
+    let size = 2 * MAX_FILE + 1;
+    file.set_len(size as u64).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "initial"]);
+    let reader = Reader::new(
+        &root,
+        Arc::new(DirectoryStore::new(tmp.path().join("store")).unwrap()),
+    )
+    .unwrap();
+    let head = reader.snapshot("HEAD").unwrap();
+    let mut op = reader.operation();
+    let mut time = std::time::UNIX_EPOCH + Duration::from_secs(1);
+    file.set_modified(time).unwrap();
+    op.on_read = Some(Box::new(move |_| {
+        time += Duration::from_secs(1);
+        file.set_modified(time).unwrap();
+    }));
+    let shot = op.worktree().unwrap();
+    assert_eq!(shot.files, head.files);
+    assert!(shot.changing.is_empty());
+    assert_eq!(op.file_bytes, size);
+}

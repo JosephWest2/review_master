@@ -2026,3 +2026,34 @@ fn recapture_repairs_corrupt_objects() {
         assert_eq!(fs::read(path).unwrap(), original);
     }
 }
+
+#[tokio::test]
+async fn corrupt_historical_blob_does_not_block_revision() {
+    let r = Repo::plain();
+    r.file("f", "old\n");
+    let db = r.store().await;
+    let payload = json!({"head":"WORKTREE"});
+    let one = db
+        .submit(
+            "s".into(),
+            None,
+            r.submission(
+                payload.clone(),
+                vec![item(json!({"path":"f","lines":[[1,1]]}))],
+            ),
+        )
+        .await
+        .unwrap();
+    let (shot, _) = r.code().snapshots(r.scope(), &one.revision).unwrap();
+    fs::write(
+        r._tmp.path().join("cache").join(&shot.files()["f"].id),
+        "bad\n",
+    )
+    .unwrap();
+    r.file("f", "replacement\n");
+    let two = db
+        .revise("s".into(), None, next(one.review, payload))
+        .await
+        .unwrap();
+    assert_eq!(two.revision.items[0].target["missing"], true);
+}

@@ -179,7 +179,8 @@ impl Content {
                 (Source::Memory(Cursor::new(data)), len)
             } else {
                 ensure!(
-                    Stamp::from(&rustix::fs::fstat(&file)?) == Stamp::from(stat),
+                    stat.st_size > (2 * MAX_FILE) as i64
+                        || Stamp::from(&rustix::fs::fstat(&file)?) == Stamp::from(stat),
                     Changed
                 );
                 (Source::File(file), stat.st_size as u64)
