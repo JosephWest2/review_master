@@ -78,7 +78,7 @@ fn operation(
             arg = arg.help("Base commit, or null to remove the comparison");
         }
         if field == "items" {
-            arg = arg.help("Array as JSON, file path or - for stdin");
+            arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
         }
         cmd = cmd.arg(arg);
     }

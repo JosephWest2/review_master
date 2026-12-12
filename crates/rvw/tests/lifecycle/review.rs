@@ -255,6 +255,8 @@ fn run(stdio: bool) {
     assert!(error.contains("credential") && !error.contains("rvwt_"));
     let first = agent.call("submit_review", submit.clone());
     assert_eq!(first, agent.call("submit_review", submit));
+    assert_eq!(first["items"][0]["section"], "high");
+    assert!(first["items"][0].get("priority").is_none());
     assert_eq!(first["review_id"], "rv_1");
     assert_eq!(first["revision"], 1);
     assert_eq!(first["mode"], "blocking");
@@ -742,6 +744,11 @@ fn tool_inputs_are_objects_without_top_level_alternatives() {
     for op in OPERATIONS {
         let input = &op.tool()["inputSchema"];
         assert_eq!(input["type"], "object");
+        if let Some(items) = input["properties"].get("items") {
+            assert_eq!(items["items"]["required"], json!(["path"]));
+            assert_eq!(items["items"]["properties"]["section"]["type"], "string");
+            assert!(items["items"]["properties"].get("priority").is_none());
+        }
         for key in ["oneOf", "anyOf", "allOf"] {
             assert!(input.get(key).is_none(), "{} has {key}", op.name);
         }
@@ -2896,5 +2903,144 @@ fn settings_bare_repository_edits_and_undo_audit_policy_and_warnings() {
         // but undo the change itself.
         after = events.last().unwrap()["id"].clone();
         change_id = event["id"].clone();
+    }
+}
+
+#[test]
+fn sections_through_cli_and_mcp() {
+    for stdio in [false, true] {
+        let home = Home::repo();
+        let repo = home.root.path().join("repo");
+        let policy = ".review-master/notes.md";
+        fs::create_dir(repo.join(".review-master")).unwrap();
+        fs::write(repo.join(policy), "changed").unwrap();
+        home.git(&["add", policy]);
+        home.git(&["commit", "-qm", "policy"]);
+        let mut agent = Agent {
+            home: &home,
+            mcp: stdio.then(|| Mcp::new(&home)),
+            pending: None,
+        };
+        let empty = agent.call(
+            "submit_review",
+            json!({"repo":repo,"base":"HEAD~1","head":"HEAD"}),
+        );
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(empty["policy_notice"], json!({"paths":[policy]}));
+        let items = json!([
+            {"id":"a","path":"f","section":"low","note":"Here first"},
+            {"id":"b","path":policy,"section":"Trace → Δ"},
+            {"id":"c","path":"f"},
+            {"id":"d","path":"f","section":"high"},
+            {"id":"e","path":"f","section":"low"}
+        ]);
+        let input =
+            json!({"repo":repo,"base":"HEAD~1","head":"HEAD","items":items,"key":"sections"});
+        let first = agent.call("submit_review", input.clone());
+        let id = &first["review_id"];
+        let check = |out: &Value| {
+            assert_eq!(out.as_array().unwrap().len(), 5);
+            for (i, item) in items.as_array().unwrap().iter().enumerate() {
+                assert_eq!(out[i]["id"], item["id"]);
+                assert_eq!(out[i].get("section"), item.get("section"));
+                assert!(out[i].get("priority").is_none());
+            }
+            assert_eq!(out[0]["note"], "Here first");
+        };
+        check(&first["items"]);
+        let status = agent.call("get_review", json!({"review_id":id}));
+        assert_eq!(status["revision"]["items"], first["items"]);
+        assert_eq!(status["revision"]["policy_notice"], empty["policy_notice"]);
+        let add = json!({"review_id":id,"revision":1,"key":"mine","items":[{"path":"f","lines":[[1,1]],"section":"Trace → Δ","id":"mine","note":"reader"}]});
+        let added = home.owner("add_items", add.clone());
+        assert_eq!(home.owner("add_items", add), added);
+        assert_eq!(added["items"][0]["added_by"]["by"], "human");
+        for item in ["a", "mine"] {
+            home.owner(
+                "check_item",
+                json!({"review_id":id,"revision":1,"item":item,"read":true}),
+            );
+        }
+        let view = home.owner("get_review", json!({"review_id":id}));
+        assert_eq!(view["revision"]["items"][2]["id"], "mine");
+        assert_eq!(
+            view["revision"]["payload"]["policy_notice"],
+            empty["policy_notice"]
+        );
+        let amended = agent.call(
+            "amend_review",
+            json!({"review_id":id,"revision":1,"items":[{"path":"f","id":"a","section":"high"}]}),
+        );
+        assert_eq!(amended["items"][1]["note"], "reader");
+        assert_eq!(amended["items"][1]["section"], "Trace → Δ");
+        assert_eq!(amended["policy_notice"], empty["policy_notice"]);
+        let revised = agent.call(
+            "submit_revision",
+            json!({"review_id":id,"head":"HEAD","items":[{"path":"f","id":"a"}]}),
+        );
+        assert_eq!(revised["carried"], json!(["a", "mine"]));
+        assert!(revised["items"][0].get("section").is_none());
+        assert_eq!(revised["items"][1]["added_by"]["by"], "human");
+        assert_eq!(agent.call("submit_review", input), first);
+        let feed = agent.call("wait_for_feedback", json!({"reviews":[id],"until":"any"}));
+        for event in ["items.amended", "revision.added"] {
+            let e = feed["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["type"] == event)
+                .unwrap();
+            assert_eq!(e["moved"], json!(["a"]));
+            assert!(e.get("lowered").is_none());
+        }
+        let blank = agent.call(
+            "set_reading_list",
+            json!({"repo":repo,"title":"Blank","items":[]}),
+        );
+        assert_eq!(blank["items"], json!([]));
+        assert_eq!(agent.call("get_reading_list", json!({"repo":repo})), blank);
+        let list = agent.call(
+            "set_reading_list",
+            json!({"repo":repo,"title":"Explore","items":items}),
+        );
+        check(&list["items"]);
+        assert_eq!(agent.call("get_reading_list", json!({"repo":repo})), list);
+        home.owner(
+            "add_items",
+            json!({"repo":repo,"items":[{"path":"f","lines":[[1,1]],"id":"mine"}]}),
+        );
+        for item in ["a", "mine"] {
+            home.owner("check_item", json!({"repo":repo,"item":item,"read":true}));
+        }
+        agent.call(
+            "add_items",
+            json!({"repo":repo,"items":[
+                {"path":"f","id":"end"},
+                {"path":"f","id":"named","section":"low"}
+            ]}),
+        );
+        let appended = agent.call("get_reading_list", json!({"repo":repo}));
+        assert_eq!(appended["items"][5]["id"], "named");
+        assert_eq!(appended["items"][6]["id"], "mine");
+        assert_eq!(appended["items"][7]["id"], "end");
+        let updated = agent.call(
+            "set_reading_list",
+            json!({"repo":repo,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
+        );
+        assert_eq!(updated["items"][1]["id"], "mine");
+        let owner = home.owner("get_reading_list", json!({"repo":repo}));
+        assert_eq!(owner["checks"].as_object().unwrap().len(), 2);
+        assert_eq!(owner["list"]["items"][0]["section"], "Other");
+        let feed = agent.call("wait_for_feedback", json!({"repo":repo,"until":"any"}));
+        assert_eq!(
+            feed["events"].as_array().unwrap().last().unwrap()["moved"],
+            json!(["a"])
+        );
+        let kept = agent.call(
+            "set_reading_list",
+            json!({"repo":repo,"title":"Empty","items":[]}),
+        );
+        assert_eq!(kept["items"].as_array().unwrap().len(), 1);
+        assert_eq!(kept["items"][0]["id"], "mine");
     }
 }

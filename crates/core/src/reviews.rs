@@ -377,33 +377,32 @@ impl Store {
                 return Err(Error::Invalid("The amendment changes nothing".into()));
             }
             if let Some((items, changes)) = prepared {
-                let mut lowered = vec![];
+                let moved = section_moves(&revision.items, &items);
                 let mut removed = vec![];
                 let checks = db.checks(id, n)?;
+                let current: BTreeSet<_> = items.iter().map(|i| &i.id).collect();
                 for old in &revision.items {
-                    let new = items.iter().find(|i| i.id == old.id);
-                    if checks.contains_key(&old.id) {
-                        match new {
-                            None => removed.push(old.id.clone()),
-                            Some(i) if i.priority > old.priority => lowered.push(old.id.clone()),
-                            _ => {}
-                        }
-                        if new.is_none() || changes.changed.contains(&old.id) {
-                            db.sql.execute(
-                                "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
-                                params![id, n, old.id],
-                            )?;
-                        }
+                    if !checks.contains_key(&old.id) {
+                        continue;
                     }
+                    if !current.contains(&old.id) {
+                        removed.push(old.id.clone());
+                    } else if !changes.changed.contains(&old.id) {
+                        continue;
+                    }
+                    db.sql.execute(
+                        "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
+                        params![id, n, old.id],
+                    )?;
                 }
-                revision.items = items;
-                revision.changed.extend(changes.changed);
                 db.event(
                     id,
                     &call.actor(),
                     "items.amended",
-                    json!({"revision":n,"lowered":lowered,"removed":removed}),
+                    json!({"revision":n,"moved":moved,"removed":removed}),
                 )?;
+                revision.items = items;
+                revision.changed.extend(changes.changed);
             }
             db.replace_revision(id, &revision)?;
             db.bump_generation(id)?;
@@ -781,7 +780,7 @@ pub(super) fn reader_items(items: &[Item]) -> Vec<Item> {
 }
 
 // Match on the target in the destination snapshot. The agent supplies the
-// new note and priority, while the reader keeps the id and its check-off.
+// new note and section, while the reader keeps the id and its check-off.
 pub(super) fn merge_reader_items(
     kind: &dyn Kind,
     scope: &str,
@@ -832,7 +831,22 @@ pub(super) fn merge_reader_items(
     validate_items(items)
 }
 
+pub(super) fn section_moves<'a>(before: &[Item], after: &'a [Item]) -> Vec<&'a str> {
+    let titles: HashMap<_, _> = before.iter().map(|i| (&i.id, &i.section)).collect();
+    after
+        .iter()
+        .filter(|i| titles.get(&i.id).is_some_and(|old| **old != i.section))
+        .map(|i| i.id.as_str())
+        .collect()
+}
+
 pub(super) fn submitted_items(items: &[Item]) -> Result<()> {
+    if items
+        .iter()
+        .any(|i| i.section.as_ref().is_some_and(|s| s.trim().is_empty()))
+    {
+        return Err(Error::Invalid("Give the section a title or omit it".into()));
+    }
     let mut ids = BTreeSet::new();
     if items
         .iter()
@@ -979,7 +993,8 @@ impl RevisionPlan {
             id,
             &call.actor(),
             "revision.added",
-            json!({"revision":number,"notes":revision.notes,"carried":carried}),
+            json!({"revision":number,"notes":revision.notes,"carried":carried,
+                "moved":section_moves(&self.base.revision.items, &revision.items)}),
         )?;
         db.move_threads(&review, number, call.agent_name(), &addresses, mapped)?;
         call.save(

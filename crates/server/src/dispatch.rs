@@ -101,9 +101,14 @@ fn unpack_items(input: &mut Value) -> Result<()> {
                     "Use letters, digits, underscores or dashes in an item id",
                 ));
             }
-            let priority = fields.remove("priority");
+            let section = match (fields.remove("section"), fields.remove("priority")) {
+                (Some(_), Some(_)) => return Err(invalid("Give only one section title")),
+                (Some(Value::String(s)), None) | (None, Some(Value::String(s))) => Some(s),
+                (None, None) => None,
+                _ => return Err(invalid("Expected a section title")),
+            };
             let note = fields.remove("note").unwrap_or(json!(""));
-            *item = json!({"id":id,"priority":priority,"note":note,"target":target});
+            *item = json!({"id":id,"section":section,"note":note,"target":target});
         }
     }
     Ok(())
@@ -116,7 +121,9 @@ fn items(values: &[core::Item], url: Option<&str>) -> Value {
             .map(|item| {
                 let mut result = item.target.clone();
                 result["id"] = json!(item.id);
-                result["priority"] = json!(item.priority);
+                if let Some(section) = &item.section {
+                    result["section"] = json!(section);
+                }
                 result["note"] = json!(item.note);
                 result["added_by"] = json!(item.added_by);
                 if let Some(url) = url {
@@ -524,6 +531,54 @@ impl Api {
             return self
                 .settings_operation(op, format!("browser:{}", browser.id()), v)
                 .await;
+        }
+        if matches!(action, "add_items" | "check_item" | "get_reading_list") {
+            let target = if let Some(repo) = v.get("repo") {
+                if v.get("review_id").is_some() || v.get("revision").is_some() {
+                    return Err(invalid("Give repo or both review_id and revision"));
+                }
+                let scope = self
+                    .scope(
+                        repo.as_str()
+                            .ok_or_else(|| invalid("Expected a repository path"))?,
+                        Action::GetList,
+                    )
+                    .await?;
+                if action == "get_reading_list" {
+                    return Ok(json!(self.store.list_view(scope).await?));
+                }
+                Target::Scope {
+                    scope,
+                    kind: "code".into(),
+                }
+            } else {
+                Target::Review {
+                    review: review(&v["review_id"])?,
+                    revision: decode(v["revision"].take())?,
+                }
+            };
+            if action == "add_items" {
+                unpack_items(&mut v)?;
+                let added = self
+                    .store
+                    .add_own_items(decode(v["key"].take())?, target, decode(v["items"].take())?)
+                    .await?;
+                return Ok(json!({"items":added}));
+            }
+            if action == "check_item" {
+                let item = decode(v["item"].take())?;
+                let read = decode(v["read"].take())?;
+                match target {
+                    Target::Review { review, revision } => {
+                        self.store.check(review, revision, item, read).await?
+                    }
+                    Target::Scope { scope, .. } => {
+                        self.store.check_list_item(scope, item, read).await?
+                    }
+                }
+                return Ok(json!({"received":true}));
+            }
+            return Err(invalid("Supply a repository path"));
         }
         let id = review(&v["review_id"])?;
         if action == "get_review" {

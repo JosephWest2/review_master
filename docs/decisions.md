@@ -1334,8 +1334,10 @@ keeps the check-off, and takes the agent's newer note and position
 - An agent can rewrite the note on an owner's item by listing the same place, and the owner's
   text is not kept. Whether that is right is for the owner, with
   [D32](#d32-the-sections-of-a-reading-list-are-free-form).
-- The owner has no way yet to remove one item, and an owner's item whose file is gone from a new
-  revision has no defined fate. Both are tracked in issue #22.
+
+**Implemented in the store.** You can remove one of your own additions. If the file
+disappears in a later revision, the item remains and is marked missing. The viewer needs
+to show that state and offer removal. See issue #22.
 
 ## D34: Project scope
 

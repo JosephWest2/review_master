@@ -392,8 +392,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         RUBRIC,
         "object",
         operations::rubric(),
-        json!("high, medium and low priority texts"),
-        "How to assign reading priorities.",
+        json!("an object of named guidance texts"),
+        "Advice for authors of reading lists.",
         "policy",
         BOTH,
         true,
@@ -593,9 +593,7 @@ impl Declaration {
                     })
             }),
             "object" => v.as_object().is_some_and(|o| match self.key.as_str() {
-                RUBRIC => {
-                    o.len() == 3 && ["high", "medium", "low"].iter().all(|k| v[k].is_string())
-                }
+                RUBRIC => o.values().all(Value::is_string),
                 "assistant.inline_defaults" => o.iter().all(|(k, v)| match k.as_str() {
                     "model" | "effort" => v.is_string(),
                     "selectors" => v

@@ -45,16 +45,15 @@ long lists of rules for mistakes that no longer happen. The aim is that this gui
 as sensible to an agent far better than today's. The rule and its reasons are in
 [D17](decisions.md#d17-agent-facing-guidance-assumes-capable-agents). In practice:
 
-- **Say what is wanted and why, not how to do it.** The rubric says what the reader needs from a
-  high, medium or low item. It does not prescribe how to sort a change into them.
+- **Say what is wanted and why, not how to do it.** The rubric explains what helps the reader.
+  The author chooses the order and headings.
 - **Give the reason with every rule.** An agent that knows why a rule exists can tell when a case
   falls outside it. A bare rule cannot be judged, only obeyed or broken.
 - **Check facts, not behaviour.** The daemon refuses what it cannot make sense of: a commit that
   does not exist, a path that is not in the tree. It does not police the order of calls, the
   length of a note or whether the guidelines were read.
 - **Limits that exist for the reader are soft.** A note longer than the suggested length is
-  accepted and shown folded. A change with more high-priority code than expected gets a warning.
-  Neither is refused.
+  accepted and shown folded.
 - **Errors say what was wrong and what would work**, in one or two sentences, and leave the fix to
   the agent.
 - **No ceremony.** No call is required only to prove that the agent prepared. An agent that
@@ -143,7 +142,7 @@ filesystem root and the home directory itself are refused.
 
 | Tool | Purpose |
 | --- | --- |
-| `get_guidelines` | Returns the priority rubric, the suggested note length, the option sets on offer and the review policy for a repository. Worth reading once per repository. Not required before submitting. |
+| `get_guidelines` | Returns the reading-list rubric, the suggested note length, the option sets on offer and the review policy for a repository. Worth reading once per repository. Not required before submitting. |
 | `submit_review` | Submits a code change for review |
 | `add_items` | Appends items to the latest revision or to a repository reading list |
 | `set_reading_list` | Writes or replaces the current titled reading list for a repository |
@@ -176,8 +175,16 @@ transaction system" in your Review Master window. The built-in assistant uses th
 
 *(proposed)* Only `repo` and `head` are required in addition to the caller.
 The title defaults to the requested head, the agent to the caller, the mode to blocking,
-the summary to empty and the list to no items. An item needs a path and priority. Omit
+the summary to empty and the list to no items. An item needs only a path. Omit
 its id to have one assigned, or use ASCII letters, digits, underscores and dashes.
+
+For every operation with `items`, the array gives the reading order. Consecutive items with
+the same `section` share one heading. A title is any nonblank string. Omit it to leave an
+item ungrouped. Titles can recur and carry no rank. The list can be empty. An addition
+needs at least one item. Older calls can still send `priority` instead of `section`. Its
+value becomes an ordinary title and responses use `section`. A retry with the equivalent
+title and key returns the saved result.
+
 The guidelines suggest 60 words by default and include the configured rubric, option sets and policy. Repository guidance, rubric, blocking paths, named sets and default option names appear
 in the marked `repository` section. A repository default leaves the corresponding
 top-level name null. `warnings` reports skipped entries and files, with the key or path
@@ -202,24 +209,23 @@ choice is in `repository.option` and `option.go_ahead` remains available.
   "items": [
     {
       "path": "src/auth/session.rs",
-      "priority": "high",
+      "section": "Session storage",
       "lines": [[41, 97]],
       "note": "Replaces the in-memory session map with a database table. Expiry is now checked on read instead of by a sweeper. Check the read path at line 61."
     },
     {
       "path": "migrations/0042_sessions.sql",
-      "priority": "high",
+      "section": "Session storage",
       "note": "New table and its rollback. The index on expires_at is what the cleanup job relies on."
     },
     {
       "path": "src/auth/mod.rs",
-      "priority": "medium",
+      "section": "Login",
       "lines": [[10, 14]],
       "note": "Wires the new store into the login and logout handlers."
     },
     {
       "path": "Cargo.lock",
-      "priority": "low",
       "note": "Lock file update for the database driver."
     }
   ],
@@ -236,6 +242,7 @@ choice is in `repository.option` and `option.go_ahead` remains available.
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
 | `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says that choosing it means the revision may land as it is. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
+| `items[].section` | Optional section title, one level deep. |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
 | `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. Until a symbol index is connected, supply lines (proposed). |
 | `follows` | Optional. The id of an earlier review that this one follows up on. |
@@ -255,12 +262,13 @@ The response:
     { "id": "approve", "label": "Approve", "detail": "I will merge this to main.", "go_ahead": true },
     { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." }
   ],
+  "policy_notice": null,
   "stats": { "files": 21, "added": 1840, "removed": 312 },
   "items": [
-    { "id": "it_1", "path": "src/auth/session.rs", "priority": "high", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_1" },
-    { "id": "it_2", "path": "migrations/0042_sessions.sql", "priority": "high", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_2" },
-    { "id": "it_3", "path": "src/auth/mod.rs", "priority": "medium", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_3" },
-    { "id": "it_4", "path": "Cargo.lock", "priority": "low", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_4" }
+    { "id": "it_1", "path": "src/auth/session.rs", "section": "Session storage", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_1" },
+    { "id": "it_2", "path": "migrations/0042_sessions.sql", "section": "Session storage", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_2" },
+    { "id": "it_3", "path": "src/auth/mod.rs", "section": "Login", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_3" },
+    { "id": "it_4", "path": "Cargo.lock", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_4" }
   ],
   "warnings": [
     { "code": "unlisted_changes", "paths": ["src/auth/session.rs", "src/util/time.rs", "src/auth/mod.rs"] },
@@ -278,6 +286,12 @@ The result includes the curated items in order, with their ids, authors and link
 the effective mode, commits and options. The optional `unlisted_changes` warning names paths
 with changes outside those items. It goes only to the submitting agent. The whole diff is
 available in the viewer regardless of the list.
+
+When a comparison changes files under `.review-master/`, the receipt and
+`get_review` revision include a separate `policy_notice`, for example
+`{"paths":[".review-master/config.toml"]}`. It lists affected paths on either side of
+the comparison, even if omitted from the reading list. Otherwise it is null. Older
+receipts can omit it. The owner sees the same notice in the revision payload.
 
 For `WORKTREE`, `head.commit` is null. The result lists `head.untracked` and gives the
 captured tree id, or null when a file exceeded the content budget. Omitted entries are
@@ -314,7 +328,9 @@ applies to review summaries. Other sessions' claims keep their threads out of th
 The submitting session, another agent or the reader's own tools can append to the current
 revision, even after a response. The viewer offers the same action. The operation returns the
 added items with ids and `added_by` and emits `items.added`. It leaves status and responses
-alone. A stale revision, withdrawn review or closed review refuses additions. If the repository
+alone. A named addition goes after the last item with that section title. Ungrouped
+items and new sections go at the end. A stale revision, withdrawn review or closed review
+refuses additions. If the repository
 list was replaced or removed during preparation, the call fails as stale. Concurrent additions
 with distinct ids can both land. If they pick the same id, the later commit fails as stale.
 Retrying without an id lets the kind choose one from the current list.
@@ -323,7 +339,7 @@ Retrying without an id lets the kind choose one from the current list.
 {
   "review_id": "rv_7f3a", "revision": 1, "key": "clock",
   "items": [
-    {"path": "src/util/time.rs", "priority": "low", "note": "Clock used for expiry."}
+    {"path": "src/util/time.rs", "note": "Clock used for expiry."}
   ]
 }
 ```
@@ -334,7 +350,7 @@ the list leaves it in the file explorer. To append while exploring, pass `repo` 
 ```json
 {
   "repo": "/work/app", "items": [
-    {"path": "src/auth/mod.rs", "priority": "medium", "note": "Start at the login handler."}
+    {"path": "src/auth/mod.rs", "section": "Login", "note": "Start at the login handler."}
   ]
 }
 ```
@@ -343,7 +359,7 @@ the list leaves it in the file explorer. To append while exploring, pass `repo` 
 
 An agent's explicit `items` in `amend_review`, `submit_revision` or `set_reading_list` replaces
 the items agents added. Only the reader can remove their own additions. A matching target
-appears once, in the agent's position with the agent's new note and priority. It keeps the
+appears once, in the agent's position with the agent's new note and section. It keeps the
 reader's id, `added_by` and check-off. Other reader additions follow in their existing order.
 The first match wins after the kind prepares the targets. Returning a reader id keeps the
 reader's mapped target, even when the supplied path is old. On a new revision a content
@@ -354,18 +370,22 @@ An `amend_review` that supplies items returns fresh coverage advice, including a
 `unlisted_changes`. Advice belongs only to that call. A keyed retry in the same
 session returns the original receipt. A title or summary edit returns no coverage advice.
 
+The `items.amended`, `revision.added` and `reading_list.set` events include `moved`, the
+ids that changed sections in the new reading order. Moving into or out of a section counts.
+Read the current list for the new headings and notes.
+
 ### Repository reading lists
 
 Ask an agent to make a reading list while exploring a repository. It calls `set_reading_list`
 with a title and items. This writes the repository's one current list without opening a review.
-Replacing a list resets check-offs for agent items and keeps the reader's additions as
-[described above](#replacing-items-proposed). Both writing and replacing emit `reading_list.set`.
+Reusing the same id and prepared target keeps the author and check-off. Replacing a list
+keeps the reader's additions as [described above](#replacing-items-proposed). Both writing and replacing emit `reading_list.set`.
 
 ```json
 {
   "repo": "/work/app", "title": "How sessions expire", "key": "expiry-tour",
   "items": [
-    {"path": "src/auth/session.rs", "lines": [[41, 97]], "priority": "high", "note": "Follow the expiry check on read."}
+    {"path": "src/auth/session.rs", "lines": [[41, 97]], "section": "Session storage", "note": "Follow the expiry check on read."}
   ]
 }
 ```
@@ -861,10 +881,18 @@ Both interfaces are generated from one table of operations, so that they cannot 
 
 ## The UI's API
 
-*(proposed)* Two browser-only POSTs are available. Each requires `X-Rvw-Browser` and
-an exact same-origin `Origin` header. Neither accepts an Authorization header.
+Browser-only POSTs under `/owner/` require `X-Rvw-Browser` and an exact same-origin
+`Origin` header. They reject an Authorization header.
 `POST /pair` exchanges a single-use ticket in the body for `{"session":"…"}`.
 The client uses same-origin fetch with cookies omitted and redirects disabled.
+
+`/owner/get_review` returns the revision and its private checks. `/owner/get_reading_list`
+takes `repo` and returns `list` and `checks`. The owner views keep the code location under
+`target` alongside each item's optional `section`. `/owner/add_items` accepts the same flat
+items and destination as `add_items`, records human authorship and returns the added core
+items. `/owner/check_item` takes the same destination (`repo` or `review_id` and `revision`),
+the item id in `item` and a boolean `read`.
+
 `/owner/comment` takes `review_id`, `revision`, `intent`, `body` and an optional code
 `anchor`, and returns `thread_id`. `/owner/respond` takes `review_id`, `revision`, the
 `option` id and an optional `note`. A receipt acknowledges the held answer. Delivery

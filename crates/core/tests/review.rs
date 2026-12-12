@@ -262,7 +262,7 @@ fn input(name: &str) -> Submission {
         items: vec![Item {
             added_by: None,
             id: "it_1".into(),
-            priority: Priority::High,
+            section: Some("high".into()),
             note: "check".into(),
             target: json!("session.rs 41-97"),
         }],
@@ -274,7 +274,7 @@ fn extra(id: &str) -> Item {
     Item {
         id: id.into(),
         added_by: None,
-        priority: Priority::Low,
+        section: None,
         note: "Clock source".into(),
         target: json!("time.rs"),
     }
@@ -346,8 +346,8 @@ async fn two_revisions_step_by_step() {
     assert_eq!(first.entry.review.mode, Mode::Blocking);
     assert_eq!(first.entry.review.items.unread, 2);
     assert_eq!(first.revision.items.len(), 2);
-    assert_eq!(first.revision.items[0].priority, Priority::High);
-    assert_eq!(first.revision.items[1].priority, Priority::Low);
+    assert_eq!(first.revision.items[0].section.as_deref(), Some("high"));
+    assert_eq!(first.revision.items[1].section, None);
     assert_eq!(first.revision.options[0].label, "Approve");
     assert_eq!(first.revision.options[1].label, "Request changes");
     assert_eq!(first.revision.rules, json!({"edition":1}));
@@ -960,12 +960,12 @@ async fn standalone_claims_lapse_after_inactivity_and_replies_are_atomic() {
 }
 
 #[tokio::test]
-async fn amendments_track_lowered_and_removed_items_and_refuse_stale_edits() {
+async fn amendments_track_moved_and_removed_items_and_refuse_stale_edits() {
     let db = Clock::default().memory().await;
     let mut request = input("a");
-    let mut lower = request.items[0].clone();
-    lower.id = "third".into();
-    request.items.push(lower.clone());
+    let mut moved = request.items[0].clone();
+    moved.id = "third".into();
+    request.items.push(moved.clone());
     let id = db
         .submit("s".into(), Some("a".into()), request)
         .await
@@ -974,13 +974,13 @@ async fn amendments_track_lowered_and_removed_items_and_refuse_stale_edits() {
     for item in ["it_1", "third"] {
         db.check(id, 1, item.into(), true).await.unwrap();
     }
-    lower.priority = Priority::Low;
+    moved.section = Some("Entry point".into());
     let edit = Amendment {
         review: id,
         revision: 1,
         title: Some("Changed".into()),
         summary: None,
-        items: Some(vec![lower]),
+        items: Some(vec![moved]),
     };
     db.amend("s".into(), Some("edit".into()), edit.clone())
         .await
@@ -988,7 +988,7 @@ async fn amendments_track_lowered_and_removed_items_and_refuse_stale_edits() {
     let page = poll(&db, id, Until::Any).await;
     assert_eq!(
         page.events[2].data,
-        json!({"revision":1,"lowered":["third"],"removed":["it_1"]})
+        json!({"revision":1,"moved":["third"],"removed":["it_1"]})
     );
     assert_eq!(page.reviews[&id].items.read, 1);
     db.revise("s".into(), Some("r".into()), next(id))
@@ -1116,7 +1116,7 @@ async fn twenty_items_on_disk() {
         .map(|i| Item {
             added_by: None,
             id: format!("it_{i}"),
-            priority: Priority::Medium,
+            section: Some("Tests".into()),
             note: "Inspect this section".into(),
             target: json!(format!("section {i}")),
         })
@@ -1839,7 +1839,7 @@ async fn json_for_each_event_and_stored_document() {
         json!({"type":"review.submitted","by":"agent","session":"s","revision":1,"mode":"blocking"}),
         json!({"type":"review.opened","by":"human"}),
         json!({"type":"review.amended","by":"agent","session":"s","revision":1,"title":"New title"}),
-        json!({"type":"items.amended","by":"agent","session":"s","revision":1,"removed":[],"lowered":[]}),
+        json!({"type":"items.amended","by":"agent","session":"s","revision":1,"removed":[],"moved":[]}),
         json!({"type":"thread.created","by":"human","thread":{
             "id":"th_1","scope":"example","kind":"sample","review":"rv_1","revision":1,
             "intent":"must_fix","state":"open","addressed_in":null,"claimed_by":null,
@@ -1850,7 +1850,7 @@ async fn json_for_each_event_and_stored_document() {
             "comment":{"by":"agent","session":"s","body":"fixed","at":0,"draft":false}}),
         json!({"type":"thread.state_changed","by":"agent","session":"s","thread":"th_1","state":"addressed","revision":null}),
         json!({"type":"review.mode_changed","by":"human","mode":"non_blocking"}),
-        json!({"type":"revision.added","by":"agent","session":"s","revision":2,"notes":"fix","carried":[]}),
+        json!({"type":"revision.added","by":"agent","session":"s","revision":2,"notes":"fix","carried":[],"moved":[]}),
         json!({"type":"response.set","by":"human","revision":2,"answered_at":0,
             "option":{"id":"seen","label":"Seen","go_ahead":false},"note":null}),
         json!({"type":"review.closed","by":"human"}),
@@ -2990,10 +2990,10 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     assert_eq!(
         json!(events),
         json!([
-            {"seq":1,"scope":"example","review":null,"kind":"sample","by":"agent","session":"s","at":0,"type":"reading_list.set","title":"Time","items":["a"]},
+            {"seq":1,"scope":"example","review":null,"kind":"sample","by":"agent","session":"s","at":0,"type":"reading_list.set","title":"Time","items":["a"],"moved":[]},
             {"seq":2,"scope":"example","review":null,"kind":"sample","by":"human","at":0,"type":"items.added","items":["b"]},
             {"seq":3,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"items.added","items":["c"]},
-            {"seq":4,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"reading_list.set","title":"New","items":["b"]},
+            {"seq":4,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"reading_list.set","title":"New","items":["b"],"moved":[]},
             {"seq":5,"scope":"example","review":null,"kind":"sample","by":"human","at":0,"type":"reading_list.removed"}
         ])
     );
@@ -3064,10 +3064,10 @@ async fn version_one_upgrade_keeps_curated_items_checks_and_keyed_receipts() {
         r#"
         DROP TABLE reading_lists;
         PRAGMA user_version=1;
-        UPDATE revisions SET document=json_insert(json_remove(document,'$.items[0].added_by'),
+        UPDATE revisions SET document=json_insert(json_remove(document,'$.items[0].added_by','$.items[0].section'),'$.items[0].priority','high',
             '$.items[#]',json('{"id":"old","priority":"generated","target":"other","note":""}'));
         INSERT INTO checks VALUES(1,2,'old',0,1);
-        UPDATE calls SET result=json_insert(json_remove(result,'$.items[0].added_by'),
+        UPDATE calls SET result=json_insert(json_remove(result,'$.items[0].added_by','$.items[0].section'),'$.items[0].priority','high',
             '$.items[#]',json('{"id":"old","priority":"generated","target":"other","note":""}'),
             '$.carried[#]','old');
     "#,
@@ -3856,4 +3856,126 @@ async fn answered_review_points_to_submit_revision() {
     assert_eq!(db.get(id).await.unwrap().status, Status::Responded);
     let error = db.amend("s".into(), None, amendment(id)).await.unwrap_err();
     assert!(error.to_string().contains("submit_revision"), "{error}");
+}
+
+#[tokio::test]
+async fn empty_list_replays_a_legacy_submission_without_a_saved_default_mode() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let mut empty = input("first");
+    empty.items.clear();
+    let key = || Some("empty".to_owned());
+    let db = clock.open(file.path()).await;
+    let original = db.submit("s".into(), key(), empty.clone()).await.unwrap();
+    // A current submission with explicit choices is still a different call.
+    assert!(matches!(
+        db.submit_with_mode("s".into(), key(), empty.clone(), true)
+            .await,
+        Err(Error::KeyConflict)
+    ));
+    drop(db);
+    // Before configurable modes the CLI stored an empty list whether the
+    // caller supplied [] or omitted items. There is no item label to migrate.
+    rusqlite::Connection::open(file.path())
+        .unwrap()
+        .execute(
+            "UPDATE calls SET result=json_set(result,'$.rules',null) WHERE tool='submit_review'",
+            [],
+        )
+        .unwrap();
+    let db = clock.open(file.path()).await;
+    let replay = db
+        .submit_with_mode("s".into(), key(), empty.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(replay.review, original.review);
+    assert!(replay.revision.items.is_empty());
+    empty.title.push('!');
+    assert!(matches!(
+        db.submit_with_mode("s".into(), key(), empty, true).await,
+        Err(Error::KeyConflict)
+    ));
+}
+
+#[tokio::test]
+async fn legacy_sections_in_documents_and_every_keyed_list_call_survive_restart() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let key = || Some("same".to_owned());
+    let mut list = reading_list();
+    list.items[0].section = Some("low".into());
+    let mut addition = extra("mine");
+    addition.section = Some("medium".into());
+    let mut edit = amendment(1);
+    edit.items = Some(list.items.clone());
+    let mut revision = next(1);
+    revision.items = Some(input("first").items);
+    for pass in 0..2 {
+        let db = clock.open(file.path()).await;
+        let first = db
+            .submit_with_mode("s".into(), key(), input("first"), true)
+            .await
+            .unwrap();
+        assert_eq!(first.review, 1);
+        assert_eq!(first.revision.items[0].section.as_deref(), Some("high"));
+        if pass == 1 {
+            let old = db
+                .submit_with_mode("s".into(), Some("old".into()), input("first"), true)
+                .await
+                .unwrap();
+            assert_eq!(old.review, first.review);
+            assert!(old.revision.rules.is_null());
+        }
+        let receipt = db.amend("s".into(), key(), edit.clone()).await.unwrap();
+        assert_eq!(receipt.revision.items[0].section.as_deref(), Some("low"));
+        let receipt = db
+            .revise("s".into(), key(), revision.clone())
+            .await
+            .unwrap();
+        assert_eq!(receipt.revision.items[0].section.as_deref(), Some("high"));
+        db.set_reading_list("s".into(), key(), list.clone())
+            .await
+            .unwrap();
+        let added = db
+            .add_own_items(key(), repo_target(), vec![addition.clone()])
+            .await
+            .unwrap();
+        assert_eq!(added[0].section.as_deref(), Some("medium"));
+        if pass == 0 {
+            db.check_list_item("example".into(), "mine".into(), true)
+                .await
+                .unwrap();
+            drop(db);
+            let sql = rusqlite::Connection::open(file.path()).unwrap();
+            sql.execute_batch(
+                r#"
+                UPDATE revisions SET document=replace(document,'"section":','"priority":');
+                UPDATE reading_lists SET document=replace(document,'"section":','"priority":');
+                UPDATE calls SET input=replace(input,'"section":','"priority":'),
+                    result=replace(result,'"section":','"priority":');
+                INSERT INTO calls SELECT session,tool,'old',review,json_extract(input,'$[0]'),
+                    json_set(result,'$.rules',null) FROM calls WHERE tool='submit_review';
+            "#,
+            )
+            .unwrap();
+        } else {
+            let view = db.list_view("example".into()).await.unwrap();
+            assert_eq!(view.list.items.len(), 2);
+            assert_eq!(view.list.items[1], added[0]);
+            assert!(view.checks.contains_key("mine"));
+            assert_eq!(
+                db.view(1, Some(1)).await.unwrap().revision.items[0]
+                    .section
+                    .as_deref(),
+                Some("low")
+            );
+            let mut different = input("first");
+            different.items[0].section = Some("Elsewhere".into());
+            assert!(matches!(
+                db.submit_with_mode("s".into(), key(), different, true)
+                    .await,
+                Err(Error::KeyConflict)
+            ));
+        }
+    }
 }

@@ -50,7 +50,7 @@ pub struct Schemas {
     pub response: Value,
 }
 
-/// The store checks the session, mode, follows, submitted item ids, priorities,
+/// The store checks the session, mode, follows, submitted item ids, sections,
 /// addressed threads and option sets before preparation. The kind validates
 /// opaque targets and payloads. `options` runs on the store thread and
 /// `validate_response` runs inside the write transaction. Both must be cheap

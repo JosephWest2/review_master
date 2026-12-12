@@ -24,15 +24,15 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
 +----------------------------------------------------------------------------------------------+
 | Move sessions to the database    BLOCKING           [Summary] [Request changes]  [Approve]   |
 +------------------------+------------------------------------------------------------------+--+
-| READING LIST           | src / auth / session.rs                             Unified  ... |  |
-| HIGH                   |------------------------------------------------------------------|= |
-| > session.rs    41-97  |  39     fn load(&self, id: &Id) -> Option<Session>               |= |
-|   0042_sessions.sql    |  40     let row = self.db.get(id)?;                              |=o|
-| MEDIUM                 |  41 -   self.map.get(id).cloned()                                |= |
-|   mod.rs               |  41 + i let session = Session::from(row);                        |[]|
-|   login.rs             |  42 + 2 if session.expires_at < now {                            |[o|
-| LOW                    |  43 +       return None;                                         |[]|
-|   Cargo.lock           |  44 +   }                                                        |= |
+| READING LIST  2/5 [eye]| src / auth / session.rs                             Unified  ... |  |
+| Session storage        |------------------------------------------------------------------|= |
+|   [ ] session.rs  41–97|  39     fn load(&self, id: &Id) -> Option<Session>               |= |
+|   [x] 0042_sessions.sql|  40     let row = self.db.get(id)?;                              |=o|
+| Sign in                |  41 -   self.map.get(id).cloned()                                |= |
+|   [x] mod.rs           |  41 + i let session = Session::from(row);                        |[]|
+|   [ ] login.rs         |  42 + 2 if session.expires_at < now {                            |[o|
+| Dependencies           |  43 +       return None;                                         |[]|
+|   [ ] Cargo.lock       |  44 +   }                                                        |= |
 |------------------------|  45 +   Some(session)                                            |= |
 | FILES         [Filter] |  46     }                                                        |=o|
 | v src                  |                                                                  |= |

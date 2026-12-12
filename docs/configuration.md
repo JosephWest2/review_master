@@ -318,6 +318,12 @@ rewrite the whole account of when to submit a review. Long texts are kept as mar
 your config directory, so they are comfortable to edit, and `rvw guidance show` prints exactly
 what an agent is told, for you or for one repository, so there is never a question about it.
 
+`review.rubric` is a map of names to advice, for example
+`review.rubric = { tour = "Explain where the request changes hands." }`.
+The built-in advice leaves the order and section names to the author. An empty map works
+too. Existing maps, including ones with three priority labels, keep their text. Keys in the
+map have no effect on section titles, order or check-offs.
+
 A repository can carry its own guidance and option sets under `.review-master/`.
 The daemon reads regular blobs up to 256 KiB each from the local `origin/HEAD`, falling
 back to local `main` then `master`. A user can select a local branch with

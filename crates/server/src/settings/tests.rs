@@ -346,3 +346,31 @@ async fn unrelated_writes_survive_a_pending_mixed_batch() {
     assert_eq!(manager.store.settings_changes().await.unwrap().len(), 2);
     assert_eq!(at(&manager.snapshot().0, "", SECRET), true);
 }
+
+#[tokio::test]
+async fn rubric_preserves_existing_texts_and_accepts_free_form_advice() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    std::fs::write(&file, r#"review.rubric = {high="H",medium="M",low="L"}"#).unwrap();
+    let old = Snapshot::read(dir.path()).unwrap();
+    assert_eq!(
+        old.view().value(RUBRIC),
+        json!({"high":"H","medium":"M","low":"L"})
+    );
+    let manager = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    for value in [json!({"Tour":"Describe the journey."}), json!({})] {
+        manager
+            .execute(
+                Action::Change,
+                "command_line".into(),
+                None,
+                json!({"changes":[{"key":RUBRIC,"value":value}]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            Snapshot::read(dir.path()).unwrap().view().value(RUBRIC),
+            value
+        );
+    }
+}

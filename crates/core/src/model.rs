@@ -162,14 +162,6 @@ impl OptionSets {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Priority {
-    High,
-    Medium,
-    Low,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     #[serde(default)]
@@ -177,7 +169,9 @@ pub struct Item {
     /// Set by the store. Older records may have no attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<Author>,
-    pub priority: Priority,
+    /// Consecutive items with the same title form a section in reading order.
+    #[serde(default, alias = "priority", skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
     pub note: String,
     pub target: Value,
 }

@@ -1,31 +1,10 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
-use rvw_core::Priority;
 use serde_json::{Value, json};
 
 pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. Only a go-ahead covers landing that exact revision. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
-const RUBRIC: &[(Priority, &str)] = &[
-    (
-        Priority::High,
-        "Read every line. Costly mistakes, contracts and defaults, design choices, uncertain or untested changes, new dependencies, permissions or build steps.",
-    ),
-    (
-        Priority::Medium,
-        "Read for shape and sample details. Tested implementation, substantial refactors and tests defining critical behaviour.",
-    ),
-    (
-        Priority::Low,
-        "A glance. Mechanical changes, generated files, formatting and fixtures.",
-    ),
-];
-
 pub fn rubric() -> Value {
-    json!(
-        RUBRIC
-            .iter()
-            .copied()
-            .collect::<std::collections::BTreeMap<_, _>>()
-    )
+    json!({"guidance":"Choose the places and reading order that help the reader understand the work. Notes can explain why each place matters."})
 }
 
 pub struct Operation {
@@ -146,9 +125,9 @@ fn field(name: &str) -> Value {
         }
         "items" => {
             let range = json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}});
-            json!({"type":"array","items":{"type":"object","additionalProperties":false,"required":["path","priority"],"properties":{
+            json!({"type":"array","description":"Items in reading order. Consecutive items with the same section title appear together.","items":{"type":"object","additionalProperties":false,"required":["path"],"properties":{
                 "id":{"type":"string","pattern":"^[A-Za-z0-9_-]*$"},"path":{"type":"string"},"note":{"type":"string"},
-                "priority":{"enum":RUBRIC.iter().map(|e|e.0).collect::<Vec<_>>()},
+                "section":{"type":"string","pattern":"\\S","description":"Optional section title. Omit for an ungrouped item."},
                 "lines":range,"base_lines":range,"symbol":{"type":"string"},"missing":{"type":"boolean"}
             }}})
         }
@@ -217,6 +196,25 @@ impl Operation {
                 _ => json!("string"),
             };
             schema["properties"][key] = json!({"type":ty});
+        }
+        let properties = if self.action == Action::Status {
+            schema["properties"]["revision"]["properties"] = json!({});
+            &mut schema["properties"]["revision"]["properties"]
+        } else {
+            &mut schema["properties"]
+        };
+        if self.result.contains(&"items") || self.action == Action::Status {
+            properties["items"] = json!({"type":"array","items":{"type":"object",
+                "required":["id","path","note"],"properties":{
+                    "id":{"type":"string"},"path":{"type":"string"},"note":{"type":"string"},
+                    "section":{"type":"string"}
+                }
+            }});
+        }
+        if self.result == RECEIPT || self.action == Action::Status {
+            properties["policy_notice"] = json!({"type":["object","null"],"properties":{
+                "paths":{"type":"array","items":{"type":"string"}}
+            }});
         }
         schema
     }

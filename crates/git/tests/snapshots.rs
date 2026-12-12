@@ -315,7 +315,7 @@ impl Repo {
 fn item(target: Value) -> core::Item {
     core::Item {
         id: String::new(),
-        priority: core::Priority::Medium,
+        section: Some("Follow the request".into()),
         note: String::new(),
         target,
         added_by: None,
@@ -649,6 +649,35 @@ async fn worktree_submission_only_pins_the_existing_checkout() {
             rec.review
         )
     );
+}
+
+#[tokio::test]
+async fn policy_notice_follows_the_comparison_even_when_files_leave_the_directory() {
+    let r = Repo::new();
+    fs::create_dir(r.path.join(".review-master")).unwrap();
+    r.file(".review-master/guidance.md", "old guidance");
+    r.file(".review-master/other", "unchanged");
+    let base = r.commit();
+    r.git(&["mv", ".review-master/guidance.md", "notes.md"]);
+    r.commit();
+    let db = r.store().await;
+    let request = r.submission(json!({"head":"HEAD","base":base}), vec![]);
+    let receipt = db.submit("s".into(), None, request).await.unwrap();
+    assert!(receipt.revision.items.is_empty());
+    assert_eq!(
+        receipt.revision.payload["policy_notice"],
+        json!({"paths":[".review-master/guidance.md"]})
+    );
+    let snapshot = db
+        .revise(
+            "s".into(),
+            None,
+            next(receipt.review, json!({"head":"HEAD","base":null})),
+        )
+        .await
+        .unwrap();
+    assert!(snapshot.revision.payload["policy_notice"].is_null());
+    assert!(snapshot.revision.items.is_empty());
 }
 
 #[tokio::test]

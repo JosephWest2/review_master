@@ -178,6 +178,7 @@ impl Operation<'_> {
         let mut require_blocking = policy.is_some_and(|p| p.blocks(&head, None));
         let mut base = Value::Null;
         let mut stats = Value::Null;
+        let mut policy_notice = Value::Null;
         if let Some(name) = req.base {
             let requested = self.resolve(&name)?;
             let effective = if req.compare == Compare::Direct {
@@ -193,6 +194,19 @@ impl Operation<'_> {
             ensure!(before.files != head.files, "no changes between snapshots");
             require_blocking = policy.is_some_and(|p| p.blocks(&head, Some(&before)));
             base = self.save(&before, &name)?;
+            // Compare both sides by original path, including deletions and
+            // renames across the policy directory boundary.
+            let paths: BTreeSet<_> = head
+                .files
+                .keys()
+                .chain(before.files.keys())
+                .filter(|p| {
+                    p.starts_with(".review-master/") && head.files.get(*p) != before.files.get(*p)
+                })
+                .collect();
+            if !paths.is_empty() {
+                policy_notice = json!({"paths":paths});
+            }
             stats = self.stats(&head, &before)?;
             base["requested_commit"] = json!(requested);
             base["compare"] = json!(req.compare);
@@ -211,7 +225,7 @@ impl Operation<'_> {
                 && !head.tree.is_empty()
                 && head.raw_filters.is_empty())
             .then_some(head.tree),
-            payload: json!({"head":after,"base":base,"stats":stats}),
+            payload: json!({"head":after,"base":base,"stats":stats,"policy_notice":policy_notice}),
             require_blocking,
             require_read: policy.is_some_and(|p| p.require_read),
             settings_warnings: policy.map(|p| p.warnings.clone()).unwrap_or_default(),
