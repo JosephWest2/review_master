@@ -225,8 +225,9 @@ sequenceDiagram
 
 ## Is Electron the right shell?
 
-Short answer: Electron is not the fastest option, but the shell matters less than it seems in this
-design, and the choice can wait.
+Short answer: yes. Electron is not the fastest option, but the shell matters less than it seems in
+this design, and it gives Review Master a window of its own. The owner chose it on 2026-12-12
+([D1](decisions.md#d1-application-shell)).
 
 - **What Electron costs.** It bundles Chromium and Node. That means a large install, more memory
   than a native window, and a slower cold start. Its rendering is not the problem: a well-built
@@ -247,22 +248,23 @@ design, and the choice can wait.
   be built by hand on a pre-1.0 framework, and a native client cannot be opened from another
   machine.
 
-The recommendation is to ship the web client from the daemon first. A browser tab (or a Chromium
-`--app` window, which looks like a standalone app) needs no packaging. A web client also leaves
-the door open to reaching it from a second machine, which the first version does not support
-([roadmap.md](roadmap.md#open-questions)). Decide on a packaged shell once the client
-exists and can be measured in each candidate. Full reasoning: [decisions.md](decisions.md#d1-application-shell).
+The daemon serves the web client, and the Electron shell is a thin window around it: it has no UI
+of its own. So the same client opens in a browser too, which leaves the door open to reaching it
+from a second machine, which the first version does not support
+([roadmap.md](roadmap.md#open-questions)). The shell is part of the MVP. Full reasoning:
+[decisions.md](decisions.md#d1-application-shell).
 
 ## Decisions that need the owner
 
 Most of what is in these documents is a proposal. The exceptions are the decisions marked
-accepted in [decisions.md](decisions.md). These six choices shape the most work. Each has a
-recommendation, and the reasoning is in [decisions.md](decisions.md) under the same number.
+accepted in [decisions.md](decisions.md). These six choices shape the most work. The first two are
+now decided. Each of the others has a recommendation, and the reasoning is in
+[decisions.md](decisions.md) under the same number.
 
 | | Decision | Recommendation |
 | --- | --- | --- |
-| [D1](decisions.md#d1-application-shell) | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | A Rust daemon that serves a web client. Open it in a browser tab or an app-mode window first. Decide on a desktop shell at the end of milestone 2, with measurements. |
-| [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | Leaning custom, fed by rows the daemon computes. A spike builds both, and CodeMirror wins a tie. |
+| [D1](decisions.md#d1-application-shell) | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | **Decided 2026-12-12.** Electron, as a thin window around the web client the daemon serves. Part of the MVP. The client also opens in a browser. |
+| [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | **Decided 2026-12-12.** The custom renderer, fed by rows the daemon computes. CodeMirror 6 is the fallback if it misses the budgets. |
 | [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are optional extras. The first spike measures whether the parser-based tier is good enough. |
 | [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for your response, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
 | [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A tool call that waits for events. The wait length and the cheapest mechanism per client are settled by a spike. |
@@ -281,9 +283,9 @@ recommendation, and the reasoning is in [decisions.md](decisions.md) under the s
 | Assistant | A tool-use loop in the daemon over a provider interface, or a coding agent's own client given the same tools | A requirement of the product. You pick how it connects. Everything else works before a connection is set up. |
 | Voice | A speech provider interface in the daemon | The default is chosen per platform. See [voice.md](voice.md). |
 | Settings | One registry in the daemon, stored as a TOML file | The CLI, the MCP tools, the settings page and the reference are generated from it. See [configuration.md](configuration.md). |
-| Web client | TypeScript, SolidJS, Vite | The framework is a low-stakes choice because the code viewer is framework-independent |
-| Code viewer | Custom virtualized read-only renderer, or read-only CodeMirror 6 | See D2 |
-| Shell | None at first | See D1 |
+| Web client | TypeScript, SolidJS, Vite | Decided 2026-12-12. The framework is a low-stakes choice because the code viewer is framework-independent |
+| Code viewer | Custom virtualized read-only renderer | Decided 2026-12-12. See D2 |
+| Shell | Electron, as a thin window around the web client | Decided 2026-12-12, and part of the MVP. See D1 |
 
 ## Performance budgets
 

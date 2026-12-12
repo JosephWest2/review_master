@@ -448,8 +448,8 @@ without re-layout) cuts against how an editor models a document. The proposal is
 virtualized renderer over the daemon's rows. The risks are the things an editor core gives for
 free: text selection and copy across rows that are not in the DOM, find-in-file, wrapped lines, and
 accessibility. And either choice has to map the pointer to a token and a line on every kind of row.
-So the custom renderer has to beat a read-only CodeMirror 6 in a spike before it is chosen.
-[decisions.md](decisions.md#d2-code-viewer) compares the options.
+The owner chose the custom renderer on 2026-12-12, so those are things it has to build, and they
+are checked when the web client is accepted. [decisions.md](decisions.md#d2-code-viewer) compares the options.
 
 ## Commenting
 
@@ -623,8 +623,8 @@ keys do the same thing.
 Some of these keys (`Ctrl-p`, `Ctrl-Shift-p`, `Ctrl-Shift-f`) belong to the browser when the UI
 runs in an ordinary tab, and not every browser lets a page take them. The defaults are therefore
 settled by testing in each browser, and every action is reachable from the command palette whatever
-happens to its key. An app-mode window or a packaged shell frees those keys, which is one of the
-inputs to the [shell decision](decisions.md#d1-application-shell). The editor function keys
+happens to its key. The Electron shell frees those keys
+([D1](decisions.md#d1-application-shell)); the browser case remains for a second machine. The editor function keys
 (`F12` and its variants) are left out of the defaults for the same reason: in a browser tab `F12`
 opens the developer tools.
 

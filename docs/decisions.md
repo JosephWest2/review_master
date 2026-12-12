@@ -6,8 +6,8 @@ here. The table gives the state of each.
 
 | # | Decision | Status |
 | --- | --- | --- |
-| D1 | Application shell | Proposed |
-| D2 | Code viewer | Proposed |
+| D1 | Application shell | Accepted 2026-12-12: Electron around the web client, in the MVP (details of the shell proposed) |
+| D2 | Code viewer | Accepted 2026-12-12: the custom renderer |
 | D3 | Navigation without a language server | Proposed |
 | D4 | Enforcing a blocking review | Proposed |
 | D5 | One Rust daemon | Proposed |
@@ -47,31 +47,55 @@ here. The table gives the state of each.
 | **Tauri** | Small. The host process is Rust. | Uses the system webview. On Linux that is WebKitGTK, which is slower than Chromium and has driver-specific rendering problems. Behaviour differs per platform. |
 | **Native Rust GUI** (GPUI or similar) | Best frame times and memory. One language. | The code viewer, text selection, comment UI and accessibility are all built by hand. Pre-1.0 frameworks. No access from another machine. Plugins need a custom runtime. |
 
-**Recommendation.** The web client, with no shell, for the first milestones. The daemon does the
-heavy work in every option, so the shell changes startup time and memory more than it changes how
-the review feels. Decide on a packaged shell at the end of milestone 2, by running the real client
-in each candidate against the budgets in [overview.md](overview.md#performance-budgets). Packaging
-follows in a later milestone.
+**Decision (the owner, 2026-12-12).** Electron, with the web client inside it, and it is part of
+the MVP. The daemon still serves the web client, and the shell is a thin window around it, so the
+same client also opens in a browser, which is how a second machine reaches it.
 
-**What a browser tab cannot do, and a shell can.** These are known costs of the recommendation, and
-they are inputs to the decision at the end of milestone 2:
+**Why not a browser window.** The owner's reasons, from daily use of web apps in app-mode windows:
 
-- A link clicked in a chat window opens a new tab each time. A shell can register as the handler
-  and route every link into one window. Part of this can be had without a shell: when a client is
-  already open, the daemon can tell it to navigate, and the new tab says so and can be closed. A tab
-  cannot bring another window to the front, so this is a mitigation and not a fix.
-- The browser keeps some keys for itself.
+- An app-mode window belongs to the browser. Closing the browser closes it, so it is not an
+  application of its own.
+- It is hard to find with the window switcher, because it is one more browser window.
+- Review Master is not a tabbed application. It has a launcher, and one window.
+
+Parts of this can be worked around without a shell (a separate browser profile and window class
+give a separate process and, on Linux, a separate entry in the switcher), but not on macOS, and a
+page can never bring an existing window to the front. The list below was the known cost of a
+browser tab, and it is what the shell now removes:
+
+- A link clicked in a chat window opens a new tab each time. The shell routes every link into its
+  one window and brings it forward.
+- The browser keeps some keys for itself. The shell has all of them.
 - The operating system's speech recognition can only be reached from a native process (see D11).
-- Desktop notifications from a tab need the tab to be open. The daemon can send them itself.
+- Desktop notifications from a tab need the tab to be open.
 
-**What would change it.** If the web client cannot meet the scroll, open and cold-link budgets in
-spike 2, the native option becomes the main candidate, and D8 has to be revisited with it. If the
-costs above prove annoying in daily use, a shell moves earlier.
+**What Electron costs, and why that is accepted.** The runtime is bundled, so nothing is installed
+beside the application. The cost falls on the project and not on the person installing: each
+release carries its own Chromium and Node, so the download is large and memory use is higher than a
+tab; Chromium's security fixes reach people only through a new release; and each platform needs
+packaging, with signing and notarisation on macOS for anything distributed.
+
+**The shell, proposed.**
+
+- It has no UI of its own. It loads the web client from the daemon, and nothing in the client
+  depends on it, so everything also works in a browser.
+- It starts the daemon when none is running, and pairs itself as the owner without a browser
+  being involved.
+- One window. A review link, `rvw open` and `rvw .` go to that window and bring it forward. A
+  second start of the application does the same and exits.
+- The page runs sandboxed, with context isolation and no Node integration. The window only ever
+  shows the daemon's origin; any other link opens in the system browser.
+- The `rvw` binary ships inside the application.
+- For the MVP it is built and run locally on Linux and macOS. Signed installers and updates are
+  later work.
+
+**What would change it.** If the client inside Electron misses the scroll, open and cold-link
+budgets in [overview.md](overview.md#performance-budgets), the native option is looked at again,
+and D8 with it.
 
 **State of the alternatives, at the time of writing.** Tauri's Chromium-based runtime, which would
 remove its main drawback on Linux, exists only as an alpha in its next major version. GPUI is still
-before 1.0 and has begun to list a browser target, which would weaken the "no access from another
-machine" objection if it matures. Both are worth rechecking when the decision is made.
+before 1.0 and has begun to list a browser target. Neither was rechecked when this was decided.
 
 ## D2: Code viewer
 
@@ -84,18 +108,24 @@ machine" objection if it matures. Both are worth rechecking when the decision is
 | **An existing diff component** (for example `@pierre/diffs`) | Diff layouts, highlighting and virtualization already built. | Highlights in the client with its own engine, so the daemon's tokens and symbols are not what is drawn. Whole-file view, navigation hooks and comment rows may not fit. Needs evaluation. |
 | **Monaco** | The VS Code editor, with a diff editor. | Large, built for editing, hard to restyle. The opposite of the goal. |
 
-**Recommendation.** Leaning towards the custom renderer, with CodeMirror 6 as the baseline it has
-to beat. Review needs none of what makes an editor complex. But the viewer does need things an
-editor core gives for free: selection and copy across rows that are not rendered, search, wrapped
-lines, and boxes that float over the code for threads, blurbs and notes ([D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list)). It does not need a text
-cursor ([D15](#d15-pointing-not-a-cursor)), which removes one thing an editor core was wanted for.
-It adds one thing both options have to do: map the pointer to a token and a line, on every kind of
-row, in the time of a frame. Neither change settles the choice. The custom renderer is worth it
-only if it is clearly faster or clearly simpler with all of those built.
+**Decision (the owner, 2026-12-12).** The custom renderer, without building the CodeMirror variant
+to compare it with. The design moved towards it after this entry was first written: there is no
+text cursor ([D15](#d15-pointing-not-a-cursor)), the code stays solid with boxes floating over it
+([D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list)), tokens and rows come from the
+daemon in pages, and unified and split view share one row model. An editor core wants the whole
+document in the client and brings a cursor model that is not used.
 
-**What decides it.** Spike 2 builds both, the custom renderer and the interleaved-document
-CodeMirror variant, with the full list above, and measures them against the budgets. If the two are
-close, CodeMirror wins, because it is less to maintain.
+**What it has to build that an editor core gives for free.** Selection and copy across rows that
+are not rendered, search in the file, wrapped lines, and use with a screen reader and with the
+keyboard alone. It also has to map the pointer to a token and a line, on every kind of row, in the
+time of a frame. These are acceptance items for the web client, not things to find out later.
+
+**What would change it.** If the renderer cannot meet the scroll and pointer budgets with all of
+the above built, read-only CodeMirror 6 holding one document with removed lines interleaved is the
+fallback.
+
+**The framework** is SolidJS (the owner, 2026-12-12). It is the lowest-stakes of the three choices,
+because the code viewer does not depend on it.
 
 ## D3: Navigation without a language server
 

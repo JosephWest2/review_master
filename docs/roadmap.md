@@ -56,6 +56,12 @@ index or reusable build state on disk, and how long each indexer takes on a buil
 
 ### Spike 2: viewer
 
+**Not run as a comparison.** The owner decided both questions on 2026-12-12: the custom renderer
+([D2](decisions.md#d2-code-viewer)) inside an Electron shell
+([D1](decisions.md#d1-application-shell)). What follows stays as the list of what the renderer has
+to do and how it is measured, in Electron's Chromium and in the browsers a second machine would
+use. The CodeMirror variant is built only if the renderer misses the budgets.
+
 **Question.** Can a web client meet the open, scroll and cold-link budgets, and which viewer
 approach does it best?
 
@@ -188,8 +194,8 @@ replies without the owner pasting anything into chat. And when the owner, talkin
 another window, asks for the files related to some part of a code base and gets a commented list
 in the Review Master window that is already open.
 
-**Then decide the shell** ([D1](decisions.md#d1-application-shell)), with the real client measured
-in each candidate.
+**The shell is decided** ([D1](decisions.md#d1-application-shell)): Electron around the web client,
+built with the MVP.
 
 ### M3: blocking reviews
 
@@ -240,7 +246,7 @@ reading it in an editor.
   the one-click offer to build one with a tool already on the machine. The live language server
   tier, if still wanted.
 - Moved-block detection, suggested changes in comments.
-- Packaging in the shell chosen after M2, if one was chosen.
+- Signed installers and updates for the Electron shell.
 - Callbacks for orchestrators.
 
 ### M7: plugins

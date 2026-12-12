@@ -382,8 +382,8 @@ Four things make a link dependable:
   origin and expires after 30 idle days. See [pairing](zero-setup.md#installation-and-browser-pairing-proposed).
 - **Opening a link is fast from cold.** A click in a chat window opens a new browser tab, so the
   client has to start quickly every time. That has its own budget in
-  [overview.md](overview.md#performance-budgets). A packaged shell could route links into one
-  existing window, which is one of the inputs to the [shell decision](decisions.md#d1-application-shell).
+  [overview.md](overview.md#performance-budgets). The Electron shell routes links into its one
+  window and brings it forward ([D1](decisions.md#d1-application-shell)); the budget still holds for a browser.
 
 ### wait_for_feedback
 
