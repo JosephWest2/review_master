@@ -10,7 +10,7 @@ pub type Id = i64;
 // Keep SQLite keys numeric. Stored JSON and tool results share the same ids.
 macro_rules! ids {
     ($module:ident, $prefix:literal, $format:literal, $radix:literal) => {
-        pub(crate) mod $module {
+        pub mod $module {
             use super::*;
             use serde::{Deserializer, Serializer, de::Error};
 
@@ -18,7 +18,7 @@ macro_rules! ids {
                 format!(concat!($prefix, $format), id)
             }
 
-            pub(super) fn parse<E: Error>(value: &str) -> std::result::Result<Id, E> {
+            pub fn parse<E: Error>(value: &str) -> std::result::Result<Id, E> {
                 value
                     .strip_prefix($prefix)
                     .and_then(|s| Id::from_str_radix(s, $radix).ok())

@@ -25,8 +25,8 @@ Three consequences:
 ```mermaid
 flowchart TB
     i1["Install one binary"] --> i2["Run: rvw install"]
-    i2 --> i3["Detected agent clients get the MCP server added<br/>after you confirm"]
-    i3 --> i4["The daemon is registered to start on demand<br/>the UI opens once, pairing the browser"]
+    i2 --> i3["Detected agent clients get the MCP server added"]
+    i3 --> i4["Start the daemon on demand<br/>open the UI once to pair the browser"]
     i4 --> u1["An agent calls submit_review with a repository path"]
     u1 --> u2["The daemon starts if it is not running"]
     u2 --> u3["The repository is registered automatically"]
@@ -35,10 +35,38 @@ flowchart TB
     u5 --> u6["You open it: diff, highlighting, go-to-definition all work"]
 ```
 
-`rvw install` is the only setup command. It finds the agent clients on the machine and adds the MCP
-server to each, registers the daemon to start on demand, and opens the UI once so that the browser
-is paired. It asks before changing another program's configuration, and each part can also be done
-by hand.
+### Installation and browser pairing (proposed)
+
+`rvw install --dry-run` lists the exact edits and browser action without writing files,
+starting the daemon or launching a browser. Running `rvw install` applies the edits directly.
+Each addition is reported. To install by hand, register the absolute path of the binary
+as a stdio server with the single argument `mcp`, then run `rvw open`.
+
+The installer looks for these directories directly under the home directory. It adds
+`review_master` only if absent, creating the configuration file if necessary.
+
+| Client directory | File | Server location |
+| --- | --- | --- |
+| `.codex` | `config.toml` | `mcp_servers.review_master` |
+| `.gemini` | `settings.json` | `mcpServers.review_master` |
+
+Only TOML and standard JSON are supported. Other content stays byte for byte in place.
+The installer skips links and special files. An invalid configuration stops installation
+without replacing that file. Each update uses an atomic rename in the same directory.
+Existing entries, including a custom command with the same name, remain untouched.
+No login, auth file, environment key, project configuration or service manager is needed.
+
+`rvw install` finishes with `rvw open`. Each invocation opens the default browser
+through `xdg-open` on Linux or `open` on macOS. A new browser or one with cleared
+cookies can pair the same way. `rvw open rv_1` goes to that review after pairing.
+For now these links reach the bundled client shell. The viewer is separate work.
+
+The private control socket issues a single-use pairing ticket valid for 60 seconds.
+A new ticket replaces the previous one. The pairing page clears the fragment carrying
+the ticket from browser history, then exchanges it by same-origin POST for an HttpOnly,
+SameSite=Strict cookie lasting one year. The ticket is independent of both credentials.
+Review and item URLs contain only ids. A browser opening a review without a session gets
+instructions to run `rvw open`.
 
 ### The daemon's lifecycle
 
@@ -58,6 +86,8 @@ The default address is `http://127.0.0.1:4810`. The client is at `/` and `GET /h
 Tests explicitly request port zero to let the OS choose a free port. Each user has a private
 `review-master` directory under XDG data home on Linux or Application Support on macOS. It
 holds the lock, socket and a random 32-byte agent token stored as hex with mode `0600`.
+The daemon stores an independent browser secret the same way. Review state lives in
+`reviews.sqlite` and immutable snapshot objects under `objects` *(proposed)*.
 The detached daemon writes stderr to `daemon.log`, starting over when it reaches 1 MiB.
 
 **Later, with a service manager.** A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
@@ -73,7 +103,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | --- | --- | --- |
 | **Languages** | Every file's language is detected from its name, extension and first line. Grammars and queries for all supported languages are compiled into the binary. | `.gitattributes` overrides are honoured. |
 | **Navigation** | Go-to-definition, go-to-implementation, find-references and outlines come from the built-in parser tier for every language at the Navigate level or above ([the list](code-intelligence.md#languages)). The rest are highlighted. No toolchain is used. | More precision from a precise index. One that already exists in the project is used automatically. Where a language tool and a built project are already on the machine, building one is offered in one click. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there). |
-| **Repositories** | A repository is registered the first time an agent submits a review for it, or the first time you open it with `rvw`. | Restrict the daemon to listed directories. |
+| **Repositories** | A repository is registered the first time an agent names its directory. | Restrict the daemon to listed directories. |
 | **The daemon** | The MVP starts it on demand at a fixed default port and reports conflicts to keep links stable. Service registration with `rvw install` comes later. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |
 | **The browser** | `rvw install` opens the UI once, which pairs the browser with the daemon. Links work from then on. | |

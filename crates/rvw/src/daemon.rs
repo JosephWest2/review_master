@@ -107,6 +107,13 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let http = rvw_server::bind(build.port).await?;
     let address = http.local_addr()?;
+    let api = rvw_server::Api::open(
+        dir,
+        address.port(),
+        fs::read_to_string(dir.join("token"))?,
+        data::browser_secret(dir)?,
+    )
+    .await?;
     if socket.try_exists()? {
         fs::remove_file(&socket)?;
     }
@@ -115,7 +122,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     eprintln!("Review Master listening at http://{address}");
 
     let (shutdown, receiver) = oneshot::channel();
-    let server = rvw_server::serve(http, async move {
+    let server = rvw_server::serve(http, api.clone(), async move {
         let _ = receiver.await;
     });
     tokio::pin!(server);
@@ -126,7 +133,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
         }
         _ = interrupt.recv() => Ok(None),
         _ = terminate.recv() => Ok(None),
-        result = control::wait_for_stop(&control, build.greeting(address.port())) => result.map(Some),
+        result = control::wait_for_stop(&control, build.greeting(address.port()), api) => result.map(Some),
     };
     let _ = shutdown.send(());
     // Allow requests to finish, but a stalled HTTP peer cannot block a restart.

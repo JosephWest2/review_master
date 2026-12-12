@@ -61,7 +61,16 @@ pub fn inherited_lock(dir: &Path) -> Result<File> {
 }
 
 pub fn ensure_token(dir: &Path) -> Result<()> {
-    let path = dir.join("token");
+    secret(dir, "token")
+}
+
+pub fn browser_secret(dir: &Path) -> Result<String> {
+    secret(dir, "browser")?;
+    Ok(fs::read_to_string(dir.join("browser"))?)
+}
+
+fn secret(dir: &Path, name: &str) -> Result<()> {
+    let path = dir.join(name);
     if !path.try_exists()? {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes)?;

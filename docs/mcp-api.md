@@ -72,28 +72,46 @@ is for and about hostile input. They are not doubts about the agent.
 
 ## Transport
 
-The default is **stdio**. `rvw install` registers `rvw mcp` with each agent client. It is a small
-stdio server that forwards to the daemon and makes sure the daemon is running. The shim reads the
-daemon's token itself, so nothing is configured.
+**The review loop runs over stdio** with `rvw mcp`. The shim starts the daemon on demand
+and reads the agent token locally. Client configuration needs only the command and arguments.
+The viewer, settings tools, session-start hooks and Streamable HTTP transport are later work.
 
-The daemon also serves MCP over streamable HTTP on the loopback interface, for clients that cannot
-launch a process.
+*(proposed)* The shim speaks [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
+with per-request metadata, `server/discover`, `tools/list`, `tools/call`, ping and cancellation.
+It also accepts the 2025-11-25 `initialize` handshake for older clients. It returns the same JSON
+as the command in structured content and as text. A tool failure sets `isError` and includes the
+JSON error as text. Only protocol messages go to stdout.
 
-The two differ in one way that matters: how long a tool call may wait. The limits differ by
-client, transport and version, and published figures do not always match what a client does
-([D6](decisions.md#d6-feedback-delivery) records what was found). The daemon therefore chooses the
-wait length itself, per client, transport and version (see `wait_for_feedback` below), from a
-table that the [third spike](roadmap.md#spike-3-mcp-client-behaviour) fills by measurement.
+**Every agent call carries a session.** Use a stable name so thread claims and idempotency keys
+work across commands and reconnects. The daemon filters the caller's own events out of actionable
+waits. Only the browser can act as the reader. Agent calls cannot check off items, respond, or
+remove an item the reader added.
 
-The official Rust SDK, `rmcp`, provides both transports.
+*(proposed)* `--session` takes precedence over `RVW_SESSION`. When neither is available,
+pass `caller` in the arguments. A submission can also supply its caller as `session`.
+Names use printable ASCII with no surrounding whitespace. An empty name or conflicting
+identities fail. On a wait, `session` names the session **being watched**, independently
+of the caller. Waiting renews claims without showing presence in the UI.
 
-**Every call carries the caller's session.** The shim attaches a session id to each call it
-forwards, and an HTTP client sends one as a header. The daemon uses it to record who claimed a
-thread, to leave an agent's own actions out of its wait results, and to show presence. The `agent`
-and `session` fields in `submit_review` are labels for the UI on top of that.
-The store reserves calls without a session for the owner. MCP and command-line agent calls
-must supply a nonempty session and must never expose owner-only operations, including
-removing one of the owner's items.
+### Local HTTP contract (proposed)
+
+Post the JSON object to `/api/<tool_name>` with `Authorization: Bearer <agent-token>`
+and `X-Rvw-Session: <name>`. The header is required even when the object names a caller.
+`POST /api/schema` lists all agent contracts including the command-only `gate`. The service
+accepts the bound loopback host and rejects foreign origins. Agent requests carry no cookies.
+Requests are limited to 2 MiB and 90 seconds. A wait holds for at most 45 seconds pending
+the client measurements in [D6](decisions.md#d6-feedback-delivery). Disconnecting releases
+the wait. A timeout on a write can leave its outcome unknown, so the original key matters.
+
+Each successful response is an object. Operation errors have `error.code` and `error.message`.
+Missing resources return 404, stale state and conflicting keys return 409, invalid input
+returns 400 and missing credentials return 401. The shared host and origin check returns
+403 before dispatch.
+
+The HTTP API takes absolute repository paths. Both clients resolve relative paths from
+their working directory. The daemon registers each canonical directory on first use.
+A linked working tree has its own scope and shares Git objects with its main checkout.
+Gate checks use the same scope as the submission.
 
 ## Tools
 
@@ -113,7 +131,7 @@ removing one of the owner's items.
 | `withdraw_review` | Takes a review back |
 | `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
 
-Two more tools read and change settings, so that you can adjust Review Master by asking an agent:
+Two planned tools read and change settings, so that you can adjust Review Master by asking an agent:
 `find_settings` and `change_settings`. See
 [configuration.md](configuration.md#the-mcp-tools).
 
@@ -121,7 +139,7 @@ Planned with other kinds of review, and described in
 [extensibility.md](extensibility.md#what-agents-call): `ask_question`, `record_decision`,
 `submit_plan`, `list_kinds` and a generic `submit`.
 
-Three tools let any agent work with the window you have open, whether or not there is a review:
+Three planned tools let any agent work with the window you have open, whether or not there is a review:
 
 | Tool | Purpose |
 | --- | --- |
@@ -134,6 +152,13 @@ transaction system" in your Review Master window. The built-in assistant uses th
 [assistant.md](assistant.md#any-agent-can-drive-the-viewer).
 
 ### submit_review
+
+*(proposed)* Only `repo` and `head` are required in addition to the caller.
+The title defaults to the requested head, the agent to the caller, the mode to blocking,
+the summary to empty and the list to no items. An item needs a path and priority. Omit
+its id to have one assigned, or use ASCII letters, digits, underscores and dashes.
+The default guidelines suggest 60 words for a note. They expose the built-in rubric,
+option sets and policy until the settings registry is available.
 
 ```json
 {
@@ -188,7 +213,7 @@ transaction system" in your Review Master window. The built-in assistant uses th
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
 | `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. Until a symbol index is connected, supply lines (proposed). |
 | `follows` | Optional. The id of an earlier review that this one follows up on. |
-| `session` | A label for the agent session, shown in the UI so you can tell which conversation asked |
+| `session` | The caller name identifying the conversation that asked (proposed) |
 
 The response:
 
@@ -218,7 +243,12 @@ The response:
 }
 ```
 
-The result includes only the submitted items, in order, with their ids and links. It also gives
+*(proposed)* A comparison gives the changed file count. Added and removed lines count
+rendered rows. The line counts are null if the comparison exceeds 256 changed files,
+8 MiB of input, the per-file diff limit or the read budget. With no comparison, `stats`
+and `base` are null. Results omit internal snapshot keys.
+
+The result includes the curated items in order, with their ids, authors and links. It also gives
 the effective mode, commits and options. The optional `unlisted_changes` warning names paths
 with changes outside those items. It goes only to the submitting agent. The whole diff is
 available in the viewer regardless of the list.
@@ -237,6 +267,21 @@ before matching reader items. It accepts up to 256 ranges per item (proposed). T
 `range_outside_change` advice identifies context-only ranges. Carried targets that are
 gone have `missing: true`. An anchor uses a single inclusive pair and an optional pair
 of one-based Unicode character columns (proposed).
+
+### Reading and updating a review (proposed)
+
+`get_review` takes `review_id`. It returns a review summary, the current revision with
+its linked items, the visible threads, the review URL and `pin_pending`. Progress is a
+count. Drafts, individual check-offs and answers still held for undo stay private.
+
+`amend_review` takes `review_id`, the current revision number in `revision`, and any of
+`title`, `summary` and `items`. It returns a receipt for that revision. A revision that
+already has an answer needs a new submission through `submit_revision` for further changes.
+`withdraw_review` takes `review_id` and returns `withdrawn: true`. Both accept a `key`.
+
+`list_reviews` takes `repo` and optionally `status` and `open_threads`. With `open_threads: true`
+it includes threads available to this caller, even ones outside a review. The status filter
+applies to review summaries. Other sessions' claims keep their threads out of the results.
 
 ### add_items
 
@@ -436,10 +481,6 @@ The `anchor` has the same three parts for every kind of review: a text `summary`
 The caller's session is independent of the optional session being watched. The whole wait
 counts as activity for claims held by the caller.
 
-**Presence.** The daemon records when an agent last waited on a review. The UI shows it: *agent
-waiting*, *last heard from 3 minutes ago*, or *no agent is listening*. You can tell whether your
-comment will be acted on now or picked up later.
-
 ### reply_to_thread
 
 To claim a thread before starting on it:
@@ -583,8 +624,7 @@ works in every MCP client because it is an ordinary tool call.
 
 **2. Picking up later (the default for non-blocking reviews).** The agent does not wait. At the
 start of later work in the repository, an agent calls `list_reviews` with `open_threads: true` and
-finds anything you left. So that this does not depend on the agent remembering, `rvw install` offers
-to add a session-start hook, for clients that have hooks, which tells a new session about open
+finds anything you left. A planned session-start hook would tell a new session about open
 threads in its repository.
 
 **3. A callback (optional, later).** An orchestrator registers a URL with the review and the daemon
@@ -592,8 +632,8 @@ posts each event to it. This suits agents that run outside an interactive sessio
 
 **Comments made with no review** *(proposed)* belong to the repository
 ([review-model.md](review-model.md#comments-with-no-review)). They reach agents the second way:
-`list_reviews` with `open_threads: true` returns them beside the reviews that have open threads,
-and the session-start hook mentions them. `reply_to_thread` works on them as on any thread, and
+`list_reviews` with `open_threads: true` returns them beside the reviews that have open threads.
+`reply_to_thread` works on them as on any thread, and
 `wait_for_feedback` can name a repository in place of a review, for an agent that wants to hear
 about new ones as they are made. The cursor holds a position for a repository as it does for a
 review.
@@ -604,11 +644,11 @@ A human may take hours to respond. Each time a wait runs out, the agent takes a 
 the tool again, and each turn costs tokens. With a wait of a few minutes that is a small, steady
 cost per hour, and with a 60-second wait it is several times larger. Three things keep it down:
 
-- the daemon uses the longest wait the transport allows;
+- the daemon sets the wait length, with per-client tuning planned after measurement;
 - the default `until` wakes the agent only for events it must act on;
 - for long waits, an agent can run `rvw wait` as a background command where its client supports
-  background tasks. The command exits when there is feedback, and the agent is not consuming turns
-  while it runs.
+  background tasks. The command exits on feedback or the poll deadline. The agent consumes
+  no turns while it runs.
 
 Newer revisions of MCP include a tasks extension for long-running calls. Where clients support it,
 it could replace the loop. The third spike measures tokens per hour of waiting for each approach in
@@ -705,27 +745,48 @@ Every tool has a command with the same fields, and there are reasons an agent ma
 - **It costs no context until it is used.** MCP tools sit in an agent's tool list in every
   session. A command is known by one line and described by `rvw help` when needed.
 - **It works wherever there is a shell**, in any agent client, in scripts and in git hooks.
-- **A long wait can run in the background.** `rvw wait` blocks as long as it needs to, outside
-  the time limits clients put on tool calls.
+- **A long wait can run in the background.** `rvw wait` runs outside the time limits clients put on
+  tool calls. Each call returns one page or a timeout.
 - **It composes.** Output is JSON with `--json`, input can be a file or standard input, and exit
   codes mean something.
 
-The same guidance reaches an agent either way. `rvw help` and each command's `--help` say what
-the tool descriptions say, and `rvw guidance show` prints the rest. A command identifies its
-session as an MCP call does, from the environment or with `--session`, so thread claims and
-presence work the same.
+### Calling a command (proposed)
 
-The command people will type most is the shortest one: `rvw .` in a project directory.
+`rvw help` and command help use the same descriptions as MCP. `--schema` prints the full
+operation contract offline. Results are JSON by default. `--json` is also accepted.
+Exit 0 means success, 1 means the gate denied the commit, and 2 means a call failed.
+Local usage and transport errors go to stderr.
+
+```sh
+export RVW_SESSION=expiry
+rvw submit --input review.json
+rvw status rv_1
+rvw wait rv_1 --response
+rvw reply th_1 --body "Fixed in the next revision"
+rvw revise rv_1 --head HEAD --addresses th_1
+rvw gate HEAD
+```
+
+`--input -` reads one JSON object from standard input. Flags override individual fields.
+Use dashes for underscores, `--review` for `review_id`, `--thread` for `thread_id` and
+`--watch-session` for the session being watched. `--items` accepts an array, a file or
+`-`. Supply multiple ids as an array or comma-separated list. Required repository paths
+default to the current directory on the command line. For `add-items` and `wait`, give
+the repository explicitly when it is the target.
+
+The table includes planned commands. Bare `rvw` currently starts the daemon and prints
+help. Use `rvw open` for the browser. Opening arbitrary paths, the viewer operations,
+settings, guidance, assistant and index commands are future work.
 
 | Command | Does |
 | --- | --- |
-| `rvw install` | Adds the MCP server to the agent clients found on the machine, sets the daemon up to start on demand, and pairs the browser. The only setup step. |
+| `rvw install [--dry-run]` | Adds the MCP server for [supported clients](zero-setup.md#what-happens-on-a-new-machine) and opens the browser for pairing. |
 | `rvw serve` | Runs the daemon in the foreground. Normally it is started on demand. |
 | `rvw stop` | Stops the daemon if it is running. |
 | `rvw mcp` | Runs the stdio MCP shim |
 | `rvw <path>` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
-| `rvw` | With no arguments, opens the UI on the queue |
-| `rvw open [review]` | Opens the UI, or a review, and pairs the browser the first time |
+| `rvw` | Starts the daemon and prints help. Opening the queue is planned. |
+| `rvw open [review]` | Opens the UI or a review and pairs the browser |
 | `rvw <path> --at <revision> --compare <revision>` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
 | `rvw add-items --review rv_7f3a --revision 1 --items items.json` | Adds items to a review |
@@ -734,7 +795,7 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | `rvw reading-list get --repo .`, `rvw reading-list remove --repo .` | Reads or removes the repository list |
 | `rvw guidelines` | Prints the rubric, the option sets and the review policy for a repository |
 | `rvw amend`, `rvw revise`, `rvw reply`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
-| `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
+| `rvw wait <review>` | Waits for feedback or the poll deadline. `--response` selects the response or end of review. |
 | `rvw status <review>` | Prints the current state as JSON |
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
 | `rvw guidance show` | Prints everything an agent is told |
@@ -746,6 +807,9 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 The command is `rvw`. `rvm` was considered and rejected because it is Ruby Version Manager's command.
 
 ### Which operations are where
+
+The review loop, reading lists, gate and daemon commands are available now. Other rows
+describe the intended interfaces as those features arrive.
 
 | Operations | MCP tool | Command |
 | --- | --- | --- |
@@ -764,7 +828,15 @@ Both interfaces are generated from one table of operations, so that they cannot 
 
 ## The UI's API
 
-The web client uses an HTTP API on the same daemon, backed by the same core operations as the MCP
+*(proposed)* Two browser-only POSTs are available. Each requires the browser cookie and
+an exact same-origin `Origin` header. Neither accepts an Authorization header.
+`/owner/comment` takes `review_id`, `revision`, `intent`, `body` and an optional code
+`anchor`, and returns `thread_id`. `/owner/respond` takes `review_id`, `revision`, the
+`option` id and an optional `note`. A receipt acknowledges the held answer. Delivery
+still waits for the undo window. Review and item links serve the bundled shell for
+paired browsers. The viewer comes later.
+
+The planned web client uses an HTTP API on the same daemon, backed by the same core operations as the MCP
 tools and the commands, and one event stream for live updates. It adds the read paths that agents do not need: file
 rows and tokens for the viewer, tree listings for the explorer, and navigation queries. It is
 authenticated by the browser session, not by the agents' token. That API is specified when the

@@ -1,0 +1,379 @@
+//! Translate the public, flat code fields at the boundary of the generic store.
+use crate::{
+    Api,
+    operations::{self, Action, Operation},
+};
+use rvw_core::{self as core, Error, Id, Kind, Result, Target};
+use rvw_git::Reader;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::Invalid(message.into())
+}
+fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| invalid(e.to_string()))
+}
+fn review(v: &Value) -> Result<Id> {
+    core::review_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
+        .map_err(|_| invalid("Expected a review id such as rv_1"))
+}
+
+fn validate(op: &Operation, v: &Value) -> Result<()> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| invalid("Expected a JSON object"))?;
+    for &name in op.required {
+        if !obj.contains_key(name) {
+            return Err(invalid(format!("Missing {name}")));
+        }
+    }
+    let schema = op.input();
+    for (name, value) in obj {
+        let rule = &schema["properties"][name];
+        if rule.is_null() {
+            return Err(invalid(format!("Unknown field for {}", op.name)));
+        }
+        let valid = if let Some(values) = rule["enum"].as_array() {
+            values.contains(value)
+        } else {
+            match rule["type"].as_str() {
+                Some("integer") => value
+                    .as_u64()
+                    .is_some_and(|n| n > 0 && u32::try_from(n).is_ok()),
+                Some("array") => value.is_array(),
+                Some("boolean") => value.is_boolean(),
+                _ => {
+                    value.is_string()
+                        || (name == "base" && value.is_null())
+                        || (name == "options" && value.is_array())
+                }
+            }
+        };
+        if !valid {
+            return Err(invalid(format!("Invalid {name} for {}", op.name)));
+        }
+    }
+    if op.action == Action::Add
+        && !matches!(
+            (
+                obj.contains_key("repo"),
+                obj.contains_key("review_id"),
+                obj.contains_key("revision")
+            ),
+            (true, false, false) | (false, true, true)
+        )
+    {
+        return Err(invalid("Give repo or both review_id and revision"));
+    }
+    if op.action == Action::Wait
+        && ["repo", "reviews", "session"]
+            .iter()
+            .filter(|k| obj.contains_key(**k))
+            .count()
+            != 1
+    {
+        return Err(invalid("Watch one of reviews, session or repo"));
+    }
+    Ok(())
+}
+
+// Only the store supplies authors. Remaining fields are checked by the code kind.
+fn unpack_items(input: &mut Value) -> Result<()> {
+    if let Some(items) = input.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            let mut target = item.take();
+            let fields = target
+                .as_object_mut()
+                .ok_or_else(|| invalid("Expected a reading list item"))?;
+            let id = fields.remove("id").unwrap_or(json!(""));
+            if !id.as_str().is_some_and(|id| {
+                id.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            }) {
+                return Err(invalid(
+                    "Use letters, digits, underscores or dashes in an item id",
+                ));
+            }
+            let priority = fields.remove("priority");
+            let note = fields.remove("note").unwrap_or(json!(""));
+            *item = json!({"id":id,"priority":priority,"note":note,"target":target});
+        }
+    }
+    Ok(())
+}
+
+fn items(values: &[core::Item], url: Option<&str>) -> Value {
+    Value::Array(
+        values
+            .iter()
+            .map(|item| {
+                let mut result = item.target.clone();
+                result["id"] = json!(item.id);
+                result["priority"] = json!(item.priority);
+                result["note"] = json!(item.note);
+                result["added_by"] = json!(item.added_by);
+                if let Some(url) = url {
+                    result["url"] = json!(format!("{url}/{}", item.id));
+                }
+                result
+            })
+            .collect(),
+    )
+}
+fn list(value: core::ReadingList) -> Value {
+    json!({"repo":value.scope,"title":value.title,"items":items(&value.items,None)})
+}
+fn revision(r: &core::Revision, url: &str) -> Value {
+    let mut result = r.payload.clone();
+    for name in ["head", "base"] {
+        if let Some(side) = result[name].as_object_mut() {
+            side.remove("manifest");
+        }
+    }
+    result["revision"] = json!(r.number);
+    result["items"] = items(&r.items, Some(url));
+    result["options"] = json!(r.options);
+    result["warnings"] = json!(r.warnings);
+    result
+}
+
+impl Api {
+    fn url(&self, id: Id) -> String {
+        format!("{}/r/{}", self.origin, core::review_id::format(id))
+    }
+    fn receipt(&self, receipt: core::Receipt) -> Value {
+        let url = self.url(receipt.review);
+        let mut result = revision(&receipt.revision, &url);
+        result["url"] = json!(url);
+        result["review_id"] = json!(core::review_id::format(receipt.review));
+        result["mode"] = json!(receipt.mode);
+        result["carried"] = json!(receipt.carried);
+        result
+    }
+
+    async fn scope(&self, path: &str) -> Result<String> {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(invalid("Send an absolute repository path to the daemon"));
+        }
+        let name = tokio::task::spawn_blocking(move || {
+            path.canonicalize()
+                .ok()
+                .filter(|p| p.is_dir())
+                .and_then(|p| p.into_os_string().into_string().ok())
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+        .ok_or_else(|| invalid("Expected an existing repository directory"))?;
+        self.store.register_scope(name.clone()).await?;
+        Ok(name)
+    }
+
+    pub(super) async fn dispatch(
+        &self,
+        op: &Operation,
+        session: String,
+        mut v: Value,
+    ) -> Result<Value> {
+        use Action::*;
+        validate(op, &v)?;
+        if v.get("caller").is_some_and(|s| s != &session)
+            || op.action == Submit && v.get("session").is_some_and(|s| s != &session)
+        {
+            return Err(invalid("Use the caller session for this request"));
+        }
+        unpack_items(&mut v)?;
+        let db = &self.store;
+        let key = decode(v["key"].clone())?;
+        let scope = match v["repo"].as_str() {
+            Some(path) => self.scope(path).await?,
+            None => String::new(),
+        };
+        if matches!(op.action, Guidelines | List | GetList | Status | Gate) {
+            db.heartbeat(session.clone()).await?;
+        }
+        let kind = "code".to_owned();
+        Ok(match op.action {
+            Guidelines => operations::guidelines(self.code.options(&scope)),
+            Submit | Revise => {
+                let mut payload = json!({});
+                for k in ["head", "base", "compare"] {
+                    if let Some(value) = v.as_object_mut().unwrap().remove(k) {
+                        payload[k] = value;
+                    }
+                }
+                v["payload"] = payload;
+                if op.action == Submit {
+                    v["kind"] = json!(kind);
+                    v["scope"] = json!(scope);
+                    for (k, default) in [
+                        ("title", json!(v["payload"]["head"])),
+                        ("agent", json!(session)),
+                        ("mode", json!("blocking")),
+                        ("items", json!([])),
+                        ("summary", json!("")),
+                    ] {
+                        v.as_object_mut().unwrap().entry(k).or_insert(default);
+                    }
+                    self.receipt(db.submit(session, key, decode(v)?).await?)
+                } else {
+                    v.as_object_mut()
+                        .unwrap()
+                        .entry("notes")
+                        .or_insert(json!(""));
+                    self.receipt(db.revise(session, key, decode(v)?).await?)
+                }
+            }
+            Amend => self.receipt(db.amend(session, key, decode(v)?).await?),
+            Add => {
+                let (target, url) = if scope.is_empty() {
+                    let id = review(&v["review_id"])?;
+                    (
+                        Target::Review {
+                            review: id,
+                            revision: decode(v["revision"].take())?,
+                        },
+                        Some(self.url(id)),
+                    )
+                } else {
+                    (Target::Scope { scope, kind }, None)
+                };
+                let added = db
+                    .add_items(Some(session), key, target, decode(v["items"].take())?)
+                    .await?;
+                json!({"items":items(&added,url.as_deref())})
+            }
+            SetList => list(
+                db.set_reading_list(
+                    session,
+                    key,
+                    core::ReadingList {
+                        scope,
+                        kind,
+                        title: decode(v["title"].take())?,
+                        items: decode(v["items"].take())?,
+                    },
+                )
+                .await?,
+            ),
+            GetList => list(db.reading_list(scope).await?),
+            RemoveList => {
+                db.remove_reading_list(session, key, scope).await?;
+                json!({"removed":true})
+            }
+            Withdraw => {
+                db.withdraw(session, key, review(&v["review_id"])?).await?;
+                json!({"withdrawn":true})
+            }
+            Reply => json!({"thread":db.reply(session,key,decode(v)?).await?}),
+            Status => {
+                let id = review(&v["review_id"])?;
+                let state = db.get_review(id).await?;
+                let url = self.url(id);
+                let mut rev = revision(&state.revision, &url);
+                rev["notes"] = json!(state.revision.notes);
+                rev["summary"] = json!(state.revision.summary);
+                json!({"review":state.review,"revision":rev,"url":url,"threads":state.threads,"pin_pending":state.pin_pending})
+            }
+            List => {
+                let mut reviews = db.list(scope.clone()).await?;
+                let threads = if v["open_threads"] == true {
+                    let threads = db.open_threads(scope, session).await?;
+                    reviews.retain(|r| threads.iter().any(|t| t.review == Some(r.id)));
+                    threads
+                } else {
+                    vec![]
+                };
+                if let Some(status) = v.get("status") {
+                    reviews.retain(|r| json!(r.status) == *status);
+                }
+                json!({"reviews":reviews,"threads":threads})
+            }
+            Wait => {
+                let watch = if let Some(ids) = v["reviews"].as_array() {
+                    if ids.is_empty() {
+                        return Err(invalid("Give at least one review id"));
+                    }
+                    core::Watch::Reviews(ids.iter().map(review).collect::<Result<_>>()?)
+                } else if let Some(name) = v["session"].as_str() {
+                    if name.trim().is_empty() {
+                        return Err(invalid("Give a session name to watch"));
+                    }
+                    core::Watch::Session(name.into())
+                } else {
+                    core::Watch::Scope(scope)
+                };
+                let until = match v["until"].as_str() {
+                    Some("response") => core::Until::Response,
+                    Some("any") => core::Until::Any,
+                    _ => core::Until::Actionable,
+                };
+                json!(
+                    db.wait(
+                        session,
+                        watch,
+                        decode(v["cursor"].take())?,
+                        until,
+                        self.wait_limit
+                    )
+                    .await?
+                )
+            }
+            Gate => {
+                let commit: String = decode(v["commit"].take())?;
+                if commit == "WORKTREE" {
+                    return Err(invalid("Give a commit to check"));
+                }
+                let root = scope.clone();
+                let objects = self.objects.clone();
+                let tree = tokio::task::spawn_blocking(move || {
+                    Reader::new(root, objects)?
+                        .snapshot(&commit)
+                        .map(|s| s.tree().to_owned())
+                })
+                .await
+                .map_err(|_| Error::Panic)?
+                .map_err(|_| invalid("Cannot resolve that commit locally"))?;
+                json!({"allowed":!tree.is_empty() && db.gate(scope,tree.clone()).await?,"tree":tree})
+            }
+        })
+    }
+
+    pub(super) async fn owner(&self, action: &str, mut v: Value) -> Result<Value> {
+        let id = review(&v["review_id"])?;
+        let revision = decode(v["revision"].take())?;
+        match action {
+            "comment" => {
+                let thread = self
+                    .store
+                    .comment(
+                        Target::Review {
+                            review: id,
+                            revision,
+                        },
+                        v["anchor"].take(),
+                        decode(v["intent"].take())?,
+                        decode(v["body"].take())?,
+                        false,
+                    )
+                    .await?;
+                Ok(json!({"thread_id":core::thread_id::format(thread)}))
+            }
+            "respond" => {
+                self.store
+                    .respond(
+                        id,
+                        revision,
+                        decode(v["option"].take())?,
+                        decode(v["note"].take())?,
+                        Value::Null,
+                    )
+                    .await?;
+                Ok(json!({"received":true}))
+            }
+            _ => Err(invalid("Unknown browser operation")),
+        }
+    }
+}

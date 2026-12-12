@@ -108,12 +108,21 @@ async fn line(stream: &mut UnixStream) -> io::Result<String> {
     Ok(message)
 }
 
-async fn handle(mut stream: UnixStream, greeting: Arc<str>) -> Option<UnixStream> {
+async fn handle(
+    mut stream: UnixStream,
+    greeting: Arc<str>,
+    api: rvw_server::Api,
+) -> Option<UnixStream> {
     // A disconnect or timeout affects only that connection.
     timeout(TIMEOUT, async {
         stream.write_all(greeting.as_bytes()).await.ok()?;
         match line(&mut stream).await.ok()?.as_str() {
             "stop\n" => Some(stream),
+            "pair\n" => {
+                let key = api.grant().ok()?;
+                stream.write_all(format!("{key}\n").as_bytes()).await.ok()?;
+                None
+            }
             _ => None,
         }
     })
@@ -122,14 +131,18 @@ async fn handle(mut stream: UnixStream, greeting: Arc<str>) -> Option<UnixStream
     .flatten()
 }
 
-pub async fn wait_for_stop(listener: &UnixListener, greeting: String) -> io::Result<UnixStream> {
+pub async fn wait_for_stop(
+    listener: &UnixListener,
+    greeting: String,
+    api: rvw_server::Api,
+) -> io::Result<UnixStream> {
     let greeting: Arc<str> = greeting.into();
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
             incoming = listener.accept() => {
                 let (stream, _) = incoming?;
-                clients.spawn(handle(stream, greeting.clone()));
+                clients.spawn(handle(stream, greeting.clone(),api.clone()));
             }
             result = clients.join_next(), if !clients.is_empty() => {
                 if let Some(Ok(Some(stream))) = result {
@@ -138,4 +151,31 @@ pub async fn wait_for_stop(listener: &UnixListener, greeting: String) -> io::Res
             }
         }
     }
+}
+
+pub async fn endpoint(dir: &Path, pair: bool) -> Result<(u16, Option<String>)> {
+    timeout(TIMEOUT, async {
+        let mut stream = UnixStream::connect(dir.join("daemon.sock")).await?;
+        let greeting = line(&mut stream).await?;
+        let port = greeting
+            .trim_end()
+            .rsplit_once('.')
+            .context("Missing daemon port")?
+            .1
+            .parse()?;
+        let ticket = if pair {
+            stream.write_all(b"pair\n").await?;
+            let key = line(&mut stream).await?;
+            let key = key.trim_end();
+            ensure!(
+                key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Pairing unavailable"
+            );
+            Some(key.into())
+        } else {
+            None
+        };
+        Ok((port, ticket))
+    })
+    .await?
 }

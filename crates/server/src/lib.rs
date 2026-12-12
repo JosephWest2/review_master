@@ -1,5 +1,10 @@
 //! Loopback HTTP service and embedded web client.
 
+mod api;
+mod dispatch;
+pub mod operations;
+pub use api::Api;
+
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 use anyhow::{Context, Result};
@@ -31,19 +36,21 @@ const CSP: &str = "default-src 'self'; object-src 'none'; frame-ancestors 'none'
 
 pub async fn serve(
     listener: TcpListener,
+    api: Api,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let authority = listener.local_addr()?.to_string();
     let origin = format!("http://{authority}");
     let forbidden = format!("Use {origin}/ from the same origin or open it directly.\n");
-    let app = Router::new()
+    let app = api::routes(api)
         .route("/health", get(async || "ok\n"))
         .fallback(get(asset))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let headers = request.headers();
-            let local = headers
-                .get(header::HOST)
-                .is_some_and(|h| h == authority.as_str())
+            let local = headers.get_all(header::HOST).iter().count() == 1
+                && headers
+                    .get(header::HOST)
+                    .is_some_and(|h| h == authority.as_str())
                 && headers
                     .get_all(header::ORIGIN)
                     .iter()
@@ -56,7 +63,19 @@ pub async fn serve(
             async move {
                 let mut response = match rejection {
                     Some(message) => (StatusCode::FORBIDDEN, message).into_response(),
-                    None => next.run(request).await,
+                    None => match tokio::time::timeout(
+                        std::time::Duration::from_secs(90),
+                        next.run(request),
+                    )
+                    .await
+                    {
+                        Ok(response) => response,
+                        Err(_) => api::failure(
+                            StatusCode::REQUEST_TIMEOUT,
+                            "timeout",
+                            "Request timed out",
+                        ),
+                    },
                 };
                 response.headers_mut().insert(
                     "cross-origin-resource-policy",

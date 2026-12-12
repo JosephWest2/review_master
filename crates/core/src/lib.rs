@@ -218,7 +218,8 @@ fn connect(path: &Path) -> Result<Connection> {
         return Err(Error::MissingTable("reading_lists"));
     }
     tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
+        "CREATE TABLE IF NOT EXISTS scopes(name TEXT PRIMARY KEY);
+         CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
     tx.commit()?;
@@ -313,6 +314,16 @@ impl Store {
         f: impl FnOnce(&Db) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         self.dispatch(move |db| db.transaction(f)).await
+    }
+
+    /// Remember scopes even when the first operation just reads policy.
+    pub async fn register_scope(&self, scope: String) -> Result<()> {
+        self.run(move |db| {
+            db.sql
+                .execute("INSERT OR IGNORE INTO scopes VALUES(?)", [scope])?;
+            Ok(())
+        })
+        .await
     }
 
     /// Keep the store clock. Existing holds keep their original deadlines.
