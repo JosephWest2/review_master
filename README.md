@@ -59,7 +59,7 @@ Start with the overview. It takes about ten minutes and links to everything else
 | Document | What it covers |
 | --- | --- |
 | [docs/overview.md](docs/overview.md) | The recommended architecture, the open decisions, performance budgets |
-| [docs/review-model.md](docs/review-model.md) | Reviews, priorities and their rubric, blocking and non-blocking modes, comments, revisions |
+| [docs/review-model.md](docs/review-model.md) | Reviews, reading lists and sections, blocking and non-blocking modes, comments, revisions |
 | [docs/mcp-api.md](docs/mcp-api.md) | The agent interface: MCP tools and the equivalent `rvw` commands, with example payloads, and how feedback reaches agents |
 | [docs/code-intelligence.md](docs/code-intelligence.md) | Reading git without a checkout, diffing, highlighting, go-to-definition in tiers |
 | [docs/ui.md](docs/ui.md) | Layout, the code viewer, pointing and keys, search, commenting |

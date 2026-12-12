@@ -24,15 +24,15 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
 +----------------------------------------------------------------------------------------------+
 | Move sessions to the database    BLOCKING           [Summary] [Request changes]  [Approve]   |
 +------------------------+------------------------------------------------------------------+--+
-| READING LIST           | src / auth / session.rs                             Unified  ... |  |
-| HIGH                   |------------------------------------------------------------------|= |
-| > session.rs    41-97  |  39     fn load(&self, id: &Id) -> Option<Session>               |= |
-|   0042_sessions.sql    |  40     let row = self.db.get(id)?;                              |=o|
-| MEDIUM                 |  41 -   self.map.get(id).cloned()                                |= |
-|   mod.rs               |  41 + i let session = Session::from(row);                        |[]|
-|   login.rs             |  42 + 2 if session.expires_at < now {                            |[o|
-| LOW                    |  43 +       return None;                                         |[]|
-|   Cargo.lock           |  44 +   }                                                        |= |
+| READING LIST  2/5 [eye]| src / auth / session.rs                             Unified  ... |  |
+| Session storage        |------------------------------------------------------------------|= |
+|   [ ] session.rs  41–97|  39     fn load(&self, id: &Id) -> Option<Session>               |= |
+|   [x] 0042_sessions.sql|  40     let row = self.db.get(id)?;                              |=o|
+| Sign in                |  41 -   self.map.get(id).cloned()                                |= |
+|   [x] mod.rs           |  41 + i let session = Session::from(row);                        |[]|
+|   [ ] login.rs         |  42 + 2 if session.expires_at < now {                            |[o|
+| Dependencies           |  43 +       return None;                                         |[]|
+|   [ ] Cargo.lock       |  44 +   }                                                        |= |
 |------------------------|  45 +   Some(session)                                            |= |
 | FILES         [Filter] |  46     }                                                        |=o|
 | v src                  |                                                                  |= |
@@ -175,6 +175,11 @@ A repository with no review can have a reading list too, written by an agent whe
 
 `x` checks the current item off and moves to the next. A check-off means you have read the item.
 It says nothing about what you thought of it: that goes in a comment.
+
+For #8, send the [target shown in the row](mcp-api.md#the-uis-api) with each check or
+uncheck. If the item changed or disappeared, refresh the list, checkboxes and progress
+count. Explain the change and leave the next action to the reader. This also applies to
+`x`, which advances only after a successful check.
 
 The rubric is one click away from the list so you can see the guidance the agent received.
 

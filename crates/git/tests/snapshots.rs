@@ -315,7 +315,7 @@ impl Repo {
 fn item(target: Value) -> core::Item {
     core::Item {
         id: String::new(),
-        priority: core::Priority::Medium,
+        section: Some("Follow the request".into()),
         note: String::new(),
         target,
         added_by: None,
@@ -491,6 +491,103 @@ async fn coverage_by_side_and_metadata_is_private_advice() {
 }
 
 #[tokio::test]
+async fn amendments_distinguish_identical_edits_at_different_targets() {
+    let r = Repo::new();
+    for value in ["old", "new"] {
+        let read = format!("read\n{value}\n");
+        let write = format!("write\n{value}\n");
+        r.file("read", &read);
+        r.file("write", &write);
+        r.file("both", read + &write);
+        r.commit();
+    }
+    let db = r.store().await;
+    let payload = json!({"head":"HEAD","base":"HEAD~1"});
+    let items = vec![
+        item(json!({"path":"read"})),
+        item(json!({"path":"both","lines":[[2,2]]})),
+    ];
+    let one = db
+        .submit("author".into(), None, r.submission(payload.clone(), items))
+        .await
+        .unwrap();
+    let id = one.review;
+    for name in ["it_1", "it_2"] {
+        db.check(id, 1, name.into(), true).await.unwrap();
+    }
+    let mut items = one.revision.items.clone();
+    items[0].target = json!({"path":"write"});
+    items[1].target = json!({"path":"both","lines":[[4,4]]});
+
+    // A new revision compares content, even with an explicit replacement list.
+    let mut revision = next(id, payload);
+    revision.items = Some(items);
+    let two = db.revise("editor".into(), None, revision).await.unwrap();
+    assert_eq!(two.carried, ["it_1", "it_2"]);
+    assert!(two.revision.changed.is_empty());
+
+    // Point the same ids back at the original targets within that revision.
+    let edit = core::Amendment {
+        review: id,
+        revision: 2,
+        title: None,
+        summary: None,
+        items: Some(one.revision.items),
+    };
+    let amended = db.amend("editor".into(), None, edit).await.unwrap();
+    assert_eq!(json!(amended.revision.changed), json!(["it_1", "it_2"]));
+    assert!(db.view(id, None).await.unwrap().checks.is_empty());
+    assert_eq!(db.view(id, Some(1)).await.unwrap().checks.len(), 2);
+}
+
+#[tokio::test]
+async fn amendments_keep_checks_for_oversized_worktree_targets() {
+    let r = Repo::new();
+    r.file("large", "before");
+    r.commit();
+    fs::File::create(r.path.join("large"))
+        .unwrap()
+        .set_len(17 << 20)
+        .unwrap();
+    let db = r.store().await;
+    let payload = json!({"head":"WORKTREE","base":"HEAD"});
+    let items = vec![item(json!({"path":"large"}))];
+    let one = db
+        .submit("author".into(), None, r.submission(payload.clone(), items))
+        .await
+        .unwrap();
+    let id = one.review;
+    db.check(id, 1, "it_1".into(), true).await.unwrap();
+    let mut moved = one.revision.items[0].clone();
+    moved.target = json!({"path":"./large"});
+    moved.section = Some("Details".into());
+    moved.note = "Read last".into();
+    let edit = core::Amendment {
+        review: id,
+        revision: 1,
+        title: None,
+        summary: None,
+        items: Some(vec![moved]),
+    };
+    let amended = db.amend("editor".into(), None, edit).await.unwrap();
+    assert!(amended.revision.changed.is_empty());
+    let view = db.view(id, None).await.unwrap();
+    assert!(view.checks.contains_key("it_1"));
+    let item = &view.revision.items[0];
+    assert_eq!(item.added_by, one.revision.items[0].added_by);
+    assert_eq!(item.note, "Read last");
+    assert_eq!(item.section.as_deref(), Some("Details"));
+
+    // The unavailable bytes still cannot establish continuity across revisions.
+    let two = db
+        .revise("editor".into(), None, next(id, payload))
+        .await
+        .unwrap();
+    assert!(two.carried.is_empty());
+    assert!(two.revision.changed.contains("it_1"));
+}
+
+#[tokio::test]
 async fn rebase_maps_read_ranges_and_threads_but_changed_content_resets() {
     let r = Repo::new();
     r.file("code", "one\nold\nend\n");
@@ -649,6 +746,70 @@ async fn worktree_submission_only_pins_the_existing_checkout() {
             rec.review
         )
     );
+}
+
+#[tokio::test]
+async fn policy_notice_follows_the_comparison_even_when_files_leave_the_directory() {
+    let r = Repo::new();
+    fs::create_dir(r.path.join(".review-master")).unwrap();
+    r.file(".review-master/guidance.md", "old guidance");
+    r.file(".review-master/other", "unchanged");
+    let base = r.commit();
+    r.git(&["mv", ".review-master/guidance.md", "notes.md"]);
+    r.commit();
+    let db = r.store().await;
+    let request = r.submission(json!({"head":"HEAD","base":base}), vec![]);
+    let receipt = db.submit("s".into(), None, request).await.unwrap();
+    assert!(receipt.revision.items.is_empty());
+    assert_eq!(
+        receipt.revision.payload["policy_notice"],
+        json!({"paths":[".review-master/guidance.md"]})
+    );
+    let snapshot = db
+        .revise(
+            "s".into(),
+            None,
+            next(receipt.review, json!({"head":"HEAD","base":null})),
+        )
+        .await
+        .unwrap();
+    assert!(snapshot.revision.payload["policy_notice"].is_null());
+    assert!(snapshot.revision.items.is_empty());
+}
+
+#[test]
+fn policy_notice_uses_the_fingerprint_of_omitted_worktree_content() {
+    let r = Repo::new();
+    let policy = ".review-master/guidance.md";
+    fs::create_dir(r.path.join(".review-master")).unwrap();
+    let original = vec![b'a'; (16 << 20) + 1];
+    r.file(policy, &original);
+    let base = r.commit();
+    r.file(policy, "temporary guidance");
+    r.commit();
+
+    // Restoring the original bytes does not put them in the snapshot store.
+    // The fingerprint still identifies the same content as the comparison base.
+    r.file(policy, &original);
+    let request = json!({"head":"WORKTREE","base":base});
+    assert!(matches!(
+        r.prepare(request.clone(), 1),
+        Err(core::Error::Invalid(message)) if message.contains("no changes between snapshots")
+    ));
+
+    r.file("other", "change");
+    let restored = r.prepare(request.clone(), 1).unwrap();
+    let (head, _) = r.code().snapshots(r.scope(), &restored).unwrap();
+    assert!(head.files()[policy].unavailable());
+    assert_eq!(restored.payload["stats"]["files"], 1);
+    assert!(restored.payload["policy_notice"].is_null());
+
+    let mut changed = original;
+    changed[0] = b'b';
+    r.file(policy, changed);
+    let edited = r.prepare(request, 2).unwrap();
+    assert_eq!(edited.payload["stats"]["files"], 2);
+    assert_eq!(edited.payload["policy_notice"], json!({"paths":[policy]}));
 }
 
 #[tokio::test]
@@ -848,6 +1009,9 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         )
         .await
         .unwrap();
+    db.check(rec.review, 1, owner[0].id.clone(), true)
+        .await
+        .unwrap();
     let mut addition = item(json!({"path":"./a","lines":[[1,1],[1,1]]}));
     addition.note = "update".into();
     let edit = core::Amendment {
@@ -860,10 +1024,10 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
     let amended = db.amend("s".into(), None, edit).await.unwrap();
     assert_eq!(amended.revision.items.len(), 1);
     assert_eq!(amended.revision.items[0].id, owner[0].id);
+    assert_eq!(amended.revision.items[0].added_by, owner[0].added_by);
+    assert_eq!(amended.revision.items[0].note, "update");
+    assert!(amended.revision.changed.is_empty());
     assert!(amended.revision.warnings.is_empty());
-    db.check(rec.review, 1, owner[0].id.clone(), true)
-        .await
-        .unwrap();
     r.file("a", "prefix\ntext\n");
     r.commit();
     let revised = db
@@ -1325,6 +1489,7 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
                 .unwrap();
             let mut items = two.revision.items;
             assert_eq!(items[0].target["missing"], true);
+            db.check(id, 2, items[0].id.clone(), true).await.unwrap();
             items[0].note = "edited".into();
             items[1].target["missing"] = json!(true);
             let result = if revise {
@@ -1350,6 +1515,11 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
             };
             assert_eq!(result.revision.items[0].target["missing"], true);
             assert!(result.revision.items[1].target.get("missing").is_none());
+            let view = db.view(id, None).await.unwrap();
+            assert_eq!(
+                view.checks.contains_key(&view.revision.items[0].id),
+                !revise
+            );
         }
     }
 }

@@ -182,7 +182,7 @@ turned on for outside agents.
 | Tool | Returns |
 | --- | --- |
 | `list_files` | The files and directories at a snapshot, under a path or matching a pattern. Where an assistant starts in a repository it has never seen. |
-| `list_changes` | The changed files with their priorities, notes and changed symbols. Available when there is a comparison. |
+| `list_changes` | The changed files with their reading-list sections, notes and changed symbols. Available when there is a comparison. |
 | `read` | Lines of a file at a snapshot, with line numbers |
 | `outline` | The symbols in a file |
 | `get_diff` | The hunks for a file. Available when there is a comparison. |

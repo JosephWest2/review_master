@@ -22,20 +22,22 @@ pub struct Prepared {
     pub require_read: bool,
 }
 
-/// Targets supplied for the current snapshot need no remapping. Replacements
-/// can still reuse ids, so the kind compares their contents for check-offs.
+/// Targets supplied for the current snapshot need no remapping.
 pub enum ItemSource<'a> {
     New,
     /// Existing list, including standalone items. Reserve its ids when
     /// assigning new ones. Only the additions appear in the mutable slice.
     Addition(&'a [Item]),
+    /// Same revision. Compare prepared targets for reused ids.
+    Amendment(&'a [Item]),
+    /// New revision with an explicit list. Compare content for reused ids.
     Replacement(&'a Revision),
     Inherited(&'a Revision),
 }
 
 #[derive(Default)]
 pub struct ItemChanges {
-    /// Stable ids whose content changed, whether previously read or unread.
+    /// Stable ids whose target or content changed, whether previously read or unread.
     pub changed: BTreeSet<String>,
     /// Advice for the submitting agent only, omitted from shared views.
     pub warnings: Vec<Value>,
@@ -50,7 +52,7 @@ pub struct Schemas {
     pub response: Value,
 }
 
-/// The store checks the session, mode, follows, submitted item ids, priorities,
+/// The store checks the session, mode, follows, submitted item ids, sections,
 /// addressed threads and option sets before preparation. The kind validates
 /// opaque targets and payloads. `options` runs on the store thread and
 /// `validate_response` runs inside the write transaction. Both must be cheap
@@ -99,6 +101,12 @@ pub trait Kind: Send + Sync + 'static {
         source: ItemSource<'_>,
         items: &mut [Item],
     ) -> Result<ItemChanges>;
+
+    /// Can equal prepared targets identify the same place in this snapshot?
+    /// Items without a current location match only by id.
+    fn has_location(&self, _target: &Value) -> bool {
+        true
+    }
 
     /// Validate, summarise and quote an anchor. No revision for standalone threads.
     fn anchor(&self, scope: &str, revision: Option<&Revision>, data: Value) -> Result<Anchor>;

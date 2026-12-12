@@ -341,7 +341,7 @@ impl Operation<'_> {
             _ => None,
         };
         let existing = match source {
-            ItemSource::Addition(existing) => existing,
+            ItemSource::Addition(existing) | ItemSource::Amendment(existing) => existing,
             _ => previous.map_or(&[][..], |r| &r.items),
         };
         let prior: BTreeMap<_, _> = existing.iter().map(|i| (&i.id, i)).collect();
@@ -355,6 +355,7 @@ impl Operation<'_> {
             .map(|(h, b)| history(Comparison::build(self, h, b.as_ref())))
             .transpose()?
             .flatten();
+        let amendment = matches!(source, ItemSource::Amendment(_));
         let inherited = matches!(source, ItemSource::Inherited(_));
         let mapping = old
             .as_ref()
@@ -376,9 +377,6 @@ impl Operation<'_> {
         }
         for (item, (id, t)) in items.iter_mut().zip(&mut targets) {
             self.check()?;
-            if t.path.starts_with(".review-master/") {
-                item.priority = core::Priority::High;
-            }
             if id.is_empty() {
                 loop {
                     *id = format!("it_{next}");
@@ -406,20 +404,24 @@ impl Operation<'_> {
                 t.lines.push([start, end]);
             }
             let prior = prior.get(id);
-            // Only inheritance and the kind's mapped owner items carry computed
-            // state. An echoed agent flag cannot suppress validation or coverage.
             let before = prior.map(|p| Target::parse(&p.target)).transpose()?;
-            let mapped_owner = previous.is_some()
+            let mapped_owner = (amendment || previous.is_some())
                 && prior.is_some_and(|p| matches!(p.added_by, Some(core::Author::Human { .. })));
-            if !inherited && !mapped_owner {
-                t.missing = false;
-            }
-            let echoed_missing = before.as_ref().is_some_and(|old| {
+            let echoed_missing = before.as_ref().filter(|old| {
                 old.missing
-                    && old.path == t.path
                     && old.lines == t.lines
                     && old.base_lines == t.base_lines
+                    && (old.path == t.path || amendment && old.path == view.canonical(&t.path))
             });
+            if !inherited && !mapped_owner {
+                // Trust only the stored target. Its line numbers may now be
+                // valid for unrelated text, even under a rename alias.
+                if amendment && let Some(old) = echoed_missing {
+                    t.clone_from(old);
+                } else {
+                    t.missing = false;
+                }
+            }
             if inherited && !t.missing {
                 if let Some(mapping) = &mapping {
                     let mut mapped = t.clone();
@@ -434,7 +436,7 @@ impl Operation<'_> {
             }
             if !t.missing && !view.validate(self, t)? {
                 ensure!(
-                    inherited || echoed_missing,
+                    inherited || echoed_missing.is_some(),
                     "unknown file or range outside {}",
                     t.path
                 );
@@ -454,6 +456,9 @@ impl Operation<'_> {
                 result.changed.insert(id.clone());
             }
             item.target = serde_json::to_value(t)?;
+            if amendment && prior.is_some_and(|p| p.target != item.target) {
+                result.changed.insert(id.clone());
+            }
         }
         if !matches!(source, ItemSource::Addition(_)) {
             view.coverage(self, &targets, &mut result)?;

@@ -1,6 +1,8 @@
 //! Reading lists belong to a review revision or directly to a scope.
 use super::*;
-use reviews::{attribute, merge_reader_items, reader_items, submitted_items, validate_items};
+use reviews::{
+    attribute, merge_reader_items, reader_items, section_moves, submitted_items, validate_items,
+};
 use std::{
     collections::BTreeSet,
     ops::ControlFlow::{Break, Continue},
@@ -169,7 +171,7 @@ impl Store {
                     if overlaps(&current.items, &items) {
                         return Err(Conflict::Stale(Box::new(summary)).into());
                     }
-                    current.items.extend_from_slice(&items);
+                    append_items(&mut current.items, &items);
                     db.replace_revision(review, &current)?;
                     db.event(
                         review,
@@ -187,7 +189,7 @@ impl Store {
                     if overlaps(&list.items, &items) {
                         return Err(Conflict::StaleList.into());
                     }
-                    list.items.extend_from_slice(&items);
+                    append_items(&mut list.items, &items);
                     db.sql.execute(
                         "UPDATE reading_lists SET document=? WHERE scope=?",
                         params![json!(list), scope],
@@ -221,29 +223,32 @@ impl Store {
                 submitted_items(&list.items)?;
                 let kind = db.kind(&list.kind)?;
                 let version = db.list_version(&list.scope, true)?;
-                let keep = match db.reading_list(&list.scope) {
-                    Ok(old) => {
-                        let keep = reader_items(&old.items);
-                        if old.kind != list.kind && !keep.is_empty() {
-                            return Err(Conflict::ReaderItems.into());
-                        }
-                        keep
+                let previous = match db.reading_list(&list.scope) {
+                    Ok(old) if old.kind == list.kind => old.items,
+                    Ok(old) if !reader_items(&old.items).is_empty() => {
+                        return Err(Conflict::ReaderItems.into());
                     }
+                    Ok(_) => vec![],
                     Err(Error::Missing(Missing::ReadingList)) => vec![],
                     Err(error) => return Err(error),
                 };
-                Ok(Continue((call, kind, list, version, keep)))
+                Ok(Continue((call, kind, list, version, previous)))
             })
             .await?;
-        let (call, kind, mut list, version, keep) = match plan {
+        let (call, kind, mut list, version, previous) = match plan {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
         let author = call.author();
-        let reader_ids: BTreeSet<_> = keep.iter().map(|i| i.id.clone()).collect();
-        let list = blocking(move || {
+        let (list, retained, moved) = blocking(move || {
+            let keep = reader_items(&previous);
             if keep.is_empty() {
-                kind.prepare_items(&list.scope, None, ItemSource::New, &mut list.items)?;
+                let source = if previous.is_empty() {
+                    ItemSource::New
+                } else {
+                    ItemSource::Addition(&previous)
+                };
+                kind.prepare_items(&list.scope, None, source, &mut list.items)?;
             } else {
                 merge_reader_items(
                     kind.as_ref(),
@@ -251,12 +256,21 @@ impl Store {
                     None,
                     &mut list.items,
                     &keep,
-                    &keep,
+                    ItemSource::Addition(&previous),
                 )?;
             }
             validate_items(&list.items)?;
-            attribute(&mut list.items, &keep, &author);
-            Ok(list)
+            // A standalone list has no pinned snapshot. Identity continues
+            // only for the same id and prepared target, regardless of title.
+            let targets: BTreeMap<_, _> = list.items.iter().map(|i| (&i.id, &i.target)).collect();
+            let retained: Vec<_> = previous
+                .into_iter()
+                .filter(|i| targets.get(&i.id).copied() == Some(&i.target))
+                .collect();
+            attribute(&mut list.items, &retained, &author);
+            let moved = json!(section_moves(&retained, &list.items));
+            let ids: BTreeSet<_> = retained.into_iter().map(|i| i.id).collect();
+            Ok((list, ids, moved))
         })
         .await?;
         self.run(move |db| {
@@ -267,9 +281,9 @@ impl Store {
                 return Err(Conflict::StaleList.into());
             }
             let mut checks = BTreeMap::new();
-            if !reader_ids.is_empty() {
+            if !retained.is_empty() {
                 checks = db.list_checks(&list.scope)?;
-                checks.retain(|id, _| reader_ids.contains(id));
+                checks.retain(|id, _| retained.contains(id));
             }
             db.sql.execute(
                 "INSERT OR REPLACE INTO reading_lists(scope,document,checks) VALUES(?,?,?)",
@@ -280,7 +294,7 @@ impl Store {
                 &list,
                 &call.actor(),
                 "reading_list.set",
-                json!({"title":list.title,"items":ids}),
+                json!({"title":list.title,"items":ids,"moved":moved}),
             )?;
             call.save(db, None, list)
         })
@@ -338,11 +352,39 @@ impl Store {
         .await
     }
 
-    pub async fn check_list_item(&self, scope: String, item: String, read: bool) -> Result<()> {
-        self.run(move |db| {
-            if !db.reading_list(&scope)?.items.iter().any(|i| i.id == item) {
-                return Err(Error::Missing(Missing::Item));
+    /// Apply a checkbox action to the prepared target shown in the owner view.
+    pub async fn check_item(
+        &self,
+        destination: Target,
+        item: String,
+        expected: Value,
+        read: bool,
+    ) -> Result<()> {
+        match destination {
+            Target::Review { review, revision } => {
+                self.set_review_check(review, revision, item, Some(expected), read)
+                    .await
             }
+            Target::Scope { scope, .. } => {
+                self.set_list_check(scope, item, Some(expected), read).await
+            }
+        }
+    }
+
+    /// Check by current id. For a previously displayed item use [Self::check_item].
+    pub async fn check_list_item(&self, scope: String, item: String, read: bool) -> Result<()> {
+        self.set_list_check(scope, item, None, read).await
+    }
+
+    async fn set_list_check(
+        &self,
+        scope: String,
+        item: String,
+        expected: Option<Value>,
+        read: bool,
+    ) -> Result<()> {
+        self.run(move |db| {
+            require_item(&db.reading_list(&scope)?.items, &item, expected.as_ref())?;
             let mut checks = db.list_checks(&scope)?;
             if read {
                 checks.entry(item).or_insert(CheckOff {
@@ -360,6 +402,49 @@ impl Store {
         })
         .await
     }
+}
+
+pub(super) fn require_item(items: &[Item], id: &str, expected: Option<&Value>) -> Result<()> {
+    let item = items
+        .iter()
+        .find(|i| i.id == id)
+        .ok_or(Error::Missing(Missing::Item))?;
+    if expected.is_some_and(|target| target != &item.target) {
+        return Err(Conflict::StaleItem.into());
+    }
+    Ok(())
+}
+
+// An addition to an existing section goes after its last item. New
+// sections and ungrouped additions follow the list in submission order.
+fn append_items(current: &mut Vec<Item>, additions: &[Item]) {
+    let last: BTreeMap<_, _> = current
+        .iter()
+        .enumerate()
+        .filter_map(|(index, i)| Some((i.section.as_ref()?, index)))
+        .collect();
+    let mut at = BTreeMap::<_, Vec<_>>::new();
+    let mut tail = Vec::new();
+    for item in additions {
+        if let Some(&index) = item.section.as_ref().and_then(|s| last.get(s)) {
+            at.entry(index).or_default().push(item.clone());
+        } else {
+            tail.push(item.clone());
+        }
+    }
+    if at.is_empty() {
+        current.extend(tail);
+        return;
+    }
+    let mut merged = Vec::with_capacity(current.len() + additions.len());
+    for (index, item) in current.drain(..).enumerate() {
+        merged.push(item);
+        if let Some(group) = at.remove(&index) {
+            merged.extend(group);
+        }
+    }
+    merged.extend(tail);
+    *current = merged;
 }
 
 fn overlaps(current: &[Item], items: &[Item]) -> bool {

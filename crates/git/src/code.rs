@@ -132,29 +132,44 @@ impl Operation<'_> {
             (!base.is_null()).then(|| self.read(base)).transpose()?,
         ))
     }
-    // Count line changes only when the entire comparison fits a small
-    // batch. Statistics must not consume the budget for item validation.
-    fn stats(&self, head: &Snapshot, base: &Snapshot) -> Result<Value> {
+    fn comparison_summary(&self, head: &Snapshot, base: &Snapshot) -> Result<(Value, Value)> {
+        // Statistics must not consume the budget for item validation.
         let mut op = self.reader.operation();
         op.deadline = self.deadline;
         let view = Comparison::build(&mut op, head, Some(base))?;
+        ensure!(!view.changes.is_empty(), "no changes between snapshots");
+        // The comparison accounts for worktree fingerprints even when bytes
+        // were too large to store. Include both names of a policy rename.
+        let paths: BTreeSet<_> = view
+            .changes
+            .iter()
+            .flat_map(|(path, change)| std::iter::once(path).chain(&change.previous))
+            .filter(|path| path.starts_with(".review-master/"))
+            .collect();
+        let notice = if paths.is_empty() {
+            Value::Null
+        } else {
+            json!({"paths":paths})
+        };
+
+        // Count lines only when the entire comparison fits a small batch.
         let files = view.changes.len();
         let partial = json!({"files":files,"added":null,"removed":null});
         if files > self.reader.budgets.stats_files {
-            return Ok(partial);
+            return Ok((partial, notice));
         }
         let mut size = 0;
         for path in view.changes.keys() {
             let (a, b) = view.entries(path);
             for entry in a.into_iter().chain(b) {
                 if entry.unavailable() || entry.size > self.reader.budgets.diff_bytes as u64 {
-                    return Ok(partial);
+                    return Ok((partial, notice));
                 }
                 size += entry.size;
             }
         }
         if size > self.reader.budgets.batch_bytes as u64 {
-            return Ok(partial);
+            return Ok((partial, notice));
         }
         let mut count = || -> Result<Value> {
             op.load(head, view.changes.keys().filter_map(|p| view.entries(p).1))?;
@@ -168,7 +183,7 @@ impl Operation<'_> {
             }
             Ok(json!({"files":files,"added":added,"removed":removed}))
         };
-        Ok(count().unwrap_or(partial))
+        Ok((count().unwrap_or(partial), notice))
     }
     fn prepare(&mut self, payload: Value, policy: Option<&Policy>) -> Result<Prepared> {
         let req: Request = serde_json::from_value(payload)?;
@@ -181,6 +196,7 @@ impl Operation<'_> {
         let mut require_blocking = policy.is_some_and(|p| p.blocks(&head, None));
         let mut base = Value::Null;
         let mut stats = Value::Null;
+        let mut policy_notice = Value::Null;
         if let Some(name) = req.base {
             let requested = self.resolve(&name)?;
             let effective = if req.compare == Compare::Direct {
@@ -193,10 +209,9 @@ impl Operation<'_> {
                 self.merge_base(&requested, tip)?
             };
             let before = self.commit(&effective)?;
-            ensure!(before.files != head.files, "no changes between snapshots");
+            (stats, policy_notice) = self.comparison_summary(&head, &before)?;
             require_blocking = policy.is_some_and(|p| p.blocks(&head, Some(&before)));
             base = self.save(&before, &name)?;
-            stats = self.stats(&head, &before)?;
             base["requested_commit"] = json!(requested);
             base["compare"] = json!(req.compare);
         }
@@ -214,7 +229,7 @@ impl Operation<'_> {
                 && !head.tree.is_empty()
                 && head.raw_filters.is_empty())
             .then_some(head.tree),
-            payload: json!({"head":after,"base":base,"stats":stats}),
+            payload: json!({"head":after,"base":base,"stats":stats,"policy_notice":policy_notice}),
             require_blocking,
             require_read: policy.is_some_and(|p| p.require_read),
             settings_warnings: policy.map(|p| p.warnings.clone()).unwrap_or_default(),
@@ -289,6 +304,10 @@ impl Kind for Code {
                     .items(revision, source, items, self.symbols.as_deref())
             })
             .map_err(invalid)
+    }
+    fn has_location(&self, target: &Value) -> bool {
+        // Distinct ranges deleted in different revisions can share their last coordinates.
+        target["missing"] != true
     }
     fn anchor(
         &self,

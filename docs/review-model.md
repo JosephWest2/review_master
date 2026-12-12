@@ -13,7 +13,7 @@ exploring a repository. See [D34](decisions.md#d34-project-scope).
 | Review | A request to read a code snapshot or comparison. Has a kind, a mode, a status and one or more revisions. |
 | Kind | The stored value is `code`. |
 | Revision | One snapshot to read and, usually, a base to compare it with. A review gets a new revision each time the agent pushes fixes. |
-| Item | An entry in the reading list: a file, optional line ranges, a priority and a note. Each revision has its own copy of the list, and an item keeps its id across them. |
+| Item | An entry in the reading list: a file, optional line ranges, an optional section title and a note. Each revision has its own copy of the list, and an item keeps its id across them. |
 | Check-off | Your note that you have read an item. It is not a judgement on it. |
 | Thread | A comment anchored to code, with replies. |
 | Option | One of the answers a review offers you. The submission sets them. |
@@ -65,7 +65,7 @@ erDiagram
     ITEM {
         string id "the same in every revision"
         string path
-        string priority "high, medium or low"
+        string section "optional title"
         string added_by "reader or agent session"
         string ranges "line ranges, optional"
         string note "about three sentences"
@@ -163,15 +163,17 @@ A snapshot with omissions, unavailable bytes or raw filtered changes cannot sati
 An item tells you where to look and why. It has:
 
 - a **path** at head (or at base, for a deleted file; for a renamed file either path is accepted);
-- optional **line ranges**, when only part of the file deserves the priority;
-- a **priority**: high, medium or low;
+- optional **line ranges**, to point out part of a file;
+- an optional **section** title;
 - a **note** of about three sentences. It says what this is, why it matters, and, when useful,
   what to check. The length is for the reader, who is scanning a list. A longer note is accepted
   and shown folded after the first few lines. It is not refused.
 
-A file can have several items, for example one high-priority range and a low-priority item for the
-rest. The file shows the highest priority among its items. Within a priority, items appear in the
-order their authors added them.
+The order of the items is the reading order. A run of items with the same title forms
+one section. Omit the title to leave an item ungrouped. A title can recur later without
+moving any items. Titles are nonblank strings, compared exactly, with no special names or
+ranks. There is one level. The same file can appear in several places, each with its own
+id, note and check-off. See [D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form).
 
 An example note:
 
@@ -186,14 +188,15 @@ the list, ask an agent to add each changed file.
 
 You can add items yourself in the viewer or with your own tools. The submitting agent and any
 other agent session can do the same with [`add_items`](mcp-api.md#add_items) or `rvw add-items`.
-An addition names the latest revision and appends to its list. Each item records who added it.
+An addition names the latest revision. It goes at the end of the last section with that
+title, or at the end of the list for new titles and ungrouped items. Each item records who added it.
 You can still add to a review after answering it, up to withdrawal or closure. Adding items leaves
 the answer and status alone.
 
 *(Proposed.)* Only you can remove an item you added. When an agent amends a list or supplies
 one for a new revision, it replaces the items agents added. Your items stay on the list with
 their check-offs. The first match after target preparation sets the position,
-note and priority. An agent returning your item's id keeps your mapped target. It keeps your id and shows you as the author.
+note and section. An agent returning your item's id keeps your mapped target. It keeps your id and shows you as the author.
 Your other items follow in their previous order. Check-offs still follow the content when the
 subject changes.
 
@@ -218,44 +221,17 @@ list must be set before anyone can append to it. An addition prepared for a list
 since been replaced or removed fails as stale.
 
 *(Proposed.)* The same ownership rule applies here. An agent can replace the title and the
-items agents added. Those items start unread. Yours keep their check-offs. You can remove
+items agents added. The same id and prepared target keep their author and check-off across
+a replacement, including a move. Standalone lists have no frozen snapshot to compare.
+A new id or target starts unread. Yours keep their check-offs. You can remove
 the whole list, and an agent can remove it if it has no items of yours. Removal discards the
 list and its check-offs. Past events remain available.
 
-## Priorities and the rubric
+## Reading-list guidance
 
-Priorities only help if you and the agents mean the same thing by them. The rubric is the shared
-definition. Agents can fetch it, and the UI shows it next to the reading list.
-
-### Default rubric
-
-**High: read every line.** Use it when any of these is true:
-
-- It changes behaviour on a path where a mistake is expensive: authentication and permissions,
-  money, deleting or migrating data, concurrency, a security boundary.
-- It changes a contract other code or other people depend on: a public API, a schema, a wire or
-  file format, a configuration default.
-- The agent made a design decision that the request did not dictate, or departed from the request.
-- The agent is unsure the code is right, or could not test it.
-- It adds a dependency, a permission, or anything that runs at build or deploy time.
-
-**Medium: read for shape, sample the detail.** The main implementation of the change, where it
-follows patterns already in the codebase and has tests. Non-trivial refactors. Tests that define the
-behaviour of high-priority code.
-
-**Low: a glance is enough.** Mechanical changes: renames, moves, formatting, generated files, lock
-files, snapshots, boilerplate, fixtures.
-
-### Rules that go with it
-
-- High should be the smaller part of the change. If more than about a third of the changed lines are
-  high, the planned rubric warning will flag the submission. The change may be too big for one
-  review or the priorities may be inflated.
-- Choose the files and ranges that will help the reader understand the change.
-- When in doubt between two levels, choose the higher.
-
-The daemon uses the configured rubric, policy and option sets and checks coverage
-and ranges on submission. The high-priority share warning is planned.
+The rubric offers advice on what would help the reader understand the work. The author
+chooses the places to visit, the order and any headings. The daemon checks targets and
+reports uncovered changes to the caller. The viewer can show the guidance alongside the list.
 
 ### Changing the rules
 
@@ -269,8 +245,9 @@ Repository files come from the branch that `origin/HEAD` points at, falling back
 `main` or `master`. A `repository.default_branch` override can select another branch,
 including the one under review. Each revision records the source commit and any override,
 the original policy for comparison and any settings warnings. See
-[configuration.md](configuration.md#layers). Any change to files under
-`.review-master/` is treated as high priority whatever the agent says.
+[configuration.md](configuration.md#layers). A comparison with changes under
+`.review-master/` carries a separate policy notice listing the affected paths, including
+removed files. It stays with the revision even when the author lists none of them.
 
 ## Modes
 
@@ -296,6 +273,20 @@ blocking when the caller leaves it out *(proposed)*.
 
 As you read, you check items off. A check-off means "I have read this". The reading list shows
 how many of its items you have read.
+
+Within a revision, an amendment keeps a check-off when the item id and prepared target
+stay the same. This includes moves and note edits even when the file was too large to
+capture. A missing range stays missing when you move the item or edit its note, even
+if another line now occupies its old position. An item pointing to that line stays
+separate. Two ranges deleted in different revisions can share their last line numbers.
+Missing items match only by id, so each keeps its own note and check-off.
+A different file or range starts unread even if the edits look identical.
+Across revisions, [check-offs follow the content](#revisions).
+
+On both kinds of list, checking and unchecking apply to the item id and the place you saw.
+If an amendment or replacement reuses the id for a different file or range, a click from
+the old view leaves the new item's read state untouched. Moving the item between sections
+or editing its note alone leaves the action valid.
 
 A check-off is not a judgement. There is no accept or reject on an item. What you think of a piece
 of code goes in a comment on it, and what you decide about the whole goes in your response.
@@ -645,7 +636,7 @@ Your work carries forward by content, not by position:
 
 | Step | What is stored afterwards |
 | --- | --- |
-| The agent submits a blocking review. It lists `it_1`, high, `session.rs` lines 41 to 97, and `it_2`, low, `time.rs`. | Revision 1 with two items, the options *Approve* and *Request changes*, and the rules in force. Status `pending`. In the queue. |
+| The agent submits a blocking review. It lists `it_1`, `session.rs` lines 41 to 97 under “Expiry”, and `it_2`, `time.rs`. | Revision 1 with two items, the options *Approve* and *Request changes*, and the rules in force. Status `pending`. In the queue. |
 | You check off `it_2` and ask the agent to delete the expired row on lines 61 to 64 of `session.rs`. | A check-off on revision 1's `it_2`. `th_9`, made on revision 1, with its quoted text. One event. |
 | You choose *Approve*. | A held response for revision 1, due in 15 seconds. Agents see no change. |
 | Five seconds later the agent submits a new head that addresses `th_9`. | Revision 2 with its own copy of both items. `it_1` covers lines that changed, so it is unread and marked as changed. `it_2` is the same, so its check-off is carried. `th_9` is addressed. |
@@ -666,16 +657,19 @@ response that is still inside its undo window. An agent reads how far you have r
 | `review.submitted`, `review.opened` | The agent submits; you open it for the first time |
 | `review.amended` | The agent changes the title or summary. Carries the fields that changed. |
 | `items.added` | You or an agent append items. Carries their ids and, for a review, the revision number. |
-| `reading_list.set`, `reading_list.removed` | An agent writes or replaces a repository list. You can remove it, or an agent can if none of the items are yours. The set event includes its title and item ids. |
+| `reading_list.set`, `reading_list.removed` | An agent writes or replaces a repository list. You can remove it, or an agent can if none of the items are yours. The set event includes its title, item ids and moves. |
 | `item.removed` | You remove one of your items and its check-off. Carries the item id and, for a review, the revision number. |
-| `items.amended` | The agent changes the reading list. Lists items whose priority was lowered or that were removed after you checked them off. |
+| `items.amended` | The agent changes the reading list. Lists moves and items removed after you checked them off. |
 | `thread.created`, `comment.added` | You or an agent comment |
 | `thread.claimed` | An agent session claims a thread, or a claim lapses |
 | `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
 | `response.set` | Your response is delivered, after the undo window. It names the revision it is for. |
-| `revision.added` | The agent submits a revision |
+| `revision.added` | The agent submits a revision, including any moves |
 | `review.mode_changed` | You switch modes or policy changes the mode on a new revision |
 | `review.withdrawn`, `review.closed` | The review ends |
+
+`moved` lists the ids of items whose section title changed, including moves to or from
+an ungrouped position. It follows the new order. A move alone keeps the check-off.
 
 Events are notifications. The stored review is the truth. If a thread is resolved and then
 reopened, the agent sees two events and the later one wins, and reading the review always returns
@@ -687,6 +681,9 @@ A delivered answer produces a `response.set` event with the chosen option and an
 
 Schema version 2 adds repository lists. Opening a version 1 store removes generated items
 and their check-offs and updates saved receipts. Older items may lack `added_by`.
+Earlier documents and receipts can have `priority` in place of `section`. The label is
+read as the title. Replay compares the same fields in saved inputs, leaving kind data
+alone. Historical events retain their original fields.
 Times are milliseconds since the Unix epoch. Review ids use `rv_` and hexadecimal digits, thread ids use `th_` and decimal digits. Item ids belong to
 the kind. The core keeps kind-specific fields in `payload`, `target` and anchor `data`. The code
 tool maps repository arguments and paths to those fields and adds links and statistics to its
@@ -697,7 +694,7 @@ result. For example, a submission to the core can look like this.
   "kind": "code", "scope": "app", "agent": "author", "mode": "blocking",
   "title": "Session expiry", "summary": "Clear expired sessions", "follows": null,
   "payload": {"head": "HEAD"}, "options": null,
-  "items": [{"id": "intro", "priority": "high", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"}}]
+  "items": [{"id": "intro", "section": "Getting started", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"}}]
 }
 ```
 
@@ -710,7 +707,7 @@ This example abbreviates the saved snapshot metadata.
 {
   "revision": 1, "title": "Session expiry", "summary": "Clear expired sessions", "notes": "",
   "payload": {"head": {"requested": "HEAD"}, "base": null, "stats": null}, "rules": {}, "changed": [],
-  "items": [{"id": "intro", "priority": "high", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"},
+  "items": [{"id": "intro", "section": "Getting started", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"},
              "added_by": {"by": "agent", "session": "s"}}],
   "default_options": true,
   "options": [{"id": "proceed", "label": "Proceed", "go_ahead": false},
@@ -761,12 +758,12 @@ and withdrawing carry just the event type alongside the envelope.
   {"type": "review.submitted", "revision": 1, "mode": "blocking"},
   {"type": "review.amended", "revision": 1, "title": "Revised expiry check"},
   {"type": "items.added", "revision": 1, "items": ["intro"]},
-  {"type": "reading_list.set", "title": "Session expiry", "items": ["intro"]},
+  {"type": "reading_list.set", "title": "Session expiry", "items": ["intro"], "moved": []},
   {"type": "items.added", "items": ["next"]},
   {"type": "reading_list.removed"},
-  {"type": "items.amended", "revision": 1, "lowered": ["intro"], "removed": []},
+  {"type": "items.amended", "revision": 1, "moved": ["intro"], "removed": []},
   {"type": "thread.claimed", "thread": "th_1", "claimed_by": "s"},
   {"type": "review.mode_changed", "mode": "non_blocking"},
-  {"type": "revision.added", "revision": 2, "notes": "Updated cutoff", "carried": ["intro"]}
+  {"type": "revision.added", "revision": 2, "notes": "Updated cutoff", "carried": ["intro"], "moved": []}
 ]
 ```

@@ -108,6 +108,8 @@ pub enum Conflict {
     Stale(Box<Summary>),
     #[error("The repository reading list changed during the operation")]
     StaleList,
+    #[error("The item now points somewhere else. Refresh the reading list.")]
+    StaleItem,
     #[error("Only the reader can remove their own items")]
     ReaderItems,
     #[error("Review has ended")]
@@ -639,14 +641,45 @@ impl Call {
                 |r| Ok((r.get::<_, Value>(0)?, r.get::<_, Value>(1)?)),
             )
             .optional()?;
-        let Some((original, result)) = prior else {
+        let Some((mut original, result)) = prior else {
             return Ok(None);
         };
         if original.is_null() {
             return Err(Error::Removed);
         }
         if original != self.input {
-            return Err(Error::KeyConflict);
+            // Old calls used "priority" in the serialized request. Normalize
+            // only the list, never an opaque kind payload or item target.
+            let items = match self.tool {
+                "submit_review" if original.is_array() => original.pointer_mut("/0/items"),
+                "submit_review" | "submit_revision" | "amend_review" | "set_reading_list" => {
+                    original.get_mut("items")
+                }
+                "add_items" => original.get_mut(1),
+                _ => None,
+            };
+            let mut legacy = false;
+            if let Some(items) = items.and_then(Value::as_array_mut) {
+                // Old empty lists have no priority labels to identify them.
+                // The receipt and the rest of the request must still match.
+                legacy = items.is_empty();
+                for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                    if let Some(title) = item.remove("priority") {
+                        legacy = true;
+                        item.insert("section".into(), title);
+                    }
+                }
+            }
+            // Before configurable modes, an omitted mode was saved as the
+            // built-in value and the receipt had no settings snapshot.
+            let prior_default = legacy
+                && self.tool == "submit_review"
+                && result["rules"].is_null()
+                && self.input.get(1).is_some_and(|v| v == "default")
+                && self.input.get(0) == Some(&original);
+            if original != self.input && !prior_default {
+                return Err(Error::KeyConflict);
+            }
         }
         Ok(Some(from_value(result)?))
     }
