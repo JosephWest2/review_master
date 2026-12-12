@@ -65,6 +65,10 @@ own client, is in real use. So nothing from this project may touch the real envi
 
 ## Development
 
+Images are stored in Git LFS. To work with the mockups or other image assets, run
+`git lfs install --local` and `git lfs pull` in the checkout. Keep the image patterns
+in `.gitattributes` and enable LFS in any CI checkout that uses those files.
+
 Run these commands at the repository root on Linux or macOS. Use GNU Make, rustup and
 Node 22.12+ with npm. `rust-toolchain.toml` pins Rust 1.95.0 with rustfmt and Clippy. Make
 installs the locked client dependencies and rebuilds changed assets before Cargo embeds them.

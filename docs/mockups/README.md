@@ -3,6 +3,10 @@
 Pictures for choosing a direction, not a specification. Where a mockup and [ui.md](../ui.md)
 disagree, ui.md is right.
 
+The PNGs live in Git LFS. If a local image opens as a short text file, run
+`git lfs install --local` and `git lfs pull` at the repository root. The HTML versions
+can be opened directly.
+
 ## Round 4: a right panel that can be put away
 
 The owner asked for the right panel back, as something that collapses
