@@ -164,7 +164,8 @@ level: sections hold items, and nothing nests inside a section
 ([D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). What is built today is
 the three priorities.
 
-Every item has a checkbox, in every section. An eye button in the list's header hides the items
+Every item has a checkbox, in every section, and sits a little indented under its section's
+title. An eye button in the list's header hides the items
 you have checked off, and shows them again.
 
 The list is curated. An agent writes it, or you add to it yourself, and nothing is put into it
