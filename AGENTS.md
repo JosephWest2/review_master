@@ -1,10 +1,33 @@
 # Review Master
 
-Review Master is in its design phase. The documents under `docs/` are the source of truth, and there
-is no code yet. Start with `docs/overview.md`.
+Review Master is being built. The documents under `docs/` are the design and the source of truth
+for behaviour. Start with `docs/overview.md`.
 
-- Technology choices are proposals until `docs/decisions.md` marks them accepted. Do not scaffold
-  code for a proposed choice unless the task asks for a spike.
+## Building it
+
+- Work is planned and tracked in GitHub issues. The MVP is issue #1, which lists the work items in
+  order, what "done" means, and the choices the MVP is built on. Several of those choices are still
+  marked as proposed in `docs/decisions.md`. Build on them as issue #1 says, and keep each behind
+  an interface where that is cheap.
+- One issue is one pull request. The branch name describes the work and carries no tool or vendor
+  prefix. The pull request says `Closes #N`, what was built, how it was tested, and anything the
+  design left open that had to be decided.
+- Where code and a document disagree, fix one of them in the same pull request and say which.
+  Where the design leaves a case open, choose the simplest behaviour and write it into the
+  document.
+- Behaviour comes with tests, and the checks named in the issue pass before a pull request is
+  opened. Measurements that an issue asks for go in the pull request as numbers.
+- Layout: a Cargo workspace under `crates/`, and the web client under `client/` (TypeScript,
+  SolidJS, Vite). The scaffold issue records the exact commands to build, test and lint here.
+- Nothing may need a compiler, a language server or another toolchain at run time. See
+  `docs/zero-setup.md`.
+- Keep machine names, user names and home directory paths out of commits, issues and pull
+  requests.
+
+## The design
+
+- Technology choices are proposals until `docs/decisions.md` marks them accepted. A measurement is
+  what changes one.
 - This repository is public, at `github.com/JosephWest2/review_master`, under the Apache License 2.0.
   Work is planned and tracked in its GitHub issues.
 - Diagrams are Mermaid blocks inside the markdown. Use only `flowchart`, `sequenceDiagram`,

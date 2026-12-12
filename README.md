@@ -26,8 +26,10 @@ carry questions, decisions and, through plugins, things like images and 3D model
 
 ## Status
 
-**Design phase.** There is no code yet. The documents below describe the proposed design. Every
-technology choice is marked *proposed* until it is accepted in [docs/decisions.md](docs/decisions.md).
+**Being built.** The design is in the documents below, and the first usable version is tracked in
+[issue #1](https://github.com/JosephWest2/review_master/issues/1), which lists the work in order.
+Technology choices are marked *proposed* in [docs/decisions.md](docs/decisions.md) until a
+measurement settles them.
 
 ## Documents
 
