@@ -10,10 +10,14 @@ const large = (side) =>
 
 // Keep the labels document first when the same repository opens in the explorer.
 export function selectionFiles(side) {
+  const offset = Array.from({ length: 1000 }, (_, i) => `stable ${i + 1}`);
+  if (side === "base")
+    offset.splice(300, 0, ...Array.from({ length: 350 }, (_, i) => `removed ${i + 1}`));
   return {
     "selection-changes.txt": large(side),
     "selection-deletions.txt": side === "base" ? extra : common,
     "selection-additions.txt": side === "head" ? extra : common,
+    "selection-offset.txt": offset,
   };
 }
 

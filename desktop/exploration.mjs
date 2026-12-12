@@ -169,6 +169,35 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await page.locator(".code .row.active").filter({ hasText: "head 101" }).waitFor();
   await press("d");
   await button("Unified").waitFor();
+  // Both comparisons are enabled, but the old base has 350 extra lines.
+  // Its first visible deletion has no corresponding row in the new base.
+  await row("selection-offset.txt").click();
+  await source("stable 1").waitFor();
+  for (const layout of ["Unified", "Split"]) {
+    await button(layout).click();
+    const pane = page.locator(layout === "Split" ? ".code.split" : ".code:not(.split)");
+    await pane.locator(".source").first().waitFor();
+    await page.locator(".code").focus();
+    await jump("head", 304);
+    const current = page.locator(".code .row.active").filter({ hasText: "stable 304" });
+    const offset = await position(current);
+    assert.ok(offset > 0);
+    for (const ref of ["HEAD", "HEAD~1"]) {
+      await button("Compare with").click();
+      await picker.fill(ref);
+      await picker.press("Enter");
+      await page
+        .locator(".banner")
+        .filter({ hasText: "Unchanged in this comparison" })
+        .waitFor({
+          state: ref === "HEAD" ? "visible" : "hidden",
+        });
+      await pane.locator(".source").first().waitFor();
+      assert.match(await activeLine(), /stable 304/);
+      assert.ok(Math.abs((await position(current)) - offset) <= 1, `${layout} switched to ${ref}`);
+    }
+  }
+  await button("Unified").click();
   await row(path).click();
   await source("new value").waitFor();
   await page.locator(".startList").click();

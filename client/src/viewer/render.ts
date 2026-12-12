@@ -106,7 +106,6 @@ export function renderCode(
       return {
         line: cell.line,
         side: data?.head ? ("head" as const) : ("base" as const),
-        comparison: page.comparison,
         headAnchor: data?.head_anchor,
         offset: host.scrollTop - heights.top(row),
         left: host.scrollLeft,
@@ -630,12 +629,11 @@ export function renderCode(
     rail.draw();
   }
   size();
-  // Toggling the comparison can insert or remove a whole hunk between
-  // the first and active rows. Anchor the visible target across that change.
-  host.scrollTop =
-    restored && options.position?.comparison !== page.comparison
-      ? heights.top(active) + restored.offset
-      : heights.top(options.start) + (options.position?.offset ?? 0);
+  // A different base can insert or remove an entire hunk above the
+  // visible target, even when both views show a comparison.
+  host.scrollTop = restored
+    ? heights.top(active) + restored.offset
+    : heights.top(options.start) + (options.position?.offset ?? 0);
   host.scrollLeft = options.position?.left ?? 0;
   draw();
   let width = host.clientWidth;

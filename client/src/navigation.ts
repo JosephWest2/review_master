@@ -5,7 +5,6 @@ export interface Position {
   line: number;
   offset?: number;
   left?: number;
-  comparison?: boolean;
   headAnchor?: number;
   active?: {
     side: Side;
