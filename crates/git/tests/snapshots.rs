@@ -575,8 +575,7 @@ async fn vanished_owner_targets_are_retained_for_both_kinds_of_revision() {
             .await
             .unwrap();
         let items = db
-            .add_items(
-                None,
+            .add_own_items(
                 None,
                 core::Target::Review {
                     review: one.review,
@@ -839,8 +838,7 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         .await
         .unwrap();
     let owner = db
-        .add_items(
-            None,
+        .add_own_items(
             None,
             core::Target::Review {
                 review: rec.review,
@@ -915,8 +913,7 @@ async fn symbols_are_resolved_before_matching_owner_ranges() {
         kind: "code".into(),
     };
     let owner = db
-        .add_items(
-            None,
+        .add_own_items(
             None,
             target,
             vec![item(json!({"path":"file","lines":[[1,1]]}))],
@@ -1309,8 +1306,7 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
                 .unwrap();
             let id = one.review;
             if owner {
-                db.add_items(
-                    None,
+                db.add_own_items(
                     None,
                     core::Target::Review {
                         review: id,
@@ -1775,7 +1771,10 @@ fn config_diagnostics_cannot_add_lines_or_terminal_controls() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("bad") && !err.chars().any(char::is_control),
+        err.contains("Git repository")
+            && !err.contains("fatal:")
+            && !err.contains("bad text")
+            && !err.chars().any(char::is_control),
         "{err:?}"
     );
 }
@@ -2025,4 +2024,35 @@ fn recapture_repairs_corrupt_objects() {
         r.prepare(json!({"head":"WORKTREE"}), 1).unwrap();
         assert_eq!(fs::read(path).unwrap(), original);
     }
+}
+
+#[tokio::test]
+async fn corrupt_historical_blob_does_not_block_revision() {
+    let r = Repo::plain();
+    r.file("f", "old\n");
+    let db = r.store().await;
+    let payload = json!({"head":"WORKTREE"});
+    let one = db
+        .submit(
+            "s".into(),
+            None,
+            r.submission(
+                payload.clone(),
+                vec![item(json!({"path":"f","lines":[[1,1]]}))],
+            ),
+        )
+        .await
+        .unwrap();
+    let (shot, _) = r.code().snapshots(r.scope(), &one.revision).unwrap();
+    fs::write(
+        r._tmp.path().join("cache").join(&shot.files()["f"].id),
+        "bad\n",
+    )
+    .unwrap();
+    r.file("f", "replacement\n");
+    let two = db
+        .revise("s".into(), None, next(one.review, payload))
+        .await
+        .unwrap();
+    assert_eq!(two.revision.items[0].target["missing"], true);
 }

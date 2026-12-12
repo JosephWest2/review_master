@@ -163,7 +163,17 @@ impl FileRead<'_> {
         } else {
             None
         };
-        file.unchanged(&self.stat)?;
+        // Above the single-copy limit the index itself can attest to
+        // the streamed bytes, even if metadata changed during the read.
+        if self.stat.st_size <= (2 * MAX_FILE) as i64
+            || self
+                .candidate
+                .index
+                .as_ref()
+                .is_none_or(|e| e.id != entry.id)
+        {
+            file.unchanged(&self.stat)?;
+        }
         Ok((entry, bytes))
     }
 }

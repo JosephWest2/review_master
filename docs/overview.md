@@ -363,22 +363,33 @@ goes ahead of it.
 The daemon reads source code, takes input from agents, may hold a model key and will run plugin
 views. Its defaults are conservative.
 
-**Who it defends against.** Web pages and other machines: that is the aim, and the mechanisms
-below have to be specified and tested before the daemon serves code (see the end of this section).
-Other users on the same machine: through the token and file permissions. Agents: it assumes agents that are capable and cooperative.
-The few checks on them catch slips, such as merging a commit other than the one you gave the go-ahead to, and are
-not a cage. An agent runs as you and could already read your files, so Review Master does not try
-to contain a hostile one. That limit is stated where it matters, in
-[D4](decisions.md#d4-enforcing-a-blocking-review).
+**Threat model (proposed).**
 
-- **Network.** It listens on the loopback interface only and checks the `Host` and `Origin` headers.
-- **Separate credentials.** Agents use a token that the MCP shim reads from a file only you can
-  read. The browser uses a separate session, set up once by pairing. A coding agent's client
-  that Review Master itself starts gets a third kind, made for one session, which opens the
-  assistant's tools and nothing else. The agents' token is the boundary for which repositories
-  can be read: a repository is registered the first time a holder of the token submits a review
-  for it, or you open it with `rvw`, and the daemon can also be restricted to listed
-  directories.
+- **Web pages.** A page from any other origin, including another loopback port, cannot
+  read reviews or drive the daemon. It listens only on loopback and checks the bound
+  host, origin and fetch site. The shell and static files contain no private data.
+  Browser operations require an exact origin and a session header. The client keeps
+  the credential in origin-scoped storage and refuses redirects. Agents use a separate
+  bearer token from a private file.
+- **Other local users.** A private data directory and control socket protect the store
+  and pairing. The launcher passes only a private file's name to the browser. Secrets
+  stay out of process arguments, child environments, HTTP request lines and logs.
+  Each pairing creates a revocable session with a 30-day idle limit. The store keeps
+  its hash, pairing time and public session number. See
+  [installation and pairing](zero-setup.md#installation-and-browser-pairing-proposed).
+  One limit remains. While the daemon is down another user could bind its port and
+  serve a page with access to the same origin's storage. Startup fails loudly if the
+  port is occupied.
+- **Processes running as you.** As with the hooks in
+  [D4](decisions.md#d4-enforcing-a-blocking-review), the separation prevents mistakes.
+  An agent with a shell, or any code it runs as you, can read the store and use the
+  control socket to act as you. There is no security boundary against that process.
+  `rvw sessions --history` shows pairing, last use, revocation or idle expiry and the
+  review and revision ids of delivered responses still in the event log. The audit
+  uses public session numbers. A process with write access to the store can alter it.
+- **Planned access controls.** A coding client launched for the assistant will get a
+  separate credential limited to that session and the assistant's tools. Repository
+  access can later be restricted to listed directories.
 - **No repository code runs.** The parser tier and the attached-index tier never execute anything
   from a repository. When the daemon has to call the `git` binary, it does so with hooks, filters
   and external programs turned off. The live language server tier can run repository code (build
@@ -413,8 +424,6 @@ to contain a hostile one. That limit is stated where it matters, in
 
 **To be specified before the daemon serves code** *(raised by an outside review, 2026-12-11)*:
 
-- how a browser is paired, once, and what a request must carry afterwards. A cookie is not enough
-  by itself, because cookies are shared between ports on the same host;
 - that a path can never lead outside the repository or directory that was opened, symbolic links
   included;
 - how links and images in rendered Markdown are handled, so that showing a document sends nothing

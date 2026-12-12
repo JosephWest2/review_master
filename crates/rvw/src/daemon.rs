@@ -1,11 +1,6 @@
 //! Serialise the lifecycle from the first version check through readiness.
 use std::{
-    env, fs,
-    os::unix::process::CommandExt,
-    path::Path,
-    process::{Command, Stdio},
-    thread,
-    time::Duration,
+    env, fs, os::unix::process::CommandExt, path::Path, process::Stdio, thread, time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -40,7 +35,7 @@ pub async fn ensure_running() -> Result<()> {
         return Ok(());
     }
 
-    let mut command = Command::new(env::current_exe()?);
+    let mut command = crate::daemon_command(env::current_exe()?);
     command
         .args(["serve", "--detached"])
         .current_dir(&dir)
@@ -75,6 +70,35 @@ pub async fn ensure_running() -> Result<()> {
     ready.context("timed out starting rvw serve")?
 }
 
+fn connection_limits() -> Result<rvw_server::Limits> {
+    use rustix::process::{Resource::Nofile, getrlimit, setrlimit};
+    // macOS can report an unlimited hard limit but reject values above
+    // kern.maxfilesperproc. Try progressively smaller raises in that case.
+    let mut limit = getrlimit(Nofile);
+    let current = limit.current.unwrap_or(u64::MAX);
+    let mut target = limit.maximum.unwrap_or(65536);
+    while target > current {
+        limit.current = Some(target);
+        if setrlimit(Nofile, limit).is_ok() {
+            break;
+        }
+        target /= 2;
+    }
+    let files = getrlimit(Nofile).current.unwrap_or(u64::MAX);
+    ensure!(
+        files >= 80,
+        "rvw serve needs at least 80 open files (limit is {files}). Raise the file limit before starting the daemon"
+    );
+    // Budget for the runtime, listeners, SQLite, Git pipes and launch file
+    // even with every handshake and both HTTP transports occupied.
+    let available = files as usize - 32 - control::HANDSHAKES - control::QUEUE;
+    let public = ((available - rvw_server::SHORT_COMMANDS) / 2).min(512);
+    Ok(rvw_server::Limits {
+        public,
+        waits: (available - public - rvw_server::SHORT_COMMANDS).min(4096),
+    })
+}
+
 pub async fn serve(detached: bool) -> Result<()> {
     let dir = data::directory()?;
     if !detached {
@@ -90,6 +114,7 @@ pub async fn serve(detached: bool) -> Result<()> {
 }
 
 async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
+    let limits = connection_limits()?;
     let socket = dir.join("daemon.sock");
     let lock = if detached {
         data::inherited_lock(dir)?
@@ -107,15 +132,28 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let http = rvw_server::bind(build.port).await?;
     let address = http.local_addr()?;
+    let api =
+        rvw_server::Api::open(dir, address.port(), fs::read_to_string(dir.join("token"))?).await?;
     if socket.try_exists()? {
         fs::remove_file(&socket)?;
     }
+    // A crash may have left an unredeemable launch file behind.
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name.starts_with("pair-") && name.ends_with(".html") {
+            fs::remove_file(path)?;
+        }
+    }
     let control = UnixListener::bind(&socket)?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     drop(lock);
     eprintln!("Review Master listening at http://{address}");
 
     let (shutdown, receiver) = oneshot::channel();
-    let server = rvw_server::serve(http, async move {
+    let (private, commands) = tokio::sync::mpsc::channel(control::QUEUE);
+    let server = rvw_server::serve(http, api.clone(), limits, commands, async move {
         let _ = receiver.await;
     });
     tokio::pin!(server);
@@ -126,7 +164,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
         }
         _ = interrupt.recv() => Ok(None),
         _ = terminate.recv() => Ok(None),
-        result = control::wait_for_stop(&control, build.greeting(address.port())) => result.map(Some),
+        result = control::wait_for_stop(&control, build.greeting(address.port()), api, private) => result.map(Some),
     };
     let _ = shutdown.send(());
     // Allow requests to finish, but a stalled HTTP peer cannot block a restart.

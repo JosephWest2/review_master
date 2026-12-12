@@ -14,7 +14,7 @@ impl Store {
         target: Target,
         item: String,
     ) -> Result<()> {
-        let call = Call::with_caller(None, "remove_own_item", key, &(&target, &item))?;
+        let call = Call::with_caller(Caller::Owner, "remove_own_item", key, &(&target, &item))?;
         self.run(move |db| {
             if let Some(result) = call.replay(db)? {
                 return Ok(result);
@@ -68,10 +68,34 @@ impl Store {
         .await
     }
 
-    /// A reader passes no session. Either caller can supply a key.
+    pub async fn add_own_items(
+        &self,
+        key: Option<String>,
+        target: Target,
+        items: Vec<Item>,
+    ) -> Result<Vec<Item>> {
+        self.append(Caller::Owner, key, target, items).await
+    }
+
     pub async fn add_items(
         &self,
-        session: Option<String>,
+        session: String,
+        key: Option<String>,
+        target: Target,
+        items: Vec<Item>,
+    ) -> Result<Vec<Item>> {
+        self.append(
+            Caller::Agent(AgentSession::new(session)?),
+            key,
+            target,
+            items,
+        )
+        .await
+    }
+
+    async fn append(
+        &self,
+        caller: Caller,
         key: Option<String>,
         target: Target,
         items: Vec<Item>,
@@ -79,7 +103,7 @@ impl Store {
         if items.is_empty() {
             return Err(Error::Invalid("Give at least one item to add".into()));
         }
-        let call = Call::with_caller(session, "add_items", key, &(&target, &items))?;
+        let call = Call::with_caller(caller, "add_items", key, &(&target, &items))?;
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
@@ -269,26 +293,22 @@ impl Store {
         key: Option<String>,
         scope: String,
     ) -> Result<()> {
-        self.remove_list(Some(session), key, scope).await
+        self.remove_list(Caller::Agent(AgentSession::new(session)?), key, scope)
+            .await
     }
 
     pub async fn remove_own_reading_list(&self, key: Option<String>, scope: String) -> Result<()> {
-        self.remove_list(None, key, scope).await
+        self.remove_list(Caller::Owner, key, scope).await
     }
 
-    async fn remove_list(
-        &self,
-        session: Option<String>,
-        key: Option<String>,
-        scope: String,
-    ) -> Result<()> {
-        let call = Call::with_caller(session, "remove_reading_list", key, &scope)?;
+    async fn remove_list(&self, caller: Caller, key: Option<String>, scope: String) -> Result<()> {
+        let call = Call::with_caller(caller, "remove_reading_list", key, &scope)?;
         self.run(move |db| {
             if let Some(result) = call.replay(db)? {
                 return Ok(result);
             }
             let list = db.reading_list(&scope)?;
-            if !call.session.is_empty()
+            if matches!(call.caller, Caller::Agent(_))
                 && list
                     .items
                     .iter()

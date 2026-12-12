@@ -66,7 +66,14 @@ struct Request {
 }
 
 fn invalid(e: anyhow::Error) -> core::Error {
-    core::Error::Invalid(diagnostic(&format!("{e:#}")))
+    let message = e.to_string();
+    if message.starts_with("git ") {
+        return core::Error::Invalid(
+            "Cannot read the local Git repository. Check for bad configuration or missing objects."
+                .into(),
+        );
+    }
+    core::Error::Invalid(diagnostic(&message))
 }
 
 impl Operation<'_> {
@@ -106,6 +113,44 @@ impl Operation<'_> {
             (!base.is_null()).then(|| self.read(base)).transpose()?,
         ))
     }
+    // Count line changes only when the entire comparison fits a small
+    // batch. Statistics must not consume the budget for item validation.
+    fn stats(&self, head: &Snapshot, base: &Snapshot) -> Result<Value> {
+        let mut op = self.reader.operation();
+        op.deadline = self.deadline;
+        let view = Comparison::build(&mut op, head, Some(base))?;
+        let files = view.changes.len();
+        let partial = json!({"files":files,"added":null,"removed":null});
+        if files > 256 {
+            return Ok(partial);
+        }
+        let mut size = 0;
+        for path in view.changes.keys() {
+            let (a, b) = view.entries(path);
+            for entry in a.into_iter().chain(b) {
+                if entry.unavailable() || entry.size > MAX_DIFF as u64 {
+                    return Ok(partial);
+                }
+                size += entry.size;
+            }
+        }
+        if size > (8 << 20) {
+            return Ok(partial);
+        }
+        let mut count = || -> Result<Value> {
+            op.load(head, view.changes.keys().filter_map(|p| view.entries(p).1))?;
+            op.load(base, view.changes.keys().filter_map(|p| view.entries(p).0))?;
+            let (mut added, mut removed) = (0, 0);
+            for path in view.changes.keys() {
+                for row in view.render(&mut op, path)?.rows {
+                    added += usize::from(row.base.is_none());
+                    removed += usize::from(row.head.is_none());
+                }
+            }
+            Ok(json!({"files":files,"added":added,"removed":removed}))
+        };
+        Ok(count().unwrap_or(partial))
+    }
     fn prepare(&mut self, payload: Value) -> Result<Prepared> {
         let req: Request = serde_json::from_value(payload)?;
         let head = if req.head == "WORKTREE" {
@@ -115,6 +160,7 @@ impl Operation<'_> {
             self.commit(&id)?
         };
         let mut base = Value::Null;
+        let mut stats = Value::Null;
         if let Some(name) = req.base {
             let requested = self.resolve(&name)?;
             let effective = if req.compare == Compare::Direct {
@@ -129,6 +175,7 @@ impl Operation<'_> {
             let before = self.commit(&effective)?;
             ensure!(before.files != head.files, "no changes between snapshots");
             base = self.save(&before, &name)?;
+            stats = self.stats(&head, &before)?;
             base["requested_commit"] = json!(requested);
             base["compare"] = json!(req.compare);
         }
@@ -146,7 +193,7 @@ impl Operation<'_> {
                 && !head.tree.is_empty()
                 && head.raw_filters.is_empty())
             .then_some(head.tree),
-            payload: json!({"head":after,"base":base}),
+            payload: json!({"head":after,"base":base,"stats":stats}),
             ..Default::default()
         })
     }
@@ -189,8 +236,22 @@ impl Kind for Code {
         }
     }
     fn prepare(&self, request: Prepare<'_>) -> core::Result<Prepared> {
+        let mut payload = request.payload;
+        // Resolve inheritance inside the store's revision plan so a keyed
+        // retry has exactly the original input, even after another revision.
+        if let Some(previous) = request.previous
+            && let Some(fields) = payload.as_object_mut()
+            && let Some(base) = previous.payload["base"].as_object()
+        {
+            fields
+                .entry("base")
+                .or_insert_with(|| base["requested_commit"].clone());
+            fields
+                .entry("compare")
+                .or_insert_with(|| base["compare"].clone());
+        }
         self.reader(request.scope)
-            .and_then(|reader| reader.operation().prepare(request.payload))
+            .and_then(|reader| reader.operation().prepare(payload))
             .map_err(invalid)
     }
     fn prepare_items(

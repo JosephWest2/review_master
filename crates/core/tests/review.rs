@@ -2692,7 +2692,7 @@ async fn review_additions_are_attributed_keyed_and_independent_of_the_answer() {
     for _ in 0..2 {
         let result = db
             .add_items(
-                Some("s".into()),
+                "s".into(),
                 Some("k".into()),
                 on_review(id),
                 vec![item.clone()],
@@ -2706,7 +2706,7 @@ async fn review_additions_are_attributed_keyed_and_independent_of_the_answer() {
     }
     assert!(matches!(
         db.add_items(
-            Some("s".into()),
+            "s".into(),
             Some("k".into()),
             on_review(id),
             vec![extra("x")]
@@ -2715,17 +2715,12 @@ async fn review_additions_are_attributed_keyed_and_independent_of_the_answer() {
         Err(Error::KeyConflict)
     ));
     approve(&db, id, 1).await;
-    db.add_items(
-        Some("other".into()),
-        None,
-        on_review(id),
-        vec![extra("third")],
-    )
-    .await
-    .unwrap();
+    db.add_items("other".into(), None, on_review(id), vec![extra("third")])
+        .await
+        .unwrap();
     clock.advance(15_000);
     assert_eq!(db.get(id).await.unwrap().status, Status::Responded);
-    db.add_items(None, None, on_review(id), vec![extra("")])
+    db.add_own_items(None, on_review(id), vec![extra("")])
         .await
         .unwrap();
     let view = db.view(id, None).await.unwrap();
@@ -2765,19 +2760,14 @@ async fn review_additions_are_attributed_keyed_and_independent_of_the_answer() {
     );
     db.close(id).await.unwrap();
     assert!(matches!(
-        db.add_items(None, None, on_review(id), vec![extra("new")])
+        db.add_own_items(None, on_review(id), vec![extra("new")])
             .await,
         Err(Error::Conflict(Conflict::Ended))
     ));
     db.remove(id).await.unwrap();
     assert!(matches!(
-        db.add_items(
-            Some("s".into()),
-            Some("k".into()),
-            on_review(id),
-            vec![item]
-        )
-        .await,
+        db.add_items("s".into(), Some("k".into()), on_review(id), vec![item])
+            .await,
         Err(Error::Removed)
     ));
 }
@@ -2796,7 +2786,7 @@ async fn invalid_additions_leave_the_list_and_events_alone() {
         vec![extra(""), extra("")],
     ] {
         assert!(matches!(
-            db.add_items(None, None, on_review(id), items).await,
+            db.add_own_items(None, on_review(id), items).await,
             Err(Error::Invalid(_))
         ));
     }
@@ -2807,14 +2797,14 @@ async fn invalid_additions_leave_the_list_and_events_alone() {
     );
     db.revise("s".into(), None, next(id)).await.unwrap();
     assert!(matches!(
-        db.add_items(None, None, on_review(id), vec![extra("x")])
+        db.add_own_items(None, on_review(id), vec![extra("x")])
             .await,
         Err(Error::Conflict(Conflict::Stale(_)))
     ));
     db.withdraw("s".into(), None, id).await.unwrap();
     assert!(matches!(
         db.add_items(
-            Some("s".into()),
+            "s".into(),
             None,
             Target::Review {
                 review: id,
@@ -2835,7 +2825,7 @@ async fn an_append_during_revision_preparation_is_mapped_and_checked_like_submit
         .unwrap();
     let id = submit(&db, "a").await;
     let (release, task) = paused_revision(&db, &kind, id).await;
-    db.add_items(None, None, on_review(id), vec![extra("late")])
+    db.add_own_items(None, on_review(id), vec![extra("late")])
         .await
         .unwrap();
     db.check(id, 1, "late".into(), true).await.unwrap();
@@ -2886,7 +2876,7 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     assert!(matches!(
-        db.add_items(None, None, repo_target(), vec![extra("x")])
+        db.add_own_items(None, repo_target(), vec![extra("x")])
             .await,
         Err(Error::Missing(Missing::ReadingList))
     ));
@@ -2898,11 +2888,11 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     db.check_list_item("example".into(), "a".into(), true)
         .await
         .unwrap();
-    db.add_items(None, None, repo_target(), vec![extra("b")])
+    db.add_own_items(None, repo_target(), vec![extra("b")])
         .await
         .unwrap();
     db.add_items(
-        Some("other".into()),
+        "other".into(),
         Some("append".into()),
         repo_target(),
         vec![extra("c")],
@@ -2958,7 +2948,7 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     assert_eq!(json!(view.list.items[0].added_by), json!({"by":"human"}));
     assert_eq!(view.list.title, "New");
     db.add_items(
-        Some("other".into()),
+        "other".into(),
         Some("append".into()),
         repo_target(),
         vec![extra("c")],
@@ -3041,7 +3031,7 @@ async fn repository_list_validation_and_events_are_atomic_and_scoped() {
     )
     .unwrap();
     assert!(
-        db.add_items(None, None, repo_target(), vec![extra("b")])
+        db.add_own_items(None, repo_target(), vec![extra("b")])
             .await
             .is_err()
     );
@@ -3155,7 +3145,7 @@ async fn addition_refuses_a_replaced_or_removed_repository_list() {
         let worker = db.clone();
         let (release, task) = pause_items(&kind, async move {
             worker
-                .add_items(None, None, repo_target(), vec![extra("late")])
+                .add_own_items(None, repo_target(), vec![extra("late")])
                 .await
         })
         .await;
@@ -3194,7 +3184,7 @@ async fn addition_rechecks_the_review_revision_at_commit() {
     let worker = db.clone();
     let (release, task) = pause_items(&kind, async move {
         worker
-            .add_items(None, None, on_review(id), vec![extra("late")])
+            .add_own_items(None, on_review(id), vec![extra("late")])
             .await
     })
     .await;
@@ -3218,7 +3208,7 @@ async fn amendment_refuses_an_intervening_unread_addition() {
         worker.amend("s".into(), None, edit).await
     })
     .await;
-    db.add_items(None, None, on_review(id), vec![extra("late")])
+    db.add_own_items(None, on_review(id), vec![extra("late")])
         .await
         .unwrap();
     release.send(()).unwrap();
@@ -3243,7 +3233,7 @@ async fn repository_addition_numbers_after_existing_items() {
     list.items[0].id.clear();
     db.set_reading_list("s".into(), None, list).await.unwrap();
     let added = db
-        .add_items(None, None, repo_target(), vec![extra("")])
+        .add_own_items(None, repo_target(), vec![extra("")])
         .await
         .unwrap();
     assert_eq!(added[0].id, "it_2");
@@ -3255,34 +3245,19 @@ async fn concurrent_additions(first: &'static str, second: &str) {
     let worker = db.clone();
     let (release, task) = pause_items(&kind, async move {
         worker
-            .add_items(
-                Some("first".into()),
-                None,
-                on_review(id),
-                vec![extra(first)],
-            )
+            .add_items("first".into(), None, on_review(id), vec![extra(first)])
             .await
     })
     .await;
-    db.add_items(
-        Some("second".into()),
-        None,
-        on_review(id),
-        vec![extra(second)],
-    )
-    .await
-    .unwrap();
+    db.add_items("second".into(), None, on_review(id), vec![extra(second)])
+        .await
+        .unwrap();
     release.send(()).unwrap();
     let result = task.await.unwrap();
     if first.is_empty() && matches!(result, Err(Error::Conflict(Conflict::Stale(_)))) {
-        db.add_items(
-            Some("first".into()),
-            None,
-            on_review(id),
-            vec![extra(first)],
-        )
-        .await
-        .unwrap();
+        db.add_items("first".into(), None, on_review(id), vec![extra(first)])
+            .await
+            .unwrap();
     } else {
         result.unwrap();
     }
@@ -3336,7 +3311,7 @@ fn assert_reader_items(items: &[Item]) {
 async fn explicit_review_lists_keep_reader_targets_and_progress() {
     let db = Clock::default().memory().await;
     let id = submit(&db, "a").await;
-    db.add_items(None, None, on_review(id), reader_pair())
+    db.add_own_items(None, on_review(id), reader_pair())
         .await
         .unwrap();
     for item in ["mine", "other"] {
@@ -3387,7 +3362,7 @@ async fn explicit_repository_list_keeps_reader_targets_and_progress() {
     db.set_reading_list("s".into(), None, list.clone())
         .await
         .unwrap();
-    db.add_items(None, None, repo_target(), reader_pair())
+    db.add_own_items(None, repo_target(), reader_pair())
         .await
         .unwrap();
     for item in ["a", "mine", "other"] {
@@ -3413,7 +3388,7 @@ async fn explicit_revision_remerges_but_repository_replacement_refuses_stale_lis
         worker.revise("s".into(), None, revision).await
     })
     .await;
-    db.add_items(None, None, on_review(id), reader_pair())
+    db.add_own_items(None, on_review(id), reader_pair())
         .await
         .unwrap();
     release.send(()).unwrap();
@@ -3431,7 +3406,7 @@ async fn explicit_revision_remerges_but_repository_replacement_refuses_stale_lis
             .await
     })
     .await;
-    db.add_items(None, None, repo_target(), reader_pair())
+    db.add_own_items(None, repo_target(), reader_pair())
         .await
         .unwrap();
     release.send(()).unwrap();
@@ -3457,12 +3432,12 @@ async fn reader_keys_replay_separately_from_agent_sessions() {
     let key = Some("key".to_owned());
     for _ in 0..2 {
         let items = db
-            .add_items(None, key.clone(), on_review(id), vec![extra("mine")])
+            .add_own_items(key.clone(), on_review(id), vec![extra("mine")])
             .await
             .unwrap();
         assert_eq!(json!(items[0].added_by), json!({"by":"human"}));
         db.add_items(
-            Some("human".into()),
+            "human".into(),
             key.clone(),
             on_review(id),
             vec![extra("agent")],
@@ -3471,12 +3446,12 @@ async fn reader_keys_replay_separately_from_agent_sessions() {
         .unwrap();
     }
     assert!(matches!(
-        db.add_items(None, key.clone(), on_review(id), vec![extra("other")])
+        db.add_own_items(key.clone(), on_review(id), vec![extra("other")])
             .await,
         Err(Error::KeyConflict)
     ));
     assert!(matches!(
-        db.add_items(Some(String::new()), key, on_review(id), vec![extra("mine")])
+        db.add_items(String::new(), key, on_review(id), vec![extra("mine")])
             .await,
         Err(Error::Invalid(_))
     ));
@@ -3538,7 +3513,7 @@ async fn amendments_keep_advice_in_receipts_and_preserve_pin_warnings() {
 async fn owner_normalised_review_matches() {
     let db = Clock::default().memory().await;
     let id = submit(&db, "a").await;
-    db.add_items(None, None, on_review(id), reader_pair())
+    db.add_own_items(None, on_review(id), reader_pair())
         .await
         .unwrap();
     let mut edit = amendment(id);
@@ -3570,7 +3545,7 @@ async fn owner_normalised_scope_matches() {
     db.set_reading_list("s".into(), None, list.clone())
         .await
         .unwrap();
-    db.add_items(None, None, repo_target(), reader_pair())
+    db.add_own_items(None, repo_target(), reader_pair())
         .await
         .unwrap();
     list.items = replacement_items();
@@ -3587,7 +3562,7 @@ async fn owner_normalised_scope_matches() {
 async fn owner_first_matching_note_wins() {
     let db = Clock::default().memory().await;
     let id = submit(&db, "a").await;
-    db.add_items(None, None, on_review(id), reader_pair())
+    db.add_own_items(None, on_review(id), reader_pair())
         .await
         .unwrap();
     let mut edit = amendment(id);
@@ -3607,7 +3582,7 @@ async fn owner_first_matching_note_wins() {
 async fn owner_id_from_get_review_keeps_mapped_target() {
     let db = Clock::default().memory().await;
     let id = submit(&db, "a").await;
-    db.add_items(None, None, on_review(id), reader_pair())
+    db.add_own_items(None, on_review(id), reader_pair())
         .await
         .unwrap();
     let mut rev = next(id);
@@ -3624,7 +3599,7 @@ async fn owner_comment_does_not_invalidate_addition() {
     let worker = db.clone();
     let (release, task) = pause_items(&kind, async move {
         worker
-            .add_items(None, None, on_review(id), reader_pair())
+            .add_own_items(None, on_review(id), reader_pair())
             .await
     })
     .await;
@@ -3658,11 +3633,11 @@ async fn owner_scope_generated_ids_cannot_race() {
     let worker = db.clone();
     let (release, task) = pause_items(&kind, async move {
         worker
-            .add_items(None, None, repo_target(), vec![extra("")])
+            .add_own_items(None, repo_target(), vec![extra("")])
             .await
     })
     .await;
-    db.add_items(None, None, repo_target(), vec![extra("")])
+    db.add_own_items(None, repo_target(), vec![extra("")])
         .await
         .unwrap();
     release.send(()).unwrap();
@@ -3686,8 +3661,7 @@ async fn owner_id_checked_after_preparation() {
     .await
     .unwrap();
     assert!(matches!(
-        db.add_items(None, None, repo_target(), vec![extra("")])
-            .await,
+        db.add_own_items(None, repo_target(), vec![extra("")]).await,
         Err(Error::Invalid(_))
     ));
 }
@@ -3710,7 +3684,7 @@ async fn owner_scope_kind_cannot_change() {
     db.set_reading_list("s".into(), None, reading_list())
         .await
         .unwrap();
-    db.add_items(None, None, repo_target(), reader_pair())
+    db.add_own_items(None, repo_target(), reader_pair())
         .await
         .unwrap();
     let mut list = reading_list();
@@ -3725,7 +3699,7 @@ async fn owner_scope_kind_cannot_change() {
 async fn owner_removes_review_item_and_check() {
     let db = Clock::default().memory().await;
     let id = submit(&db, "a").await;
-    db.add_items(None, None, on_review(id), reader_pair())
+    db.add_own_items(None, on_review(id), reader_pair())
         .await
         .unwrap();
     db.check(id, 1, "mine".into(), true).await.unwrap();
@@ -3752,7 +3726,7 @@ async fn owner_removes_repository_item_and_check() {
     db.set_reading_list("s".into(), None, reading_list())
         .await
         .unwrap();
-    db.add_items(None, None, repo_target(), reader_pair())
+    db.add_own_items(None, repo_target(), reader_pair())
         .await
         .unwrap();
     db.check_list_item("example".into(), "mine".into(), true)
@@ -3771,7 +3745,7 @@ async fn owner_vanished_target_stays_unread_with_or_without_replacement() {
     for replacement in [None, Some(vec![])] {
         let db = Clock::default().memory().await;
         let id = submit(&db, "a").await;
-        db.add_items(None, None, on_review(id), reader_pair())
+        db.add_own_items(None, on_review(id), reader_pair())
             .await
             .unwrap();
         db.check(id, 1, "mine".into(), true).await.unwrap();
@@ -3797,7 +3771,7 @@ async fn repository_replacement_cannot_resurrect_a_removed_owner_item() {
     db.set_reading_list("s".into(), None, reading_list())
         .await
         .unwrap();
-    db.add_items(None, None, repo_target(), reader_pair())
+    db.add_own_items(None, repo_target(), reader_pair())
         .await
         .unwrap();
     let worker = db.clone();
@@ -3869,4 +3843,16 @@ async fn permanent_pin_failure_is_reported_once_and_replayed_without_retry() {
         assert_eq!(saved.revision.warnings, [warning]);
         assert_eq!(kind.pin_calls.load(Ordering::SeqCst), 1);
     }
+}
+
+#[tokio::test]
+async fn answered_review_points_to_submit_revision() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "answered").await;
+    approve(&db, id, 1).await;
+    clock.advance(15_000);
+    assert_eq!(db.get(id).await.unwrap().status, Status::Responded);
+    let error = db.amend("s".into(), None, amendment(id)).await.unwrap_err();
+    assert!(error.to_string().contains("submit_revision"), "{error}");
 }

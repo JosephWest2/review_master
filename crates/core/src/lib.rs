@@ -3,6 +3,8 @@
 //! Open one [Store] per daemon and clone it into request handlers. A single
 //! worker owns SQLite and runs deadlines even if there are no requests.
 //! All public operations complete after commit. A wait never occupies the worker.
+mod browsers;
+pub use browsers::*;
 mod effects;
 mod kind;
 mod lists;
@@ -106,7 +108,7 @@ pub enum Conflict {
     ReaderItems,
     #[error("Review has ended")]
     Ended,
-    #[error("That revision already has an answer")]
+    #[error("That revision already has an answer. Use submit_revision to send a new revision.")]
     Answered,
     #[error("Thread is not open")]
     ThreadNotOpen,
@@ -218,7 +220,12 @@ fn connect(path: &Path) -> Result<Connection> {
         return Err(Error::MissingTable("reading_lists"));
     }
     tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
+        "CREATE TABLE IF NOT EXISTS scopes(name TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS browsers(
+           id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB NOT NULL,
+           paired INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS browser_expiry ON browsers(expires);
+         CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
     tx.commit()?;
@@ -242,6 +249,7 @@ struct Db {
     now: Time,
     deliveries: BTreeMap<Id, Backoff>,
     claim_retry: Backoff,
+    browser_retry: Backoff,
     notify: watch::Sender<()>,
     changed: Cell<bool>,
     #[cfg(test)]
@@ -272,6 +280,7 @@ impl Store {
                         now: (settings.clock)(),
                         deliveries: BTreeMap::new(),
                         claim_retry: Backoff::default(),
+                        browser_retry: Backoff::default(),
                         settings,
                         notify,
                         changed: Cell::new(false),
@@ -315,6 +324,16 @@ impl Store {
         self.dispatch(move |db| db.transaction(f)).await
     }
 
+    /// Remember scopes even when the first operation just reads policy.
+    pub async fn register_scope(&self, scope: String) -> Result<()> {
+        self.run(move |db| {
+            db.sql
+                .execute("INSERT OR IGNORE INTO scopes VALUES(?)", [scope])?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Keep the store clock. Existing holds keep their original deadlines.
     pub async fn update_settings(&self, settings: Settings) -> Result<()> {
         self.dispatch(move |db| {
@@ -338,10 +357,40 @@ impl Store {
     }
 }
 
+// Only owner operations construct Owner. Agent names, including "human",
+// always belong to the agent namespace.
+enum Caller {
+    Owner,
+    Agent(AgentSession),
+}
+
+pub struct AgentSession(String);
+impl AgentSession {
+    pub fn new(name: String) -> Result<Self> {
+        if name.trim().is_empty() {
+            return Err(Error::Invalid("A session is required".into()));
+        }
+        Ok(Self(name))
+    }
+    pub fn into_name(self) -> String {
+        self.0
+    }
+}
+
+impl Caller {
+    // Preserve the on-disk key namespace of pre-existing owner calls.
+    fn key_namespace(&self) -> &str {
+        match self {
+            Self::Owner => "",
+            Self::Agent(s) => &s.0,
+        }
+    }
+}
+
 /// Both preflight and commit check the key. A concurrent retry may have
 /// completed while this request was preparing its subject.
 struct Call {
-    session: String,
+    caller: Caller,
     tool: &'static str,
     key: Option<String>,
     input: Value,
@@ -354,21 +403,15 @@ impl Call {
         key: Option<String>,
         input: &impl Serialize,
     ) -> Result<Self> {
-        Self::with_caller(Some(session), tool, key, input)
+        Self::with_caller(Caller::Agent(AgentSession::new(session)?), tool, key, input)
     }
 
     fn with_caller(
-        session: Option<String>,
+        caller: Caller,
         tool: &'static str,
         key: Option<String>,
         input: &impl Serialize,
     ) -> Result<Self> {
-        // The empty session is reserved for the reader's keys. It never
-        // participates in agent claims or heartbeats.
-        if session.as_ref().is_some_and(|s| s.trim().is_empty()) {
-            return Err(Error::Invalid("A session is required".into()));
-        }
-        let session = session.unwrap_or_default();
         if key.as_ref().is_some_and(|k| k.trim().is_empty()) {
             return Err(Error::Invalid(
                 "Omit the key or give it a nonempty name".into(),
@@ -380,34 +423,40 @@ impl Call {
             Value::Null
         };
         Ok(Self {
-            session,
+            caller,
             tool,
             key,
             input,
         })
     }
 
-    fn author(&self) -> Author {
-        if self.session.is_empty() {
-            return Author::Human {
-                assistant_drafted: false,
-            };
+    fn agent_name(&self) -> &str {
+        match &self.caller {
+            Caller::Agent(session) => &session.0,
+            Caller::Owner => unreachable!("agent-only operation"),
         }
-        Author::Agent {
-            session: self.session.clone(),
+    }
+    fn author(&self) -> Author {
+        match &self.caller {
+            Caller::Owner => Author::Human {
+                assistant_drafted: false,
+            },
+            Caller::Agent(session) => Author::Agent {
+                session: session.0.clone(),
+            },
         }
     }
 
     fn actor(&self) -> String {
-        if self.session.is_empty() {
-            return "human".into();
+        match &self.caller {
+            Caller::Owner => "human".into(),
+            Caller::Agent(session) => format!("agent:{}", session.0),
         }
-        format!("agent:{}", self.session)
     }
 
     fn replay<T: DeserializeOwned>(&self, db: &Db) -> Result<Option<T>> {
-        if !self.session.is_empty() {
-            db.touch(&self.session)?;
+        if let Caller::Agent(session) = &self.caller {
+            db.touch(&session.0)?;
         }
         let Some(key) = &self.key else {
             return Ok(None);
@@ -416,7 +465,7 @@ impl Call {
             .sql
             .query_row(
                 "SELECT input,result FROM calls WHERE session=? AND tool=? AND key=?",
-                params![self.session, self.tool, key],
+                params![self.caller.key_namespace(), self.tool, key],
                 |r| Ok((r.get::<_, Value>(0)?, r.get::<_, Value>(1)?)),
             )
             .optional()?;
@@ -437,7 +486,7 @@ impl Call {
             db.sql.execute(
                 "INSERT INTO calls VALUES(?,?,?,?,?,?)",
                 params![
-                    self.session,
+                    self.caller.key_namespace(),
                     self.tool,
                     key,
                     owner,
@@ -531,11 +580,18 @@ impl Db {
                 "SELECT min(t) FROM (SELECT min(due) t FROM responses WHERE due IS NOT NULL
              AND review NOT IN (SELECT value FROM json_each(?))
              UNION ALL SELECT max(?,min(expires)) FROM threads WHERE expires IS NOT NULL
+             UNION ALL SELECT max(?,min(expires)) FROM browsers
              UNION ALL SELECT ?)",
             )?
-            .query_row(params![json!(failed), self.claim_retry.next, retry], |r| {
-                r.get(0)
-            })?)
+            .query_row(
+                params![
+                    json!(failed),
+                    self.claim_retry.next,
+                    self.browser_retry.next,
+                    retry
+                ],
+                |r| r.get(0),
+            )?)
     }
 
     fn end_delivery_retry(&mut self, id: Id, outcome: &str) {
@@ -548,6 +604,17 @@ impl Db {
         #[cfg(test)]
         if self.panic_on_expire.replace(false) {
             panic!("fault in expire");
+        }
+        if self.now >= self.browser_retry.next {
+            match guarded(|| self.transaction(|db| db.expire_browsers())) {
+                Ok(()) => self.browser_retry = Backoff::default(),
+                Err(error) => {
+                    if self.browser_retry.delay == 0 {
+                        eprintln!("Browser expiry failed, retrying: {error}");
+                    }
+                    self.browser_retry.fail(self.now);
+                }
+            }
         }
         let ids = self
             .sql
@@ -666,6 +733,38 @@ mod tests {
             .dispatch(|db| {
                 // Undo after a backwards clock step can leave a retry without a hold.
                 db.deliveries.insert(42, Backoff::default());
+                db.expire()?;
+                assert_eq!(db.next_deadline()?, None);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_browser_expiry_does_not_block_claims_or_spin() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        store
+            .dispatch(|db| {
+                db.sql.execute_batch(
+                    "INSERT INTO browsers(digest,paired,last_used,expires) VALUES(zeroblob(32),0,0,0);
+                     INSERT INTO threads(scope,kind,intent,state,original,claimed_by,expires)
+                     VALUES('x','x','x','x','x','s',0);
+                     CREATE TRIGGER fail_browser BEFORE DELETE ON browsers
+                     BEGIN SELECT RAISE(ABORT,'fault'); END;",
+                )?;
+                db.expire()?;
+                assert!(
+                    !db.sql
+                        .prepare("SELECT 1 FROM threads WHERE claimed_by IS NOT NULL")?
+                        .exists([])?
+                );
+                assert!(db.browser_retry.next > db.now);
+                assert_eq!(db.next_deadline()?, Some(db.browser_retry.next));
+                db.sql.execute_batch("DROP TRIGGER fail_browser")?;
+                db.now = db.browser_retry.next;
                 db.expire()?;
                 assert_eq!(db.next_deadline()?, None);
                 Ok(())

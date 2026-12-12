@@ -115,7 +115,7 @@ impl Store {
                         input.scope,
                         input.kind,
                         input.agent,
-                        call.session,
+                        call.agent_name(),
                         input.follows,
                         mode == Mode::Blocking,
                         db.settings.hold_comments,
@@ -175,7 +175,7 @@ impl Store {
                     Some(o) => sets.resolve(base.review.mode, Some(o))?,
                     None => base.revision.options.clone(),
                 };
-                let threads = db.remap_inputs(&base.review, &input.addresses, &call.session)?;
+                let threads = db.remap_inputs(&base.review, &input.addresses, call.agent_name())?;
                 Ok(Continue((call, base, sets, options, threads, input)))
             })
             .await?;
@@ -272,7 +272,10 @@ impl Store {
                     return Ok(Break(result));
                 }
                 let base = db.snapshot(id)?;
-                if base.review.latest_revision != n || base.review.response.is_some() {
+                if base.review.response.is_some() && base.review.latest_revision == n {
+                    return Err(Conflict::Answered.into());
+                }
+                if base.review.latest_revision != n {
                     return Err(Conflict::Stale(Box::new(base.review)).into());
                 }
                 if let Some(items) = &input.items {
@@ -316,7 +319,7 @@ impl Store {
             }
             let review = base.check(db)?;
             if review.response.is_some() {
-                return Err(Conflict::Stale(Box::new(review)).into());
+                return Err(Conflict::Answered.into());
             }
             let mut revision = db.revision(id, n)?;
             if prepared.is_some() && revision.items != base.revision.items {
@@ -418,6 +421,18 @@ impl Store {
         note: Option<String>,
         data: Value,
     ) -> Result<()> {
+        self.respond_from(None, id, n, option, note, data).await
+    }
+
+    pub async fn respond_from(
+        &self,
+        browser: Option<Browser>,
+        id: Id,
+        n: u32,
+        option: String,
+        note: Option<String>,
+        data: Value,
+    ) -> Result<()> {
         self.change_hold(id, "hold replaced", move |db| {
             let review = db.active(id)?;
             db.ensure_delivered(id)?;
@@ -441,6 +456,7 @@ impl Store {
                 return Err(Error::Precondition(Precondition::ReadAllItems));
             }
             let response = Response {
+                browser_session: browser.map(|b| b.id()),
                 revision: n,
                 option: choice.clone(),
                 note,
@@ -903,7 +919,7 @@ impl RevisionPlan {
                 id,
                 "system",
                 "review.mode_changed",
-                json!({"mode":mode,"cause":call.session}),
+                json!({"mode":mode,"cause":call.agent_name()}),
             )?;
         }
         db.insert_revision(id, &revision, &storage)?;
@@ -931,7 +947,7 @@ impl RevisionPlan {
             "revision.added",
             json!({"revision":number,"notes":revision.notes,"carried":carried}),
         )?;
-        db.move_threads(&review, number, &call.session, &addresses, mapped)?;
+        db.move_threads(&review, number, call.agent_name(), &addresses, mapped)?;
         call.save(
             db,
             Some(id),

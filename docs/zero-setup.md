@@ -25,8 +25,8 @@ Three consequences:
 ```mermaid
 flowchart TB
     i1["Install one binary"] --> i2["Run: rvw install"]
-    i2 --> i3["Detected agent clients get the MCP server added<br/>after you confirm"]
-    i3 --> i4["The daemon is registered to start on demand<br/>the UI opens once, pairing the browser"]
+    i2 --> i3["Detected agent clients get the MCP server added"]
+    i3 --> i4["Start the daemon on demand<br/>open the UI once to pair the browser"]
     i4 --> u1["An agent calls submit_review with a repository path"]
     u1 --> u2["The daemon starts if it is not running"]
     u2 --> u3["The repository is registered automatically"]
@@ -35,10 +35,82 @@ flowchart TB
     u5 --> u6["You open it: diff, highlighting, go-to-definition all work"]
 ```
 
-`rvw install` is the only setup command. It finds the agent clients on the machine and adds the MCP
-server to each, registers the daemon to start on demand, and opens the UI once so that the browser
-is paired. It asks before changing another program's configuration, and each part can also be done
-by hand.
+### Installation and browser pairing (proposed)
+
+`rvw install --dry-run` shows the proposed entries and browser action without writing,
+starting the daemon or launching a browser. `rvw install` applies the plan and runs
+`rvw open`. To install by hand, register the absolute executable as a stdio server
+with the argument `mcp`, then run `rvw open`.
+
+| Client | User file and override | Entry |
+| --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/mcp#user-scope) | `.claude.json` in the home directory or in [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) when set | `mcpServers.review_master` with `type: stdio` |
+| [Codex](https://developers.openai.com/codex/mcp/) | `config.toml` in `CODEX_HOME` (default `.codex` under home) | `mcp_servers.review_master` |
+| [Antigravity CLI](https://antigravity.google/docs/mcp/) | `.gemini/config/mcp_config.json` under home | `mcpServers.review_master` |
+| [Gemini CLI](https://geminicli.com/docs/reference/configuration/) | `.gemini/settings.json` under `GEMINI_CLI_HOME` (default home) | `mcpServers.review_master` |
+
+The installer looks for the client directories, including `.claude`, or Claude's user
+file. Antigravity uses the `.gemini/config` directory. The older Gemini CLI must also
+have a `gemini` executable on PATH for installation, since both clients use `.gemini`.
+If Gemini CLI is no longer on PATH, reinstalling removes its old entry only if it
+still matches the receipt. The installer reports removals and says when it finds no clients.
+For Claude Code the installer edits just the user entry and reads it back to verify
+the command, arguments and environment at that moment. Restart Claude Code if it is
+running. It may rewrite the file. If the entry disappears or verification fails,
+quit the client and rerun `rvw install`.
+All entries specify the absolute command, arguments and the non-secret `HOME`,
+`XDG_DATA_HOME` and `RVW_PORT` in `env`. Git still needs to be on the client's path.
+Codex offers explicit forwarding through `env_vars`, [Gemini filters inherited
+variables](https://geminicli.com/docs/tools/mcp-server/) and Claude Code supports
+explicit `--env` values. No client needs to forward `RVW_SESSION`. Supply a stable
+`caller` argument when the client doesn't pass it.
+
+TOML comments and unrelated bytes stay in place. JSON may start with a UTF-8 byte-order
+mark. Comments in JSON stop the plan with an error. The installer skips linked and
+special files, validates all edits first and stages them beside the originals. Each
+replacement is atomic. A later write failure triggers rollback, leaving concurrent
+user edits alone. A crash can interrupt a multi-file update. A private `installed.json`
+receipt identifies managed entries and newly created files. Repeat installation repairs
+a moved command. `rvw uninstall [--dry-run]` removes managed entries, preserving custom
+servers, review data and browser sessions.
+
+**Browser access and threat model (proposed).** `rvw open [review]` asks the private
+control socket for a single-use ticket. The daemon writes a mode `0600` HTML file in
+the mode `0700` data directory. Only its path reaches `xdg-open` or `open`. It navigates
+to the public pairing page with the ticket in a fragment. The client immediately clears
+the fragment from the address bar and posts the ticket in the body. Browser history
+can retain the original `/pair#…` entry in Chrome and Firefox. After pairing, its ticket
+is already spent. Redemption, replacement or the 60-second deadline removes the file.
+The next start cleans up after a crash.
+
+The desktop may accept the request without opening a window. Open the printed file
+in your browser by hand if needed. A Snap or Flatpak browser may be unable to read
+the file. Use a browser with access to the data directory, keeping the file private.
+If launching fails after installation, the client changes remain in place. Run
+`rvw open` to try again or get a fresh file.
+Review links contain only ids. The viewer is separate work.
+
+A page on another origin cannot use the API or read reviews. The daemon checks Host,
+Origin and fetch site. Only a top-level navigation can reach the public pairing page
+across sites. Pairing and owner POSTs require the exact origin. Each pairing returns
+a fresh random credential, kept in origin-scoped local storage and sent only in
+`X-Rvw-Browser` on same-origin owner requests. Cookies would reach every loopback
+port. The server stores only a hash of the secret. A session expires after 30 days
+without authenticated use. `rvw sessions` lists active ids, pairing times, last use
+and expiry in Unix milliseconds. Use `rvw sessions revoke 3` or `rvw sessions revoke all`
+to invalidate one or all. Revoking all also cancels any unused ticket. Pair again with
+`rvw open`. Use `rvw sessions --history` for past sessions and the review and revision
+ids of their delivered responses. End times for sessions removed before auditing
+was added are unknown.
+
+Other unprivileged users cannot access the store, agent token or private socket.
+No credential is passed in process arguments, child environments, request lines or
+logs. While the daemon is down another user could take the port and serve a page on
+the same origin. The daemon reports an occupied port and refuses to start.
+As with [D4's hooks](decisions.md#d4-enforcing-a-blocking-review), a process running
+as you, including an agent with a shell and any code it runs, can act as you by using
+the socket or changing the store. Separate entry points prevent accidental approvals.
+The event log records when each browser paired and which session made each response.
 
 ### The daemon's lifecycle
 
@@ -48,16 +120,33 @@ run locally even when startup would fail. `rvw stop` shuts down either kind and 
 nothing is running. SIGINT and SIGTERM also request an orderly shutdown.
 
 A startup lock serialises concurrent commands. A private Unix socket carries the daemon's
-semantic version, executable hash, listening port and shutdown requests. A newer command
-replaces an older daemon. At the same version a changed executable or a different requested
-port also triggers replacement. A command reuses a matching or newer daemon, and an explicit
-`rvw serve` reports that it is already running in that case.
+semantic version, executable hash, listening port and shutdown requests. CLI and
+MCP requests use HTTP over this same socket with the usual token and request checks.
+The daemon tries to raise its open-file limit and needs at least 80. It sets aside
+32 descriptors for local work, 16 for control connections, four for queued commands
+and 12 for short private requests. Half the remainder (rounded down, at most 512)
+is for loopback connections. Excess loopback connections close immediately. The rest
+allows up to 4,096 held private waits. When all those waits are occupied, another
+wait checks for events immediately and returns the usual timeout with its cursor
+if there are none. This leaves room for commands such as `rvw gate` even when the
+browser listener is full.
+
+The HTTP buffer for request headers is 16 KiB. Idle connections, including keep-alive,
+get five seconds to send the next request headers. The daemon drops a connection after
+five seconds without progress on a blocked write. Waiting for feedback or for the next
+event does not start that timer.
+
+A newer command replaces an older daemon. At the same version a changed executable or a
+different requested port also triggers replacement. A command reuses a matching or newer
+daemon, and an explicit `rvw serve` reports that it is already running in that case.
 
 The default address is `http://127.0.0.1:4810`. The client is at `/` and `GET /health` returns
 `ok`. Set `RVW_PORT` to select a port. If it is occupied, the command reports the conflict.
 Tests explicitly request port zero to let the OS choose a free port. Each user has a private
 `review-master` directory under XDG data home on Linux or Application Support on macOS. It
 holds the lock, socket and a random 32-byte agent token stored as hex with mode `0600`.
+Browser session hashes and review state live in
+`reviews.sqlite` and immutable snapshot objects under `objects` *(proposed)*.
 The detached daemon writes stderr to `daemon.log`, starting over when it reaches 1 MiB.
 
 **Later, with a service manager.** A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
@@ -73,7 +162,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | --- | --- | --- |
 | **Languages** | Every file's language is detected from its name, extension and first line. Grammars and queries for all supported languages are compiled into the binary. | `.gitattributes` overrides are honoured. |
 | **Navigation** | Go-to-definition, go-to-implementation, find-references and outlines come from the built-in parser tier for every language at the Navigate level or above ([the list](code-intelligence.md#languages)). The rest are highlighted. No toolchain is used. | More precision from a precise index. One that already exists in the project is used automatically. Where a language tool and a built project are already on the machine, building one is offered in one click. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there). |
-| **Repositories** | A repository is registered the first time an agent submits a review for it, or the first time you open it with `rvw`. | Restrict the daemon to listed directories. |
+| **Repositories** | Naming a subdirectory registers the working tree root. Linked worktrees have separate review scopes. | Restrict the daemon to listed directories. |
 | **The daemon** | The MVP starts it on demand at a fixed default port and reports conflicts to keep links stable. Service registration with `rvw install` comes later. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |
 | **The browser** | `rvw install` opens the UI once, which pairs the browser with the daemon. Links work from then on. | |

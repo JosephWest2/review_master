@@ -1,0 +1,558 @@
+use super::*;
+use axum::{
+    body::Bytes,
+    extract::{FromRequest, Path, State},
+    http::HeaderMap,
+    routing::post,
+};
+use rvw_core::{Error, Settings, Store};
+use rvw_git::{Code, DirectoryStore};
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use constant_time_eq::constant_time_eq;
+use tokio::time::Instant;
+
+struct Grant {
+    ticket: String,
+    expires: Instant,
+    _file: tempfile::TempPath,
+}
+
+fn random_key() -> Result<String> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random)?;
+    Ok(random.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[derive(Clone)]
+pub struct Api {
+    pub(super) store: Store,
+    pub(super) objects: Arc<DirectoryStore>,
+    pub(super) code: Arc<Code>,
+    pub(super) origin: String,
+    pub(super) wait_limit: Duration,
+    agent: Arc<str>,
+    directory: PathBuf,
+    grant: Arc<Mutex<Option<Grant>>>,
+}
+
+impl Api {
+    pub async fn open(dir: &std::path::Path, port: u16, agent: String) -> Result<Self> {
+        anyhow::ensure!(agent.len() == 64, "Invalid daemon credentials");
+        let objects = Arc::new(DirectoryStore::new(dir.join("objects"))?);
+        let code = Arc::new(Code::new(objects.clone()));
+        let store = Store::open(
+            dir.join("reviews.sqlite"),
+            vec![code.clone()],
+            Settings::default(),
+        )
+        .await?;
+        Ok(Self {
+            store,
+            code,
+            objects,
+            agent: agent.into(),
+            directory: dir.to_owned(),
+            origin: format!("http://{}", address(port)),
+            wait_limit: Duration::from_secs(45),
+            grant: Default::default(),
+        })
+    }
+
+    /// The private socket returns a filename. Only the browser reads the ticket.
+    pub fn grant(&self, review: &str) -> Result<String> {
+        anyhow::ensure!(
+            review.is_empty()
+                || review
+                    .strip_prefix("rv_")
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())),
+            "Invalid review id"
+        );
+        let ticket = format!("rvwt_{}", random_key()?);
+        let mut file = tempfile::Builder::new()
+            .prefix("pair-")
+            .suffix(".html")
+            .tempfile_in(&self.directory)?;
+        write!(
+            file,
+            r#"<!doctype html><meta name="referrer" content="no-referrer"><script>location.replace("{}/pair#{ticket}/{review}")</script>"#,
+            self.origin
+        )?;
+        let file = file.into_temp_path();
+        let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+        let expires = Instant::now() + Duration::from_secs(60);
+        *self.grant.lock().unwrap() = Some(Grant {
+            ticket,
+            expires,
+            _file: file,
+        });
+        let grant = Arc::downgrade(&self.grant);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(expires).await;
+            if let Some(grant) = grant.upgrade() {
+                grant
+                    .lock()
+                    .unwrap()
+                    .take_if(|g| g.expires <= Instant::now());
+            }
+        });
+        Ok(name)
+    }
+
+    fn consume(&self, body: &[u8]) -> bool {
+        self.grant
+            .lock()
+            .unwrap()
+            .take_if(|g| Instant::now() < g.expires && constant_time_eq(g.ticket.as_bytes(), body))
+            .is_some()
+    }
+
+    pub async fn sessions(&self) -> Result<String> {
+        Ok(serde_json::to_string(&self.store.browsers().await?)?)
+    }
+    pub async fn history(&self) -> Result<String> {
+        Ok(serde_json::to_string(&self.store.browser_history().await?)?)
+    }
+    pub async fn revoke(&self, id: Option<i64>) -> Result<String> {
+        if id.is_none() {
+            self.grant.lock().unwrap().take();
+        }
+        Ok(json!({"revoked":self.store.revoke_browsers(id).await?}).to_string())
+    }
+
+    fn sensitive(&self, s: &str) -> bool {
+        let key = |suffix: &str| {
+            suffix
+                .as_bytes()
+                .get(..64)
+                .is_some_and(|value| value.iter().all(u8::is_ascii_hexdigit))
+        };
+        s.match_indices("rvwt_").any(|(i, _)| key(&s[i + 5..]))
+            || s.match_indices("rvwb_").any(|(i, _)| {
+                let rest = &s[i + 5..];
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                digits > 0 && rest[digits..].strip_prefix('.').is_some_and(key)
+            })
+            || s.as_bytes()
+                .windows(self.agent.len())
+                .any(|part| constant_time_eq(part, self.agent.as_bytes()))
+    }
+
+    fn respond(&self, result: rvw_core::Result<Value>) -> Response {
+        let err = match result {
+            Ok(v) => return json_response(StatusCode::OK, v),
+            Err(e) => e,
+        };
+        let (status, code) = match err {
+            Error::Missing(_) | Error::Removed => (StatusCode::NOT_FOUND, "missing"),
+            Error::Conflict(_)
+            | Error::Claimed(_)
+            | Error::KeyConflict
+            | Error::Precondition(_) => (StatusCode::CONFLICT, "conflict"),
+            Error::Invalid(_) | Error::Permanent(_) => (StatusCode::BAD_REQUEST, "invalid"),
+            _ => {
+                return failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "The store could not complete the request",
+                );
+            }
+        };
+        let message = err.to_string();
+        failure(
+            status,
+            code,
+            if self.sensitive(&message) {
+                "Invalid request"
+            } else {
+                &message
+            },
+        )
+    }
+}
+
+fn json_response(status: StatusCode, value: Value) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        value.to_string(),
+    )
+        .into_response()
+}
+pub(super) fn failure(status: StatusCode, code: &str, message: &str) -> Response {
+    json_response(status, json!({"error":{"code":code,"message":message}}))
+}
+async fn refuse(body: Body) -> Response {
+    discard(body).await;
+    unauthorized()
+}
+
+fn unauthorized() -> Response {
+    failure(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "Authentication required",
+    )
+}
+
+async fn agent(
+    State(mut api): State<Api>,
+    waits: Option<axum::Extension<Arc<tokio::sync::Semaphore>>>,
+    Path(name): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers();
+    let mut auth = headers.get_all(header::AUTHORIZATION).iter();
+    if auth
+        .next()
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .is_none_or(|key| !constant_time_eq(key.as_bytes(), api.agent.as_bytes()))
+        || auth.next().is_some()
+        || headers.contains_key("x-rvw-browser")
+        || headers.contains_key(header::COOKIE)
+    {
+        return refuse(request.into_body()).await;
+    }
+    let mut sessions = headers.get_all("x-rvw-session").iter();
+    let session = sessions
+        .next()
+        .and_then(|s| s.to_str().ok())
+        .unwrap_or_default()
+        .trim();
+    if api.sensitive(session) {
+        discard(request.into_body()).await;
+        return failure(StatusCode::BAD_REQUEST, "invalid", CREDENTIAL);
+    }
+    let Some(session) = rvw_core::AgentSession::new(session.to_owned())
+        .ok()
+        .filter(|_| sessions.next().is_none())
+    else {
+        discard(request.into_body()).await;
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "Supply a nonempty caller session",
+        );
+    };
+    let body = match Bytes::from_request(request, &api).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    if name == "schema" {
+        return json_response(
+            StatusCode::OK,
+            json!({"operations":operations::OPERATIONS.iter().map(|op|op.tool()).collect::<Vec<_>>()}),
+        );
+    }
+    let Some(op) = operations::OPERATIONS.iter().find(|op| op.name == name) else {
+        return failure(StatusCode::NOT_FOUND, "missing", "Unknown agent operation");
+    };
+    let input = match parse(&api, &body) {
+        Ok(input) => input,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
+    };
+    // Never park a wait in the slots reserved for short commands. At the
+    // file budget, still check for events and return the usual poll cursor.
+    let _permit = if let Some(axum::Extension(waits)) = waits
+        && op.action == operations::Action::Wait
+    {
+        let permit = waits.try_acquire_owned().ok();
+        if permit.is_none() {
+            api.wait_limit = Duration::ZERO;
+        }
+        permit
+    } else {
+        None
+    };
+    api.respond(api.dispatch(op, session, input).await)
+}
+
+const CREDENTIAL: &str =
+    "Input refused because it looks like it contains a Review Master credential";
+
+fn parse(api: &Api, body: &Bytes) -> Result<Value, &'static str> {
+    let value = serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or("Expected a JSON object")?;
+    if api.sensitive(&value.to_string()) {
+        return Err(CREDENTIAL);
+    }
+    Ok(value)
+}
+
+async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
+    let headers = request.headers();
+    if !same_origin(&api, headers) {
+        return refuse(request.into_body()).await;
+    }
+    let mut credentials = headers.get_all("x-rvw-browser").iter();
+    let Some((id, key)) = credentials
+        .next()
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("rvwb_"))
+        .and_then(|s| s.split_once('.'))
+        .filter(|(_, key)| key.len() == 64 && credentials.next().is_none())
+    else {
+        return refuse(request.into_body()).await;
+    };
+    let Ok(id) = id.parse() else {
+        return refuse(request.into_body()).await;
+    };
+    let browser = match api
+        .store
+        .authenticate_browser(id, *blake3::hash(key.as_bytes()).as_bytes())
+        .await
+    {
+        Ok(Some(browser)) => browser,
+        Ok(None) => return refuse(request.into_body()).await,
+        Err(e) => return api.respond(Err(e)),
+    };
+    let body = match Bytes::from_request(request, &api).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    let input = match parse(&api, &body) {
+        Ok(input) => input,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
+    };
+    api.respond(api.owner(browser, &name, input).await)
+}
+
+fn same_origin(api: &Api, headers: &HeaderMap) -> bool {
+    !headers.contains_key(header::AUTHORIZATION)
+        && headers.get_all(header::ORIGIN).iter().count() == 1
+        && headers
+            .get(header::ORIGIN)
+            .is_some_and(|v| v == api.origin.as_str())
+}
+
+async fn pair(State(api): State<Api>, headers: HeaderMap, body: Body) -> Response {
+    if !same_origin(&api, &headers) {
+        return refuse(body).await;
+    }
+    let mut ticket = [0; 5 + 64];
+    if !drain_body(body, &mut ticket).await || !api.consume(&ticket) {
+        return unauthorized();
+    }
+    let Ok(key) = random_key() else {
+        return failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Cannot create browser session",
+        );
+    };
+    api.respond(
+        api.store
+            .pair_browser(*blake3::hash(key.as_bytes()).as_bytes())
+            .await
+            .map(|id| json!({"session":format!("rvwb_{id}.{key}")})),
+    )
+}
+
+async fn review() -> Response {
+    asset(Uri::from_static("/")).await
+}
+
+pub(super) fn routes(api: Api) -> Router {
+    Router::new()
+        .route("/api/{name}",post(agent))
+        .route("/owner/{name}",post(owner))
+        .route("/pair",post(pair).get(async || axum::response::Html(r#"<!doctype html><title>Review Master</title><script type="module" src="/pair.js"></script>Pairing…"#)))
+        .route("/r/{*path}",get(review))
+        .with_state(api)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rvw_core::{Intent, Reply, Target};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        time::{sleep, timeout},
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_grant_is_rejected_even_before_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let path = dir.path().join(api.grant("").unwrap());
+        let ticket = {
+            let mut guard = api.grant.lock().unwrap();
+            let grant = guard.as_mut().unwrap();
+            grant.expires = Instant::now();
+            grant.ticket.clone()
+        };
+        assert!(!api.consume(ticket.as_bytes()));
+        sleep(Duration::from_secs(61)).await;
+        tokio::task::yield_now().await;
+        assert!(!path.exists());
+    }
+
+    fn wait_http(address: impl std::fmt::Display) -> String {
+        let data = r#"{"session":"other","until":"response"}"#;
+        format!(
+            "POST /api/wait_for_feedback HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nX-Rvw-Session: listener\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+            "a".repeat(64),
+            data.len()
+        )
+    }
+
+    async fn wait_request(port: u16) -> TcpStream {
+        let address = address(port);
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let request = wait_http(address);
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream
+    }
+
+    #[tokio::test]
+    async fn exhausted_private_wait_budget_still_serves_a_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = bind(0).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let api = Api::open(dir.path(), addr.port(), "a".repeat(64))
+            .await
+            .unwrap();
+        let (send, recv) = mpsc::channel(1);
+        let task = tokio::spawn(serve(
+            listener,
+            api,
+            Limits {
+                public: 1,
+                waits: 0,
+            },
+            recv,
+            std::future::pending(),
+        ));
+        let (mut client, server) = UnixStream::pair().unwrap();
+        send.send(BufReader::new(server)).await.unwrap();
+        client.write_all(wait_http(addr).as_bytes()).await.unwrap();
+        let mut response = String::new();
+        timeout(Duration::from_secs(3), client.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            response.contains("\"timed_out\":true") && response.contains("\"cursor\":null"),
+            "{response}"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn poll_obeys_daemon_deadline_and_disconnect_releases_claim() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = bind(0).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut api = Api::open(tmp.path(), port, "a".repeat(64)).await.unwrap();
+        api.wait_limit = Duration::from_millis(50);
+        let short = tokio::spawn(serve(
+            listener,
+            api.clone(),
+            Limits {
+                public: 16,
+                waits: 16,
+            },
+            mpsc::channel(1).1,
+            std::future::pending(),
+        ));
+        let mut response = String::new();
+        let start = Instant::now();
+        timeout(
+            Duration::from_secs(3),
+            wait_request(port).await.read_to_string(&mut response),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            start.elapsed() >= api.wait_limit && response.contains("\"timed_out\":true"),
+            "{response}"
+        );
+        short.abort();
+
+        let listener = bind(0).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        api.wait_limit = Duration::from_secs(30);
+        let store = api.store.clone();
+        store
+            .update_settings(Settings {
+                claim_ms: 300,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let scope = tmp.path().to_str().unwrap().to_owned();
+        let thread = store
+            .comment(
+                Target::Scope {
+                    scope: scope.clone(),
+                    kind: "code".into(),
+                },
+                Value::Null,
+                Intent::Note,
+                "test".into(),
+                false,
+            )
+            .await
+            .unwrap();
+        let long = tokio::spawn(serve(
+            listener,
+            api,
+            Limits {
+                public: 16,
+                waits: 16,
+            },
+            mpsc::channel(1).1,
+            std::future::pending(),
+        ));
+        let stream = wait_request(port).await;
+        store
+            .reply(
+                "listener".into(),
+                None,
+                Reply {
+                    thread,
+                    claim: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        // Only a registered waiter keeps a claim across expiry.
+        sleep(Duration::from_millis(650)).await;
+        assert!(
+            store
+                .open_threads(scope.clone(), "another".into())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        drop(stream);
+        timeout(Duration::from_secs(3), async {
+            while store
+                .open_threads(scope.clone(), "another".into())
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("claim still renewed after disconnect");
+        long.abort();
+    }
+}

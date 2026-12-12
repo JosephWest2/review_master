@@ -1,5 +1,11 @@
 //! Loopback HTTP service and embedded web client.
 
+mod api;
+mod dispatch;
+pub mod operations;
+mod write_deadline;
+pub use api::Api;
+
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 use anyhow::{Context, Result};
@@ -12,8 +18,19 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use http_body_util::{BodyExt, Limited};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use include_dir::{Dir, include_dir};
-use tokio::net::TcpListener;
+use std::time::Duration;
+use tokio::{
+    io::BufReader,
+    net::{TcpListener, UnixStream},
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
 
 pub fn address(port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
@@ -29,21 +46,104 @@ pub async fn bind(port: u16) -> Result<TcpListener> {
 
 const CSP: &str = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 
+// Discard refused bodies a frame at a time so the peer can read the
+// refusal before close. Pairing alone carries a fixed-size key in the body.
+async fn drain_body(body: Body, mut key: &mut [u8]) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut frames = Limited::new(body, 2 << 20);
+        let mut fits = true;
+        while let Some(frame) = frames.frame().await {
+            let Ok(frame) = frame else { return false };
+            if let Ok(bytes) = frame.into_data() {
+                if let Some(dst) = key.split_off_mut(..bytes.len()) {
+                    dst.copy_from_slice(&bytes);
+                } else {
+                    fits = false;
+                }
+            }
+        }
+        fits && key.is_empty()
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn discard(body: Body) {
+    drain_body(body, &mut []).await;
+}
+
+/// A failed accept is local to the listener. Remember error kinds across
+/// successes so intermittent failures cannot fill the daemon log.
+#[derive(Default)]
+pub struct AcceptRetry {
+    reported: std::collections::HashSet<std::io::ErrorKind>,
+    delay: Duration,
+    resume: Option<tokio::time::Instant>,
+}
+
+impl AcceptRetry {
+    pub async fn accept<T, F: Future<Output = std::io::Result<T>>>(
+        &mut self,
+        mut next: impl FnMut() -> F,
+    ) -> T {
+        loop {
+            if let Some(at) = self.resume {
+                tokio::time::sleep_until(at).await;
+                self.resume = None;
+            }
+            match next().await {
+                Ok(stream) => {
+                    self.delay = Duration::ZERO;
+                    return stream;
+                }
+                Err(error) => {
+                    if self.reported.insert(error.kind()) {
+                        eprintln!("Accept failed, retrying: {error}");
+                    }
+                    self.delay =
+                        (self.delay * 2).clamp(Duration::from_millis(10), Duration::from_secs(1));
+                    self.resume = Some(tokio::time::Instant::now() + self.delay);
+                }
+            }
+        }
+    }
+}
+
+pub const SHORT_COMMANDS: usize = 12;
+
+pub struct Limits {
+    pub public: usize,
+    pub waits: usize,
+}
+
 pub async fn serve(
     listener: TcpListener,
+    api: Api,
+    limits: Limits,
+    mut private: mpsc::Receiver<BufReader<UnixStream>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let authority = listener.local_addr()?.to_string();
     let origin = format!("http://{authority}");
     let forbidden = format!("Use {origin}/ from the same origin or open it directly.\n");
-    let app = Router::new()
+    let app = api::routes(api)
         .route("/health", get(async || "ok\n"))
         .fallback(get(asset))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let headers = request.headers();
-            let local = headers
-                .get(header::HOST)
-                .is_some_and(|h| h == authority.as_str())
+            // A private file opens this public page as a top-level navigation.
+            let landing = request.method() == axum::http::Method::GET
+                && request.uri().path() == "/pair"
+                && headers
+                    .get("sec-fetch-mode")
+                    .is_some_and(|v| v == "navigate")
+                && headers
+                    .get("sec-fetch-dest")
+                    .is_some_and(|v| v == "document");
+            let local = headers.get_all(header::HOST).iter().count() == 1
+                && headers
+                    .get(header::HOST)
+                    .is_some_and(|h| h == authority.as_str())
                 && headers
                     .get_all(header::ORIGIN)
                     .iter()
@@ -51,12 +151,27 @@ pub async fn serve(
                 && headers
                     .get_all("sec-fetch-site")
                     .iter()
-                    .all(|h| h == "same-origin" || h == "none");
+                    .all(|h| h == "same-origin" || h == "none" || landing);
             let rejection = (!local).then(|| forbidden.clone());
             async move {
                 let mut response = match rejection {
-                    Some(message) => (StatusCode::FORBIDDEN, message).into_response(),
-                    None => next.run(request).await,
+                    Some(message) => {
+                        discard(request.into_body()).await;
+                        (StatusCode::FORBIDDEN, message).into_response()
+                    }
+                    None => match tokio::time::timeout(
+                        std::time::Duration::from_secs(90),
+                        next.run(request),
+                    )
+                    .await
+                    {
+                        Ok(response) => response,
+                        Err(_) => api::failure(
+                            StatusCode::REQUEST_TIMEOUT,
+                            "timeout",
+                            "Request timed out",
+                        ),
+                    },
                 };
                 response.headers_mut().insert(
                     "cross-origin-resource-policy",
@@ -74,10 +189,63 @@ pub async fn serve(
             }
         }));
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    // CLI and MCP traffic uses the private socket with the same HTTP router,
+    // authentication and deadlines. Public connections cannot take its slots.
+    let private_app = app.clone().layer(axum::Extension(std::sync::Arc::new(
+        tokio::sync::Semaphore::new(limits.waits),
+    )));
+    let mut connections = JoinSet::new();
+    let mut commands = JoinSet::new();
+    let mut retry = AcceptRetry::default();
+    let (stop, drain) = watch::channel(());
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            _ = connections.join_next(), if !connections.is_empty() => {},
+            _ = commands.join_next(), if !commands.is_empty() => {},
+            Some(stream) = private.recv(), if commands.len()<limits.waits + SHORT_COMMANDS => {
+                commands.spawn(connection(stream,private_app.clone(),drain.clone()));
+            }
+            (stream,_) = retry.accept(|| listener.accept()) => {
+                // An idle peer can observe EOF before join_next wins the select.
+                while connections.try_join_next().is_some() {}
+                if connections.len()<limits.public {
+                    connections.spawn(connection(stream,app.clone(),drain.clone()));
+                }
+            }
+        }
+    }
+    drop(listener);
+    drop(stop);
+    while connections.join_next().await.is_some() {}
+    while commands.join_next().await.is_some() {}
     Ok(())
+}
+
+async fn connection(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    app: Router,
+    mut drain: watch::Receiver<()>,
+) {
+    // Hyper restarts this timer on every idle transition, including keep-alive.
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        // Bound Hyper's adaptive read buffer too, including during discard.
+        .max_buf_size(16 * 1024)
+        .header_read_timeout(Duration::from_secs(5))
+        .serve_connection(
+            TokioIo::new(write_deadline::WriteDeadline::new(stream)),
+            TowerToHyperService::new(app),
+        );
+    tokio::pin!(connection);
+    tokio::select! {
+        _ = &mut connection => {},
+        _ = drain.changed() => {
+            connection.as_mut().graceful_shutdown();
+            let _ = connection.await;
+        }
+    }
 }
 
 async fn asset(uri: Uri) -> Response {
@@ -95,4 +263,101 @@ async fn asset(uri: Uri) -> Response {
         Body::from(file.contents()),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper::body::{Bytes, Frame};
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn accept_retries_with_backoff_and_resets_after_success() {
+        let mut retry = AcceptRetry::default();
+        let start = tokio::time::Instant::now();
+        let mut errors = [
+            std::io::ErrorKind::ConnectionAborted,
+            std::io::ErrorKind::ConnectionAborted,
+            std::io::ErrorKind::Other,
+        ]
+        .into_iter();
+        retry
+            .accept(|| std::future::ready(errors.next().map_or(Ok(()), |kind| Err(kind.into()))))
+            .await;
+        assert_eq!(retry.reported.len(), 2);
+        assert_eq!(retry.delay, Duration::ZERO);
+        assert!(start.elapsed() >= Duration::from_millis(70));
+    }
+
+    struct Chunks(Bytes, usize);
+    impl hyper::body::Body for Chunks {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            assert!(self.0.is_unique(), "previous chunk still buffered");
+            self.1 += 1;
+            assert!(self.1 <= 33, "read beyond the size limit");
+            Poll::Ready(Some(Ok(Frame::data(self.0.clone()))))
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_body_drops_each_chunk_before_reading_the_next() {
+        discard(Body::new(Chunks(Bytes::from(vec![1; 65536]), 0))).await;
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_routes_never_collect_the_body() {
+        use hyper::service::Service;
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let service = TowerToHyperService::new(api::routes(api));
+        for path in ["/api/list_reviews", "/owner/comment", "/pair"] {
+            let request = Request::post(path)
+                .header("origin", "http://127.0.0.1:0")
+                .body(Body::new(Chunks(Bytes::from(vec![1; 65536]), 0)))
+                .unwrap();
+            assert_eq!(
+                service.call(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_deadline_starts_only_when_the_peer_stops_reading() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let app = Router::new().route(
+            "/",
+            get(async || {
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                "x".repeat(4096)
+            }),
+        );
+        let (_stop, drain) = watch::channel(());
+        for reads in [false, true] {
+            let (mut peer, socket) = tokio::io::duplex(256);
+            peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let task = tokio::spawn(connection(socket, app.clone(), drain.clone()));
+            let start = tokio::time::Instant::now();
+            if reads {
+                let mut response = String::new();
+                peer.read_to_string(&mut response).await.unwrap();
+                assert!(response.ends_with(&"x".repeat(4096)));
+            }
+            tokio::time::timeout(Duration::from_secs(52), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(start.elapsed().as_secs(), if reads { 45 } else { 50 });
+        }
+    }
 }

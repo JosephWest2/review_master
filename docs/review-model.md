@@ -251,10 +251,13 @@ files, snapshots, boilerplate, fixtures.
 ### Rules that go with it
 
 - High should be the smaller part of the change. If more than about a third of the changed lines are
-  high, the daemon returns a warning with the submission: either the change is too big for one
-  review or the priorities are inflated.
+  high, the planned rubric warning will flag the submission. The change may be too big for one
+  review or the priorities may be inflated.
 - Choose the files and ranges that will help the reader understand the change.
 - When in doubt between two levels, choose the higher.
+
+The current daemon provides the built-in rubric and option sets. It checks coverage
+and ranges on submission. Configurable policy and rubric warnings come with settings.
 
 ### Changing the rules
 
@@ -282,7 +285,11 @@ policy can require blocking, and you can switch a review's mode in the UI at any
 - **Blocking.** The agent waits for your response before it merges or continues. What blocking can
   and cannot enforce is covered in [decisions.md](decisions.md#d4-enforcing-a-blocking-review).
 
-The mode does not decide what you can answer. The review's options do.
+Only a blocking review has a *Blocking* mark. The mode remains a field in the API.
+Waiting is private to the caller. No part of a review depends on an agent being present.
+
+The review's options determine what you can answer. The initial mode defaults to
+blocking when the caller leaves it out *(proposed)*.
 
 ## Check-offs
 
@@ -296,6 +303,11 @@ of code goes in a comment on it, and what you decide about the whole goes in you
 review's state, and is not woken by them.
 
 ## Responding
+
+**For the owner screen in #8 (proposed).** The submitting agent supplies the options
+and decides which carry `go_ahead`, directly or by selecting a default set. Show which
+choices allow the gate before the owner answers. Use the flag on each option even if
+the label suggests something else.
 
 **The submission sets the options.** A review ends with a small set of answers to choose from. The
 agent that submits it says what they are, because it knows what it is asking and what it will do
@@ -588,6 +600,11 @@ It claims the thread, replies, and marks it addressed, as it would on a review.
 When the agent pushes fixes, it submits a new revision of the same review: a new head, and a new
 base if it rebased. The submission says which threads it addresses, and may update the reading list.
 
+*(proposed)* When a revision omits the base, it keeps the resolved commit of the previous
+base request. A moving branch therefore cannot silently change the comparison. The
+comparison method carries forward unless supplied. Send an explicit null base to
+drop the comparison.
+
 Your work carries forward by content, not by position:
 
 - **Items.** Each revision has its own copy. Omitting the list carries forward every item,
@@ -596,7 +613,9 @@ Your work carries forward by content, not by position:
   [your additions](#who-chooses-the-list) *(proposed)*. If an addition arrives during revision preparation,
   the store repeats the list merge against the latest list using the already prepared subject.
   An inherited item whose target has gone stays on the list marked as no longer present.
-  It loses its check-off and never blocks a revision.
+  It loses its check-off and never blocks a revision. A historical snapshot object
+  that fails its hash check is treated like a missing object. The new subject must
+  still validate.
   Items that keep their ids keep their authors. The earlier revision keeps its list as it was.
 - **Check-offs.** A check-off carries over when everything the item pointed at is the same in the
   new revision. For changed lines that means the same removed lines and the same added lines, and
@@ -714,6 +733,12 @@ A check-off belongs to the human view. The following examples show each value se
   {"at": 15, "carried": false}
 ]
 ```
+
+**Attribution (proposed).** Agent session names are self-declared coordination labels.
+A browser pairing records a private `browser.paired` event outside all review scopes
+with `browser_session` and `paired_at`. The held answer keeps that public session id
+through delivery, so the `response.set` event can be compared with the pairing time
+even after revocation. Older answers can lack the id. No credential goes in an event.
 
 An event combines its envelope with the fields for that event. `by` is `human`, `agent` or
 `system`. Agent events include the session. On a response, `answered_at` records the choice

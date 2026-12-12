@@ -269,3 +269,6 @@ fn check_client(address: SocketAddr) {
         assert!(request(script, headers).starts_with("HTTP/1.1 403"));
     }
 }
+
+#[path = "lifecycle/review.rs"]
+mod review;

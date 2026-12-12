@@ -9,11 +9,19 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 blake3 = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["string"] }
 dirs = "6"
 getrandom = { version = "0.4", features = ["std"] }
 rustix = { version = "1", features = ["process", "stdio"] }
 rvw-server = { path = "../server" }
 semver = "1"
 tempfile = "3"
-tokio = { workspace = true, features = ["io-util", "signal", "sync"] }
+tokio = { workspace = true, features = ["io-util", "io-std", "signal", "sync"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client","http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde_json = { version = "1", features = ["raw_value"] }
+toml_edit = "0.25"
+
+[dev-dependencies]
+rusqlite = "0.37"

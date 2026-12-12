@@ -9,10 +9,13 @@ use semver::Version;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
+    sync::mpsc,
     task::JoinSet,
     time::timeout,
 };
 
+pub const HANDSHAKES: usize = 16;
+pub const QUEUE: usize = 4;
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Build {
@@ -108,13 +111,45 @@ async fn line(stream: &mut UnixStream) -> io::Result<String> {
     Ok(message)
 }
 
-async fn handle(mut stream: UnixStream, greeting: Arc<str>) -> Option<UnixStream> {
+async fn handle(
+    mut stream: UnixStream,
+    greeting: Arc<str>,
+    api: rvw_server::Api,
+    private: mpsc::Sender<BufReader<UnixStream>>,
+) -> Option<UnixStream> {
     // A disconnect or timeout affects only that connection.
     timeout(TIMEOUT, async {
         stream.write_all(greeting.as_bytes()).await.ok()?;
-        match line(&mut stream).await.ok()?.as_str() {
-            "stop\n" => Some(stream),
-            _ => None,
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        (&mut stream).take(1024).read_line(&mut line).await.ok()?;
+        match line.as_str() {
+            "stop\n" => Some(stream.into_inner()),
+            "http\n" => {
+                // Pass the reader along: the HTTP headers may already be buffered.
+                let slot = private.reserve().await.ok()?;
+                stream.write_all(b"ok\n").await.ok()?;
+                slot.send(stream);
+                None
+            }
+            request => {
+                let command = request.strip_suffix('\n')?;
+                let result = match command {
+                    "sessions" => api.sessions().await,
+                    "history" => api.history().await,
+                    "revoke all" => api.revoke(None).await,
+                    _ if command.starts_with("revoke ") => {
+                        api.revoke(Some(command[7..].parse().ok()?)).await
+                    }
+                    _ => api.grant(command.strip_prefix("pair ")?),
+                }
+                .ok()?;
+                stream
+                    .write_all(format!("{result}\n").as_bytes())
+                    .await
+                    .ok()?;
+                None
+            }
         }
     })
     .await
@@ -122,14 +157,19 @@ async fn handle(mut stream: UnixStream, greeting: Arc<str>) -> Option<UnixStream
     .flatten()
 }
 
-pub async fn wait_for_stop(listener: &UnixListener, greeting: String) -> io::Result<UnixStream> {
+pub async fn wait_for_stop(
+    listener: &UnixListener,
+    greeting: String,
+    api: rvw_server::Api,
+    private: mpsc::Sender<BufReader<UnixStream>>,
+) -> io::Result<UnixStream> {
     let greeting: Arc<str> = greeting.into();
     let mut clients = JoinSet::new();
+    let mut retry = rvw_server::AcceptRetry::default();
     loop {
         tokio::select! {
-            incoming = listener.accept() => {
-                let (stream, _) = incoming?;
-                clients.spawn(handle(stream, greeting.clone()));
+            (stream,_) = retry.accept(||listener.accept()), if clients.len()<HANDSHAKES => {
+                clients.spawn(handle(stream, greeting.clone(),api.clone(),private.clone()));
             }
             result = clients.join_next(), if !clients.is_empty() => {
                 if let Some(Ok(Some(stream))) = result {
@@ -138,4 +178,43 @@ pub async fn wait_for_stop(listener: &UnixListener, greeting: String) -> io::Res
             }
         }
     }
+}
+
+async fn connect(dir: &Path) -> Result<(u16, UnixStream)> {
+    let mut stream = UnixStream::connect(dir.join("daemon.sock")).await?;
+    let greeting = line(&mut stream).await?;
+    let port = greeting
+        .trim_end()
+        .rsplit_once('.')
+        .context("Missing daemon port")?
+        .1
+        .parse()?;
+    Ok((port, stream))
+}
+
+pub async fn http(dir: &Path) -> Result<(u16, UnixStream)> {
+    timeout(TIMEOUT, async {
+        let (port, mut stream) = connect(dir).await?;
+        stream.write_all(b"http\n").await?;
+        ensure!(
+            line(&mut stream).await? == "ok\n",
+            "Cannot start a private HTTP request"
+        );
+        Ok((port, stream))
+    })
+    .await?
+}
+
+pub async fn endpoint(dir: &Path, command: &str) -> Result<String> {
+    timeout(TIMEOUT, async {
+        let (_, mut stream) = connect(dir).await?;
+        stream.write_all(format!("{command}\n").as_bytes()).await?;
+        let mut response = String::new();
+        BufReader::new(stream.take(2 << 20))
+            .read_line(&mut response)
+            .await?;
+        ensure!(response.ends_with('\n'), "Incomplete control socket reply");
+        Ok(response.trim_end().to_owned())
+    })
+    .await?
 }
