@@ -118,7 +118,7 @@ Three tools let any agent work with the window you have open, whether or not the
 
 | Tool | Purpose |
 | --- | --- |
-| `get_context` | Returns what you are looking at: the file, the visible lines, the selection, the code under the pointer |
+| `get_context` | Returns what you are looking at: the file, the visible lines, the selection, the code under the pointer, what is compared with what, and the file filters |
 | `show` | Opens a place, or a list of places with a reason for each, or a tour, in your window |
 | `annotate` | Leaves notes on ranges of code, shown as markers beside the lines |
 
@@ -436,6 +436,24 @@ locations:
 the review's base or an earlier revision. Leaving either out leaves it as it is. On the command
 line this is `rvw show --at <revision> --compare <revision>`. In a review, what is on screen can
 change this way, and check-offs and the response still belong to the review's own comparison.
+
+`show` also sets the [file filters](ui.md#filters) of the explorer in that window:
+
+```json
+{
+  "repo": "/home/me/dev/app",
+  "files": { "include": "^src/", "exclude": "test|\\.lock$", "contains": "SessionStore", "changed": true }
+}
+```
+
+Each field is one filter. A field left out stays as it is, `null` turns that filter off, and
+`"files": null` turns all four off. On the command line these are `--include`, `--exclude`,
+`--contains`, `--changed` and `--no-filters`. The panel then reads as if the owner had typed it,
+and the owner can change it again.
+
+The rule behind `at`, `compare` and `files`: whatever the owner can set about what the window
+shows, an agent can set while the owner is looking at it
+([D30](decisions.md#d30-four-file-filters-in-the-explorer)). `get_context` reports all three.
 
 `view` is the handle `get_context` returned, and is optional. One location with no title opens
 that place. Adding `narration` to each location and `"tour": true` makes the list a tour. The
