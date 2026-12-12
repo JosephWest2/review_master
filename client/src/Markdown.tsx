@@ -9,7 +9,7 @@ import { type Interval, request } from "./api";
 import { element, highlight } from "./viewer/paint";
 import type { Token } from "./viewer/rows";
 
-interface Event {
+export interface MarkdownEvent {
   kind: string;
   tag: string;
   lines: Interval;
@@ -41,10 +41,10 @@ const tags: Record<string, string> = {
   h6: "h6",
 };
 
-function build(events: Event[]) {
+function build(events: MarkdownEvent[]) {
   const root = element("article", "markdown");
   let node = root;
-  const stack: Event[] = [];
+  const stack: MarkdownEvent[] = [];
   for (const event of events) {
     switch (event.kind) {
       case "start": {
@@ -98,9 +98,10 @@ function build(events: Event[]) {
   return root;
 }
 export function Markdown(props: {
-  text: string;
+  text?: string;
   line?: number;
   document?: boolean;
+  events?: MarkdownEvent[];
 }) {
   let host!: HTMLDivElement;
   const [error, setError] = createSignal("");
@@ -112,20 +113,22 @@ export function Markdown(props: {
     onCleanup(() => abort.abort());
     setError("");
     host.replaceChildren();
+    if (props.events) {
+      const doc = build(props.events);
+      host.replaceChildren(doc);
+      if (line) {
+        const current = Array.from(doc.children).find(
+          (node) =>
+            Number((node as HTMLElement).dataset.lines?.split("-")[1]) >= line,
+        );
+        current?.scrollIntoView({ block: "start" });
+      }
+      return;
+    }
     if (!text) return;
-    request<{ events: Event[] }>("markdown", { text }, abort.signal)
+    request<{ events: MarkdownEvent[] }>("markdown", { text }, abort.signal)
       .then(({ events }) => {
-        if (abort.signal.aborted) return;
-        const doc = build(events);
-        host.replaceChildren(doc);
-        if (line) {
-          const current = Array.from(doc.children).find(
-            (node) =>
-              Number((node as HTMLElement).dataset.lines?.split("-")[1]) >=
-              line,
-          );
-          current?.scrollIntoView({ block: "start" });
-        }
+        if (!abort.signal.aborted) host.replaceChildren(build(events));
       })
       .catch((err) => {
         if (!abort.signal.aborted) setError(String(err));

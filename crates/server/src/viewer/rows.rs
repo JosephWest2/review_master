@@ -17,6 +17,13 @@ enum Layout {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Document {
+    path: String,
+    side: Which,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Request {
     path: String,
     #[serde(default)]
@@ -90,6 +97,38 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn document(
+        &self,
+        reader: &Reader,
+        revision: &Revision,
+        req: Document,
+    ) -> Result<Vec<u8>> {
+        // Use the same unfiltered rows as Source, including rename aliases,
+        // omissions on either side and the original line endings.
+        let file = self.file(reader, revision, &req.path)?;
+        let data = &file.data;
+        let entry = match req.side {
+            Which::Base => &data.before,
+            Which::Head => &data.after,
+        }
+        .as_ref()
+        .ok_or_else(|| invalid("No file on this side"))?;
+        if data.notices.iter().any(|n| {
+            matches!(
+                n,
+                Notice::Large | Notice::Submodule | Notice::Binary | Notice::InvalidUtf8
+            )
+        }) {
+            return Err(invalid("Markdown needs readable UTF-8 source"));
+        }
+        markdown::check_size(entry.size)?;
+        let rows = data.rows.iter().filter(|row| match req.side {
+            Which::Base => row.base.is_some(),
+            Which::Head => row.head.is_some(),
+        });
+        markdown::render(&source(rows))
+    }
+
     pub(super) fn with_rows<T>(
         &self,
         reader: &Reader,
@@ -194,11 +233,7 @@ impl Cache {
             side.styles = Some(styles);
             return side;
         }
-        let mut source = String::new();
-        for row in rows() {
-            source.push_str(&row.text);
-            source.push_str(&row.ending);
-        }
+        let source = source(rows());
         match grammar.highlight(&source, Instant::now() + Duration::from_millis(500)) {
             Ok(styles) => {
                 let cost = styles.bytes();
@@ -332,6 +367,15 @@ impl Cache {
             marks,
         })
     }
+}
+
+fn source<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
+    let mut text = String::new();
+    for row in rows {
+        text.push_str(&row.text);
+        text.push_str(&row.ending);
+    }
+    text
 }
 
 // In unified view the matching addition or removal can be on a different
