@@ -1,7 +1,7 @@
 //! Plan byte-range edits to user settings. The receipt records only our
 //! generated entry and which containers we created, never unrelated settings.
 use crate::{control, daemon, data};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::BTreeMap,
@@ -496,24 +496,21 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         println!("{action} {NAME} in {}", change.path.display());
     }
     if !remove {
-        open(None)
-            .await
-            .context("MCP configuration step completed. To finish browser pairing, run rvw open")?;
+        open("", true).await.context(
+            "MCP configuration step completed. To finish browser pairing, run rvw open --browser",
+        )?;
     }
     Ok(())
 }
-pub async fn open(review: Option<&String>) -> Result<()> {
-    if let Some(id) = review
-        && !id
-            .strip_prefix("rv_")
-            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        bail!("Expected a review id such as rv_1")
-    }
+pub async fn open(target: &str, browser: bool) -> Result<()> {
     daemon::ensure_running().await?;
     let dir = data::directory()?;
-    let request = format!("pair {}", review.map(String::as_str).unwrap_or_default());
-    let file = control::endpoint(&dir, &request).await?;
+    let action = if browser { "pair" } else { "open" };
+    let file = control::endpoint(&dir, &format!("{action} {target}")).await?;
+    if file == "window" {
+        println!("Opened in the Review Master window.");
+        return Ok(());
+    }
     ensure!(
         file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
         "Invalid pairing path"

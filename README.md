@@ -36,6 +36,22 @@ On Linux or macOS with GNU Make, rustup and Node 22.12+ with npm, run `make buil
 repository root. Run `target/release/rvw serve` to serve the client at <http://127.0.0.1:4810/>.
 Stop it with `target/release/rvw stop`. The binary includes the client. See [AGENTS.md](AGENTS.md#development) for checks and layout.
 
+## Desktop window
+
+With Git LFS assets checked out, run `make desktop` on Linux or macOS to build and start
+Review Master. `make desktop-build` only builds the local application under `desktop/dist`.
+It includes Electron 45.7.0 and the release `rvw` binary. The window and your browser both
+load the same client from the daemon. The viewer and directory exploration are still in progress.
+
+`make desktop-install` installs the app separately. On Linux the default prefix is `~/.local`,
+including the launcher in `share/applications` and icon in `share/icons`. On macOS the app
+goes in `~/Applications`. Use `PREFIX` to choose another destination. These are local builds
+without distribution signing or updates.
+
+`make desktop-test` runs the packaged app with an isolated profile and a temporary install
+prefix. It needs Chrome, plus Xvfb, xauth and xprop on Linux. Linux needs unprivileged user
+namespaces for Chromium's sandbox. See [desktop pairing](docs/zero-setup.md#desktop-window).
+
 ## Documents
 
 Start with the overview. It takes about ten minutes and links to everything else.

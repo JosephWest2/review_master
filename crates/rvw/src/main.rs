@@ -142,6 +142,8 @@ fn cli() -> Command {
                         .arg(Arg::new("id").required(true)),
                 ),
         )
+        .subcommand(Command::new("desktop").hide(true))
+        .subcommand(Command::new(".").about("Open the current directory"))
         .subcommand(Command::new("stop").about("Stop the local daemon"))
         .subcommand(Command::new("mcp").about("Serve review tools over stdio"))
         .subcommand(
@@ -156,7 +158,8 @@ fn cli() -> Command {
         )
         .subcommand(
             Command::new("open")
-                .about("Pair the browser and open the queue or a review")
+                .about("Open the queue or a review in the running window or browser")
+                .arg(flag("browser").help("Always pair and open the browser"))
                 .arg(Arg::new("review")),
         );
     let mut list = Command::new("reading-list")
@@ -324,7 +327,42 @@ async fn run() -> Result<ExitCode> {
         Some((name @ ("install" | "uninstall"), m)) => {
             install::install(m.get_flag("dry-run"), name == "uninstall").await?
         }
-        Some(("open", m)) => install::open(m.get_one::<String>("review")).await?,
+        Some(("desktop", _)) => {
+            // Chromium leaves its crash pipe and other descriptors inheritable
+            // on Linux. A detached daemon must not keep the launcher alive.
+            #[cfg(target_os = "linux")]
+            for entry in fs::read_dir("/proc/self/fd")? {
+                if let Ok(n @ 3..) = entry?.file_name().to_string_lossy().parse::<i32>() {
+                    // SAFETY: this single-threaded launcher hasn't started any
+                    // tasks yet and keeps the directory open during iteration.
+                    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(n) };
+                    rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
+                }
+            }
+            daemon::ensure_running().await?;
+            println!("{}", json!(data::directory()?));
+        }
+        Some((".", _)) => {
+            let cwd = env::current_dir()?;
+            let path = cwd.to_str().context("Expected a UTF-8 directory name")?;
+            let encoded =
+                percent_encoding::utf8_percent_encode(path, percent_encoding::NON_ALPHANUMERIC);
+            install::open(&format!("explore={encoded}"), false).await?;
+        }
+        Some(("open", m)) => {
+            let review = m
+                .get_one::<String>("review")
+                .map(String::as_str)
+                .unwrap_or_default();
+            ensure!(
+                review.is_empty()
+                    || review
+                        .strip_prefix("rv_")
+                        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())),
+                "Expected a review id such as rv_1"
+            );
+            install::open(review, m.get_flag("browser")).await?;
+        }
         Some((name, m)) => {
             let (name, m) = if matches!(name, "reading-list" | "config" | "guidance") {
                 let (sub, m) = m.subcommand().unwrap();

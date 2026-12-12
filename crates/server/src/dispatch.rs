@@ -84,6 +84,13 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn valid_item_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
 // Only the store supplies authors. Remaining fields are checked by the code kind.
 fn unpack_items(input: &mut Value) -> Result<()> {
     if let Some(items) = input.get_mut("items").and_then(Value::as_array_mut) {
@@ -93,10 +100,10 @@ fn unpack_items(input: &mut Value) -> Result<()> {
                 .as_object_mut()
                 .ok_or_else(|| invalid("Expected a reading list item"))?;
             let id = fields.remove("id").unwrap_or(json!(""));
-            if !id.as_str().is_some_and(|id| {
-                id.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            }) {
+            if !id
+                .as_str()
+                .is_some_and(|s| s.is_empty() || valid_item_id(s))
+            {
                 return Err(invalid(
                     "Use letters, digits, underscores or dashes in an item id",
                 ));
