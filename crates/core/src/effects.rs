@@ -144,7 +144,7 @@ impl Db {
 
 enum Completion {
     Done,
-    Abandoned,
+    Abandoned(String),
 }
 
 impl Db {
@@ -187,7 +187,10 @@ impl Db {
                 && let Err(error) = guarded(|| self.start_effect(key))
             {
                 if matches!(error, Error::Missing(Missing::Kind)) {
-                    self.complete_effect(key, Ok(Completion::Abandoned));
+                    self.complete_effect(
+                        key,
+                        Ok(Completion::Abandoned("Kind is no longer registered".into())),
+                    );
                 } else {
                     self.complete_effect(key, Err(error));
                 }
@@ -239,7 +242,14 @@ impl Db {
                 });
                 if let Some(jobs) = jobs.upgrade() {
                     let _ = jobs.send(Box::new(move |db| {
-                        db.complete_effect(key, result.map(|_| Completion::Done))
+                        db.complete_effect(
+                            key,
+                            match result {
+                                Ok(()) => Ok(Completion::Done),
+                                Err(Error::Permanent(reason)) => Ok(Completion::Abandoned(reason)),
+                                Err(error) => Err(error),
+                            },
+                        )
                     }));
                 }
             })?;
@@ -262,17 +272,20 @@ impl Db {
         let outcome = guarded(|| {
             let warning = match result? {
                 Completion::Done => None,
-                Completion::Abandoned => {
+                Completion::Abandoned(message) => {
                     let code = if key.revision.is_some() {
                         "pin_abandoned"
                     } else {
                         "cleanup_abandoned"
                     };
-                    Some(json!({"code":code,"message":"Kind is no longer registered"}))
+                    Some(json!({"code":code,"message":message}))
                 }
             };
             self.transaction(|db| {
                 if let Some(n) = key.revision {
+                    if let Some(warning) = &warning {
+                        db.save_pin_warning(key.id, n, warning)?;
+                    }
                     let mut revision = db.revision(key.id, n)?;
                     if warning.is_some() || revision.warnings.iter().any(pin_warning) {
                         revision.warnings.retain(|w| !pin_warning(w));
@@ -294,13 +307,25 @@ impl Db {
         });
         match outcome {
             Ok(warning) => {
-                if warning.is_some() {
-                    eprintln!("Abandoning {key:?}: kind is no longer registered");
+                if let Some(w) = &warning {
+                    eprintln!("Abandoning {key:?}: {}", w["message"]);
                 }
                 self.effects.pending.remove(&key).unwrap().answer(warning);
             }
             Err(error) => self.effect_failed(key, error.to_string()),
         }
+    }
+
+    fn save_pin_warning(&self, id: Id, n: u32, warning: &Value) -> Result<()> {
+        self.sql.execute(
+            "UPDATE calls SET result=json_insert(result,'$.warnings[#]',json(?))
+             WHERE review=? AND tool IN ('submit_review','submit_revision')
+             AND json_extract(result,'$.revision')=?
+             AND NOT EXISTS (SELECT 1 FROM json_each(result,'$.warnings')
+                             WHERE json_extract(value,'$.code') IN ('pin_failed','pin_abandoned'))",
+            params![warning, id, n],
+        )?;
+        Ok(())
     }
 
     fn effect_failed(&mut self, key: Effect, message: String) {
@@ -322,14 +347,7 @@ impl Db {
             // Save the receipt independently: a fault writing the revision
             // need not prevent a keyed replay from returning the same warning.
             let result = guarded(|| {
-                self.sql.execute(
-                    "UPDATE calls SET result=json_insert(result,'$.warnings[#]',json(?))
-                     WHERE review=? AND tool IN ('submit_review','submit_revision')
-                     AND json_extract(result,'$.revision')=?
-                     AND NOT EXISTS (SELECT 1 FROM json_each(result,'$.warnings')
-                                     WHERE json_extract(value,'$.code')='pin_failed')",
-                    params![warning, key.id, n],
-                )?;
+                self.save_pin_warning(key.id, n, &warning)?;
                 let mut revision = self.revision(key.id, n)?;
                 if !revision.warnings.iter().any(pin_warning) {
                     revision.warnings.push(warning.clone());

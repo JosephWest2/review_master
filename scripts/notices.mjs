@@ -19,6 +19,17 @@ function notice(dir, name, version, license) {
   if (!files.length && ["include_dir", "include_dir_macros"].includes(name)) {
     files.push("scripts/licenses/include_dir");
   }
+  // defmt's compatibility shim and its dependency are published from the
+  // same workspace commit (719491ca3529abd07205165b9b10e4d988552bc2).
+  // Only the latter archive includes the two license files.
+  if (!files.length && name === "defmt" && version === "0.3.101") {
+    const upstream = metadata.packages.find((p) => p.name === name && p.version === "1.2.0");
+    if (upstream) {
+      for (const file of ["LICENSE-APACHE", "LICENSE-MIT"]) {
+        files.push(join(dirname(upstream.manifest_path), file));
+      }
+    }
+  }
   if (!files.length) throw new Error(`Missing license text for ${name} ${version}`);
 
   console.log(`\n=== ${name} ${version} (${license}) ===\n`);

@@ -78,7 +78,11 @@ pub trait Kind: Send + Sync + 'static {
 
     /// Validate targets and assign stable ids in place. A standalone list
     /// has no revision. On carry-forward, map the previous
-    /// targets onto the new subject and report changes by id.
+    /// targets onto the new subject and report changes by id. If a target
+    /// disappeared, keep the item, mark the target as no longer present and
+    /// report the id as changed. This must never fail a revision. Replacement
+    /// may receive these mapped items alongside already prepared additions.
+    /// Prepared targets must be stable under repeated preparation.
     fn prepare_items(
         &self,
         scope: &str,

@@ -23,11 +23,11 @@ A **snapshot** is the code at one point: a map from each path to the contents of
 be:
 
 - **a commit**, named by any git revision;
-- **a working tree**, as the files are on disk right now. The daemon reads the files, identifies
-  each by a hash of its contents (the same id git would give it), and follows changes on disk. It
-  writes nothing to the repository to do this. The directory does not have to be in a git
-  repository. Ignore files are honoured where they exist, and commits and comparisons are simply
-  not available where there is no repository.
+- **a working tree**, as the files are on disk right now. The daemon reuses clean index entries,
+  hashes changed content within the reader limits and follows changes on disk. It writes
+  nothing to the repository to do this. The directory does not have to be in a git
+  repository. Ignore files are honoured where they exist. A plain directory has no commits,
+  but two captures of it can still be compared.
 
 A working tree changes, so it is handled as a series of fixed states. Each state is identified by
 its contents, and everything said about a snapshot (a location, a go-to-definition answer, a
@@ -61,10 +61,89 @@ assume that a comparison exists.
 
 ## Reading git without a checkout
 
-The daemon opens the repository's object database and reads file contents by id. It never writes
-to the working tree or the index, and reads the working tree only for a working-tree snapshot. So
-it does not disturb an agent that is working in the same repository, and it works on a bare
-repository or any worktree.
+The daemon opens the repository's object database and reads file contents by id.
+A repository list or a standalone anchor checks paths and reads at most the named files,
+without saving a snapshot. In a bare repository it uses `HEAD`.
+
+### Reader limits (proposed)
+
+The reader uses gitoxide for commit and tree decoding, hashing, tree encoding and histogram
+diffs. It requires **Git 2.36 or later** for repository access. That baseline understands
+`core.fsmonitor=false` as a boolean. Git resolves revisions and merge bases, reads the index,
+attributes, ignore rules and raw objects, and updates pin refs. Each operation has eight
+seconds. On timeout the reader kills the entire process group, including during pack
+decompression. Git runs with a clean environment, without optional locks, a pager, prompts,
+hooks, a filesystem monitor or replacement objects. All transports are forbidden, even for
+promisor remotes. Git 2.45 and newer also receive `--no-lazy-fetch`.
+
+A working snapshot starts with the index, including staged blobs, sparse entries and
+submodule commit ids. The reader checks cached file metadata without refreshing the index.
+One Git process lists tracked and untracked paths against the same index. If the index
+changes during listing, the reader keeps the paths and verifies working content instead
+of relying on index timestamps. A query outside the repository supplies the user's
+`core.excludesFile` or the default Git ignore file in the user's configuration directory.
+A plain directory uses an empty temporary index outside the source for ignore rules.
+Each directory is opened relative to its parent without following links. A link contributes its link text. A missing tracked path counts
+as deleted unless it is outside the sparse checkout. An unmerged index is refused.
+
+A metadata change alone does not mean the file changed. The reader hashes tracked files
+in fixed-size chunks whenever their metadata needs checking, even above the storage limit.
+It keeps verified ids in a replaceable cache in the daemon's store, keyed by checkout, path,
+file metadata, index id and conversion rules. The reader trusts metadata only when both
+file timestamps predate the start of capture by more than two seconds. This covers a
+same-size edit in the same filesystem tick. The timestamps must also predate the index
+or the capture that verified the bytes. The daemon store's clock plays no part in this
+decision. A timeout fails the capture but saves completed verifications for the next
+attempt. When a checkout first creates a cache, the store removes caches for missing
+roots and those idle for more than 30 days.
+
+If a file changes during verification, the reader retries that file once. If it changes
+again, the reader takes one copy bounded by its observed length and uses that copy for
+conversion, hashing and storage. The usual storage limits apply. The file gets a
+`Changing` notice and stays out of the cache. The result gives the count and up to 32
+affected paths.
+
+A capture can store up to 128 MiB of distinct working content, 16 MiB per tracked or plain
+file and 1 MiB per untracked file. Checking a file costs none of that allowance. A file
+that does not fit stays present with its mode, size and a `Large` notice. A verified hash
+can still establish equality with another version. Two unknown hashes cannot.
+
+Only the first 1,000 eligible untracked paths are included. The reader counts the remaining
+names as Git emits them, without retaining the listing. Nested repositories and worktrees
+are skipped. The omission report gives the count and the first 32 paths. Names must be
+relative UTF-8 paths of at most 4,096 bytes without empty, dot, parent or Git metadata
+components. Invalid entries are skipped individually and reported with replacement
+characters for undecodable bytes. Backslashes are ordinary characters on Unix.
+
+The snapshot limit is 100,000 entries. Buffered Git output and manifest reads have a separate
+128 MiB aggregate budget, with at most 32 MiB per buffered listing or manifest and 16 MiB per
+decoded tree or commit. These limits and timeouts can still stop an operation.
+
+A working revision records the checkout's `HEAD` at capture time. The daemon reuses blobs
+from that commit's tree. It saves other captured content, including staged blobs, sparse
+index entries and intent-to-add files, with the manifest in its own `SnapshotStore`.
+A plain directory or unborn branch has no checkout commit, so all captured bytes go into
+the store. The store publishes complete objects by atomic rename. A later capture
+replaces a corrupt copy when it encounters the same content. Reclaiming unreachable
+daemon objects is still open.
+
+After the review transaction commits, the daemon pins that checkout commit along with the
+revision's other commits. It writes no uncommitted content to Git. A failed pin is visible
+as `pin_failed` while retries are pending. If Git pruned the commit between capture and
+pinning, the daemon pins the commits still available and reports the missing ones.
+A missing commit, repository or linked worktree registration produces `pin_abandoned`
+and stops retries.
+When an older revision has lost content, a new revision keeps the affected items unread
+and marks ranges it cannot map as missing. A thread without a recoverable anchor stays
+on its original revision.
+
+The explorer compares path, mode and content id first. Exact renames need no file reads.
+For remaining candidates it compares common byte spans at a 50% threshold, up to 1,024
+pairs and 8 MiB of candidates. Beyond that it reports the limit and keeps additions and
+deletions separate. No line diffs are needed to list changed paths. With no comparison
+there is no changed-path list. A pair of identical snapshots gives an empty one.
+
+### Content ids
 
 A commit points to a tree, which maps each path to a blob id. A blob id is a hash of the file's
 contents. Two consequences follow:
@@ -110,6 +189,8 @@ seconds. The UI shows when indexing is still running.
 ## Diff
 
 A diff is computed when a snapshot has a comparison, and only then.
+The reader supplies file status and line rows today. Word marks, whitespace controls and
+automatic collapsing belong to later viewer work.
 
 - **Files.** A tree-to-tree diff with rename detection gives the list of added, removed, modified
   and renamed files.
@@ -470,9 +551,9 @@ measures it.
 
 ## Positions
 
-Lines are counted from 1. Columns are byte offsets into the line's UTF-8 text, which is what
-tree-sitter and git produce. The client converts to its own units for display and selection, and an
-attached index is converted on import.
+Lines and columns start at 1. Columns count Unicode characters (scalar values).
+Both ends of an anchor are inclusive. Parser byte offsets and imported index positions
+are converted at the boundary.
 
 ## Degraded cases
 
@@ -488,12 +569,20 @@ behaviour, so that nothing is slow or wrong by surprise.
 | LFS pointer | Shown as a pointer with the object's size. The content is not fetched. |
 | Submodule | Shown as a change of commit id. The submodule's contents are not read. |
 | Text that is not UTF-8 | Decoded leniently for display, with a notice. Not parsed. |
-| CRLF and mixed line endings | Line endings are normalised for display. A change that only alters line endings is shown as such. |
+| Working content over the size or total limit | The file stays listed with its size and a `Large` notice. No content id or line comparison is available. |
+| External clean, smudge or process filter | Clean entries use the index. Changed files keep raw bytes and show `RawFilter`. Filters, external diff drivers and text conversion never run. |
+| CRLF and mixed line endings | Clean entries keep the indexed representation. For changed text the reader handles CRLF conversion from `text`, `eol` and repository `core.autocrlf` settings. Plain directories retain original bytes. Line endings are normalised for display. A change that only alters line endings is shown as such. |
 | Renames | Detected by similarity, with git's default threshold. Because the agent's own `git diff` may pair files differently, an item may name either path. |
 | Too many candidates for rename detection | Detection is skipped above a limit and the files show as added and removed, with a notice. |
 | Shallow or partial clone, or any commit whose objects are missing locally | The submission is refused with a message naming what is missing. The daemon never fetches. |
-| A diff with no changes | The submission is refused. |
+| A diff with no changes | A review submission with a base is refused. The viewer can still compare the two snapshots. |
 | No merge base, or several | The submission is refused for `merge_base`, with a suggestion to use `direct`. |
+
+The current line comparison limit is 2 MiB or 100,000 lines on either side (proposed).
+Larger versions return metadata and a notice. A NUL byte marks binary content. Invalid
+UTF-8 is replaced for display, and original terminators are kept separately on rows.
+An unpaired snapshot supplies head line numbers only. Split rows refer to the unified
+rows, pairing each block of removals with additions in order (proposed).
 
 ## Measuring it
 

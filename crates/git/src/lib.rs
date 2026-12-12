@@ -1,1 +1,405 @@
-//! Reading repositories and comparing snapshots.
+//! Immutable code snapshots. A comparison is optional and never requires a review.
+mod code;
+mod command;
+mod diff;
+mod repository;
+
+pub use code::{Code, SymbolResolver};
+pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const MAX_OUTPUT: usize = 32 << 20;
+// A cache holds the manifest's paths plus a stamp and two ids per file.
+// It is never used as a Git output buffer or a snapshot object.
+const MAX_VERIFICATION: usize = MAX_OUTPUT + MAX_FILES * 640;
+const CACHE_TTL: Duration = Duration::from_secs(30 * 86400);
+const MAX_BYTES: usize = 128 << 20;
+const MAX_FILE: usize = 16 << 20;
+const MAX_DIFF: usize = 2 << 20;
+const MAX_FILES: usize = 100_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Entry {
+    /// Empty when the working file exceeded a capture limit. Never a Git id in that case.
+    pub id: String,
+    pub mode: u32,
+    pub size: u64,
+}
+
+impl Entry {
+    pub fn unavailable(&self) -> bool {
+        self.id.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Snapshot {
+    commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<String>,
+    // Verified hashes of oversized working files, for comparison only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fingerprints: BTreeMap<String, String>,
+    tree: String,
+    files: BTreeMap<String, Entry>,
+    untracked: Vec<String>,
+    omitted: Vec<String>,
+    omitted_count: usize,
+    // Keep provenance out of Entry equality: a Git blob and a stored copy
+    // with the same mode and id describe the same file.
+    stored: BTreeSet<String>,
+    raw_filters: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    changing: BTreeSet<String>,
+}
+
+impl Snapshot {
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
+    }
+    pub fn checkout(&self) -> Option<&str> {
+        self.checkout.as_deref()
+    }
+    fn content_id<'a>(&'a self, path: &str, entry: &'a Entry) -> Option<&'a str> {
+        if entry.unavailable() {
+            self.fingerprints.get(path).map(String::as_str)
+        } else {
+            Some(&entry.id)
+        }
+    }
+    pub fn tree(&self) -> &str {
+        &self.tree
+    }
+    pub fn files(&self) -> &BTreeMap<String, Entry> {
+        &self.files
+    }
+    pub fn untracked(&self) -> &[String] {
+        &self.untracked
+    }
+    fn omit(&mut self, path: &str) {
+        self.omitted_count += 1;
+        if self.omitted.len() < 32 {
+            self.omitted.push(path.chars().take(4096).collect());
+        }
+    }
+    pub fn omitted_count(&self) -> usize {
+        self.omitted_count
+    }
+    pub fn omitted(&self) -> &[String] {
+        &self.omitted
+    }
+}
+
+/// Immutable, daemon-owned blobs and snapshot manifests. Implementations must
+/// bound their I/O. A discarded preparation may leave unreferenced objects.
+pub trait SnapshotStore: Send + Sync {
+    fn put(&self, id: &str, bytes: &[u8]) -> Result<()>;
+    fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>>;
+    /// Fast path for an object previously saved by this store.
+    fn contains(&self, _id: &str) -> bool {
+        false
+    }
+    /// Optional, replaceable verification cache. Never used as a source of blobs.
+    fn verification(&self, _root: &Path) -> Option<Vec<u8>> {
+        None
+    }
+    fn cache_verification(&self, _root: &Path, _bytes: &[u8]) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub struct DirectoryStore(PathBuf);
+
+impl DirectoryStore {
+    pub fn new(directory: impl AsRef<Path>) -> Result<Self> {
+        fs::create_dir_all(&directory)?;
+        Ok(Self(directory.as_ref().canonicalize()?))
+    }
+    fn replace(&self, path: &Path, chunks: &[&[u8]]) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
+        for chunk in chunks {
+            tmp.write_all(chunk)?;
+        }
+        tmp.persist(path)?;
+        Ok(())
+    }
+    fn cache_path(&self, root: &Path) -> Result<PathBuf> {
+        let key = hash(root.as_os_str().as_bytes(), gix_hash::Kind::Sha256)?;
+        Ok(self.0.join(format!("verified-{key}")))
+    }
+    fn expired(&self, entry: &fs::DirEntry) -> Result<bool> {
+        let name = entry.file_name();
+        let Some(key) = name.to_str().and_then(|s| s.strip_prefix("verified-")) else {
+            return Ok(false);
+        };
+        check_id(key)?;
+        if !entry.file_type()?.is_file() {
+            return Ok(false);
+        }
+        if entry
+            .metadata()?
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age > CACHE_TTL)
+        {
+            return Ok(true);
+        }
+        // Only read the bounded root prefix, never other trees' metadata.
+        let mut prefix = Vec::new();
+        BufReader::new(fs::File::open(entry.path())?.take(4097)).read_until(0, &mut prefix)?;
+        if prefix.pop() != Some(0) {
+            return Ok(false);
+        }
+        let root = Path::new(std::ffi::OsStr::from_bytes(&prefix));
+        Ok(root.is_absolute() && self.cache_path(root)? == entry.path() && !root.try_exists()?)
+    }
+    fn path(&self, id: &str) -> Result<PathBuf> {
+        check_id(id)?;
+        Ok(self.0.join(id))
+    }
+}
+impl SnapshotStore for DirectoryStore {
+    fn contains(&self, id: &str) -> bool {
+        self.get(id, MAX_OUTPUT).is_ok()
+    }
+    fn verification(&self, root: &Path) -> Option<Vec<u8>> {
+        let mut file = fs::File::open(self.cache_path(root).ok()?).ok()?;
+        let modified = file.metadata().ok()?.modified().ok()?;
+        if modified
+            .elapsed()
+            .is_ok_and(|age| age > Duration::from_secs(86400))
+        {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
+        let mut prefix = vec![0; root.as_os_str().len() + 1];
+        file.read_exact(&mut prefix).ok()?;
+        if prefix.pop() != Some(0) || prefix != root.as_os_str().as_bytes() {
+            return None;
+        }
+        let mut data = Vec::new();
+        file.take(MAX_VERIFICATION as u64 + 1)
+            .read_to_end(&mut data)
+            .ok()?;
+        (data.len() <= MAX_VERIFICATION).then_some(data)
+    }
+    fn cache_verification(&self, root: &Path, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            bytes.len() <= MAX_VERIFICATION,
+            "verification cache too large"
+        );
+        let path = self.cache_path(root)?;
+        // Sweep when a new checkout first creates a cache.
+        if !path.exists() {
+            for entry in fs::read_dir(&self.0)?.flatten() {
+                if self.expired(&entry).unwrap_or(false) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        self.replace(&path, &[root.as_os_str().as_bytes(), &[0], bytes])
+    }
+    fn put(&self, id: &str, bytes: &[u8]) -> Result<()> {
+        ensure!(bytes.len() <= MAX_OUTPUT, "snapshot object too large");
+        let path = self.path(id)?;
+        if self.contains(id) {
+            return Ok(());
+        }
+        self.replace(&path, &[bytes])
+    }
+    fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        fs::File::open(self.path(id)?)?
+            .take(limit.min(MAX_OUTPUT) as u64 + 1)
+            .read_to_end(&mut data)?;
+        ensure!(
+            data.len() <= limit.min(MAX_OUTPUT),
+            "snapshot object too large"
+        );
+        ensure!(
+            hash(&data, repository::hash_kind(id))? == id,
+            "corrupt stored object"
+        );
+        Ok(data)
+    }
+}
+
+fn diagnostic(message: &str) -> String {
+    message
+        .chars()
+        .take(4096)
+        .map(|c| {
+            // Unicode format controls (Cf) include bidirectional overrides and isolates.
+            if c.is_control()
+                || matches!(c, '\u{2028}' | '\u{2029}' | '\u{ad}' |
+                '\u{600}'..='\u{605}' |
+                '\u{61c}' |
+                '\u{6dd}' |
+                '\u{70f}' |
+                '\u{890}'..='\u{891}' |
+                '\u{8e2}' |
+                '\u{180e}' |
+                '\u{200b}'..='\u{200f}' |
+                '\u{202a}'..='\u{202e}' |
+                '\u{2060}'..='\u{2064}' |
+                '\u{2066}'..='\u{206f}' |
+                '\u{feff}' |
+                '\u{fff9}'..='\u{fffb}' |
+                '\u{110bd}' |
+                '\u{110cd}' |
+                '\u{13430}'..='\u{1343f}' |
+                '\u{1bca0}'..='\u{1bca3}' |
+                '\u{1d173}'..='\u{1d17a}' |
+                '\u{e0001}' |
+                '\u{e0020}'..='\u{e007f}')
+            {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn check_id(id: &str) -> Result<()> {
+    ensure!(
+        matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid object id"
+    );
+    Ok(())
+}
+
+fn hash(bytes: &[u8], kind: gix_hash::Kind) -> Result<String> {
+    Ok(
+        gix_object::compute_hash(kind, gix_object::Kind::Blob, bytes)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .to_string(),
+    )
+}
+
+/// One reader per repository root or plain directory. No checkout is needed.
+#[derive(Clone)]
+pub struct Reader {
+    root: PathBuf,
+    store: Arc<dyn SnapshotStore>,
+    timeout: Duration,
+}
+
+impl Reader {
+    pub fn new(root: impl AsRef<Path>, store: Arc<dyn SnapshotStore>) -> Result<Self> {
+        let root = root
+            .as_ref()
+            .canonicalize()
+            .context("cannot open snapshot root")?;
+        ensure!(root.is_dir(), "expected a directory");
+        repository::validate_root(&root)?;
+        Ok(Self {
+            root,
+            store,
+            timeout: Duration::from_secs(8),
+        })
+    }
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = self.timeout.min(timeout);
+        self
+    }
+    pub fn snapshot(&self, at: &str) -> Result<Snapshot> {
+        let mut op = self.operation();
+        if at == "WORKTREE" {
+            op.worktree()
+        } else {
+            let id = op.resolve(at)?;
+            op.commit(&id)
+        }
+    }
+    pub fn compare<'a>(
+        &'a self,
+        at: &'a Snapshot,
+        base: Option<&'a Snapshot>,
+    ) -> Result<Comparison<'a>> {
+        Comparison::new(self.operation(), at, base)
+    }
+    fn operation(&self) -> Operation<'_> {
+        Operation {
+            reader: self,
+            deadline: Instant::now() + self.timeout,
+            bytes: 0,
+            #[cfg(test)]
+            file_bytes: 0,
+            #[cfg(test)]
+            on_read: None,
+            blobs: BTreeMap::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+type ReadHook<'a> = Box<dyn FnMut(&mut Operation<'a>) + Send>;
+
+struct Operation<'a> {
+    reader: &'a Reader,
+    deadline: Instant,
+    bytes: usize,
+    #[cfg(test)]
+    file_bytes: usize,
+    #[cfg(test)]
+    on_read: Option<ReadHook<'a>>,
+    blobs: BTreeMap<String, Arc<[u8]>>,
+}
+impl Operation<'_> {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            Instant::now() < self.deadline,
+            "repository operation timed out"
+        );
+        Ok(())
+    }
+    fn charge(&mut self, count: usize) -> Result<()> {
+        self.check()?;
+        self.bytes += count;
+        ensure!(self.bytes <= MAX_BYTES, "repository byte limit exceeded");
+        Ok(())
+    }
+}
+
+#[test]
+fn diagnostics_replace_format_controls() {
+    assert_eq!(
+        diagnostic("a\u{202e}b\u{2069}c\u{200b}d\u{feff}e\u{e0001}"),
+        "a b c d e "
+    );
+}
+
+#[test]
+fn verification_allows_large_trees_and_expires_idle_caches() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = DirectoryStore::new(dir.path()).unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let data = vec![1; MAX_OUTPUT + 1];
+    store.cache_verification(&root, &data).unwrap();
+    assert!(store.verification(&root).is_some());
+    let gone = dir.path().join("gone");
+    fs::create_dir(&gone).unwrap();
+    store.cache_verification(&gone, b"cache").unwrap();
+    fs::remove_dir(&gone).unwrap();
+    let path = store.cache_path(&root).unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    store.cache_verification(dir.path(), b"new").unwrap();
+    assert!(!path.exists());
+    assert!(!store.cache_path(&gone).unwrap().exists());
+    assert_eq!(store.verification(dir.path()).unwrap(), b"new");
+}

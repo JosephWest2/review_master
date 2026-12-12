@@ -91,6 +91,9 @@ The official Rust SDK, `rmcp`, provides both transports.
 forwards, and an HTTP client sends one as a header. The daemon uses it to record who claimed a
 thread, to leave an agent's own actions out of its wait results, and to show presence. The `agent`
 and `session` fields in `submit_review` are labels for the UI on top of that.
+The store reserves calls without a session for the owner. MCP and command-line agent calls
+must supply a nonempty session and must never expose owner-only operations, including
+removing one of the owner's items.
 
 ## Tools
 
@@ -178,12 +181,12 @@ transaction system" in your Review Master window. The built-in assistant uses th
 | Field | Notes |
 | --- | --- |
 | `repo` | Path to a repository. It is registered automatically on first use. A worktree path works; worktrees share one object database. |
-| `base`, `head` | Any git revision, resolved to commit ids on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
+| `base`, `head` | A branch, tag, commit id or ancestry expression such as `HEAD~2`, resolved on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
 | `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says that choosing it means the revision may land as it is. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
-| `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. |
+| `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. Until a symbol index is connected, supply lines (proposed). |
 | `follows` | Optional. The id of an earlier review that this one follows up on. |
 | `session` | A label for the agent session, shown in the UI so you can tell which conversation asked |
 
@@ -219,6 +222,21 @@ The result includes only the submitted items, in order, with their ids and links
 the effective mode, commits and options. The optional `unlisted_changes` warning names paths
 with changes outside those items. It goes only to the submitting agent. The whole diff is
 available in the viewer regardless of the list.
+
+For `WORKTREE`, `head.commit` is null. The result lists `head.untracked` and gives the
+captured tree id, or null when a file exceeded the content budget. Omitted entries are
+reported by `omitted_count` and the first 32 paths in `omitted` on the affected side.
+The caller gets `paths_omitted` with the side, count and sample (proposed). For a comparison, `base.requested_commit` is the resolved
+request and `base.commit` is the effective comparison point (proposed). Revision names
+starting with a dash, revision sets and path expressions are refused. A shallow repository
+or missing local object needs a complete local copy. The daemon never fetches.
+
+The code kind accepts a path and optional arrays of inclusive pairs in `lines` and
+`base_lines`. It normalises a leading `./`, either side of a rename and repeated ranges
+before matching reader items. It accepts up to 256 ranges per item (proposed). The
+`range_outside_change` advice identifies context-only ranges. Carried targets that are
+gone have `missing: true`. An anchor uses a single inclusive pair and an optional pair
+of one-based Unicode character columns (proposed).
 
 ### add_items
 
@@ -256,12 +274,14 @@ An agent's explicit `items` in `amend_review`, `submit_revision` or `set_reading
 the items agents added. Only the reader can remove their own additions. A matching target
 appears once, in the agent's position with the agent's new note and priority. It keeps the
 reader's id, `added_by` and check-off. Other reader additions follow in their existing order.
-On a new revision, a change to the content still resets the check-off. An addition that lands
-while a replacement is being prepared makes that replacement stale.
+The first match wins after the kind prepares the targets. Returning a reader id keeps the
+reader's mapped target, even when the supplied path is old. On a new revision a content
+change still resets the check-off. A concurrent addition makes an amendment with items
+or a repository replacement stale. A revision instead repeats the list merge.
 
 An `amend_review` that supplies items returns fresh coverage advice, including any
-`unlisted_changes`. This replaces the advice saved for that revision. A keyed retry still
-returns the original receipt.
+`unlisted_changes`. Advice belongs only to that call. A keyed retry in the same
+session returns the original receipt. A title or summary edit returns no coverage advice.
 
 ### Repository reading lists
 
