@@ -5,7 +5,12 @@ import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import type { Page, Rows } from "./rows";
 import { copy, shade, word } from "./selection";
-import { ordered, type Point, type Selection, type Viewer } from "./target";
+import {
+  type Point,
+  type Selection,
+  selectionBounds,
+  type Viewer,
+} from "./target";
 
 interface Options {
   wrap: boolean;
@@ -95,10 +100,10 @@ export function renderCode(
   }
   function selectionAt(row: number) {
     if (!selection || selection.pendingSide) return;
-    const [first, last] = ordered(selection);
+    const { first, last, end } = selectionBounds(selection);
     if (
       row >= first.row &&
-      row <= last.row &&
+      row <= end &&
       (selection.whole ||
         first.row !== last.row ||
         first.column !== last.column)
@@ -128,6 +133,17 @@ export function renderCode(
   }
   function announce() {
     const data = rows.data.get(active);
+    // A shared line can represent either side. Apply the same rule on
+    // pointer moves, Shift-clicks and the last update of a drag.
+    if (data && !split && !pinned && selection) {
+      const selectedSide = selectionAt(active)?.anchor.side;
+      side =
+        selectedSide && data[selectedSide]
+          ? selectedSide
+          : data.head
+            ? "head"
+            : "base";
+    }
     // A change jump has no explicit side and may land on a pure deletion.
     // Wait for its row, preserving explicit split choices and Shift anchors.
     if (data && !selection && (!split || (pinned && chooseSide))) {
@@ -263,13 +279,7 @@ export function renderCode(
       return;
     }
     active = p.row;
-    // A shared row has one painted line in unified view. While pointing
-    // at a selection, keep its source side even after the drag ends.
-    const selectedSide = !split && !drag && selectionAt(active)?.anchor.side;
-    side =
-      selectedSide && rows.data.get(active)?.[selectedSide]
-        ? selectedSide
-        : p.side;
+    side = p.side;
     column = p.column;
     if (drag) {
       selection = { anchor: drag, focus: p, whole: false };
@@ -369,10 +379,11 @@ export function renderCode(
   host.addEventListener(
     "pointerdown",
     (e) => {
-      if (e.button !== 0) return;
-      pinned = false;
-      const p = at(e.clientX, e.clientY, undefined, true);
+      if (e.button !== 0 || (e.shiftKey && selection?.pendingSide)) return;
+      const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
+      const p = at(e.clientX, e.clientY, anchor?.side, true);
       if (!p) return;
+      pinned = false;
       e.preventDefault();
       focus();
       host.setPointerCapture(e.pointerId);
@@ -386,7 +397,7 @@ export function renderCode(
             ? word(p, rows.data.get(active)?.[side]?.text ?? "")
             : { anchor: p, focus: p, whole: true };
       } else {
-        drag = e.shiftKey && selection ? selection.anchor : p;
+        drag = anchor ?? p;
         selection = e.shiftKey
           ? { anchor: drag, focus: p, whole: false }
           : undefined;

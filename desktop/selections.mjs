@@ -79,9 +79,9 @@ export async function browserSelections(page, { agent, review }) {
         await check(word, side, [6, 6], word, [column, column + 3]);
       }
 
-      if (layout === "unified" && side === "base") {
-        // The shared line is base 8 and head 6. Moving back over the
-        // selection after releasing the mouse must keep the base anchor.
+      if (layout === "unified") {
+        // The shared row is line 8 on the selected side and 6 on the other.
+        // Check the anchor delivered to the agent after each gesture.
         const at = (text, offset) =>
           code
             .locator(".source")
@@ -94,11 +94,14 @@ export async function browserSelections(page, { agent, review }) {
               const box = range.getBoundingClientRect();
               return [box.left + 0.25, box.top + box.height / 2];
             }, offset);
+        async function dragTo(text, offset) {
+          await page.mouse.move(...(await at(bidi, 0)));
+          await page.mouse.down();
+          await page.mouse.move(...(await at(text, offset)), { steps: 10 });
+          await page.mouse.up();
+        }
         const shared = await at("row 6", 3);
-        await page.mouse.move(...(await at(bidi, 0)));
-        await page.mouse.down();
-        await page.mouse.move(...shared, { steps: 10 });
-        await page.mouse.up();
+        await dragTo("row 6", 3);
         await page.mouse.move(...(await at("row 6", 1)));
         await check("shared drag", side, [6, 8], `${bidi}\nanother\nrow`, [1, 3]);
 
@@ -108,7 +111,22 @@ export async function browserSelections(page, { agent, review }) {
         await page.mouse.move(...shared);
         await check("shared keyboard", side, [6, 8], `${bidi}\nanother\nrow 6`);
         await page.mouse.move(...(await at("row 7", 3)));
-        await check("outside selection", "head", [7, 7], "row 7");
+        const headLine = side === "base" ? 6 : 8;
+        await check("outside selection", "head", [headLine + 1, headLine + 1], "row 7");
+
+        await dragTo(bidi, 4);
+        await page.keyboard.down("Shift");
+        await page.mouse.click(...shared);
+        await page.keyboard.up("Shift");
+        await check("shift click", side, [6, 8], `${bidi}\nanother\nrow`, [1, 3]);
+
+        // A drag up to the first column ends with the previous newline.
+        await dragTo("row 6", 0);
+        await page.mouse.move(...(await at("row 7", 3)));
+        await page.mouse.move(...shared);
+        await check("past newline", "head", [headLine, headLine], "row 6");
+        await page.mouse.move(...(await at("another", 3)));
+        await check("on newline", side, [6, 7], `${bidi}\nanother\n`, [1, 8]);
       }
 
       await jump(side, 6);

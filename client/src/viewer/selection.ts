@@ -1,9 +1,9 @@
 import type { Rows } from "./rows";
 import {
-  ordered,
   type Point,
   type Selection,
   selectedText,
+  selectionBounds,
   units,
 } from "./target";
 
@@ -31,10 +31,10 @@ export function shade(
   const layer = new Highlight();
   CSS.highlights.set("selection", layer);
   if (!selection || selection.pendingSide) return;
-  const [a, b] = ordered(selection);
+  const { first: a, last: b, end } = selectionBounds(selection);
   const side = selection.anchor.side;
   for (const [i, line] of lines) {
-    if (i < a.row || i > b.row) continue;
+    if (i < a.row || i > end) continue;
     const c = rows.data.get(i)?.[side];
     const code =
       line.querySelector(`[data-side=${side}] code`) ??

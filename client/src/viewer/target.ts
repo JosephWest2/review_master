@@ -42,6 +42,13 @@ export function ordered({ anchor, focus }: Selection) {
     ? [anchor, focus]
     : [focus, anchor];
 }
+// Point columns are exclusive at the end. Stopping at column one includes
+// the previous newline, but none of the line under that final caret.
+export function selectionBounds(selection: Selection) {
+  const [first, last] = ordered(selection);
+  const end = !selection.whole && last.column === 1 ? last.row - 1 : last.row;
+  return { first, last, end };
+}
 export function units(text: string, column: number) {
   let index = 0;
   for (const ch of text) {
@@ -65,13 +72,11 @@ function continuous(rows: Rows, side: Side, line: number) {
 // side. A gap has no cell, while an unloaded row has no data at all.
 // Only copy needs the intervening pages. Comments use the source line numbers.
 export async function selectedRange(rows: Rows, selection: Selection) {
-  const [a, b] = ordered(selection);
+  const { first: a, last: b, end } = selectionBounds(selection);
   const side = selection.pendingSide
     ? await selection.pendingSide
     : selection.anchor.side;
   const whole = selection.whole;
-  // Ending at column one selects through the previous line ending.
-  const end = !whole && b.column === 1 ? b.row - 1 : b.row;
   async function edge(row: number, direction: 1 | -1) {
     for (; row >= a.row && row <= end; row += direction) {
       if (!rows.data.has(row)) {
