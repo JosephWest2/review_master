@@ -59,7 +59,7 @@ flowchart TB
 | **Item target**: what a reading-list item points at | A file and line ranges | Nothing; a question has no items |
 | **Anchor**: what a comment attaches to | Side, path, lines, columns | The question as a whole. A span of its text, later. |
 | **Default options**: the answers offered when a submission names none | *Approve* and *Request changes* when blocking, *Seen* when not | One option, *Answer*. Your note is the answer. |
-| **Completeness rule** | Every changed hunk is covered by an item, when there is a base | None |
+| **Completeness rule** | Every changed line, and every change to a file as a whole, is covered by an item, when there is a base | None |
 | **Carry-forward**: what survives a new revision | Items, check-offs and threads, by content | Not applicable |
 | **Renderer**: how you see it | The code viewer | Text, choices, an answer box |
 | **Agent guidance**: when and how to use it | The priority rubric | When to ask instead of deciding |
@@ -92,7 +92,7 @@ commit.
 ```mermaid
 erDiagram
     REVIEW ||--|{ REVISION : has
-    REVIEW ||--o{ ITEM : lists
+    REVISION ||--o{ ITEM : lists
     REVIEW ||--o{ THREAD : has
     REVIEW ||--o{ EVENT : emits
     REVISION ||--|{ OPTION : offers
@@ -116,15 +116,17 @@ erDiagram
     REVISION {
         int number
         json payload "validated by the kind"
+        json rules "the policy in force"
     }
     ITEM {
-        string id
+        string id "the same in every revision"
         string priority
         string note
         json target "validated by the kind"
     }
     CHECK_OFF {
-        int revision
+        string at
+        bool carried
     }
     OPTION {
         string id
@@ -133,6 +135,8 @@ erDiagram
         bool go_ahead
     }
     THREAD {
+        string scope "set when there is no review"
+        int revision "the revision it was made on"
         string intent
         string state
         string claimed_by
@@ -141,12 +145,14 @@ erDiagram
         json anchor_data "validated by the kind"
     }
     RESPONSE {
-        string options "chosen from those offered"
+        string option "chosen from those offered"
         string note "optional"
         json data "optional, validated by the kind"
+        string state "held or delivered"
     }
     EVENT {
-        int seq
+        int seq "one sequence for the whole daemon"
+        string scope
         string type
         json data
     }
@@ -158,7 +164,7 @@ usually a repository, and every submission names one, a question included.
 **Status** is the core's and has four values for every kind: `pending` (waiting for you, in the
 queue), and `responded`, `withdrawn` and `closed` (in the history). What you answered is the **option** you chose, from
 the set the submission offered. The core does not know what an option means, except whether it
-lets the work go ahead. Accept and reject are one set of options, not a built-in. The full
+is a go-ahead: that the revision answered may land as it is. Accept and reject are one set of options, not a built-in. The full
 table of transitions is in [review-model.md](review-model.md#status).
 
 **Events** have one envelope. Anything positional is an anchor with a text summary and kind-defined
@@ -377,7 +383,7 @@ kind:
 1. The core's tables and types are the ones in the core schema above. Kind-specific data lives in
    documents that the kind validates.
 2. The core calls the kind through the interface listed above. `code` is its first
-   implementation, not a special case. Pinning commits, diffing and hunk coverage live in the kind.
+   implementation, not a special case. Pinning commits, diffing and coverage live in the kind.
 3. In the client, the queue and history, the header, the thread list and the response controls belong to the
    shell. The code viewer is mounted as the renderer for one kind.
 4. Events carry the kind and an anchor made of a summary and opaque data. Nothing in delivery

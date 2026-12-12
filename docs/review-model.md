@@ -14,7 +14,7 @@ that are the same for every kind, and how other kinds plug in, are in
 | Review | One request for a human to look at something an agent did. Has a kind, a mode, a status and one or more revisions. |
 | Kind | What is being reviewed. `code` here; `question` and others later. |
 | Revision | One snapshot to read and, usually, a base to compare it with. A review gets a new revision each time the agent pushes fixes. |
-| Item | An entry in the reading list: a file, optional line ranges, a priority and a note. |
+| Item | An entry in the reading list: a file, optional line ranges, a priority and a note. Each revision has its own copy of the list, and an item keeps its id across them. |
 | Unlisted item | Changed code the agent did not put in the reading list. The daemon adds it. |
 | Check-off | Your note that you have read an item. It is not a judgement on it. |
 | Thread | A comment anchored to code, with replies. |
@@ -25,14 +25,16 @@ that are the same for every kind, and how other kinds plug in, are in
 ```mermaid
 erDiagram
     REPO ||--o{ REVIEW : has
+    REPO ||--o{ THREAD : "has, with no review"
+    REPO ||--o{ EVENT : emits
     REVIEW ||--|{ REVISION : has
-    REVIEW ||--o{ ITEM : lists
     REVIEW ||--o{ THREAD : has
     REVIEW ||--o{ EVENT : emits
+    REVISION ||--o{ ITEM : lists
     REVISION ||--|{ OPTION : offers
     REVISION ||--o| RESPONSE : "answered by"
     REVISION ||--o{ FILE_CHANGE : contains
-    ITEM }o--o| FILE_CHANGE : "covers hunks of"
+    ITEM }o--o| FILE_CHANGE : "covers changes in"
     ITEM ||--o| CHECK_OFF : receives
     THREAD ||--|{ COMMENT : contains
 
@@ -54,38 +56,50 @@ erDiagram
         string base_commit "the effective base"
         string head_commit
         string compare "merge_base or direct"
+        string rules "the rubric and policy in force"
     }
     ITEM {
-        string id "stable across revisions"
+        string id "the same in every revision"
         string path
         string priority "high, medium, low or unlisted"
         string ranges "line ranges, optional"
         string note "about three sentences"
     }
     CHECK_OFF {
-        int revision "the revision it was read at"
+        string at "when you read it"
+        bool carried "carried over from the revision before"
     }
     OPTION {
         string id
         string label
         string detail "one line, optional"
-        bool go_ahead "lets the work proceed"
+        bool go_ahead "this revision may land"
     }
     THREAD {
+        int revision "the revision it was made on"
         string intent "must_fix, suggestion, question or note"
         string state
         string anchor "summary, quote and data"
         string claimed_by
     }
     RESPONSE {
-        string options "the option chosen"
+        string option "the option chosen"
         string note "optional"
+        string state "held or delivered"
+        string due "when a held response is delivered"
     }
     EVENT {
-        int seq
+        int seq "one sequence for the whole daemon"
         string type
     }
 ```
+
+*(Proposed, after an outside review on 2026-12-11.)* **Each revision keeps its own reading list,
+check-offs, options and response**, and the rules it was submitted under. An earlier revision can
+then be reopened from the history exactly as you read it, whatever the agent amended or removed
+afterwards. A thread keeps the revision and the text it was made on, as well as where that text is
+now. A thread and its events can belong to a repository with no review
+([Comments with no review](#comments-with-no-review)).
 
 ## What is compared
 
@@ -107,7 +121,7 @@ There are two ways to compare:
 
 **A review with no base** is allowed. It asks you to read code as it is, with no change involved:
 a module the agent wants you to understand before a decision, or a guided reading of unfamiliar
-code. The items point at files and ranges, and there are no hunks to cover.
+code. The items point at files and ranges, and there is no change to cover.
 
 The series of commits between base and head does not matter. An agent that took 20 commits to do the
 work submits the two ends.
@@ -158,20 +172,25 @@ An example note:
 ### Nothing is hidden
 
 The agent chooses the order. It does not choose what you see or what you have to check. The unit of
-coverage is the **hunk**: a contiguous block of changed lines. When a review is submitted, the
-daemon compares the items against the real diff:
+coverage is the **changed line**. When a review is submitted, the daemon compares the items
+against the real diff:
 
-- An item with no line ranges covers every hunk in its file. An item with ranges covers the hunks
-  those ranges touch.
-- **Every hunk no item covers goes into an unlisted item.** A changed file with no item at all
+- An item with no line ranges covers every change in its file. An item with ranges covers the
+  changed lines inside those ranges and no others.
+- **Every change no item covers goes into an unlisted item.** A changed file with no item at all
   becomes one unlisted item. A file the agent listed with a narrow range gets an unlisted
-  *rest of file* item for its other hunks. Unlisted items have their own section in the reading
-  list, and how many of them you have not read is always visible in the review header, beside
-  the response options.
+  *rest of file* item for its other changed lines. That includes the rest of a block of changes
+  that the range only partly covers: one listed line inside a 400-line addition leaves 399 lines
+  unlisted. Unlisted items have their own section in the reading list, and how many of them you
+  have not read is always visible in the review header, beside the response options.
+- **A change with no lines is a change too**: a file added or deleted empty, a rename with the
+  content unchanged, a change of file mode, a binary file, a submodule that moved. Each is a
+  change to the file as a whole. An item for the file with no ranges covers it, and an item with
+  ranges does not.
 - A line range that touches no changed line is kept but flagged, since the agent may be pointing at
   context on purpose.
 - An item for a file that did not change is allowed and labelled *context*. It is how an agent says
-  "read this unchanged function to understand the change". It covers no hunks.
+  "read this unchanged function to understand the change". It covers no changes.
 
 ## Priorities and the rubric
 
@@ -269,9 +288,12 @@ option, the note and the threads together.
 
 *(Proposed, the rest of this section.)*
 
-**One thing can be said about an option: that it lets the work go ahead.** The daemon needs to
-know that much, so that an agent and `rvw gate` can tell whether the answer lets the work proceed.
-It gives an option no other meaning. What *Rethink* leads to is between you and the agent.
+**One thing can be said about an option: that it is a go-ahead.** A go-ahead means that the
+revision you answered may land as it is. That is what `rvw gate` checks, and the daemon gives an
+option no other meaning. An option that lets the agent carry on without saying that anything may
+be merged, such as *Go on*, is not a go-ahead and does not carry the flag. The agent wrote the
+options, so the id of the one you chose tells it what to do next. What *Rethink* leads to is
+between you and the agent.
 
 **Defaults and examples.** The daemon keeps named option sets, and gives them to agents as
 starting points. An agent can use a set by name, change it, or send options of its own. An agent
@@ -286,9 +308,11 @@ threads are open, so choosing a go-ahead with things unread is something you see
 repository that wants it stricter can require everything to be checked off before a go-ahead option
 can be chosen.
 
-**A response belongs to one revision.** A go-ahead covers the exact tree of that revision's head.
-If the agent submits another revision afterwards, the response no longer applies and the review is
-pending again.
+**A response is for one revision.** You respond on the revision you have open, and the response is
+recorded for that revision and no other. A go-ahead covers the exact tree of that revision's head.
+The review's status comes from its latest revision. When the agent submits another, your earlier
+response still stands as the answer to what you read, and the review is pending again until the
+new revision has one.
 
 ### Queue and history
 
@@ -353,7 +377,7 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | | The agent submits | `pending` | `review.submitted` |
 | `pending` | You open it for the first time | `pending` | `review.opened` |
-| `pending` | You choose an option, and the undo window passes | `responded`, with the option | `response.set` |
+| `pending` | You choose an option on the latest revision, and the undo window passes | `responded`, with the option | `response.set` |
 | `pending` | You undo within the undo window | `pending` | none |
 | `responded` or `pending` | The agent submits a revision | `pending` | `revision.added` |
 | `pending` or `responded` | The agent withdraws | `withdrawn` | `review.withdrawn` |
@@ -369,6 +393,27 @@ the event is appended. After that it stands. This avoids the case where you undo
 the agent has already merged on it. If you change your mind later, you comment, and the fix arrives
 as a follow-up review.
 
+*(Proposed, after an outside review on 2026-12-11, to the end of the table.)* A held response is
+kept by the daemon, with the revision it is for and the time it is due. So it is the same in every
+window, and it survives a restart. Delivery is one step: your drafts are published, the response
+is recorded, the status changes and the events are appended, all together or not at all. There is
+one held response per review. What happens to it in each case:
+
+| While a response is held | What happens |
+| --- | --- |
+| You undo | It is discarded, and drafts stay drafts. Nothing was delivered. |
+| You respond again, in this window or another | The new response replaces the held one, and the time starts again. |
+| The agent submits a revision | The held response is delivered when due, for the revision it was given on. The review is then pending on the new revision, and the UI says that your answer was to the earlier one. |
+| The agent withdraws the review | The review ends as withdrawn. The held response and any drafts are not delivered. They stay with the entry in your history, marked as not sent. |
+| You close the review | The held response is delivered at once, and then the review is closed. |
+| The daemon stops | When it starts again, a held response that is due is delivered then. One that is not due carries on waiting. |
+
+**Responding while a newer revision exists.** A revision that arrives while you are reading does
+not change what is on screen. You can still respond on the revision you have open. The response is
+recorded for that revision, the header says which revision it answers and that a newer one is
+waiting, and the review stays in the queue. An agent's `amend_review` names the revision it
+changes, and is refused with the current state if a later one exists.
+
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
 options, such as *Seen*, and you can also close it without responding.
 
@@ -380,7 +425,7 @@ what happens to your response.
 
 | | Who | What it is for | Your response, if you gave one |
 | --- | --- | --- | --- |
-| `withdrawn` | The agent | Taking a request back: the work was abandoned or replaced | Kept in the history. It no longer lets work go ahead |
+| `withdrawn` | The agent | Taking a request back: the work was abandoned or replaced | Kept in the history. A go-ahead in it no longer counts |
 | `closed` | You | Taking a pending review out of the queue without answering it, or saying you are finished with one you answered | Stands |
 
 In the two lists the difference is only the label. It matters to agents, and to `rvw gate`.
@@ -491,13 +536,17 @@ base if it rebased. The submission says which threads it addresses, and may upda
 
 Your work carries forward by content, not by position:
 
-- **Items.** Items keep their ids. If the agent sends no new list, each item's ranges are mapped
-  onto the new head by diffing the old file against the new one. New files and new hunks that no
-  item covers become unlisted items, as on first submission.
-- **Check-offs.** A check-off carries over when every hunk the item covers is unchanged: the same
-  removed lines and the same added lines. It survives a rebase and edits elsewhere in the file. If
-  any covered hunk changed, the item returns to unread, with a badge saying it changed since you
-  read it.
+- **Items.** Each revision has its own copy of the reading list, and items keep their ids from one
+  to the next. If the agent sends no new list, each item's ranges are mapped onto the new head by
+  diffing the old file against the new one. New files and new changes that no item covers become
+  unlisted items, as on first submission. The earlier revision's list is kept as it was.
+- **Check-offs.** A check-off carries over when everything the item pointed at is the same in the
+  new revision. For changed lines that means the same removed lines and the same added lines, and
+  for a change to a file as a whole it means the same change. For lines that were not changed (a
+  context item, an item in a review with no base, unchanged lines inside a range) it means the
+  same text. So a check-off survives a rebase and edits elsewhere in the file, and a context file
+  that was rewritten has to be read again. Otherwise the item returns to unread, with a badge
+  saying it changed since you read it.
 - **Options.** A revision offers the same options as the one before unless it sends new ones.
 - **Threads.** The anchored lines are mapped across the same way. If they survived, the thread moves
   with them. If they changed, the thread is shown as *outdated*, with the original quote kept.
@@ -507,10 +556,26 @@ Your work carries forward by content, not by position:
 - **Response.** A response belongs to the revision it was given on. A new revision starts without
   one.
 
+### Two revisions, step by step
+
+*(Proposed. Written out so that the stored model can be checked against it before it is fixed.)*
+
+| Step | What is stored afterwards |
+| --- | --- |
+| The agent submits a blocking review. Its list has `it_1`, high, `session.rs` lines 41 to 97. The daemon adds `it_2`, unlisted, for a change in `time.rs`. | Revision 1 with two items, the options *Approve* and *Request changes*, and the rules in force. Status `pending`. In the queue. |
+| You check off `it_2`, and comment on lines 61 to 64 of `session.rs`: thread `th_9`, must fix. | A check-off on revision 1's `it_2`. `th_9`, made on revision 1, with its quoted text. One event. |
+| You choose *Approve*. | A held response for revision 1, due in 15 seconds. Agents see no change. |
+| Five seconds later the agent submits a new head that addresses `th_9`. | Revision 2 with its own copy of both items. `it_1` covers lines that changed, so it is unread and marked as changed. `it_2` is the same, so its check-off is carried. `th_9` is addressed. |
+| The 15 seconds pass. | The response is delivered for revision 1. Status stays `pending`, because revision 2 has no response. The review stays in the queue, and the header says your answer was to revision 1. |
+| The agent's wait returns. | It receives `response.set` with `revision: 1`, and the review's state with `latest_revision: 2` and no response to it. It keeps waiting. `rvw gate` fails for both trees: revision 1 is not the latest, and revision 2 has no go-ahead. |
+| You read `it_1` in revision 2 and choose *Approve*. | A held response for revision 2, then a delivered one. Status `responded`. The review moves to the history. `rvw gate` passes for revision 2's tree. |
+| A week later you open the entry in the history and switch to revision 1. | Its two items as they were, your check-off on `it_2`, `th_9` at lines 61 to 64 of that head, and your *Approve*. |
+
 ## Events
 
 Every change an agent may need to know about appends an event with a sequence number that only
-increases. Three things you do append none: checking an item off, writing a draft, and giving a
+increases. There is one sequence for the whole daemon, so the order of events is defined across
+reviews, and an event is appended in the same step as the change it reports. Three things you do append none: checking an item off, writing a draft, and giving a
 response that is still inside its undo window. An agent reads how far you have read as counts.
 
 | Event | When |
@@ -520,7 +585,7 @@ response that is still inside its undo window. An agent reads how far you have r
 | `thread.created`, `comment.added` | You or an agent comment |
 | `thread.claimed` | An agent session claims a thread, or a claim lapses |
 | `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
-| `response.set` | Your response is delivered, after the undo window |
+| `response.set` | Your response is delivered, after the undo window. It names the revision it is for. |
 | `revision.added` | The agent submits a revision |
 | `review.mode_changed` | You switch the review between blocking and non-blocking |
 | `review.withdrawn`, `review.closed` | The review ends |

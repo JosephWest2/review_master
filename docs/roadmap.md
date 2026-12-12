@@ -93,7 +93,10 @@ A non-blocking review, end to end.
   Each operation as an MCP tool and as a command from the start, so neither interface lags.
 - Submitting uncommitted work with `head: "WORKTREE"`.
 - The snapshot as the unit everything is built on, with the comparison optional from the first
-  commit. Tree and blob diff, the row model, hunk coverage and unlisted items, the degraded cases.
+  commit. Tree and blob diff, the row model, coverage by changed line and unlisted items, the degraded cases.
+  Coverage and check-off carry-over are tested on a one-line item inside a large addition, a
+  context file rewritten between revisions, a change that only deletes, a change of mode only, a
+  rename and a binary file.
 - Highlighting for the first language set, with grammars built in.
 - The Markdown renderer, used from the start for what agents write (summaries and notes) and for
   Markdown files opened in the viewer.

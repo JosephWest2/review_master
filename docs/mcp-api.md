@@ -27,7 +27,8 @@ reaches an agent. Each tool is also a command, listed under
   lost response returns the thing that was already created. This applies to `submit_review`,
   `submit_revision`, `reply_to_thread` and the tools for other kinds.
 - **State is the truth, events are notifications.** `get_review` always returns the current state.
-  An agent that lost its cursor loses nothing.
+  An agent that lost its cursor loses nothing: a wait without one starts each review from its
+  beginning.
 - **Plain tool calls only.** The design does not depend on server-to-client notifications, sampling
   or any optional MCP feature, because client support for those varies.
 - **The words are configuration, the interface is not.** The server's instructions, every tool
@@ -100,7 +101,7 @@ and `session` fields in `submit_review` are labels for the UI on top of that.
 | `amend_review` | Changes the title, summary or items of a review that has no response yet |
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
 | `get_review` | Returns the current state: status, how far you have read, threads, response |
-| `wait_for_feedback` | Waits for events past a cursor, on one or more reviews |
+| `wait_for_feedback` | Waits for events on one or more reviews, from where the last wait left off |
 | `reply_to_thread` | Claims a thread, replies to it, or marks it addressed or declined |
 | `withdraw_review` | Takes a review back |
 | `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
@@ -187,10 +188,15 @@ The response:
 ```json
 {
   "review_id": "rv_7f3a",
+  "revision": 1,
   "url": "http://127.0.0.1:4810/r/rv_7f3a",
   "mode": "blocking",
-  "base_commit": "9c1e…",
-  "head_commit": "4b77…",
+  "base": { "requested": "main", "commit": "9c1e…", "compare": "merge_base" },
+  "head": { "requested": "HEAD", "commit": "4b77…", "tree": "e02a…" },
+  "options": [
+    { "id": "approve", "label": "Approve", "go_ahead": true },
+    { "id": "reject", "label": "Request changes" }
+  ],
   "stats": { "files": 21, "added": 1840, "removed": 312 },
   "items": [
     { "id": "it_1", "path": "src/auth/session.rs", "priority": "high", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_1" },
@@ -202,12 +208,14 @@ The response:
   "warnings": [
     { "code": "unlisted_changes", "items": ["it_5", "it_6", "it_7"] },
     { "code": "range_outside_change", "item": "it_3", "lines": [10, 14] }
-  ],
-  "cursor": 1041
+  ]
 }
 ```
 
-The `items` list is abbreviated here. Warnings do not reject the submission. Changed code that no
+The `items` list is abbreviated here. The result gives back what the daemon settled on, so that an
+agent need not guess: the revision number, the mode after policy was applied, what the base and
+head resolved to, and the options in force with their go-ahead flags, including the defaults when
+none were sent. Warnings do not reject the submission. Changed code that no
 item covers is added by the daemon as unlisted items, which get ids like any other. The agent can
 fix the list with `amend_review`.
 
@@ -235,21 +243,41 @@ Four things make a link dependable:
 ### wait_for_feedback
 
 ```json
-{ "reviews": ["rv_7f3a"], "cursor": 1041, "until": "actionable" }
+{ "reviews": ["rv_7f3a"], "cursor": "c_5tQ9…", "until": "actionable" }
 ```
 
-The call returns as soon as there is a matching event after the cursor, or when the wait runs out.
+The call returns as soon as there is a matching event the agent has not been given, or when the
+wait runs out.
 
 - `reviews` takes several ids, so an agent can wait on a code review and a question together.
   `session` can be given instead, meaning everything that session submitted.
-- `until` chooses what wakes the agent. `actionable` (the default) means events the agent may need
-  to act on: a thread or comment from you, or a response. It skips the
-  agent's own actions and `review.opened`. `response` wakes only on a response or the
-  end of the review. `any` wakes on everything.
-- Events that arrive close together are returned together.
+- `until` chooses what wakes the agent. `actionable` (the default) means anything the agent may
+  need to act on, and anything that changes whether it should go on waiting: a thread or comment
+  from you, a response, the review being closed or withdrawn, and a change of mode. It skips the
+  agent's own actions and `review.opened`. `response` wakes only on a response or the end of the
+  review. `any` wakes on everything.
+- Events that arrive close together are returned together. A result carries at most 100. When
+  there are more it says `more: true`, and calling again at once returns the rest.
 - **The daemon chooses how long to wait**, staying under the limit of the client and transport in
   use. When the wait runs out, the tool returns `timed_out: true` with the same cursor, and the
   agent calls again.
+
+**The cursor** *(proposed, after an outside review on 2026-12-11)*. A cursor comes only from a
+wait, and the rule for an agent is one line: pass back the cursor from your last wait.
+
+- It is an opaque value that records how far the agent has read **in each review**. Events have
+  one sequence for the whole daemon, and the cursor is not a single position in it. A single
+  position loses events when the set of reviews changes: an agent that submits review A, then B,
+  and waits on both from B's position never sees a comment made on A in between.
+- A review the cursor has not seen starts from its beginning. So the first wait needs no cursor,
+  and adding a review to a wait needs no care. `submit_review` returns no cursor.
+- Repeating a call with the same cursor returns the same events, which is how an agent recovers
+  from a lost response. The cursor holds its positions itself, so this works across a restart of
+  the daemon.
+- A cursor does not expire. Events are kept as long as their review is. A review that was removed
+  from the history is reported as `removed`.
+- The state returned beside the events is read in the same step as they are, so the two never
+  disagree.
 
 ```json
 {
@@ -272,11 +300,34 @@ The call returns as soon as there is a matching event after the cursor, or when 
       }
     }
   ],
-  "cursor": 1043,
-  "reviews": { "rv_7f3a": { "status": "pending", "response": null, "items": { "read": 2, "unread": 4 } } },
+  "cursor": "c_7mW2…",
+  "more": false,
+  "reviews": {
+    "rv_7f3a": {
+      "status": "pending", "mode": "blocking", "latest_revision": 1, "response": null,
+      "items": { "read": 2, "unread": 4 }, "open_threads": 1
+    }
+  },
   "timed_out": false
 }
 ```
+
+When the response arrives, the event carries all of it:
+
+```json
+{
+  "seq": 1051,
+  "type": "response.set",
+  "review": "rv_7f3a",
+  "revision": 1,
+  "option": { "id": "reject", "label": "Request changes", "go_ahead": false },
+  "note": "Fix the expired rows, then I'm happy."
+}
+```
+
+`revision` says which revision you answered. If the agent has submitted another since, the state
+beside it shows a later `latest_revision` with no response, and the review is still waiting
+([an example](review-model.md#two-revisions-step-by-step)).
 
 The `anchor` has the same three parts for every kind of review: a text `summary`, an optional
 `quote`, and `data` whose shape the kind defines.
@@ -299,11 +350,21 @@ To reply and change its state:
 {
   "thread_id": "th_9",
   "body": "Expired rows are now deleted on read, and there is a test for it.",
-  "state": "addressed"
+  "state": "addressed",
+  "key": "th_9-fixed"
 }
 ```
 
-Claiming a thread tells other agents working in the repository that it is taken.
+Claiming a thread tells other agents working in the repository that it is taken. A claim lapses
+when its session goes quiet. A reply to a thread that another session has claimed since is
+refused, with the name of the session that holds it.
+
+**Keys and callers** *(proposed)*. A `key` is remembered per session and per tool. Repeating a call
+with the same key and the same content returns the first result. The same key with different
+content is refused, since it means two different calls were given one name. The session is a name
+the agent's client carries, from its environment or `--session`, and not the MCP connection. So an
+agent keeps its claims and its keys across a reconnect, and when it moves between tool calls and
+commands.
 
 ### submit_revision
 
@@ -373,14 +434,14 @@ sequenceDiagram
     A->>D: get_guidelines(repo)
     D-->>A: rubric and option sets
     A->>D: submit_review(mode: blocking)
-    D-->>A: review id, links, cursor
+    D-->>A: review id, links
     A->>H: "Review ready" with the links
 
     loop until a response
         A->>D: wait_for_feedback(cursor)
         H->>D: checks off an item
         H->>D: must-fix comment on session.rs 61-64
-        D-->>A: the thread event, new cursor
+        D-->>A: the thread event and a cursor
         A->>D: reply_to_thread(claim)
         A->>A: starts the fix
     end
@@ -432,8 +493,9 @@ short, and each comes with its reason
 - The agent sets the options the review offers, because it knows what it is asking and what it
   will do with each answer. Leaving them out gives the defaults.
 - A blocking review means the owner wants to see the work before it goes further, so merging or
-  building on it waits for a response that lets the work go ahead. A response covers the revision
-  it was given on, because that is what the owner read.
+  building on it waits for their response. The option they chose says what to do next. Only a
+  go-ahead says the revision may land, and it covers the revision it was given on, because that is
+  what the owner read.
 - Feedback may arrive before the response. Starting on it at once is fine. A revision is the way to
   send fixes, as soon as there is something worth re-reading.
 - A revision keeps the owner's check-offs and threads. A withdrawn review goes to the owner's
@@ -481,7 +543,7 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
 | `rvw guidance show` | Prints everything an agent is told |
 | `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
-| `rvw gate <commit>` | Exits 0 only if the commit's tree is the head of a revision whose response lets the work go ahead, in a review that was not withdrawn. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
+| `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review with a go-ahead, and no blocking review of that tree is without one. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 

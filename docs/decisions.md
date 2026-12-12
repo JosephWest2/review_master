@@ -116,9 +116,10 @@ languages miss it, the tiers are reordered: attached index first, parser as the 
 
 ## D4: Enforcing a blocking review
 
-**Question.** A blocking review means the agent should not merge until you choose an option that
-lets the work go ahead ([D18](#d18-the-submission-sets-the-response-options)). What makes that
-true? Below, "approval" means such a response, whatever its option is called.
+**Question.** A blocking review means the agent should not merge until you choose a go-ahead: an
+option that says the revision may land as it is
+([D18](#d18-the-submission-sets-the-response-options)). What makes that true? Below, "approval"
+means such a response, whatever its option is called.
 
 | Option | For | Against |
 | --- | --- | --- |
@@ -131,18 +132,31 @@ repositories that want a hard stop a way to have one. Leave the hosting integrat
 need for it.
 
 **What the gate checks.** An approval covers one exact tree: the head of the revision you approved.
-`rvw gate <commit>` exits 0 only if that commit's tree id equals the head tree of a revision whose
-response is a go-ahead option, and that revision is still the review's latest. A commit that is in no review fails, and so does one
-whose review the agent withdrew ([D21](#d21-a-queue-and-a-history-and-status-that-does-not-follow-git), proposed). So does anything
-added, amended or rebased after approval, unless the result has the same tree. Comparing trees and
+`rvw gate <commit>` looks at every code review that was not withdrawn
+([D21](#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)) and whose latest revision
+has the same head tree as the commit. It exits 0 only if all three of these hold *(proposed, after
+an outside review on 2026-12-11)*:
+
+- there is at least one such review;
+- every blocking one has a go-ahead as the response to its latest revision;
+- at least one of them, blocking or not, has a go-ahead.
+
+So a commit that is in no review fails. A tree with one approved review and a second blocking
+review still waiting fails, and so does a tree whose blocking review was answered with anything
+but a go-ahead. An answer to an earlier revision does not count. Neither does an answer to a
+question, or to a review that only asked whether to carry on, because neither is a go-ahead.
+Anything added, amended or rebased after approval fails too, unless the result has the same tree. Comparing trees and
 not commit ids means a rebase or squash that changes nothing passes. A response still inside its
 undo window does not count. A review of uncommitted work approves the snapshot's tree, so the commit
 made afterwards passes only if it contains the same files. If the snapshot left out files over its
 size limit, the agent commits first and submits that as a revision. In a hook, the commit to check is the tip of the branch being pushed or
 merged in, not the merge commit that results.
 
-**Where it runs.** The gate asks the local daemon, so it works in a local git hook (pre-push, or
-pre-merge on the machine where the merge happens). It does not work in hosted CI, which cannot reach
+**Where it runs.** The gate asks the local daemon, so it works in a local git hook. `pre-push` is
+the dependable place: it sees every commit that leaves the machine. A `pre-merge-commit` hook
+covers less than its name suggests. Git does not run it for a fast-forward merge, which makes no
+merge commit, or for a merge whose conflicts were resolved by hand. The documents say which
+operations a hook protects, and do not claim that merges are covered. It does not work in hosted CI, which cannot reach
 the daemon. For that, an approval would have to be exported as a signed record that CI can verify,
 which is left for later along with the hosting integration.
 
@@ -698,7 +712,7 @@ asks for: the agent knows what it is asking and decides what to offer.
 | Addition | Why |
 | --- | --- |
 | **Defaults.** No options sent means *Approve* and *Request changes* for a blocking review, and *Seen* for a non-blocking one. | Nothing to think about in the common cases, and no required field. |
-| **A go-ahead flag on an option.** | An agent and `rvw gate` need to know which answer lets the work proceed. It is the only meaning the daemon gives an option. |
+| **A go-ahead flag on an option.** It means that the revision answered may land as it is. An option that only lets the agent carry on does not carry it. | `rvw gate` needs to know which answer allows a merge, and "may proceed" was too loose: an answer of *Go on* to an approach would have let a merge through. It is the only meaning the daemon gives an option. |
 | **No gate inside the UI.** Every option is available from the start. Unread items, unlisted items and open must-fix threads are shown beside the options. A repository can require everything read before a go-ahead. | The owner's point that marking every file is not the natural way to review. "Nothing is hidden" stays as something you can see, not something you must click through. |
 | **Check-offs are not events.** The agent sees how far you have read as counts, and is not woken by them. | A check-off is not something an agent acts on. |
 | **`r` opens the options**, and a number picks one. | The key that marked an item "needs changes" is free. |
