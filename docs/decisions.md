@@ -1275,7 +1275,8 @@ exists is high, medium and low.
   and one for the web front end.
 - There may be defaults.
 - One level only. A reading list has sections, and a section holds items. There are no lists
-  inside a section: the owner does not want a hierarchy.
+  inside a section ("you can't have a sub-list within a sub-list"): the owner does not want a
+  hierarchy.
 - A section can be called anything: high, medium and low, or "Notes", or an author's name.
 - Every item has a checkbox, whatever section it is in, because you check things off as you
   read.
@@ -1283,7 +1284,8 @@ exists is high, medium and low.
 
 **Shape.**
 
-- A reading list is an ordered list of sections. A section has a title and items.
+- A reading list is an ordered list of sections. A section has a title and items. Items are
+  indented a little under their section's title.
 - Order is the author's, and is the reading order.
 - The eye sits in the list's header beside "3 of 11 read". With checked-off items hidden, a
   section with nothing left is hidden too, and the count in the header stays.
