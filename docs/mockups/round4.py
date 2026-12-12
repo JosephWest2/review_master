@@ -368,7 +368,7 @@ def tour():
         o.append(f'<div class="it{" cur" if cur else ""}{" read" if read else ""}"><i class="chk">{"✓" if read else ""}</i><span class="f">{i}. {f}</span><span class="r">{rng}</span></div>')
     o.append('<div class="ask">+ Add the open file</div>')
     return "".join(o)
-BAR4 = '<div class="bar"><b>src / auth / session.rs</b><span class="cmp"><b>main</b><small>▾</small></span><span class="vs">vs</span><span class="cmp off"><b>nothing</b><small>▾</small></span></div>'
+BAR4 = '<div class="bar"><b>src / auth / session.rs</b><span class="cmp"><b>main</b><small>▾</small></span><span class="vs">vs</span><span class="cmp off"><b>None</b><small>▾</small></span></div>'
 CHAT4 = '<div class="msg me">Make me a reading list for how login works.</div><div class="msg ai"><b>Assistant</b>Done. Six files, in the order a login runs. Start with <u>login.rs</u>, where the password is checked and the session is created.</div><div class="did">Reading list written · 6 items</div><div class="msg me">Why is there no cleanup of old sessions?</div><div class="msg ai"><b>Assistant</b>There used to be a sweeper in <u>expiry.rs</u>. It was removed last week. Expired rows are now skipped on read at <u>session.rs:60</u> and never deleted.</div>'
 C4 = CSSR + PCSS + ".app{grid-template:48px 1fr 26px/280px 1fr 320px}header,footer{grid-column:1/4}"
 page("c4-exploring-with-the-assistant", C4, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}<h1>app</h1><span class="hsub">exploring · main</span><span class="grow"></span><button class="btn quiet">Resolve</button><span class="tg on"></span></header>
@@ -386,15 +386,15 @@ page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class=
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 
 # C6: the comparison control open
-C6 = C5 + """.cmpmenu{top:36px;left:306px;width:340px;z-index:9;padding-bottom:6px}.cmpmenu h4{margin:0;padding:10px 14px 4px;font-size:10.5px;letter-spacing:.09em;color:var(--mut);font-weight:600}
+C6 = C5 + """.cmpmenu{top:36px;left:306px;width:260px;z-index:9;padding-bottom:6px}.cmpmenu h4{margin:0;padding:10px 14px 4px;font-size:10.5px;letter-spacing:.09em;color:var(--mut);font-weight:600}
 .cmpmenu .o{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;padding:6px 14px;font-size:12.5px}.cmpmenu .o small{color:var(--mut);font-size:11.5px}.cmpmenu .o i{width:9px;height:9px;border-radius:50%;border:1.5px solid #5b6475}.cmpmenu .o.on i{background:var(--accent);border-color:var(--accent)}.cmpmenu .o.on{background:#1a2238}
-.cmpmenu .hr{border-top:1px solid var(--line);margin:6px 0 0}"""
+.cmpmenu .srch{margin:4px 12px 6px;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:#11141a;color:#5f687a;font-size:12.5px}"""
 def opt(on, name, sub, key=""):
     return f'<div class="o{" on" if on else ""}"><i></i><span>{name} <small>{sub}</small></span><span>{key}</span></div>'
 page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False)}
 <main style="position:relative">{BAR.replace('<span class="vs">vs</span><span class="cmp">', '<span class="vs">vs</span><span class="cmp open">')}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div>
 <div class="pop cmpmenu" style="--ax:28px"><i class="arrow"></i>
-<h4>COMPARE WITH</h4>{opt(True, "main", "9c1e · this review's base")}{opt(False, "The commit before", "")}{opt(False, "Nothing", "the code as it is", "<kbd>d</kbd>")}{opt(False, "Another branch, tag or commit…", "")}</div></main>
+<h4>COMPARE WITH</h4><div class="srch">Search…</div>{opt(False, "None", "")}{opt(True, "main", "")}{opt(False, "sessions-to-db", "")}{opt(False, "fix-login-test", "")}{opt(False, "rate-limit-per-token", "")}{opt(False, "release-1.4", "")}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 print("ok")

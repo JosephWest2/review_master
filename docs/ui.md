@@ -86,26 +86,35 @@ src / auth / session.rs      [ sessions-to-db  v ]  vs  [ main  v ]
 ```
 
 The first picker is what you are looking at and the second is what it is compared with. They are
-picked independently. With no comparison the second reads *nothing*. Each shows only a name: a
-branch or tag where there is one, a short commit id where there is not. The header carries no
-other words. Each picker's menu gives the commit ids and says which choice is the review's
+picked independently. With no comparison the second reads *None*. Each shows only a name, and the
+header carries no other words
 ([D29](decisions.md#d29-a-compact-comparison-control-that-agents-can-set)).
 
-- **The first picker** is the snapshot you are looking at: a commit, a branch, or the working tree.
-- **The second picker** is what the diff is against. Its choices are:
-  - *nothing*: the code as it is, with no diff;
-  - the parent commit;
-  - the point where this branch left the default branch;
-  - `HEAD`, when looking at the working tree, which shows what is uncommitted;
-  - any other branch, tag or commit;
-  - in a review: the review's base (the default there), or an earlier revision, which shows only
-    what changed since.
+Each picker opens a short menu, and the two menus are the same apart from their title and one
+line:
+
+```
+COMPARE WITH
+[ Search...            ]
+  None
+* main
+  sessions-to-db
+  fix-login-test
+```
+
+- a title: "Compare with" on the second picker;
+- a search field;
+- *None* at the top of the second picker's menu, which shows the code as it is with no diff;
+- the branch names, and nothing else. There are no descriptions, no commit ids and no groups.
+
+Anything that is not a branch is reached by typing: the search also finds tags and commit ids
+(proposed). An agent can set either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
 
 Changing either one changes what the diff layer shows and nothing else. The file stays open at the
 same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
 they were. One key turns the comparison off and on, for a quick look at the code without the diff.
 
-Opening a directory with no review, `rvw .`, starts with the working tree compared with nothing.
+Opening a directory with no review, `rvw .`, starts with the working tree and no comparison.
 It is meant to be as habitual as opening an editor in a directory. A directory that is not in a git
 repository opens the same way: it is a snapshot of the files on disk, with everything except
 comparisons. Opening a review starts with the review's head compared with its base, and adds the
