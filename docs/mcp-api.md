@@ -368,8 +368,8 @@ or a repository replacement stale. A revision instead repeats the list merge.
 
 Within a revision, `amend_review` keeps a check-off for the same id and prepared target.
 The daemon computes `missing`. Returning a missing item with the same id, path and
-ranges keeps it missing even if you omit the flag. It neither covers changes nor
-matches a live reader item at those coordinates.
+ranges keeps it missing even if you omit the flag. Missing items do not cover changes.
+They match only by id because different ranges can have the same last known coordinates.
 Reusing an id for a different file or range resets the check-off even if the text is identical.
 An `amend_review` that supplies items returns fresh coverage advice, including any
 `unlisted_changes`. Advice belongs only to that call. A keyed retry in the same

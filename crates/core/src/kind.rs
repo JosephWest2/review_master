@@ -102,6 +102,12 @@ pub trait Kind: Send + Sync + 'static {
         items: &mut [Item],
     ) -> Result<ItemChanges>;
 
+    /// Can equal prepared targets identify the same place in this snapshot?
+    /// Items without a current location match only by id.
+    fn has_location(&self, _target: &Value) -> bool {
+        true
+    }
+
     /// Validate, summarise and quote an anchor. No revision for standalone threads.
     fn anchor(&self, scope: &str, revision: Option<&Revision>, data: Value) -> Result<Anchor>;
 

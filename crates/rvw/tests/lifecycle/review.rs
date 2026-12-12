@@ -3100,6 +3100,73 @@ fn amend_missing_range(comparison: bool, reader: bool) {
 }
 
 #[test]
+fn missing_ranges_that_converge_keep_their_own_notes_and_checks() {
+    for base in [None, Some("HEAD~1")] {
+        let home = Home::repo();
+        home.project("review.require_read=true");
+        home.change("a\ndeleted\nb\nc\n");
+        let mut agent = Agent {
+            home: &home,
+            mcp: None,
+            pending: None,
+        };
+        let first = agent.call(
+            "submit_review",
+            json!({"repo":home.root.path().join("repo"),"base":base,"head":"HEAD","mode":"blocking",
+                   "items":[{"id":"lost","path":"f","lines":[[2,2]],"note":"Deleted text"}]}),
+        );
+        let id = &first["review_id"];
+        home.owner(
+            "add_items",
+            json!({"review_id":id,"revision":1,
+                   "items":[{"id":"mine","path":"f","lines":[[3,3]],"note":"Read b"}]}),
+        );
+        // The two deleted ranges last appeared on line 2 in different revisions.
+        for content in ["a\nb\nc\n", "a\nc\n"] {
+            home.change(content);
+            agent.call("submit_revision", json!({"review_id":id,"head":"HEAD"}));
+        }
+        let view = || home.owner("get_review", json!({"review_id":id,"revision":3}));
+        let mut expected = view()["revision"]["items"].clone();
+        let target = json!({"path":"f","lines":[[2,2]],"missing":true});
+        assert_eq!(expected[0]["target"], target);
+        assert_eq!(expected[1]["target"], target);
+        let check = |item: &str| {
+            home.owner(
+                "check_item",
+                json!({"review_id":id,"revision":3,"item":item,"target":target,"read":true}),
+            );
+        };
+        check("mine");
+        let checks = view()["checks"].clone();
+        let approve = json!({"review_id":id,"revision":3,"option":"approve"});
+        home.owner_status("respond", approve.clone(), 409);
+        for (title, include_flag) in [("Moved", true), ("Moved again", false)] {
+            expected[0]["section"] = json!(title);
+            let mut echo = json!([
+                {"id":"lost","path":"f","lines":[[2,2]],"note":"Deleted text","section":title},
+                {"id":"mine","path":"f","lines":[[2,2]],"note":"Read b"}
+            ]);
+            if include_flag {
+                for item in echo.as_array_mut().unwrap() {
+                    item["missing"] = json!(true);
+                }
+            }
+            agent.call(
+                "amend_review",
+                json!({"review_id":id,"revision":3,"items":echo}),
+            );
+            home.owner_status("respond", approve.clone(), 409);
+            let amended = view();
+            assert_eq!(amended["revision"]["items"], expected);
+            assert_eq!(amended["checks"], checks);
+        }
+        check("lost");
+        home.owner("respond", approve);
+    }
+}
+
+#[test]
 fn check_item_after_list_replacement() {
     let home = Home::repo();
     let repo = home.root.path().join("repo");

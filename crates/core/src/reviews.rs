@@ -803,7 +803,11 @@ pub(super) fn merge_reader_items(
         return Ok(());
     }
     let by_id: BTreeMap<_, _> = keep.iter().map(|i| (&i.id, i)).collect();
-    let by_target: HashMap<_, _> = keep.iter().map(|i| (&i.target, i)).collect();
+    let by_target: HashMap<_, _> = keep
+        .iter()
+        .filter(|i| kind.has_location(&i.target))
+        .map(|i| (&i.target, i))
+        .collect();
     // A returned owner id may still name yesterday's path. Never try to
     // resolve it against today's snapshot. Reserve those ids during assignment.
     let mut candidates: Vec<_> = items

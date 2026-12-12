@@ -302,6 +302,10 @@ impl Kind for Code {
             })
             .map_err(invalid)
     }
+    fn has_location(&self, target: &Value) -> bool {
+        // Distinct ranges deleted in different revisions can share their last coordinates.
+        target["missing"] != true
+    }
     fn anchor(
         &self,
         scope: &str,
