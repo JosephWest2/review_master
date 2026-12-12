@@ -255,8 +255,10 @@ wait runs out.
   need to act on, and anything that changes whether it should go on waiting: a thread or comment
   from you (including resolving or reopening a thread), a response, the review being closed or
   withdrawn, a change of mode and activity from other sessions. It skips the calling session's
-  own actions and `review.opened`. `response` wakes only on a response or the end of the
-  review. `any` wakes on everything.
+  own actions and `review.opened`. When a revision triggers a policy mode change or automatic
+  thread resolution, the system event names the submitting session in `cause`. That session skips
+  it too. A claim expiring still wakes the session. `response` wakes only on a response or the
+  end of the review. `any` wakes on everything.
 - Events that arrive close together are returned together. A result carries at most 100. When
   there are more it says `more: true`, and calling again at once returns the rest.
 - **The daemon chooses how long to wait**, staying under the limit of the client and transport in

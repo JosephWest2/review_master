@@ -191,7 +191,9 @@ code review, and can wait on both at once.
 Each kind supplies its own option sets and schemas. The store checks item ids and priorities,
 the review being followed, addressed threads and option names before asking the kind to prepare
 anything. The kind validates the payload and targets, fills gaps in the list and reports changes.
-It also validates anchors and response data. Guidance and rendering belong at the edges.
+It also validates anchors and response data. The store calls `options` on its worker and
+`validate_response` inside the write transaction. Both must be cheap and avoid repository access.
+Guidance and rendering belong at the edges.
 
 Preparation and anchor mapping run outside the store thread with no transaction open. They may
 read the repository and write content-addressed objects. The store can discard their results
@@ -200,11 +202,20 @@ leaves a gap. A short transaction checks that the review is still open and that 
 mode, reading list and set of anchors still match what the kind used.
 
 After committing, the store calls `pin` with the scope, review id and revision. This is where
-a kind can name resources after a review. Failure adds a `pin_failed` warning to the saved
-revision and receipt. After committing a removal the store calls `cleanup` with the scope and
-review id. Both operations can run again, including after partial work or a crash just after
-commit. The store retries unfinished operations on open or when asked through `retry_effects`.
-Cleanup works even if pinning never started.
+a kind can name resources after a review. After a removal commits, `cleanup` releases the review's
+resources even if pinning never started. Both operations must tolerate repeats and partial work.
+The transaction records the work before either callback runs, so a crash leaves it recoverable.
+
+A failure or timeout returns the committed result with a `pin_failed` or `cleanup_failed` warning.
+The original keyed receipt keeps that warning. The human and agent views expose `pin_pending`
+for the selected revision and drop its warning once pinning succeeds. The default wait for
+either callback is ten seconds (`effect_timeout_ms`). A late pin must finish before cleanup runs
+for that review, so kinds should bound their own I/O.
+
+The store starts retries in the background when it opens and after failures. Each record retries
+after one second, then twice as long each time up to a minute. Separate reviews can proceed
+concurrently. If the kind is no longer registered, the store logs the abandoned operation once
+and stops retrying it. Affected revisions show `pin_abandoned`.
 
 The gate considers any review whose kind supplies the requested identity in the named scope
 *(proposed)*. A kind that supplies no identity stays out of that query.

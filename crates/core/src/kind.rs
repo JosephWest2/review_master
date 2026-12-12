@@ -38,8 +38,10 @@ pub struct Schemas {
 }
 
 /// The store checks the session, mode, follows, submitted item ids, priorities,
-/// addressed threads and option sets before preparation. Options are a cheap
-/// configuration lookup. The kind validates opaque targets and payloads.
+/// addressed threads and option sets before preparation. The kind validates
+/// opaque targets and payloads. `options` runs on the store thread and
+/// `validate_response` runs inside the write transaction. Both must be cheap
+/// and must not access the repository.
 ///
 /// prepare, anchor and remap run away from SQLite with no transaction open.
 /// Calls can overlap, fail or be discarded if the review changes. They may
@@ -50,8 +52,10 @@ pub struct Schemas {
 /// Only after commit does pin receive the review id. A failed pin leaves the
 /// revision in place with a warning. Cleanup follows committed removal.
 /// Both run off the store thread and must tolerate repeats, partial work and
-/// a crash between commit and either call. The store retries unfinished work
-/// on open. Cleanup must also work if pin never ran. Ids are never recycled.
+/// a crash between commit and either call. The store retries in the background
+/// on startup and after failures. A timeout releases the caller, but callbacks
+/// for the same review stay serialized. Bound repository I/O so a late callback
+/// can finish. Cleanup must work even if pin never ran. Ids are never recycled.
 pub trait Kind: Send + Sync + 'static {
     fn name(&self) -> &str;
     fn schemas(&self) -> Schemas;

@@ -36,7 +36,7 @@ impl Store {
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
-                    return Ok(Break(result));
+                    return Ok(Break(db.effects.replay(result)));
                 }
                 submitted_items(&input.items)?;
                 if let Some(id) = input.follows {
@@ -54,7 +54,7 @@ impl Store {
             })
             .await?;
         let (id, call, kind, input, sets, options) = match plan {
-            Break(result) => return self.commit_subject(move |_| Ok(result)).await,
+            Break(result) => return result.finish().await,
             Continue(plan) => plan,
         };
         let (prepared, input) = blocking(move || {
@@ -82,7 +82,7 @@ impl Store {
         };
         self.commit_subject(move |db| {
             if let Some(result) = call.replay(db)? {
-                return Ok(result);
+                return Ok(Break(result));
             }
             if let Some(id) = input.follows {
                 db.summary(id)?;
@@ -129,6 +129,7 @@ impl Store {
                     carried: vec![],
                 },
             )
+            .map(Continue)
         })
         .await
     }
@@ -144,7 +145,7 @@ impl Store {
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
-                    return Ok(Break(result));
+                    return Ok(Break(db.effects.replay(result)));
                 }
                 if let Some(items) = &input.items {
                     submitted_items(items)?;
@@ -160,7 +161,7 @@ impl Store {
             })
             .await?;
         let (call, base, sets, options, threads, input) = match plan {
-            Break(result) => return self.commit_subject(move |_| Ok(result)).await,
+            Break(result) => return result.finish().await,
             Continue(plan) => plan,
         };
         let number = base.revision.number + 1;
@@ -203,11 +204,16 @@ impl Store {
         .await?;
         self.commit_subject(move |db| {
             if let Some(result) = call.replay(db)? {
-                return Ok(result);
+                return Ok(Break(result));
             }
             let review = base.check(db)?;
             if mode != review.mode {
-                db.event(id, "system", "review.mode_changed", json!({"mode":mode}))?;
+                db.event(
+                    id,
+                    "system",
+                    "review.mode_changed",
+                    json!({"mode":mode,"cause":call.session}),
+                )?;
             }
             db.insert_revision(id, &revision, &storage)?;
             let mut carried = vec![];
@@ -244,6 +250,7 @@ impl Store {
                     carried,
                 },
             )
+            .map(Continue)
         })
         .await
     }
@@ -302,16 +309,19 @@ impl Store {
             }
             let mut revision = db.revision(id, n)?;
             let mut fields = json!({"revision":n});
-            if let Some(title) = input.title {
+            if let Some(title) = input.title.filter(|t| *t != revision.title) {
                 fields["title"] = json!(title);
                 revision.title = title;
             }
-            if let Some(summary) = input.summary {
+            if let Some(summary) = input.summary.filter(|s| *s != revision.summary) {
                 fields["summary"] = json!(summary);
                 revision.summary = summary;
             }
+            let prepared = prepared.filter(|p| p.items != revision.items);
             if fields.get("title").is_some() || fields.get("summary").is_some() {
                 db.event(id, &call.actor(), "review.amended", fields)?;
+            } else if prepared.is_none() {
+                return Err(Error::Invalid("The amendment changes nothing".into()));
             }
             if let Some(prepared) = prepared {
                 let mut lowered = vec![];
@@ -335,7 +345,9 @@ impl Store {
                 }
                 revision.items = prepared.items;
                 revision.changed.extend(prepared.changed);
-                revision.warnings.retain(|w| w["code"] == "pin_failed");
+                revision
+                    .warnings
+                    .retain(|w| w["code"] == "pin_failed" || w["code"] == "pin_abandoned");
                 revision.warnings.extend(prepared.warnings);
                 db.event(
                     id,
@@ -363,7 +375,7 @@ impl Store {
     pub async fn check(&self, id: Id, n: u32, item: String, read: bool) -> Result<()> {
         self.run(move |db| {
             if !db.revision(id, n)?.items.iter().any(|i| i.id == item) {
-                return Err(Error::Missing("item"));
+                return Err(Error::Missing(Missing::Item));
             }
             if read {
                 db.sql.execute(
@@ -397,7 +409,7 @@ impl Store {
                 .options
                 .iter()
                 .find(|o| o.id == option)
-                .ok_or(Error::Missing("option"))?;
+                .ok_or(Error::Missing(Missing::Option))?;
             if db.answer(id, n)?.is_some() {
                 return Err(Conflict::Answered.into());
             }
@@ -409,9 +421,7 @@ impl Store {
                 |r| r.get(0),
             )?;
             if require_read && choice.go_ahead && db.checks(id, n)?.len() != revision.items.len() {
-                return Err(Error::Precondition(
-                    "Read all items before giving the go-ahead",
-                ));
+                return Err(Error::Precondition(Precondition::ReadAllItems));
             }
             let response = Response {
                 revision: n,
@@ -449,18 +459,34 @@ impl Store {
                 [id],
             )? == 0
             {
-                return Err(Error::Missing("held response"));
+                return Err(Error::Missing(Missing::HeldResponse));
             }
             Ok(())
         })
         .await
     }
 
+    async fn end_review(
+        &self,
+        id: Id,
+        f: impl FnOnce(&Db) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        self.dispatch(move |db| {
+            db.transaction(f)?;
+            db.end_delivery_retry(id, "review ended");
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn close(&self, id: Id) -> Result<()> {
-        self.run(move |db| {
+        self.end_review(id, move |db| {
             db.active(id)?;
-            db.ensure_delivered(id)?;
-            db.deliver(id)?;
+            if db.deliveries.contains_key(&id) {
+                db.keep_unsent(id)?;
+            } else {
+                db.deliver(id)?;
+            }
             db.sql.execute(
                 "UPDATE reviews SET ended='closed',updated=? WHERE id=?",
                 params![db.now, id],
@@ -472,16 +498,12 @@ impl Store {
 
     pub async fn withdraw(&self, session: String, key: Option<String>, id: Id) -> Result<()> {
         let call = Call::new(session, "withdraw_review", key, &review_id::format(id))?;
-        self.run(move |db| {
+        self.end_review(id, move |db| {
             if let Some(result) = call.replay(db)? {
                 return Ok(result);
             }
             db.active(id)?;
-            db.ensure_delivered(id)?;
-            db.sql.execute(
-                "UPDATE responses SET state='unsent',due=NULL WHERE review=? AND state='held'",
-                [id],
-            )?;
+            db.keep_unsent(id)?;
             db.sql.execute(
                 "UPDATE reviews SET ended='withdrawn',updated=? WHERE id=?",
                 params![db.now, id],
@@ -557,9 +579,10 @@ impl Store {
     pub async fn get_review(&self, id: Id) -> Result<AgentReview> {
         self.run(move |db| {
             let review = db.summary(id)?;
-            let revision = db.revision(id, review.latest_revision)?;
+            let (revision, pin_pending) = db.revision_status(id, review.latest_revision)?;
             let threads = db.review_threads(id, revision.number, false)?;
             Ok(AgentReview {
+                pin_pending,
                 review,
                 revision,
                 threads,
@@ -586,9 +609,11 @@ impl Store {
         self.run(move |db| {
             let entry = db.entry(id)?;
             let n = number.unwrap_or(entry.review.latest_revision);
+            let (revision, pin_pending) = db.revision_status(id, n)?;
             Ok(View {
+                pin_pending,
                 entry,
-                revision: db.revision(id, n)?,
+                revision,
                 checks: db.checks(id, n)?,
                 response: db.answer(id, n)?,
                 threads: db.review_threads(id, n, true)?,
@@ -631,14 +656,12 @@ impl Store {
         .await
     }
 
-    pub async fn remove(&self, id: Id) -> Result<()> {
-        let store = self.clone();
-        tokio::spawn(async move {
-            store
-                .run(move |db| {
+    pub async fn remove(&self, id: Id) -> Result<Removal> {
+        let mut reply = self
+            .dispatch(move |db| {
+                db.transaction(|db| {
                     let review = db.summary(id)?;
-                    db.ensure_delivered(id)?;
-                    if review.status == Status::Pending {
+                    if review.status == Status::Pending && !db.deliveries.contains_key(&id) {
                         return Err(Conflict::Pending.into());
                     }
                     db.sql.execute(
@@ -653,13 +676,15 @@ impl Store {
                     db.sql.execute("DELETE FROM reviews WHERE id=?", [id])?;
                     db.changed.set(true);
                     Ok(())
-                })
-                .await?;
-            let _guard = store.effects.lock(id).await;
-            store.cleanup(id).await
+                })?;
+                db.end_delivery_retry(id, "review removed");
+                Ok(db.enqueue_cleanup(id))
+            })
+            .await?;
+        let _ = reply.changed().await;
+        Ok(Removal {
+            warnings: reply.borrow().clone().into_iter().collect(),
         })
-        .await
-        .map_err(|_| Error::Panic)?
     }
 }
 
@@ -725,7 +750,7 @@ impl Db {
         })
     }
 
-    fn replace_revision(&self, id: Id, revision: &Revision) -> Result<()> {
+    pub(super) fn replace_revision(&self, id: Id, revision: &Revision) -> Result<()> {
         self.sql.execute(
             "UPDATE revisions SET document=? WHERE review=? AND number=?",
             params![json!(revision), id, revision.number],
@@ -756,16 +781,20 @@ impl Db {
     }
 
     pub(super) fn revision(&self, id: Id, n: u32) -> Result<Revision> {
-        let doc = self
+        Ok(self.revision_status(id, n)?.0)
+    }
+
+    fn revision_status(&self, id: Id, n: u32) -> Result<(Revision, bool)> {
+        let (doc, pending) = self
             .sql
             .query_row(
-                "SELECT document FROM revisions WHERE review=? AND number=?",
+                "SELECT document,pin_pending FROM revisions WHERE review=? AND number=?",
                 params![id, n],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
-            .ok_or(Error::Missing("revision"))?;
-        Ok(from_value(doc)?)
+            .ok_or(Error::Missing(Missing::Revision))?;
+        Ok((from_value(doc)?, pending))
     }
 
     fn checks(&self, id: Id, n: u32) -> Result<BTreeMap<String, CheckOff>> {
@@ -813,6 +842,14 @@ impl Db {
         self.event(id, "human", "response.set", answer)
     }
 
+    fn keep_unsent(&self, id: Id) -> Result<()> {
+        self.sql.execute(
+            "UPDATE responses SET state='unsent',due=NULL WHERE review=? AND state='held'",
+            [id],
+        )?;
+        Ok(())
+    }
+
     fn ensure_delivered(&self, id: Id) -> Result<()> {
         if self
             .sql
@@ -840,7 +877,7 @@ impl Db {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, bool>(5)?, r.get(6)?, r.get::<_, Option<String>>(7)?, r.get(8)?))
             })
             .optional()?
-            .ok_or(Error::Missing("review"))?;
+            .ok_or(Error::Missing(Missing::Review))?;
         let response = self.answer(id, n)?;
         let status = match ended.as_deref() {
             Some("withdrawn") => Status::Withdrawn,

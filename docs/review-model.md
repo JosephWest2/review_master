@@ -304,8 +304,8 @@ and which is the default, are settings that you or a repository can change
 
 An option list needs at least one choice. Each has a nonempty label and a nonempty id unique
 within that list. Policy applies before the initial default is chosen. When the latest revision
-uses defaults, switching mode looks up the kind's defaults again for that mode. Named and inline
-options stay as submitted. A held or delivered answer keeps the choice you made.
+uses defaults, switching mode looks up the kind's defaults again for that mode *(proposed)*.
+Named and inline options stay as submitted. A held or delivered answer keeps the choice you made.
 
 **Nothing has to be checked off first.** Every option is available from the start. Beside the
 options the header shows what you have not read, what the agent did not list, and how many must-fix
@@ -415,6 +415,7 @@ one held response per review. What happens to it in each case:
 | The agent submits a revision | The held response is delivered when due, for the revision it was given on. The review is then pending on the new revision, and the UI says that your answer was to the earlier one. |
 | The agent withdraws the review | The review ends as withdrawn. The held response and any drafts are not delivered. They stay with the entry in your history, marked as not sent. |
 | You close the review | The held response is delivered at once, and then the review is closed. |
+| Delivery fails at the deadline | The daemon retries after one second, doubling the delay up to a minute. You can still close the review or the agent can withdraw it. The response stays in history marked as not sent and drafts stay private. Removing the entry discards both. You cannot undo or replace a due response during retries. |
 | The daemon stops | When it starts again, a held response that is due is delivered then. One that is not due carries on waiting. |
 
 Changing the undo window affects new holds. Existing deadlines stay fixed.
@@ -422,7 +423,7 @@ At the deadline delivery comes first, even if an undo or withdrawal arrives at t
 A replacement can name a different revision and replaces the one hold for the whole review *(proposed)*.
 A delivered answer cannot be replaced. A hold on an older revision leaves the latest revision
 where it was in the two lists. A hold on the latest moves the entry to history immediately,
-where it can be removed once delivery has finished.
+where it can be removed after delivery or during retries if delivery fails.
 
 **Responding while a newer revision exists.** A revision that arrives while you are reading does
 not change what is on screen. You can still respond on the revision you have open. The response is
@@ -430,7 +431,8 @@ recorded for that revision, the header says which revision it answers and that a
 waiting, and the review stays in the queue. An agent's `amend_review` names the revision it
 changes, and is refused with the current state if a later one exists or that revision already
 has a delivered response. While a response is held the agent can still amend the list, title
-and summary *(proposed)*. An amendment keeps the subject and options fixed. A requirement to read every item is checked
+and summary *(proposed)*. An amendment must change at least one of these. It keeps the subject
+and options fixed. A requirement to read every item is checked
 when you choose a go-ahead. An amendment drops check-offs for removed or changed targets.
 
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
@@ -572,7 +574,8 @@ Your work carries forward by content, not by position:
   that was rewritten has to be read again. Otherwise the item returns to unread, with a badge
   saying it changed since you read it.
 - **Options.** A revision inherits the previous choices and whether they came from defaults,
-  unless the agent supplies new ones. If policy changes the mode, inherited defaults follow it.
+  unless the agent supplies new ones. If policy changes the mode, inherited defaults follow it
+  *(proposed)*.
 - **Threads.** The anchored lines are mapped across the same way. If they survived, the thread moves
   with them. If they changed, the thread is shown as *outdated*, with the original quote kept.
 - **Interdiff.** You can view what changed between revision *n* and revision *n+1* instead of the
@@ -606,14 +609,14 @@ response that is still inside its undo window. An agent reads how far you have r
 | Event | When |
 | --- | --- |
 | `review.submitted`, `review.opened` | The agent submits; you open it for the first time |
-| `review.amended` | The agent changes the title or summary. Carries the fields supplied. |
+| `review.amended` | The agent changes the title or summary. Carries the fields that changed. |
 | `items.amended` | The agent changes the reading list. Lists items whose priority was lowered or that were removed after you checked them off. |
 | `thread.created`, `comment.added` | You or an agent comment |
 | `thread.claimed` | An agent session claims a thread, or a claim lapses |
 | `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
 | `response.set` | Your response is delivered, after the undo window. It names the revision it is for. |
 | `revision.added` | The agent submits a revision |
-| `review.mode_changed` | You switch the review between blocking and non-blocking |
+| `review.mode_changed` | You switch modes or policy changes the mode on a new revision |
 | `review.withdrawn`, `review.closed` | The review ends |
 
 Events are notifications. The stored review is the truth. If a thread is resolved and then

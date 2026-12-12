@@ -223,6 +223,11 @@ pub struct Revision {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Removal {
+    pub warnings: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Receipt {
     #[serde(rename = "review_id", with = "review_id")]
     pub review: Id,
@@ -281,6 +286,7 @@ pub struct Summary {
 /// and answers still within the undo window are private.
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentReview {
+    pub pin_pending: bool,
     pub review: Summary,
     pub revision: Revision,
     pub threads: Vec<Thread>,
@@ -297,12 +303,13 @@ pub struct Entry {
 #[derive(Debug, Clone, Serialize)]
 pub struct Held {
     pub response: Response,
-    /// None means the review was withdrawn and this answer was never sent.
+    /// None means the review ended without sending this answer.
     pub due: Option<Time>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
+    pub pin_pending: bool,
     pub entry: Entry,
     pub revision: Revision,
     pub checks: BTreeMap<String, CheckOff>,

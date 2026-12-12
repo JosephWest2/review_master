@@ -130,6 +130,7 @@ impl Store {
                 },
                 None,
                 "human",
+                None,
             )
         })
         .await
@@ -194,7 +195,7 @@ impl Store {
                 if t.state != State::Open {
                     return Err(Conflict::ThreadNotOpen.into());
                 }
-                db.transition(&t, state, None, &call.actor())?;
+                db.transition(&t, state, None, &call.actor(), None)?;
             }
             call.save(db, t.review, db.thread(id, None, false)?)
         })
@@ -267,7 +268,7 @@ impl Db {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get::<_, Option<Value>>(8)?, r.get(9)?)),
             )
             .optional()?
-            .ok_or(Error::Missing("thread"))?;
+            .ok_or(Error::Missing(Missing::Thread))?;
         let mut stmt = self.sql.prepare("SELECT author,body,at,draft FROM comments WHERE thread=? AND (? OR NOT draft) ORDER BY id")?;
         let mut rows = stmt.query(params![id, human])?;
         let mut comments = vec![];
@@ -280,7 +281,7 @@ impl Db {
             });
         }
         if comments.is_empty() {
-            return Err(Error::Missing("thread"));
+            return Err(Error::Missing(Missing::Thread));
         }
         let original: Anchor = from_value(original)?;
         let outdated = mapped == Some(Value::Null);
@@ -321,7 +322,7 @@ impl Db {
             }
             let thread = self.thread(id, None, false)?;
             if thread.review != Some(review) {
-                return Err(Error::Missing("thread in this review"));
+                return Err(Error::Missing(Missing::ReviewThread));
             }
             if thread.state != State::Open {
                 return Err(Conflict::ThreadNotOpen.into());
@@ -373,6 +374,7 @@ impl Db {
                     State::Addressed,
                     Some(number),
                     &format!("agent:{session}"),
+                    None,
                 )?;
                 thread.state = State::Addressed;
                 thread.addressed_in = Some(number);
@@ -382,13 +384,26 @@ impl Db {
                 && !thread.outdated
                 && thread.state == State::Addressed
             {
-                self.transition(&thread, State::Resolved, thread.addressed_in, "system")?;
+                self.transition(
+                    &thread,
+                    State::Resolved,
+                    thread.addressed_in,
+                    "system",
+                    Some(session),
+                )?;
             }
         }
         Ok(())
     }
 
-    fn transition(&self, t: &Thread, state: State, revision: Option<u32>, by: &str) -> Result<()> {
+    fn transition(
+        &self,
+        t: &Thread,
+        state: State,
+        revision: Option<u32>,
+        by: &str,
+        cause: Option<&str>,
+    ) -> Result<()> {
         if state == t.state {
             return Err(Conflict::Unchanged.into());
         }
@@ -401,12 +416,11 @@ impl Db {
             "UPDATE threads SET state=?,addressed_in=?,claimed_by=NULL,expires=NULL WHERE id=?",
             params![json!(state), addressed_in, t.id],
         )?;
-        self.thread_event(
-            t.id,
-            by,
-            "thread.state_changed",
-            json!({"thread":thread_id::format(t.id),"state":state,"revision":revision}),
-        )
+        let mut data = json!({"thread":thread_id::format(t.id),"state":state,"revision":revision});
+        if let Some(session) = cause {
+            data["cause"] = json!(session);
+        }
+        self.thread_event(t.id, by, "thread.state_changed", data)
     }
 
     pub(super) fn expire_claims(&self) -> Result<()> {

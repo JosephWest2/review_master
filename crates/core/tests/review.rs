@@ -15,6 +15,8 @@ struct Sample {
     pause: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     fail_pin: AtomicBool,
     pin_calls: AtomicI64,
+    pinned: tokio::sync::Notify,
+    pause_cleanup: AtomicBool,
     fail_cleanup: AtomicBool,
     named: std::sync::Mutex<Vec<Id>>,
 }
@@ -116,7 +118,10 @@ impl Kind for Sample {
 
     fn pin(&self, _: &str, id: Id, revision: &Revision) -> Result<()> {
         self.pin_calls.fetch_add(1, Ordering::SeqCst);
-        if revision.payload == "pin_pause" {
+        if revision.payload == "pin_panic" {
+            panic!("pin panic");
+        }
+        if revision.payload == "pin_pause" && self.pause.lock().unwrap().is_some() {
             let release = self.pause.lock().unwrap().take().unwrap();
             self.entered.notify_one();
             release
@@ -130,10 +135,17 @@ impl Kind for Sample {
         if !named.contains(&id) {
             named.push(id);
         }
+        self.pinned.notify_one();
         Ok(())
     }
 
     fn cleanup(&self, _: &str, id: Id) -> Result<()> {
+        if self.pause_cleanup.swap(false, Ordering::SeqCst) {
+            let release = self.pause.lock().unwrap().take().unwrap();
+            release
+                .recv_timeout(Duration::from_secs(5))
+                .expect("release cleanup");
+        }
         if self.fail_cleanup.load(Ordering::SeqCst) {
             return Err(Error::Invalid("cleanup fault".into()));
         }
@@ -832,6 +844,18 @@ async fn standalone_claims_lapse_after_inactivity_and_replies_are_atomic() {
             .len(),
         1
     );
+    let lapsed = db
+        .wait(
+            "one".into(),
+            watch.clone(),
+            page.cursor.clone(),
+            Until::Actionable,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert_eq!(names(&lapsed), ["thread.claimed"]);
+    assert_eq!(lapsed.events[0].by, "system");
     db.reply("two".into(), Some("take".into()), claim)
         .await
         .unwrap();
@@ -1297,6 +1321,7 @@ async fn regression_failed_deadline_allows_unrelated_jobs() {
     db.close(b).await.unwrap();
     assert_eq!(db.get(a).await.unwrap().status, Status::Pending);
     sql.execute_batch("DROP TRIGGER fail_due").unwrap();
+    clock.advance(1_000);
     let page = db
         .wait(
             "s".into(),
@@ -1368,7 +1393,7 @@ async fn pin_and_cleanup_fail_after_commit_and_retry_on_open() {
         receipt.revision.warnings,
         [json!({"code":"pin_failed","message":"pin fault"})]
     );
-    assert!(db.retry_effects().await.is_err());
+    db.wait_effects_idle().await.unwrap();
     assert_eq!(
         db.get_review(id).await.unwrap().revision.warnings,
         receipt.revision.warnings
@@ -1376,6 +1401,7 @@ async fn pin_and_cleanup_fail_after_commit_and_retry_on_open() {
     kind.fail_pin.store(false, Ordering::SeqCst);
     drop(db);
     let db = open().await.unwrap();
+    db.wait_effects_idle().await.unwrap();
     assert_eq!(*kind.named.lock().unwrap(), [id]);
     let replay = db
         .submit("s".into(), Some("p".into()), input("name"))
@@ -1384,12 +1410,18 @@ async fn pin_and_cleanup_fail_after_commit_and_retry_on_open() {
     assert_eq!(json!(receipt), json!(replay));
     db.close(id).await.unwrap();
     kind.fail_cleanup.store(true, Ordering::SeqCst);
-    assert!(db.remove(id).await.is_err());
-    assert!(matches!(db.get(id).await, Err(Error::Missing("review"))));
+    assert_eq!(
+        db.remove(id).await.unwrap().warnings[0]["code"],
+        "cleanup_failed"
+    );
+    assert!(matches!(
+        db.get(id).await,
+        Err(Error::Missing(Missing::Review))
+    ));
     kind.fail_cleanup.store(false, Ordering::SeqCst);
     drop(db);
     let db = open().await.unwrap();
-    db.retry_effects().await.unwrap();
+    db.wait_effects_idle().await.unwrap();
     assert!(kind.named.lock().unwrap().is_empty());
 }
 
@@ -1867,6 +1899,7 @@ async fn failed_first_pin_after_restart_persists_the_warning() {
     let db = Store::open(&path, vec![kind], Settings::default())
         .await
         .unwrap();
+    db.wait_effects_idle().await.unwrap();
     let warnings = db.get_review(id).await.unwrap().revision.warnings;
     assert_eq!(warnings[0]["code"], "pin_failed");
     let receipt = db
@@ -1874,4 +1907,578 @@ async fn failed_first_pin_after_restart_persists_the_warning() {
         .await
         .unwrap();
     assert_eq!(warnings, receipt.revision.warnings);
+}
+
+fn amendment(review: Id) -> Amendment {
+    Amendment {
+        review,
+        revision: 1,
+        title: None,
+        summary: None,
+        items: None,
+    }
+}
+
+async fn paused_revision(
+    db: &Store,
+    kind: &Sample,
+    id: Id,
+) -> (
+    std::sync::mpsc::Sender<()>,
+    tokio::task::JoinHandle<Result<Receipt>>,
+) {
+    let (release, pause) = std::sync::mpsc::channel();
+    *kind.pause.lock().unwrap() = Some(pause);
+    let worker = db.clone();
+    let task = tokio::spawn(async move {
+        let mut revision = next(id);
+        revision.payload = json!("slow");
+        worker
+            .revise("s".into(), Some("revision".into()), revision)
+            .await
+    });
+    kind.entered.notified().await;
+    (release, task)
+}
+
+async fn stale_on_change(change: &str) {
+    let kind = Arc::new(Sample::default());
+    let db = Store::open(":memory:", vec![kind.clone()], Settings::default())
+        .await
+        .unwrap();
+    let id = submit(&db, "base").await;
+    let (release, task) = paused_revision(&db, &kind, id).await;
+    match change {
+        "mode" => db.mode(id, Mode::NonBlocking).await.unwrap(),
+        "comment" => {
+            comment(&db, id).await;
+        }
+        "amend" => {
+            let mut edit = amendment(id);
+            edit.title = Some("Changed".into());
+            db.amend("s".into(), None, edit).await.unwrap();
+        }
+        _ => unreachable!(),
+    }
+    release.send(()).unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(Error::Conflict(Conflict::Stale(_)))
+    ));
+}
+
+#[tokio::test]
+async fn generation_change_mode() {
+    stale_on_change("mode").await
+}
+#[tokio::test]
+async fn generation_change_comment() {
+    stale_on_change("comment").await
+}
+#[tokio::test]
+async fn generation_change_amendment() {
+    stale_on_change("amend").await
+}
+
+#[tokio::test]
+async fn empty_amendment_does_not_invalidate_preparation() {
+    let kind = Arc::new(Sample::default());
+    let db = Store::open(":memory:", vec![kind.clone()], Settings::default())
+        .await
+        .unwrap();
+    let id = submit(&db, "base").await;
+    let (release, task) = paused_revision(&db, &kind, id).await;
+    let mut same = amendment(id);
+    same.title = Some(input("base").title);
+    same.items = Some(input("base").items);
+    for edit in [amendment(id), same] {
+        assert!(matches!(
+            db.amend("s".into(), None, edit).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        names(&poll(&db, id, Until::Any).await),
+        ["review.submitted", "revision.added"]
+    );
+}
+
+async fn racing_replay(revise: bool) {
+    let kind = Arc::new(Sample::default());
+    let db = Store::open(":memory:", vec![kind.clone()], Settings::default())
+        .await
+        .unwrap();
+    let id = if revise {
+        Some(submit(&db, "base").await)
+    } else {
+        None
+    };
+    let issue = || {
+        let worker = db.clone();
+        tokio::spawn(async move {
+            let key = Some("race".into());
+            if let Some(id) = id {
+                let mut revision = next(id);
+                revision.payload = json!("slow");
+                worker.revise("s".into(), key, revision).await
+            } else {
+                worker.submit("s".into(), key, input("slow")).await
+            }
+        })
+    };
+    let pause_one = || async {
+        let (release, pause) = std::sync::mpsc::channel();
+        *kind.pause.lock().unwrap() = Some(pause);
+        let task = issue();
+        kind.entered.notified().await;
+        (release, task)
+    };
+    let (a, first) = pause_one().await;
+    let (b, second) = pause_one().await;
+    a.send(()).unwrap();
+    let receipt = first.await.unwrap().unwrap();
+    b.send(()).unwrap();
+    assert_eq!(json!(receipt), json!(second.await.unwrap().unwrap()));
+    assert_eq!(
+        kind.pin_calls.load(Ordering::SeqCst),
+        if revise { 2 } else { 1 }
+    );
+}
+
+#[tokio::test]
+async fn commit_replay_submit() {
+    racing_replay(false).await
+}
+#[tokio::test]
+async fn commit_replay_revise() {
+    racing_replay(true).await
+}
+
+#[tokio::test]
+async fn actionable_skips_policy_and_auto_resolution_caused_by_own_revision() {
+    let db = Store::open(
+        ":memory:",
+        vec![Arc::new(Sample::default())],
+        Settings {
+            auto_resolve: true,
+            ..Settings::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut request = input("base");
+    request.mode = Mode::NonBlocking;
+    let id = db.submit("s".into(), None, request).await.unwrap().review;
+    let thread = comment(&db, id).await;
+    let cursor = poll(&db, id, Until::Any).await.cursor;
+    let mut revision = next(id);
+    revision.addresses.push(thread);
+    revision.payload = json!("strict");
+    db.revise("s".into(), None, revision).await.unwrap();
+    for session in ["other", "s"] {
+        let page = db
+            .wait(
+                session.into(),
+                Watch::Reviews(vec![id]),
+                cursor.clone(),
+                Until::Actionable,
+                Duration::ZERO,
+            )
+            .await
+            .unwrap();
+        if session == "s" {
+            assert!(page.timed_out, "{:?}", names(&page));
+        } else {
+            assert_eq!(
+                names(&page),
+                [
+                    "review.mode_changed",
+                    "revision.added",
+                    "thread.state_changed",
+                    "thread.state_changed"
+                ]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn version_without_tables_is_refused() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.pragma_update(None, "user_version", 1).unwrap();
+    let Err(error) = Store::open(file.path(), vec![], Settings::default()).await else {
+        panic!("accepted empty schema")
+    };
+    assert!(error.to_string().contains("missing table"));
+}
+
+#[tokio::test]
+async fn concurrent_open_initializes_once() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let open = || Store::open(file.path(), vec![], Settings::default());
+    let (a, b) = tokio::join!(open(), open());
+    a.unwrap();
+    b.unwrap();
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    assert_eq!(
+        sql.query_row("SELECT count(*) FROM review_ids", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+async fn failed_delivery(action: &str) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    let id = submit(&db, "held").await;
+    db.hold_comments(id, true).await.unwrap();
+    comment(&db, id).await;
+    approve(&db, id, 1).await;
+    sql.execute_batch("CREATE TRIGGER fail_due BEFORE INSERT ON events WHEN NEW.name='response.set' BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+    clock.advance(15_000);
+    assert!(matches!(
+        db.undo(id).await,
+        Err(Error::Conflict(Conflict::DeliveryPending))
+    ));
+    assert!(matches!(
+        db.respond(id, 1, "approve".into(), None, Value::Null).await,
+        Err(Error::Conflict(Conflict::DeliveryPending))
+    ));
+    match action {
+        "close" => db.close(id).await.unwrap(),
+        "withdraw" => db.withdraw("s".into(), None, id).await.unwrap(),
+        "remove" => {
+            db.remove(id).await.unwrap();
+            assert!(db.list("example".into()).await.unwrap().is_empty());
+            return;
+        }
+        "backoff" => {
+            clock.advance(1_000);
+            assert_eq!(db.get(id).await.unwrap().status, Status::Pending);
+            sql.execute_batch("DROP TRIGGER fail_due").unwrap();
+            clock.advance(1_999);
+            assert_eq!(db.get(id).await.unwrap().status, Status::Pending);
+            clock.advance(1);
+            assert_eq!(db.get(id).await.unwrap().status, Status::Responded);
+            return;
+        }
+        _ => unreachable!(),
+    }
+    clock.advance(60_000);
+    let view = db.view(id, None).await.unwrap();
+    assert_eq!(
+        view.entry.review.status,
+        if action == "close" {
+            Status::Closed
+        } else {
+            Status::Withdrawn
+        }
+    );
+    assert_eq!(view.entry.held.unwrap().due, None);
+    assert!(view.threads[0].comments[0].draft);
+    assert!(view.response.is_none());
+}
+
+#[tokio::test]
+async fn failed_delivery_close() {
+    failed_delivery("close").await
+}
+#[tokio::test]
+async fn failed_delivery_withdraw() {
+    failed_delivery("withdraw").await
+}
+#[tokio::test]
+async fn failed_delivery_remove() {
+    failed_delivery("remove").await
+}
+#[tokio::test]
+async fn failed_delivery_backoff() {
+    failed_delivery("backoff").await
+}
+
+#[tokio::test]
+async fn post_commit_pin_store_fault_returns_warning_and_retries() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch("CREATE TRIGGER fail_pin BEFORE UPDATE OF pin_pending ON revisions BEGIN SELECT RAISE(ABORT,'pin write fault'); END;").unwrap();
+    let receipt = db.submit("s".into(), None, input("a")).await.unwrap();
+    assert_eq!(receipt.revision.warnings[0]["code"], "pin_failed");
+    assert_eq!(db.list("example".into()).await.unwrap().len(), 1);
+    sql.execute_batch("DROP TRIGGER fail_pin").unwrap();
+    clock.advance(1_000);
+    db.wait_effects_idle().await.unwrap();
+    assert!(
+        db.get_review(receipt.review)
+            .await
+            .unwrap()
+            .revision
+            .warnings
+            .is_empty()
+    );
+    assert_eq!(
+        sql.query_row("SELECT pin_pending FROM revisions", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn live_pin_retries_back_off_and_preserve_keyed_warning() {
+    let kind = Arc::new(Sample::default());
+    let clock = Clock::default();
+    let time = clock.0.clone();
+    let db = Store::open(
+        ":memory:",
+        vec![kind.clone()],
+        Settings {
+            clock: Arc::new(move || time.load(Ordering::SeqCst)),
+            ..Settings::default()
+        },
+    )
+    .await
+    .unwrap();
+    kind.fail_pin.store(true, Ordering::SeqCst);
+    let issue = || db.submit("s".into(), Some("key".into()), input("a"));
+    let receipt = issue().await.unwrap();
+    assert!(db.view(receipt.review, None).await.unwrap().pin_pending);
+    let mut count = 1;
+    for delay in [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000] {
+        clock.advance(delay - 1);
+        db.wait_effects_idle().await.unwrap();
+        assert_eq!(kind.pin_calls.load(Ordering::SeqCst), count);
+        clock.advance(1);
+        db.wait_effects_idle().await.unwrap();
+        count += 1;
+        assert_eq!(kind.pin_calls.load(Ordering::SeqCst), count);
+    }
+    kind.fail_pin.store(false, Ordering::SeqCst);
+    clock.advance(60_000);
+    db.wait_effects_idle().await.unwrap();
+    assert_eq!(*kind.named.lock().unwrap(), [receipt.review]);
+    assert!(!db.get_review(receipt.review).await.unwrap().pin_pending);
+    assert!(
+        db.get_review(receipt.review)
+            .await
+            .unwrap()
+            .revision
+            .warnings
+            .is_empty()
+    );
+    assert_eq!(json!(receipt), json!(issue().await.unwrap()));
+}
+
+#[tokio::test]
+async fn open_and_other_reviews_do_not_wait_for_blocked_pin() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let db = Clock::default().open(file.path()).await;
+    submit(&db, "pin_pause").await;
+    let other = submit(&db, "fast").await;
+    drop(db);
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute("UPDATE revisions SET pin_pending=1", [])
+        .unwrap();
+    let kind = Arc::new(Sample::default());
+    let (release, pause) = std::sync::mpsc::channel();
+    *kind.pause.lock().unwrap() = Some(pause);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let db = Store::open(file.path(), vec![kind.clone()], Settings::default())
+            .await
+            .unwrap();
+        kind.entered.notified().await;
+        kind.pinned.notified().await;
+        assert!(kind.named.lock().unwrap().contains(&other));
+        release.send(()).unwrap();
+        db.wait_effects_idle().await.unwrap();
+        assert_eq!(kind.named.lock().unwrap().len(), 2);
+    })
+    .await
+    .expect("startup and independent retries cannot wait for a blocked pin");
+}
+
+#[tokio::test]
+async fn hung_pin_times_out_and_removal_can_commit() {
+    let clock = Clock::default();
+    let time = clock.0.clone();
+    let kind = Arc::new(Sample::default());
+    let (release, pause) = std::sync::mpsc::channel();
+    *kind.pause.lock().unwrap() = Some(pause);
+    let db = Store::open(
+        ":memory:",
+        vec![kind.clone()],
+        Settings {
+            clock: Arc::new(move || time.load(Ordering::SeqCst)),
+            effect_timeout_ms: 100,
+            ..Settings::default()
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let receipt = db
+            .submit("s".into(), None, input("pin_pause"))
+            .await
+            .unwrap();
+        assert_eq!(receipt.revision.warnings[0]["code"], "pin_failed");
+        db.close(receipt.review).await.unwrap();
+        let removal = db.remove(receipt.review).await.unwrap();
+        assert_eq!(removal.warnings[0]["code"], "cleanup_failed");
+        clock.advance(1_000);
+        release.send(()).unwrap();
+        db.wait_effects_idle().await.unwrap();
+        assert!(kind.named.lock().unwrap().is_empty());
+    })
+    .await
+    .expect("hung pin blocked the call or removal");
+}
+
+#[tokio::test]
+async fn cleanup_timeout_returns_warning_and_finishes_late() {
+    let kind = Arc::new(Sample::default());
+    let db = Store::open(":memory:", vec![kind.clone()], Settings::default())
+        .await
+        .unwrap();
+    let id = submit(&db, "a").await;
+    db.close(id).await.unwrap();
+    db.update_settings(Settings {
+        effect_timeout_ms: 100,
+        ..Settings::default()
+    })
+    .await
+    .unwrap();
+    let (release, pause) = std::sync::mpsc::channel();
+    *kind.pause.lock().unwrap() = Some(pause);
+    kind.pause_cleanup.store(true, Ordering::SeqCst);
+    let removal = tokio::time::timeout(Duration::from_secs(2), db.remove(id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(removal.warnings[0]["code"], "cleanup_failed");
+    assert!(matches!(
+        db.get(id).await,
+        Err(Error::Missing(Missing::Review))
+    ));
+    release.send(()).unwrap();
+    db.wait_effects_idle().await.unwrap();
+    assert!(kind.named.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn panic_on_retry_is_local_and_unknown_kinds_are_retired() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let db = Clock::default().open(file.path()).await;
+    let broken = db
+        .submit("s".into(), None, input("pin_panic"))
+        .await
+        .unwrap();
+    assert_eq!(broken.revision.warnings[0]["code"], "pin_failed");
+    let fast = submit(&db, "fast").await;
+    let removed = submit(&db, "old").await;
+    db.close(removed).await.unwrap();
+    db.remove(removed).await.unwrap();
+    drop(db);
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute("UPDATE revisions SET pin_pending=1", [])
+        .unwrap();
+    sql.execute(
+        "UPDATE removed SET cleanup_kind='unknown',cleanup_scope='example'",
+        [],
+    )
+    .unwrap();
+    let kind = Arc::new(Sample::default());
+    let db = Store::open(file.path(), vec![kind.clone()], Settings::default())
+        .await
+        .unwrap();
+    db.wait_effects_idle().await.unwrap();
+    assert_eq!(*kind.named.lock().unwrap(), [fast]);
+    assert!(db.get_review(broken.review).await.unwrap().pin_pending);
+    assert!(
+        !sql.prepare("SELECT 1 FROM removed WHERE cleanup_kind IS NOT NULL")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    drop(db);
+    let db = Store::open(file.path(), vec![], Settings::default())
+        .await
+        .unwrap();
+    db.wait_effects_idle().await.unwrap();
+    let live = db.get_review(broken.review).await.unwrap();
+    assert!(!live.pin_pending);
+    assert_eq!(live.revision.warnings[0]["code"], "pin_abandoned");
+    drop(db);
+    let db = Store::open(file.path(), vec![kind.clone()], Settings::default())
+        .await
+        .unwrap();
+    db.wait_effects_idle().await.unwrap();
+    assert_eq!(kind.pin_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn revision_write_fault_does_not_lose_keyed_warning() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let db = Clock::default().open(file.path()).await;
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch("CREATE TRIGGER fail_pin BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'write fault'); END;").unwrap();
+    let issue = || db.submit("s".into(), Some("key".into()), input("x"));
+    let receipt = issue().await.unwrap();
+    assert_eq!(receipt.revision.warnings[0]["code"], "pin_failed");
+    assert!(db.get_review(receipt.review).await.unwrap().pin_pending);
+    assert_eq!(json!(receipt), json!(issue().await.unwrap()));
+    drop(db);
+    sql.execute_batch("DROP TRIGGER fail_pin").unwrap();
+    let db = Clock::default().open(file.path()).await;
+    db.wait_effects_idle().await.unwrap();
+    assert!(!db.view(receipt.review, None).await.unwrap().pin_pending);
+    assert_eq!(
+        json!(receipt),
+        json!(
+            db.submit("s".into(), Some("key".into()), input("x"))
+                .await
+                .unwrap()
+        )
+    );
+}
+
+#[tokio::test]
+async fn worker_timer_retries_a_pin_without_another_request() {
+    let kind = Arc::new(Sample::default());
+    let db = Store::open(":memory:", vec![kind.clone()], Settings::default())
+        .await
+        .unwrap();
+    kind.fail_pin.store(true, Ordering::SeqCst);
+    let id = submit(&db, "a").await;
+    kind.fail_pin.store(false, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), kind.pinned.notified())
+        .await
+        .expect("worker did not wake on the retry deadline");
+    db.wait_effects_idle().await.unwrap();
+    assert_eq!(*kind.named.lock().unwrap(), [id]);
+}
+
+#[tokio::test]
+async fn delivery_backoff_is_local_to_one_review() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let first = submit(&db, "first").await;
+    let second = submit(&db, "second").await;
+    approve(&db, first, 1).await;
+    clock.advance(500);
+    approve(&db, second, 1).await;
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch("CREATE TRIGGER fail_first BEFORE INSERT ON events WHEN NEW.name='response.set' AND NEW.review=1 BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+    clock.advance(14_500);
+    assert_eq!(db.get(first).await.unwrap().status, Status::Pending);
+    clock.advance(500);
+    assert_eq!(db.get(second).await.unwrap().status, Status::Responded);
+    assert_eq!(db.get(first).await.unwrap().status, Status::Pending);
 }

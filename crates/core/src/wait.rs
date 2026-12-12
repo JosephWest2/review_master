@@ -85,7 +85,7 @@ mod summaries {
 // Count overlapping waits separately. Dropping a cancelled future also
 // unregisters the session, even if its initial query is still in flight.
 struct Waiting {
-    jobs: mpsc::Sender<Job>,
+    jobs: Arc<mpsc::Sender<Job>>,
     session: String,
 }
 impl Drop for Waiting {
@@ -200,7 +200,10 @@ impl Db {
         let filter = match until {
             Until::Any => "1",
             Until::Response => "name IN ('response.set','review.closed','review.withdrawn')",
-            Until::Actionable => "actor<>?4 AND name<>'review.opened'",
+            Until::Actionable => {
+                "actor<>?4 AND name<>'review.opened'
+                AND (actor<>'system' OR ('agent:' || json_extract(data,'$.cause')) IS NOT ?4)"
+            }
         };
         let query = format!(
             "WITH selected AS (
