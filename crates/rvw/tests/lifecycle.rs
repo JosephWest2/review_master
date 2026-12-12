@@ -71,12 +71,11 @@ impl Home {
     }
 
     fn foreground(&self) -> Child {
-        let mut server = self
-            .command()
-            .arg("serve")
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        Self::foreground_with(self.command())
+    }
+
+    fn foreground_with(mut command: Command) -> Child {
+        let mut server = command.arg("serve").stderr(Stdio::piped()).spawn().unwrap();
         let mut line = String::new();
         BufReader::new(server.stderr.as_mut().unwrap())
             .read_line(&mut line)

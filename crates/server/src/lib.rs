@@ -132,6 +132,8 @@ pub async fn serve(
     let origin = format!("http://{authority}");
     let forbidden = format!("Use {origin}/ from the same origin or open it directly.\n");
     let settings = api.settings.clone();
+    let (stop, drain) = watch::channel(());
+    let polls = drain.clone();
     let app = api::routes(api)
         .route("/health", get(async || "ok\n"))
         .fallback(get(asset))
@@ -161,20 +163,28 @@ pub async fn serve(
                     .iter()
                     .all(|h| h == "same-origin" || h == "none" || landing);
             let rejection = (!local).then(|| forbidden.clone());
+            // A live viewer or a waiting agent normally has a poll open for
+            // longer than the shutdown budget. Interrupt only those reads so
+            // active writes can drain and SQLite can finish its checkpoint.
+            let poll = matches!(
+                request.uri().path(),
+                "/owner/events" | "/owner/settings_events" | "/api/wait_for_feedback"
+            );
+            let mut closing = polls.clone();
             async move {
                 let mut response = match rejection {
                     Some(message) => {
                         discard(request.into_body()).await;
                         (StatusCode::FORBIDDEN, message).into_response()
                     }
-                    None => match tokio::time::timeout(
-                        std::time::Duration::from_secs(90),
-                        next.run(request),
-                    )
-                    .await
-                    {
-                        Ok(response) => response,
-                        Err(_) => api::failure(
+                    None => tokio::select! {
+                        response = next.run(request) => response,
+                        _ = closing.changed(), if poll => api::failure(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "stopped",
+                            "The daemon is stopping",
+                        ),
+                        _ = tokio::time::sleep(Duration::from_secs(90)) => api::failure(
                             StatusCode::REQUEST_TIMEOUT,
                             "timeout",
                             "Request timed out",
@@ -231,7 +241,6 @@ pub async fn serve(
     let mut connections = JoinSet::new();
     let mut commands = JoinSet::new();
     let mut retry = AcceptRetry::default();
-    let (stop, drain) = watch::channel(());
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
