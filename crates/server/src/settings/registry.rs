@@ -1,0 +1,634 @@
+use super::*;
+use rvw_core::{Mode, Options, Settings};
+use rvw_git::{Budgets, Code};
+use serde::Serialize;
+use std::sync::LazyLock;
+
+#[derive(Serialize, Clone)]
+pub struct Declaration {
+    pub key: String,
+    #[serde(rename = "type")]
+    pub(super) kind: &'static str,
+    pub default: Value,
+    pub(super) accepted: Value,
+    pub description: String,
+    pub aliases: &'static str,
+    pub scope: &'static str,
+    pub repository_file: bool,
+    pub secret: bool,
+    pub restart: bool,
+}
+pub const PATHS: &str = "review.blocking_paths";
+pub const BRANCH: &str = "repository.default_branch";
+pub const SET: &str = "options.sets.";
+pub const SECRET: &str = "assistant.api_key";
+pub const ADDRESS: &str = "assistant.address";
+pub const GUIDELINES: &str = "guidance.guidelines";
+pub const RUBRIC: &str = "review.rubric";
+const BOTH: &str = "global or repository";
+
+pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| {
+    let mut map = BTreeMap::new();
+    let mut add = |key: &str,
+                   kind,
+                   default: Value,
+                   accepted: Value,
+                   description: &str,
+                   aliases,
+                   scope,
+                   repository_file,
+                   restart| {
+        let suffix = if restart {
+            " Restart the daemon to apply."
+        } else {
+            ""
+        };
+        let entry = Declaration {
+            key: key.into(),
+            kind,
+            default,
+            accepted,
+            description: format!("{description} (Proposed.){suffix}"),
+            aliases,
+            scope,
+            repository_file,
+            secret: key == SECRET,
+            restart,
+        };
+        assert!(map.insert(key.to_owned(), entry).is_none());
+    };
+    macro_rules! number {
+        ($key:expr,$value:expr,$min:expr,$max:expr,$description:expr,$restart:expr) => {
+            add($key,"integer",json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
+        };
+    }
+    let s = Settings::default();
+    number!(
+        "review.undo_ms",
+        s.undo_ms,
+        0,
+        3600000,
+        "Undo window for a response in milliseconds.",
+        false
+    );
+    number!(
+        "review.claim_ms",
+        s.claim_ms,
+        0,
+        86400000,
+        "How long a thread claim lasts without activity, in milliseconds.",
+        false
+    );
+    number!(
+        "effect_timeout_ms",
+        s.effect_timeout_ms,
+        1,
+        60000,
+        "Milliseconds to wait for a pin or cleanup callback.",
+        false
+    );
+    number!(
+        "server.wait_ms",
+        45000,
+        1,
+        60000,
+        "Maximum held feedback wait in milliseconds.",
+        false
+    );
+    number!(
+        "server.retry_ms",
+        500,
+        100,
+        3000,
+        "Back-off in milliseconds when all held waits are busy.",
+        false
+    );
+    number!(
+        "server.private_read_ms",
+        500,
+        100,
+        2000,
+        "Milliseconds to receive private HTTP headers or a request body.",
+        false
+    );
+    number!(
+        "server.port",
+        4810,
+        0,
+        65535,
+        "Loopback port. Zero selects a free port. An explicit setting takes precedence over RVW_PORT.",
+        true
+    );
+    number!(
+        "server.connections",
+        512,
+        1,
+        4096,
+        "Public HTTP connection cap, subject to the open file limit.",
+        true
+    );
+    number!(
+        "server.waits",
+        4096,
+        0,
+        4096,
+        "Held private wait slots, subject to the open file limit.",
+        true
+    );
+    number!(
+        "server.short_commands",
+        12,
+        4,
+        12,
+        "Private slots reserved for short commands.",
+        true
+    );
+    number!(
+        "browser.idle_days",
+        s.browser_idle_ms / 86400000,
+        1,
+        365,
+        "Idle days before a browser session expires.",
+        false
+    );
+    number!(
+        "browser.ticket_seconds",
+        60,
+        1,
+        300,
+        "Lifetime of a new pairing ticket in seconds.",
+        false
+    );
+    let b = Budgets::default();
+    number!(
+        "git.diff_lines",
+        b.diff_lines,
+        1,
+        b.diff_lines,
+        "Maximum lines per side in a text comparison.",
+        false
+    );
+    number!(
+        "git.cache_days",
+        b.cache_days,
+        1,
+        365,
+        "Days to retain unused worktree verification caches.",
+        false
+    );
+    number!(
+        "git.file_bytes",
+        b.file_bytes,
+        1,
+        b.file_bytes,
+        "Bytes to freeze for one tracked working file.",
+        false
+    );
+    number!(
+        "git.timeout_ms",
+        b.timeout_ms,
+        100,
+        60000,
+        "Time budget for each Git operation in milliseconds.",
+        false
+    );
+    number!(
+        "git.bytes",
+        b.bytes,
+        1048576,
+        b.bytes,
+        "Total byte budget per repository read.",
+        false
+    );
+    number!(
+        "git.files",
+        b.files,
+        1,
+        b.files,
+        "Maximum entries in a snapshot.",
+        false
+    );
+    number!(
+        "git.diff_bytes",
+        b.diff_bytes,
+        1,
+        b.diff_bytes,
+        "Maximum bytes per file for a text diff.",
+        false
+    );
+    number!(
+        "git.untracked",
+        b.untracked,
+        0,
+        b.untracked,
+        "Maximum extra untracked files to freeze.",
+        false
+    );
+    number!(
+        "git.extra_bytes",
+        b.extra_bytes,
+        1,
+        b.extra_bytes,
+        "Maximum bytes per extra untracked file.",
+        false
+    );
+    number!(
+        "git.stats_files",
+        b.stats_files,
+        0,
+        b.stats_files,
+        "Maximum changed files for line statistics.",
+        false
+    );
+    number!(
+        "git.batch_bytes",
+        b.batch_bytes,
+        0,
+        b.batch_bytes,
+        "Byte budget for line counts or rename matching.",
+        false
+    );
+    number!(
+        "git.rename_pairs",
+        b.rename_pairs,
+        0,
+        b.rename_pairs,
+        "Maximum candidate pairs for similarity matching.",
+        false
+    );
+    number!(
+        "git.similarity",
+        b.similarity,
+        1,
+        100,
+        "Minimum similarity percentage for a rename.",
+        false
+    );
+    for (key, default, description, scope, repo) in [
+        (
+            "review.hold_comments",
+            s.hold_comments,
+            "Hold comments until the reader responds.",
+            "global",
+            false,
+        ),
+        (
+            "review.auto_resolve",
+            s.auto_resolve,
+            "Resolve addressed threads automatically.",
+            "global",
+            false,
+        ),
+        (
+            "viewer.split.sync_scroll",
+            true,
+            "Scroll both sides together in split view.",
+            BOTH,
+            true,
+        ),
+        (
+            "viewer.fold_unchanged",
+            false,
+            "Fold unchanged lines by default.",
+            BOTH,
+            true,
+        ),
+        (
+            "notify.non_blocking",
+            true,
+            "Notify me about non-blocking reviews.",
+            BOTH,
+            false,
+        ),
+        (
+            "review.require_blocking",
+            false,
+            "Require a blocking review for every submission.",
+            BOTH,
+            true,
+        ),
+        (
+            "review.require_read",
+            false,
+            "Require reading all items before a go-ahead.",
+            BOTH,
+            true,
+        ),
+    ] {
+        add(
+            key,
+            "boolean",
+            json!(default),
+            json!([true, false]),
+            description,
+            if key.contains("split") {
+                "side by side"
+            } else {
+                ""
+            },
+            scope,
+            repo,
+            false,
+        );
+    }
+    add(
+        "viewer.default_layout",
+        "string",
+        json!("unified"),
+        json!(["unified", "changes_only", "split"]),
+        "How a changed file opens.",
+        "side by side diff view",
+        BOTH,
+        true,
+        false,
+    );
+    add(
+        "review.default_mode",
+        "string",
+        json!("blocking"),
+        json!(["blocking", "non_blocking"]),
+        "Mode when the submission leaves it open.",
+        "wait",
+        BOTH,
+        true,
+        false,
+    );
+    add(
+        "review.blocking_paths",
+        "array",
+        json!([]),
+        json!(
+            "up to 1024 relative paths of 1–4096 bytes without control characters or dot segments"
+        ),
+        "Paths requiring a blocking review, including their descendants.",
+        "policy",
+        BOTH,
+        true,
+        false,
+    );
+    add(
+        "review.suggested_note_words",
+        "integer",
+        json!(60),
+        json!({"minimum":1,"maximum":10000}),
+        "Suggested note length in words.",
+        "",
+        BOTH,
+        true,
+        false,
+    );
+    add(
+        "repository.default_branch",
+        "string",
+        json!(""),
+        json!("local branch name or empty for origin/HEAD, main, master"),
+        "Branch to read project settings from.",
+        "",
+        BOTH,
+        false,
+        false,
+    );
+    add(
+        RUBRIC,
+        "object",
+        operations::rubric(),
+        json!("high, medium and low priority texts"),
+        "How to assign reading priorities.",
+        "policy",
+        BOTH,
+        true,
+        false,
+    );
+    add(
+        GUIDELINES,
+        "string",
+        json!(operations::GUIDANCE),
+        json!("text"),
+        "How to run the review loop.",
+        "workflow",
+        BOTH,
+        true,
+        false,
+    );
+    add(
+        "guidance.instructions",
+        "string",
+        json!(operations::GUIDANCE),
+        json!("text"),
+        "MCP server instructions and CLI help.",
+        "",
+        "global",
+        false,
+        false,
+    );
+    for op in operations::OPERATIONS {
+        add(
+            &format!("guidance.tools.{}", op.name),
+            "string",
+            json!(op.description),
+            json!("text"),
+            "Description in command help and tool discovery.",
+            "",
+            "global",
+            false,
+            false,
+        );
+    }
+    for (code, text) in [
+        ("pin_failed", "Retention failed. The daemon will retry."),
+        ("pin_abandoned", "This revision could not be retained."),
+        (
+            "unlisted_changes",
+            "Some changes are outside the reading list.",
+        ),
+        ("range_outside_change", "This range is outside the change."),
+        ("paths_omitted", "Some paths could not be captured."),
+    ] {
+        add(
+            &format!("guidance.warnings.{code}"),
+            "string",
+            json!(text),
+            json!("text"),
+            "Warning in a review result.",
+            "",
+            "global",
+            false,
+            false,
+        );
+    }
+    let defaults = Code::default_options();
+    for (key, name) in [
+        ("options.default.blocking", defaults.blocking),
+        ("options.default.non_blocking", defaults.non_blocking),
+    ] {
+        add(
+            key,
+            "string",
+            json!(name),
+            json!("name of an available option set"),
+            "Answers offered when none are specified.",
+            "",
+            BOTH,
+            true,
+            false,
+        );
+    }
+    for (name, choices) in defaults.sets {
+        add(
+            &format!("{SET}{name}"),
+            "object",
+            json!({"options":choices}),
+            json!("options array of labelled choices with unique ids, optional description"),
+            "Named review answers. Add another with options.sets.<name>.",
+            "",
+            BOTH,
+            true,
+            false,
+        );
+    }
+    for (key, description) in [
+        (
+            "assistant.provider",
+            "Assistant provider. Empty keeps the assistant off.",
+        ),
+        (ADDRESS, "Provider address a new key belongs to."),
+        ("assistant.model", "Model for the assistant."),
+        ("assistant.fast_model", "Model for short requests."),
+        ("assistant.effort", "Reasoning effort."),
+    ] {
+        add(
+            key,
+            "string",
+            json!(""),
+            json!("text"),
+            description,
+            "",
+            "global",
+            false,
+            false,
+        );
+    }
+    add(
+        SECRET,
+        "string",
+        Value::Null,
+        json!("nonempty key with assistant.address set"),
+        "Write-only provider key in the system keyring.",
+        "credential token",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "assistant.inline",
+        "string",
+        json!("panel"),
+        json!(["panel", "own"]),
+        "Use the panel or separate defaults for inline questions.",
+        "",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "assistant.inline_defaults",
+        "object",
+        json!({}),
+        json!("optional model, effort and selector choices"),
+        "Separate inline model and effort settings.",
+        "",
+        "global",
+        false,
+        false,
+    );
+    map
+});
+
+pub fn declaration(key: &str) -> Result<Declaration> {
+    if let Some(d) = REGISTRY.get(key) {
+        return Ok(d.clone());
+    }
+    if let Some(name) = key.strip_prefix(SET)
+        && !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        let mut d = REGISTRY["options.sets.seen"].clone();
+        d.key = key.into();
+        d.default = Value::Null;
+        return Ok(d);
+    }
+    Err(invalid("Unknown setting. See config schema."))
+}
+
+impl Declaration {
+    pub fn check(&self, v: &Value) -> Result<()> {
+        let ok = match self.kind {
+            "integer" => v.as_u64().is_some_and(|n| {
+                n >= self.accepted["minimum"].as_u64().unwrap()
+                    && n <= self.accepted["maximum"].as_u64().unwrap()
+            }),
+            "boolean" => v.is_boolean(),
+            "string" => v.as_str().is_some_and(|s| match self.key.as_str() {
+                SECRET => !s.trim().is_empty(),
+                "repository.default_branch" => {
+                    !s.contains("..")
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+                }
+                _ => true,
+            }),
+            "array" => v.as_array().is_some_and(|a| {
+                a.len() <= 1024
+                    && a.iter().all(|p| {
+                        p.as_str().is_some_and(|p| {
+                            p.len() <= 4096
+                                && !p
+                                    .chars()
+                                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                                && p.split('/').all(|s| !matches!(s, "" | "." | ".."))
+                        })
+                    })
+            }),
+            "object" => v.as_object().is_some_and(|o| match self.key.as_str() {
+                RUBRIC => {
+                    o.len() == 3 && ["high", "medium", "low"].iter().all(|k| v[k].is_string())
+                }
+                "assistant.inline_defaults" => o.iter().all(|(k, v)| match k.as_str() {
+                    "model" | "effort" => v.is_string(),
+                    "selectors" => v
+                        .as_object()
+                        .is_some_and(|s| s.values().all(Value::is_string)),
+                    _ => false,
+                }),
+                _ => {
+                    o.keys()
+                        .all(|k| matches!(k.as_str(), "options" | "description"))
+                        && o.get("description").is_none_or(Value::is_string)
+                        && v["options"].as_array().is_some_and(|a| {
+                            a.iter().all(|c| {
+                                c.as_object().is_some_and(|c| {
+                                    c.keys().all(|k| {
+                                        matches!(k.as_str(), "id" | "label" | "go_ahead" | "detail")
+                                    })
+                                })
+                            })
+                        })
+                        && serde_json::from_value(v["options"].clone()).is_ok_and(|list| {
+                            Code::default_options()
+                                .resolve(Mode::Blocking, Some(Options::Inline(list)))
+                                .is_ok()
+                        })
+                }
+            }),
+            _ => false,
+        };
+        if ok && self.accepted.as_array().is_none_or(|a| a.contains(v)) {
+            Ok(())
+        } else {
+            Err(invalid(format!("{} accepts {}", self.key, self.accepted)))
+        }
+    }
+}

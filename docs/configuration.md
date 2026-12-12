@@ -7,7 +7,7 @@ The way to change a setting is to ask. You tell a coding agent, or the built-in 
 want ("open files in split view", "stop notifying me about non-blocking reviews", "make the undo
 window 30 seconds") and it makes the change. Every setting can be read and changed through the CLI
 and through MCP, and is described well enough for a model to find the right one from a loose
-description. There is also a settings page in the UI, kept small.
+description. A small settings page is planned. The client can already subscribe to changes.
 
 ## One registry
 
@@ -64,31 +64,38 @@ settings with defaults. If a value is hard-coded, that is a decision that it sho
 An agent needs three things to do this well: to find the setting, to know what values it takes, and
 to see what happened.
 
-**Find.** A search takes ordinary words and returns the settings that match, each with its key, its
-current value, its default, what it accepts and its description.
+**Find.** A search takes ordinary words and returns matching declarations, their current values
+and the layers that supplied them. The CLI accepts `rvw config` commands and
+`rvw guidance show` without a session. A change then records `command_line` as its
+source (proposed). The terminal alone cannot identify who ran the command. With
+`RVW_SESSION`, `--session` or `caller`, the log names the agent session. Commands print JSON. For example, `rvw config search
+"side by side"` finds both the layout and the scrolling setting.
 
-```
-$ rvw config search "side by side"
-viewer.default_layout = "unified"   (default)
-    How a changed file is shown when it opens.
-    Accepts: "unified", "changes_only", "split"
-viewer.split.sync_scroll = true     (default)
-    In split view, scroll both sides together.
-```
+**Change.** `rvw config set viewer.default_layout=split notify.non_blocking=false` changes
+two settings together. The result has one id, a `changes` array with each effective
+`before` and `after` and the stored layer's `old` and `new`, and a `restart` flag.
+When a repository change selects another branch, `before` uses the previous branch.
+`after` and the warnings use the newly selected branch. This applies to undo and to
+hand edits, including edits made while the daemon was stopped. If a checkout named
+in the file cannot be opened, the daemon warns and still applies the user settings.
+A null layer value means there is no override. An unchanged batch returns id zero.
+Use JSON for arrays and objects. A bare word is a string. A value of `-` reads text from
+standard input. The ordinary `--input` form accepts a JSON object too.
 
-**Change.** Several changes can be made in one call. Each is validated, and the reply shows the
-value before and after.
+The whole batch is validated before applying it. A refused value comes with the accepted
+values. New operations see changes immediately. Holds already issued keep their deadlines.
+Changes to the port and connection budgets take effect on daemon restart. The declaration
+and change result mark these with `restart: true`. Clients find the running daemon
+through its private socket and use the port it reports. At startup, an explicit
+`server.port` takes precedence over `RVW_PORT`, then the built-in default applies.
+If the file is invalid at startup, the last valid setting in this daemon's data
+directory still applies. Unsetting the port restores the environment fallback.
+An old MCP entry with a pinned port cannot move a running daemon. Setting an occupied
+port reports the conflict. If another program takes the port after shutdown, use
+`rvw config set server.port=0` to recover on a free port, or choose a specific free port.
 
-```
-$ rvw config set viewer.default_layout=split notify.non_blocking=false
-viewer.default_layout   "unified" -> "split"
-notify.non_blocking     true -> false
-```
-
-A value that is not accepted is refused with the list of values that are. Nothing is half-applied.
-
-**See and undo.** Every change is logged with who made it (which agent session, the settings page,
-or the file), when, and the old and new values. The UI shows a brief notice, "2 settings changed by
+**See and undo.** Every change records its source (agent session, command line, settings page
+or file), when, and the old and new values. The planned UI shows a brief notice, "2 settings changed by
 claude-code", with an undo. `rvw config log` lists changes, each with an id. `rvw config undo`
 reverts the most recent one, or the one whose id is given, which is what to use when several
 agents are changing things. Undoing a change puts the old value back only if the setting still has
@@ -118,7 +125,14 @@ Two tools, so that the agent's tool list stays short:
 | `find_settings` | Takes words or keys. Returns matching settings with current value, default, accepted values and description. |
 | `change_settings` | Takes a list of changes, and an optional repository to scope them to. Returns before and after for each, or why it was refused. |
 
-The built-in assistant has the same two tools, so "make the font a bit bigger" in the chat panel
+The proposed wire fields are `query` (words), `keys` (an array of names), `modified`
+and optional `repo` for a search. A change takes optional `repo` and
+`changes`, for example `[{"key":"review.undo_ms","value":30000}]`. Omit the value or
+use null to unset it. A CLI `--repo` selects the same layer. The schema labels proposed
+names and defaults, including the inline assistant settings. Assistant and viewer
+preferences are stored for those features as they arrive.
+
+The planned built-in assistant has the same two tools, so "make the font a bit bigger" in the chat panel
 works the same way.
 
 ## Who may change what
@@ -147,18 +161,37 @@ stored with the address it was entered for and is sent nowhere else. Changing a 
 address does not carry the key along: it is entered again for the new address. From the CLI a key can be read from standard input so that it does not appear in
 the command line.
 
+The proposed key is `assistant.api_key`. Set `assistant.address` first or in the same
+batch. Use `rvw config set assistant.api_key=-` with standard input. A set key appears
+as true and an absent key as null. The system keyring holds the address and key together.
+When a batch also changes the settings file, the daemon prepares the file before changing
+the key. If the new settings do not fit, the current key stays in place. An independent
+change made while the keyring is busy also goes into the prepared file.
+The daemon gives the keyring helper five seconds, including time spent waiting for an
+unlock prompt. On timeout it stops the helper, reports the failure and leaves the batch out
+of the settings file and log. If the system service received a request without replying,
+unlock it and repeat the change to confirm the credential. Other repositories and settings
+remain usable. There is no plaintext fallback or automatic import from the environment.
+No model connection is made.
+
+Editing the address by hand immediately detaches the old key. The daemon records the
+new address and the removal together, then tries to delete the old key in the background.
+If the keyring is unavailable, the old entry can remain there but stays inactive even
+after a restart. Use `rvw config unset assistant.api_key` to retry deletion or set a
+new key for the new address.
+
 ## Layers
 
 A setting's value comes from the first of these that has one:
 
-1. **This window**, for view state that belongs to one file or one review, such as a fold or the
+1. **This window** (planned with the viewer), for view state that belongs to one file or one review, such as a fold or the
    comparison chosen. Not stored. A toggle such as split view is not this: changing it changes
    your setting.
 2. **Your setting for one repository.**
 3. **Your setting for everything.**
 4. **The repository's own file**, `.review-master/config.toml`, for the settings a project may set
-   for everyone who reviews it. It is read from the default branch, never from a change under
-   review. It may set review policy and view defaults: the rubric, which paths need a
+   for everyone who reviews it. It is read from the default branch, which a setting
+   can override independently of the change under review. It may set review policy and view defaults: the rubric, which paths need a
    blocking review, a suggested layout. It may also carry guidance and option sets, which reach
    agents only in the way described under
    [What agents are told](#what-agents-are-told-is-configuration-too). It cannot set anything that runs a tool, names a
@@ -168,13 +201,26 @@ A setting's value comes from the first of these that has one:
 5. **The built-in default.**
 
 For policy that a repository sets to be stricter (for example, paths that always need a blocking
-review), the stricter value wins whatever the order.
+review), the stricter value wins whatever the order. Required blocking and required reading win
+over false. Blocking paths combine with the user layer. A path matches an exact name
+or its descendants. Deletions count, and an incomplete listing is treated as a match.
+A submission saves its policy and rubric. Each revision records the rules in effect at
+revision time. The owner can see the selected branch and commit, whether a configuration
+file was present, and whether a branch override was used. When the branch was overridden,
+the daemon also reads the ordinary default branch for comparison. The record includes the
+original source, built-in and repository values for comparison, and the relevant settings
+change ids for looking up who made a change and when. Missing sources are recorded as null.
+An unreadable configuration entry still counts as present. If the tree could not be
+inspected, `config` is null. Warnings from the original branch appear alongside those
+from the selected branch on the receipt, revision and owner stream. Their `repository`
+section marks them with `original: true` and includes the branch and commit when known.
 
 `rvw config get` says which layer a value came from.
 
 ## The file
 
-Your settings are stored in one plain text file in your config directory. It holds only the values
+Your settings are stored in `review-master/config.toml` in the platform configuration
+directory (XDG config home on Linux and Application Support on macOS). It holds only the values
 you changed, so an empty or missing file means all defaults.
 
 ```toml
@@ -188,12 +234,34 @@ non_blocking = false
 viewer.fold_unchanged = true
 ```
 
-A repository is named by the path of its main working tree. Its other worktrees are the same
-repository and take the same settings.
+A repository is named by the canonical path of its main working tree. For a bare repository
+the name is the canonical path of the bare Git directory itself. All linked worktrees share
+that repository's settings. Undo and hand edits can read policy from the bare directory
+even after the last worktree is removed.
 
 You can edit it by hand or keep it in version control. The daemon notices edits and applies them
-without a restart. An edit that fails validation is reported and the previous value is kept. Keys
+without a restart. The daemon checks every half second and on settings requests. An invalid edit leaves
+the previous values in force. Settings reads report `file_error` and writes wait for a
+valid file. The next successful command edit rewrites TOML, including formatting and
+comments. Long or multiline guidance is saved in Markdown files beside the TOML and
+referenced as `{ markdown = "name.md" }`. Keys
 are not kept in this file. They are in the system keyring.
+
+When a hand edit changes repository overrides, the daemon records the commits
+selected by the old and new settings as it applies the edit. For edits made while
+the daemon was stopped, this happens at startup. A missing branch stays missing
+for that comparison. One background task reads the settings at those commits so
+startup and submissions in other repositories can proceed while Git is busy.
+The change keeps its original id and time. `rvw config log` waits for comparisons,
+and the notice stream delivers changes in order once their comparisons are ready.
+After a restart the daemon resumes unfinished comparisons with the same commits.
+
+If the daemon cannot establish a historical value, the change lists the affected
+fields (`before`, `after` or both) in `history_unavailable` and sets them to null.
+This can happen when Git has pruned an object, the repository uses reftable, or an
+older daemon left a comparison without commit ids. The stored `old` and `new`
+overrides still support undo. Only the selected commit for the new settings
+supplies repository warnings for the edit.
 
 ## What agents are told is configuration too
 
@@ -250,9 +318,29 @@ rewrite the whole account of when to submit a review. Long texts are kept as mar
 your config directory, so they are comfortable to edit, and `rvw guidance show` prints exactly
 what an agent is told, for you or for one repository, so there is never a question about it.
 
-A repository can carry its own guidance and option sets under `.review-master/`, read from the
-default branch like its rubric. *(Proposed, after an outside review on 2026-12-11.)* They reach an
-agent in one place only:
+A repository can carry its own guidance and option sets under `.review-master/`.
+The daemon reads regular blobs up to 256 KiB each from the local `origin/HEAD`, falling
+back to local `main` then `master`. A user can select a local branch with
+`repository.default_branch`. Without a conventional branch there is no project layer.
+`guidance.md` and `rubric.md` take precedence over the corresponding project TOML
+values. Only declarations marked `repository_file` are allowed in project TOML.
+
+**Proposed, pending owner confirmation.** A bad repository file never stops a review.
+Unknown, forbidden or invalid entries are skipped individually. A file that cannot be
+parsed or read contributes nothing. Other valid files still apply. Symlinks, directories,
+non-UTF-8 text and files over 256 KiB are refused. A missing configured branch supplies
+no repository settings. Each problem appears in `warnings` on guidelines, scoped settings
+commands, submissions and revisions. Warnings identify the key or file and the reason.
+They are saved with the revision and sent to the owner as `settings.warning` events.
+They do not count as changes for undo.
+
+Project text is withheld from settings search and the log. The marked `repository`
+section of the guidelines carries project guidance, rubric, blocking paths, option sets
+and their default names. Top-level paths are local. Both lists count for enforcement.
+Each list allows up to 1,024 relative paths of at most 4,096 bytes each, without control
+characters, line breaks, empty components or dot segments. Project option names in the
+guidelines have a `repository:` prefix. The same attribution follows selected options
+in receipts and answers.
 
 - **`get_guidelines` returns a repository's guidance in a part of its result marked as coming from
   the repository.** It is never put into the server's instructions, a tool description or the

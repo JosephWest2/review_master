@@ -174,7 +174,9 @@ impl<'a> Comparison<'a> {
                 .map(|p| old.files[p].size)
                 .chain(added.iter().map(|p| at.files[p].size))
                 .fold(0, u64::saturating_add);
-            if removed.len().saturating_mul(added.len()) > 1024 || size > 8 << 20 {
+            if removed.len().saturating_mul(added.len()) > op.reader.budgets.rename_pairs
+                || size > op.reader.budgets.batch_bytes as u64
+            {
                 view.notices.push(Notice::RenameLimit);
             } else {
                 op.load(old, removed.iter().map(|p| &old.files[p]))?;
@@ -188,7 +190,7 @@ impl<'a> Comparison<'a> {
                             op.blobs.get(&at.files[to].id),
                         ) {
                             let score = similarity(a, b);
-                            if score >= 50 {
+                            if score >= op.reader.budgets.similarity {
                                 pairs.push((std::cmp::Reverse(score), from, to));
                             }
                         }
@@ -279,7 +281,7 @@ impl<'a> Comparison<'a> {
         let a = data(before);
         let b = data(after);
         for entry in [before, after].into_iter().flatten() {
-            if entry.unavailable() || entry.size > MAX_DIFF as u64 {
+            if entry.unavailable() || entry.size > op.reader.budgets.diff_bytes as u64 {
                 result.notices.push(Notice::Large);
                 return Ok(result);
             }
@@ -293,7 +295,7 @@ impl<'a> Comparison<'a> {
                 result.notices.push(Notice::Binary);
                 return Ok(result);
             }
-            if bytes.split(|b| *b == b'\n').count() > 100_001 {
+            if bytes.split_inclusive(|b| *b == b'\n').count() > op.reader.budgets.diff_lines {
                 result.notices.push(Notice::Large);
                 return Ok(result);
             }

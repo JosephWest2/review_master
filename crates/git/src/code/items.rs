@@ -376,6 +376,9 @@ impl Operation<'_> {
         }
         for (item, (id, t)) in items.iter_mut().zip(&mut targets) {
             self.check()?;
+            if t.path.starts_with(".review-master/") {
+                item.priority = core::Priority::High;
+            }
             if id.is_empty() {
                 loop {
                     *id = format!("it_{next}");

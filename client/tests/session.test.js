@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { owner, pair } from "../public/session.js";
+import { owner, pair, settingsEvents } from "../public/session.js";
 
 test("the ticket leaves history before pairing and the session stays on its port", async (t) => {
   const listen = async (handler) => {
@@ -62,4 +62,24 @@ test("the ticket leaves history before pairing and the session stays on its port
   assert.equal(otherRequests.length, 1);
   assert.equal(otherRequests[0].cookie, undefined);
   assert.equal(otherRequests[0]["x-rvw-browser"], undefined);
+});
+
+test("settings events resume after the last notice", async (t) => {
+  globalThis.localStorage = { getItem: () => "session" };
+  const after = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, "/owner/settings_events");
+    assert.equal(init.headers["X-Rvw-Browser"], "session");
+    after.push(JSON.parse(init.body).after);
+    const events =
+      after.length === 1
+        ? []
+        : [{ name: "settings.changed", id: after.length }];
+    return Response.json({ events });
+  });
+  const stream = settingsEvents();
+  assert.equal((await stream.next()).value.id, 2);
+  assert.equal((await stream.next()).value.id, 3);
+  assert.deepEqual(after, [0, 0, 2]);
+  await stream.return();
 });

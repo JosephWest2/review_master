@@ -3,6 +3,9 @@ mod code;
 mod command;
 mod diff;
 mod repository;
+mod settings;
+pub use command::{exhausted, limit_children};
+pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
 pub use code::{Code, SymbolResolver};
 pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};
@@ -23,10 +26,10 @@ const MAX_OUTPUT: usize = 32 << 20;
 // A cache holds the manifest's paths plus a stamp and two ids per file.
 // It is never used as a Git output buffer or a snapshot object.
 const MAX_VERIFICATION: usize = MAX_OUTPUT + MAX_FILES * 640;
-const CACHE_TTL: Duration = Duration::from_secs(30 * 86400);
+
 const MAX_BYTES: usize = 128 << 20;
 const MAX_FILE: usize = 16 << 20;
-const MAX_DIFF: usize = 2 << 20;
+
 const MAX_FILES: usize = 100_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,12 +122,16 @@ pub trait SnapshotStore: Send + Sync {
     }
 }
 
-pub struct DirectoryStore(PathBuf);
+pub struct DirectoryStore(PathBuf, Option<Arc<dyn Configuration>>);
 
 impl DirectoryStore {
     pub fn new(directory: impl AsRef<Path>) -> Result<Self> {
         fs::create_dir_all(&directory)?;
-        Ok(Self(directory.as_ref().canonicalize()?))
+        Ok(Self(directory.as_ref().canonicalize()?, None))
+    }
+    pub fn with_configuration(mut self, config: Arc<dyn Configuration>) -> Self {
+        self.1 = Some(config);
+        self
     }
     fn replace(&self, path: &Path, chunks: &[&[u8]]) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
@@ -138,7 +145,7 @@ impl DirectoryStore {
         let key = hash(root.as_os_str().as_bytes(), gix_hash::Kind::Sha256)?;
         Ok(self.0.join(format!("verified-{key}")))
     }
-    fn expired(&self, entry: &fs::DirEntry) -> Result<bool> {
+    fn expired(&self, entry: &fs::DirEntry, ttl: Duration) -> Result<bool> {
         let name = entry.file_name();
         let Some(key) = name.to_str().and_then(|s| s.strip_prefix("verified-")) else {
             return Ok(false);
@@ -151,7 +158,7 @@ impl DirectoryStore {
             .metadata()?
             .modified()?
             .elapsed()
-            .is_ok_and(|age| age > CACHE_TTL)
+            .is_ok_and(|age| age > ttl)
         {
             return Ok(true);
         }
@@ -201,8 +208,10 @@ impl SnapshotStore for DirectoryStore {
         let path = self.cache_path(root)?;
         // Sweep when a new checkout first creates a cache.
         if !path.exists() {
+            let budgets = self.1.as_ref().map(|c| c.budgets()).unwrap_or_default();
+            let ttl = Duration::from_secs(budgets.cache_days as u64 * 86400);
             for entry in fs::read_dir(&self.0)?.flatten() {
-                if self.expired(&entry).unwrap_or(false) {
+                if self.expired(&entry, ttl).unwrap_or(false) {
                     let _ = fs::remove_file(entry.path());
                 }
             }
@@ -288,11 +297,20 @@ fn hash(bytes: &[u8], kind: gix_hash::Kind) -> Result<String> {
     )
 }
 
+/// Check for a checkout or bare repository before reopening a stored path.
+/// The reader still validates its Git metadata.
+pub fn repository_exists(root: &Path) -> std::io::Result<bool> {
+    Ok(root.join(".git").try_exists()?
+        || root.join("HEAD").try_exists()? && root.join("objects").try_exists()?)
+}
+
 /// One reader per repository root or plain directory. No checkout is needed.
 #[derive(Clone)]
 pub struct Reader {
     root: PathBuf,
+    linked_common: Option<PathBuf>,
     store: Arc<dyn SnapshotStore>,
+    budgets: Budgets,
     timeout: Duration,
 }
 
@@ -303,11 +321,13 @@ impl Reader {
             .canonicalize()
             .context("cannot open snapshot root")?;
         ensure!(root.is_dir(), "expected a directory");
-        repository::validate_root(&root)?;
+        let linked_common = repository::validate_root(&root)?;
         Ok(Self {
             root,
+            linked_common,
             store,
-            timeout: Duration::from_secs(8),
+            timeout: Duration::from_millis(Budgets::default().timeout_ms as u64),
+            budgets: Budgets::default(),
         })
     }
     /// Verify the candidate with the same restricted Git used for snapshots.
@@ -375,7 +395,10 @@ impl Operation<'_> {
     fn charge(&mut self, count: usize) -> Result<()> {
         self.check()?;
         self.bytes += count;
-        ensure!(self.bytes <= MAX_BYTES, "repository byte limit exceeded");
+        ensure!(
+            self.bytes <= self.reader.budgets.bytes,
+            "repository byte limit exceeded"
+        );
         Ok(())
     }
 }

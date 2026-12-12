@@ -1,6 +1,5 @@
 //! Public session numbers are audit identifiers. Only the digest authenticates.
 use super::*;
-const IDLE: Time = 30 * 24 * 60 * 60 * 1000;
 
 pub struct Browser(i64);
 impl Browser {
@@ -29,7 +28,7 @@ impl Store {
     pub async fn pair_browser(&self, digest: [u8; 32]) -> Result<i64> {
         self.run(move |db| {
             db.sql.execute("INSERT INTO browsers(digest,paired,last_used,expires) VALUES(?,?,?,?)",
-                params![digest,db.now,db.now,db.now+IDLE])?;
+                params![digest,db.now,db.now,db.now+db.settings.browser_idle_ms])?;
             let id=db.sql.last_insert_rowid();
             // No repository or review owns the pairing event.
             db.sql.execute("INSERT INTO events(scope,kind,actor,at,name,data) VALUES('','browser','human',?,'browser.paired',?)",
@@ -53,7 +52,7 @@ impl Store {
             }
             db.sql.execute(
                 "UPDATE browsers SET last_used=?,expires=? WHERE id=?",
-                params![db.now, db.now + IDLE, id],
+                params![db.now, db.now + db.settings.browser_idle_ms, id],
             )?;
             Ok(Some(Browser(id)))
         })
@@ -155,7 +154,7 @@ mod tests {
         .unwrap();
         let used = store.pair_browser([1; 32]).await.unwrap();
         let idle = store.pair_browser([2; 32]).await.unwrap();
-        now.store(IDLE - 1, Ordering::SeqCst);
+        now.store(Settings::default().browser_idle_ms - 1, Ordering::SeqCst);
         assert!(
             store
                 .authenticate_browser(used, [1; 32])
@@ -170,7 +169,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        now.store(IDLE, Ordering::SeqCst);
+        now.store(Settings::default().browser_idle_ms, Ordering::SeqCst);
         assert!(
             store
                 .authenticate_browser(idle, [2; 32])
@@ -179,7 +178,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(store.browsers().await.unwrap().len(), 1);
-        now.store(2 * IDLE, Ordering::SeqCst);
+        now.store(2 * Settings::default().browser_idle_ms, Ordering::SeqCst);
         assert!(
             store
                 .authenticate_browser(used, [1; 32])

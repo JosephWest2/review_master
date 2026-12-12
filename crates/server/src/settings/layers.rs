@@ -1,0 +1,614 @@
+use super::*;
+use rvw_core::{Mode, OptionSets};
+use rvw_git::{Policy, Reader};
+use std::{fs, io::Read, path::Path};
+
+pub type Values = BTreeMap<String, Value>;
+#[derive(Default, Clone, PartialEq)]
+pub struct User(pub BTreeMap<String, Values>);
+
+fn read(path: &Path) -> Result<String> {
+    let mut content = String::new();
+    fs::File::open(path)?
+        .take((2 << 20) + 1)
+        .read_to_string(&mut content)?;
+    if content.len() > 2 << 20 {
+        return Err(invalid("Settings file exceeds 2 MiB"));
+    }
+    Ok(content)
+}
+
+fn table(text: &str) -> Result<Values> {
+    toml::from_str(text).map_err(|_| invalid("Invalid settings TOML"))
+}
+
+fn flatten(prefix: &str, raw: Values, values: &mut Values, dir: &Path, scoped: bool) -> Result<()> {
+    for (name, mut v) in raw {
+        let key = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}.{name}")
+        };
+        if let Ok(d) = declaration(&key) {
+            if d.secret || (scoped && d.scope == "global") {
+                return Err(invalid(format!(
+                    "{key} is not allowed in this file or scope"
+                )));
+            }
+            if key.starts_with("guidance.")
+                && let Some(file) = v["markdown"].as_str()
+            {
+                if !file.ends_with(".md")
+                    || file.contains('/')
+                    || v.as_object().unwrap().len() != 1
+                    || fs::symlink_metadata(dir.join(file))?
+                        .file_type()
+                        .is_symlink()
+                {
+                    return Err(invalid(
+                        "Expected a markdown file in the settings directory",
+                    ));
+                }
+                v = json!(read(&dir.join(file))?);
+            }
+            d.check(&v)?;
+            if values.insert(key, v).is_some() {
+                return Err(invalid("Duplicate setting"));
+            }
+        } else if v.is_object() && !v.as_object().unwrap().is_empty() {
+            flatten(&key, serde_json::from_value(v)?, values, dir, scoped)?;
+        } else {
+            return Err(invalid("Unknown setting. See config schema."));
+        }
+    }
+    Ok(())
+}
+
+impl User {
+    pub fn read(dir: &Path) -> Result<Self> {
+        let path = dir.join("config.toml");
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let mut raw = table(&read(&path)?)?;
+        let mut user = Self::default();
+        if let Some(repos) = raw.remove("repo") {
+            let repos: BTreeMap<String, Values> =
+                serde_json::from_value(repos).map_err(|_| invalid("Expected repository tables"))?;
+            for (scope, values) in repos {
+                if !Path::new(&scope).is_absolute() {
+                    return Err(invalid(
+                        "Use the absolute main worktree or bare repository path",
+                    ));
+                }
+                flatten("", values, user.0.entry(scope).or_default(), dir, true)?;
+            }
+        }
+        flatten(
+            "",
+            raw,
+            user.0.entry(String::new()).or_default(),
+            dir,
+            false,
+        )?;
+        user.0.retain(|_, values| !values.is_empty());
+        user.validate()?;
+        Ok(user)
+    }
+    pub fn validate(&self) -> Result<()> {
+        for scope in self.0.keys().map(String::as_str).chain([""]) {
+            let view = View::new(self, scope);
+            view.options()?;
+        }
+        Ok(())
+    }
+    pub fn stage(&self, dir: &Path) -> Result<tempfile::NamedTempFile> {
+        use std::io::Write;
+        fs::create_dir_all(dir)?;
+        let mut root = json!({});
+        for (scope, values) in &self.0 {
+            for (key, value) in values {
+                if key == SECRET {
+                    continue;
+                }
+                let mut dest = if scope.is_empty() {
+                    &mut root
+                } else {
+                    &mut root["repo"][scope]
+                };
+                for k in key.split('.') {
+                    dest = &mut dest[k]
+                }
+                *dest = if key.starts_with("guidance.")
+                    && value
+                        .as_str()
+                        .is_some_and(|s| s.len() > 512 || s.contains('\n'))
+                {
+                    let text = value.as_str().unwrap();
+                    let name = format!(
+                        "{key}-{}.md",
+                        blake3::hash(format!("{scope}\0{text}").as_bytes())
+                    );
+                    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+                    tmp.write_all(text.as_bytes())?;
+                    tmp.persist(dir.join(&name)).map_err(|e| e.error)?;
+                    json!({"markdown":name})
+                } else {
+                    value.clone()
+                };
+            }
+        }
+        let text = toml::to_string_pretty(&root)
+            .map_err(|_| invalid("Cannot store these settings in TOML"))?;
+        if text.len() > 2 << 20 {
+            return Err(invalid("Settings file exceeds 2 MiB"));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(text.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        Ok(tmp)
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Project {
+    pub scope: String,
+    pub values: Values,
+    pub warnings: Vec<Value>,
+    pub(super) history_unavailable: bool,
+    branch: Option<String>,
+    commit: Option<String>,
+    pub(super) requested: String,
+    config: Option<bool>,
+}
+
+impl Project {
+    // A file can still name a checkout that has been moved or become unreadable.
+    // Its policy cannot be used, but other settings must remain editable.
+    pub(super) fn unavailable(scope: String) -> Self {
+        let mut project = Self {
+            scope,
+            ..Self::default()
+        };
+        project.warn(
+            ".review-master",
+            "Cannot open repository to read its settings",
+        );
+        project
+    }
+
+    pub fn load(reader: &Reader, user: &User) -> Result<Self> {
+        let scope = reader
+            .settings_scope()
+            .map_err(|e| {
+                if rvw_git::exhausted(&e) {
+                    Error::Descriptors
+                } else {
+                    invalid("Cannot identify repository")
+                }
+            })?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| invalid("Expected a UTF-8 repository path"))?;
+        let branch = View::new(user, &scope).value(BRANCH);
+        Self::read(reader, scope, branch.as_str().unwrap(), user)
+    }
+
+    pub(super) fn read(reader: &Reader, scope: String, branch: &str, user: &User) -> Result<Self> {
+        let files = match reader.project_files(branch) {
+            Ok(f) => f,
+            Err(e) if rvw_git::exhausted(&e) => return Err(Error::Descriptors),
+            Err(_) => {
+                let mut p = Project {
+                    scope,
+                    requested: branch.into(),
+                    ..Self::default()
+                };
+                p.warn(".review-master", "Git could not read the settings tree");
+                return Ok(p);
+            }
+        };
+        Self::from_files(scope, branch, user, files)
+    }
+
+    pub(super) fn historical(
+        reader: &Reader,
+        scope: &str,
+        user: &User,
+        revision: &ProjectRevision,
+    ) -> Result<Self> {
+        let branch = View::new(user, scope).value(BRANCH);
+        let branch = branch.as_str().unwrap();
+        match reader.recorded_project_files(branch, revision) {
+            Ok(files) if !files.unavailable => Self::from_files(scope.into(), branch, user, files),
+            Err(e) if rvw_git::exhausted(&e) => Err(Error::Descriptors),
+            _ => {
+                let mut p = Project {
+                    scope: scope.into(),
+                    history_unavailable: true,
+                    ..Self::default()
+                };
+                p.warn(
+                    ".review-master",
+                    "Historical repository settings are unavailable",
+                );
+                Ok(p)
+            }
+        }
+    }
+
+    fn from_files(
+        scope: String,
+        branch: &str,
+        user: &User,
+        files: rvw_git::ProjectFiles,
+    ) -> Result<Self> {
+        let mut p = Project {
+            scope,
+            requested: branch.into(),
+            ..Self::default()
+        };
+        p.branch = files.branch;
+        p.commit = files.commit;
+        p.config = files.config;
+        for (path, reason) in files.errors {
+            p.warn(path, reason);
+        }
+        if let Some(config) = files.contents.get(".review-master/config.toml") {
+            match table(config) {
+                Ok(raw) => p.entries("", raw),
+                Err(_) => p.warn(".review-master/config.toml", "invalid TOML"),
+            }
+        }
+        for (file, key) in [
+            (".review-master/guidance.md", GUIDELINES),
+            (".review-master/rubric.md", RUBRIC),
+        ] {
+            if let Some(text) = files.contents.get(file) {
+                p.values.insert(key.into(), json!(text));
+            }
+        }
+        for key in ["options.default.blocking", "options.default.non_blocking"] {
+            if let Some(name) = p.values.get(key).and_then(Value::as_str) {
+                let set = format!("{SET}{name}");
+                if !p.values.contains_key(&set) && View::new(user, &p.scope).value(&set).is_null() {
+                    p.warn(key, "needs an available option set");
+                    p.values.remove(key);
+                }
+            }
+        }
+        Ok(p)
+    }
+
+    fn warn(&mut self, key: &str, reason: &str) {
+        // Unrecognized names are arbitrary repository text too.
+        let mut warning = json!({"code":"repository_settings","message":reason,
+            "repository":{"source":"repository","key":key}});
+        if REGISTRY.contains_key(key)
+            || matches!(
+                key,
+                ".review-master"
+                    | ".review-master/config.toml"
+                    | ".review-master/guidance.md"
+                    | ".review-master/rubric.md"
+            )
+        {
+            warning["message"] = json!(format!("{key}: {reason}"));
+        } else {
+            warning["repository"]["message"] = json!(format!("{key}: {reason}"));
+        }
+        self.warnings.push(warning);
+    }
+
+    fn entries(&mut self, prefix: &str, raw: impl IntoIterator<Item = (String, Value)>) {
+        for (name, value) in raw {
+            let key = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}.{name}")
+            };
+            match declaration(&key) {
+                Ok(d) if !d.repository_file => {
+                    self.warn(&key, "not allowed in repository settings")
+                }
+                Ok(d) if d.check(&value).is_err() => {
+                    self.warn(&key, &format!("expected {} ({})", d.kind, d.accepted))
+                }
+                Ok(_) if self.values.contains_key(&key) => self.warn(&key, "duplicate setting"),
+                Ok(_) => {
+                    self.values.insert(key, value);
+                }
+                Err(_) => match value {
+                    Value::Object(map) if !map.is_empty() => self.entries(&key, map),
+                    _ => self.warn(&key, "unknown setting"),
+                },
+            }
+        }
+    }
+
+    fn source(&self) -> Value {
+        json!({"branch":self.branch, "commit":self.commit,"config":self.config,
+            "override": !self.requested.is_empty(), "requested":self.requested})
+    }
+
+    pub fn policy(&self, reader: &Reader, snapshot: &Snapshot) -> Result<Policy> {
+        let current = View::project(&snapshot.0, self);
+        let sets = current.options()?;
+        let empty = User::default();
+        let natural;
+        let original = if self.requested.is_empty() {
+            self
+        } else {
+            natural = Self::read(reader, self.scope.clone(), "", &empty)?;
+            &natural
+        };
+        let baseline = View::project(&empty, original);
+        let mut differences = Values::new();
+        let mut warnings = self.warnings.clone();
+        if !self.requested.is_empty()
+            && (original.branch != self.branch
+                || original.commit != self.commit
+                || original.warnings != self.warnings)
+        {
+            for mut warning in original.warnings.clone() {
+                let source = &mut warning["repository"];
+                source["original"] = json!(true);
+                source["branch"] = json!(original.branch);
+                source["commit"] = json!(original.commit);
+                warnings.push(warning);
+            }
+        }
+        for key in current.keys().union(&baseline.keys()).copied() {
+            if !(matches!(
+                key,
+                BRANCH
+                    | RUBRIC
+                    | "review.default_mode"
+                    | "review.require_blocking"
+                    | "review.require_read"
+                    | "review.blocking_paths"
+            ) || key.starts_with("options."))
+            {
+                continue;
+            }
+            let (value, source) = current.resolve(key);
+            let default = declaration(key)?.default;
+            let repository = baseline.value(key);
+            let local = current.local(key);
+            if value != default || value != repository || local.is_some() {
+                let change = local.and_then(|(_, layer)| {
+                    let scope = if layer == "user" { "" } else { &self.scope };
+                    snapshot.1.get(scope)?.get(key)
+                });
+                differences.insert(
+                    key.into(),
+                    json!({"value":value,"source":source,
+                    "default":default,"repository":repository,"change_id":change}),
+                );
+            }
+        }
+        let paths = current.value(PATHS);
+        let policy = json!({"default_mode":current.value("review.default_mode"),
+            "require_blocking":current.value("review.require_blocking"),
+            "require_read":current.value("review.require_read"),"blocking_paths":paths,
+            "default_options":{"blocking":sets.blocking,"non_blocking":sets.non_blocking}});
+        Ok(Policy {
+            sets,
+            default_mode: serde_json::from_value::<Mode>(policy["default_mode"].clone())?,
+            require_blocking: policy["require_blocking"] == true,
+            require_read: policy["require_read"] == true,
+            blocking_paths: serde_json::from_value(paths)?,
+            warnings,
+            rules: json!({"policy":policy,"rubric":current.value(RUBRIC),
+                "repository_rubric":self.values.get(RUBRIC), "repository":self.source(),
+                "original_repository":original.source(),"differences":differences}),
+        })
+    }
+}
+
+pub struct View<'a> {
+    user: &'a User,
+    scope: &'a str,
+    project: Option<&'a Project>,
+}
+impl<'a> View<'a> {
+    pub fn new(user: &'a User, scope: &'a str) -> Self {
+        Self {
+            user,
+            scope,
+            project: None,
+        }
+    }
+    pub fn project(user: &'a User, project: &'a Project) -> Self {
+        Self {
+            user,
+            scope: &project.scope,
+            project: Some(project),
+        }
+    }
+    fn local(&self, key: &str) -> Option<(&Value, &'static str)> {
+        let lookup = |scope: &str| self.user.0.get(scope)?.get(key);
+        if !self.scope.is_empty()
+            && let Some(v) = lookup(self.scope)
+        {
+            return Some((v, "repository_override"));
+        }
+        lookup("").map(|v| (v, "user"))
+    }
+    pub fn resolve(&self, key: &str) -> (Value, &'static str) {
+        let own = self.local(key);
+        let project = self.project.and_then(|p| p.values.get(key));
+        if let Some(p) = project {
+            if matches!(key, "review.require_blocking" | "review.require_read") && p == true {
+                return (p.clone(), "repository");
+            }
+            if key == "review.blocking_paths"
+                && let Some((v, _)) = own
+            {
+                let paths = p
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .chain(v.as_array().unwrap())
+                    .collect::<Vec<_>>();
+                return (json!(paths), "combined");
+            }
+            if own.is_none() {
+                return (p.clone(), "repository");
+            }
+        }
+        own.map(|(v, s)| (v.clone(), s)).unwrap_or_else(|| {
+            (
+                REGISTRY
+                    .get(key)
+                    .map(|d| d.default.clone())
+                    .unwrap_or_default(),
+                "default",
+            )
+        })
+    }
+
+    // An absent historical value differs from a known but withheld value.
+    pub(super) fn history_value(&self, key: &str) -> Option<Value> {
+        if self.project.is_some_and(|p| p.history_unavailable)
+            && declaration(key).is_ok_and(|d| d.repository_file)
+        {
+            let (local, _) = self.local(key)?;
+            if key == PATHS
+                || (matches!(key, "review.require_blocking" | "review.require_read")
+                    && local != true)
+            {
+                return None;
+            }
+        }
+        Some(self.public_value(key).0)
+    }
+
+    // This is also the boundary for before/after values in durable history.
+    pub fn public_value(&self, key: &str) -> (Value, &'static str) {
+        let (value, source) = self.resolve(key);
+        if source == "combined"
+            || (source == "repository"
+                && (matches!(key, GUIDELINES | RUBRIC | PATHS) || key.starts_with("options.")))
+        {
+            (Value::Null, source)
+        } else {
+            (value, source)
+        }
+    }
+    pub fn value(&self, key: &str) -> Value {
+        self.resolve(key).0
+    }
+    pub fn number(&self, key: &str) -> usize {
+        self.value(key).as_u64().unwrap() as usize
+    }
+    fn keys(&self) -> BTreeSet<&str> {
+        let mut keys = REGISTRY.keys().map(String::as_str).collect::<BTreeSet<_>>();
+        for scope in ["", self.scope] {
+            if let Some(map) = self.user.0.get(scope) {
+                keys.extend(map.keys().map(String::as_str))
+            }
+        }
+        if let Some(p) = self.project {
+            keys.extend(p.values.keys().map(String::as_str))
+        }
+        keys
+    }
+    pub fn searchable_keys(&self) -> BTreeSet<&str> {
+        self.keys()
+            .into_iter()
+            .filter(|key| {
+                !key.starts_with(SET) || REGISTRY.contains_key(*key) || self.local(key).is_some()
+            })
+            .collect()
+    }
+    fn sets(&self) -> (Values, Values) {
+        let mut own = Values::new();
+        let mut project = Values::new();
+        for key in self.keys() {
+            if let Some(name) = key.strip_prefix(SET) {
+                let local = View::new(self.user, self.scope).value(key);
+                if !local.is_null() {
+                    own.insert(name.into(), local);
+                }
+                if let Some(v) = self.project.and_then(|p| p.values.get(key)) {
+                    project.insert(format!("repository:{name}"), v.clone());
+                }
+            }
+        }
+        (own, project)
+    }
+    fn options(&self) -> Result<OptionSets> {
+        let (own, project) = self.sets();
+        let default = |key: &str| {
+            let (name, layer) = self.resolve(key);
+            let name = name.as_str().unwrap();
+            let qualified = format!("repository:{name}");
+            if layer == "repository" && project.contains_key(&qualified) {
+                Ok(qualified)
+            } else if own.contains_key(name) {
+                Ok(name.to_owned())
+            } else {
+                Err(invalid(format!("{key} needs an available option set")))
+            }
+        };
+        let blocking = default("options.default.blocking")?;
+        let non_blocking = default("options.default.non_blocking")?;
+        let sets = own
+            .into_iter()
+            .chain(project)
+            .map(|(k, v)| Ok((k, serde_json::from_value(v["options"].clone())?)))
+            .collect::<Result<_>>()?;
+        Ok(OptionSets {
+            blocking,
+            non_blocking,
+            sets,
+        })
+    }
+    pub fn guidelines(&self) -> Result<Value> {
+        let options = self.options()?;
+        let (own, project) = self.sets();
+        let local = View::new(self.user, self.scope);
+        let mut result = json!({"guidance":local.value(GUIDELINES),"rubric":local.value(RUBRIC),
+            "suggested_note_words":self.value("review.suggested_note_words"),
+            "option_sets":options.sets.iter().filter(|(k,_)|!k.starts_with("repository:")).collect::<BTreeMap<_,_>>(),
+            "descriptions":own.iter().filter_map(|(k,v)|Some((k,v.get("description")?))).collect::<BTreeMap<_,_>>(),
+            "policy":{"default_mode":self.value("review.default_mode"),"require_blocking":self.value("review.require_blocking"),
+                "require_read":self.value("review.require_read"),"blocking_paths":local.value(PATHS),
+                "default_options":{}}});
+        if let Some(p) = self.project
+            && !p.values.is_empty()
+        {
+            let mut section = json!({"source":"repository","repo":p.scope,"option_sets":project});
+            for (key, field) in [
+                (GUIDELINES, "guidance"),
+                (RUBRIC, "rubric"),
+                (PATHS, "blocking_paths"),
+            ] {
+                if let Some(v) = p.values.get(key)
+                    && (key != RUBRIC || self.local(key).is_none())
+                {
+                    section[field] = v.clone();
+                }
+            }
+            result["repository"] = section;
+        }
+        for (mode, name) in [
+            ("blocking", options.blocking),
+            ("non_blocking", options.non_blocking),
+        ] {
+            if self.resolve(&format!("options.default.{mode}")).1 == "repository" {
+                result["repository"]["default_options"][mode] = json!(name);
+                result["policy"]["default_options"][mode] = Value::Null;
+            } else {
+                result["policy"]["default_options"][mode] = json!(name);
+            }
+        }
+        if let Some(p) = self.project
+            && !p.warnings.is_empty()
+        {
+            result["warnings"] = json!(p.warnings);
+        }
+        Ok(result)
+    }
+}

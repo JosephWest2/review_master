@@ -67,6 +67,9 @@ without saving a snapshot. In a bare repository it uses `HEAD`.
 
 ### Reader limits (proposed)
 
+The numbers here are defaults. `rvw config search git` lists the adjustable time,
+capture, comparison and rename budgets. Buffer and object-format ceilings still apply.
+
 The reader uses gitoxide for commit and tree decoding, hashing, tree encoding and histogram
 diffs. It requires **Git 2.36 or later** for repository access. That baseline understands
 `core.fsmonitor=false` as a boolean. Git resolves revisions and merge bases, reads the index,

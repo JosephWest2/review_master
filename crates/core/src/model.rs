@@ -123,7 +123,17 @@ pub struct OptionSets {
 }
 
 impl OptionSets {
-    pub(crate) fn resolve(&self, mode: Mode, input: Option<Options>) -> Result<Vec<Choice>> {
+    pub fn repository_options(&self, mode: Mode, input: Option<&Options>) -> bool {
+        match input {
+            Some(Options::Inline(_)) => return false,
+            Some(Options::Named(name)) => name,
+            None if mode == Mode::Blocking => &self.blocking,
+            None => &self.non_blocking,
+        }
+        .starts_with("repository:")
+    }
+
+    pub fn resolve(&self, mode: Mode, input: Option<Options>) -> Result<Vec<Choice>> {
         let list = match input {
             Some(Options::Inline(list)) => list,
             other => {
@@ -236,6 +246,8 @@ pub struct Revision {
     pub changed: BTreeSet<String>,
     pub options: Vec<Choice>,
     pub default_options: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repository_options: bool,
     pub warnings: Vec<Value>,
 }
 
@@ -266,6 +278,8 @@ pub struct Response {
     pub browser_session: Option<i64>,
     pub revision: u32,
     pub option: Choice,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repository_options: bool,
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub data: Value,

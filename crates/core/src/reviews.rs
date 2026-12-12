@@ -32,7 +32,21 @@ impl Store {
         key: Option<String>,
         input: Submission,
     ) -> Result<Receipt> {
-        let call = Call::new(session, "submit_review", key, &input)?;
+        self.submit_with_mode(session, key, input, false).await
+    }
+
+    pub async fn submit_with_mode(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: Submission,
+        use_default: bool,
+    ) -> Result<Receipt> {
+        let call = if use_default {
+            Call::new(session, "submit_review", key, &(&input, "default"))?
+        } else {
+            Call::new(session, "submit_review", key, &input)?
+        };
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
@@ -43,22 +57,26 @@ impl Store {
                     db.summary(id)?;
                 }
                 let kind = db.kind(&input.kind)?;
-                let sets = kind.options(&input.scope);
-                let options = sets.resolve(input.mode, input.options.clone())?;
                 let id: Id = db.sql.query_row(
                     "UPDATE review_ids SET last_id=last_id+1 RETURNING last_id",
                     [],
                     |r| r.get(0),
                 )?;
-                Ok(Continue((id, call, kind, input, sets, options)))
+                Ok(Continue((id, call, kind, input)))
             })
             .await?;
-        let (id, call, kind, input, sets, options) = match plan {
+        let (id, call, kind, input) = match plan {
             Break(result) => return result.finish().await,
             Continue(plan) => plan,
         };
         let (mode, mut revision, storage, warnings, input) = blocking(move || {
             let mut input = input;
+            let kind = kind.configured(&input.scope)?.unwrap_or(kind);
+            if use_default {
+                input.mode = kind.default_mode();
+            }
+            let sets = kind.options(&input.scope);
+            let options = sets.resolve(input.mode, input.options.clone())?;
             let prepared = kind.prepare(Prepare {
                 scope: &input.scope,
                 number: 1,
@@ -78,12 +96,14 @@ impl Store {
             };
             let mut revision = Revision {
                 number: 1,
+                repository_options: sets.repository_options(mode, input.options.as_ref()),
                 title: std::mem::take(&mut input.title),
                 summary: std::mem::take(&mut input.summary),
                 options,
                 default_options,
                 payload: prepared.payload,
                 rules: prepared.rules,
+                warnings: prepared.settings_warnings,
                 ..Revision::default()
             };
             let mut items = std::mem::take(&mut input.items);
@@ -124,7 +144,7 @@ impl Store {
                 )?;
                 attribute(&mut revision.items, &[], &call.author());
                 db.insert_revision(id, &revision, &storage)?;
-                revision.warnings = warnings;
+                revision.warnings.extend(warnings);
                 db.event(
                     id,
                     &call.actor(),
@@ -170,23 +190,27 @@ impl Store {
                     submitted_items(items)?;
                 }
                 let base = db.snapshot(id)?;
-                let sets = base.kind.options(&base.review.scope);
-                let options = match input.options.clone() {
-                    Some(o) => sets.resolve(base.review.mode, Some(o))?,
-                    None => base.revision.options.clone(),
-                };
                 let threads = db.remap_inputs(&base.review, &input.addresses, call.agent_name())?;
-                Ok(Continue((call, base, sets, options, threads, input)))
+                Ok(Continue((call, base, threads, input)))
             })
             .await?;
-        let (call, base, sets, options, threads, input) = match plan {
+        let (call, base, threads, input) = match plan {
             Break(result) => return result.finish().await,
             Continue(plan) => plan,
         };
         let number = base.revision.number + 1;
         let replacement = input.items;
         let mut plan = blocking(move || {
+            let mut base = base;
             let scope = &base.review.scope;
+            if let Some(kind) = base.kind.configured(scope)? {
+                base.kind = kind;
+            }
+            let sets = base.kind.options(scope);
+            let options = match input.options.clone() {
+                Some(o) => sets.resolve(base.review.mode, Some(o))?,
+                None => base.revision.options.clone(),
+            };
             let prepared = base.kind.prepare(Prepare {
                 scope,
                 number,
@@ -206,9 +230,17 @@ impl Store {
             };
             let revision = Revision {
                 number,
+                repository_options: if input.options.is_some()
+                    || (default_options && mode != base.review.mode)
+                {
+                    sets.repository_options(mode, input.options.as_ref())
+                } else {
+                    base.revision.repository_options
+                },
                 notes: input.notes,
                 payload: prepared.payload,
                 rules: prepared.rules,
+                warnings: prepared.settings_warnings,
                 options,
                 default_options,
                 title: base.revision.title.clone(),
@@ -459,6 +491,7 @@ impl Store {
                 browser_session: browser.map(|b| b.id()),
                 revision: n,
                 option: choice.clone(),
+                repository_options: revision.repository_options,
                 note,
                 data,
                 at: db.now,
@@ -556,10 +589,9 @@ impl Store {
             if review.mode != mode {
                 let mut revision = db.revision(id, review.latest_revision)?;
                 if revision.default_options {
-                    revision.options = db
-                        .kind(&review.kind)?
-                        .options(&review.scope)
-                        .resolve(mode, None)?;
+                    let sets = db.kind(&review.kind)?.options(&review.scope);
+                    revision.options = sets.resolve(mode, None)?;
+                    revision.repository_options = sets.repository_options(mode, None);
                     db.replace_revision(id, &revision)?;
                 }
                 db.sql.execute(
@@ -733,9 +765,11 @@ impl Store {
 
 // Kind advice belongs to the submitting caller. Pin status is shared.
 fn retain_resource_warnings(revision: &mut Revision) {
-    revision
-        .warnings
-        .retain(|w| w["code"] == "pin_failed" || w["code"] == "pin_abandoned");
+    revision.warnings.retain(|w| {
+        w["code"] == "pin_failed"
+            || w["code"] == "pin_abandoned"
+            || w["code"] == "repository_settings"
+    });
 }
 
 pub(super) fn reader_items(items: &[Item]) -> Vec<Item> {
@@ -923,7 +957,7 @@ impl RevisionPlan {
             )?;
         }
         db.insert_revision(id, &revision, &storage)?;
-        revision.warnings = warnings;
+        revision.warnings.extend(warnings);
         let mut carried = vec![];
         let checks = db.checks(id, review.latest_revision)?;
         for item in &revision.items {
@@ -1013,6 +1047,12 @@ impl Db {
                 storage.require_read
             ],
         )?;
+        if !revision.warnings.is_empty() {
+            self.settings_warning(json!({
+                "review_id":review_id::format(id), "revision":revision.number,
+                "warnings":revision.warnings
+            }))?;
+        }
         Ok(())
     }
 

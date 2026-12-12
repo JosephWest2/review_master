@@ -3,6 +3,7 @@
 mod api;
 mod dispatch;
 pub mod operations;
+pub mod settings;
 mod write_deadline;
 pub use api::Api;
 
@@ -109,11 +110,12 @@ impl AcceptRetry {
     }
 }
 
-pub const SHORT_COMMANDS: usize = 12;
+pub use rvw_git::limit_children;
 
 pub struct Limits {
     pub public: usize,
     pub waits: usize,
+    pub short: usize,
 }
 
 pub async fn serve(
@@ -126,6 +128,7 @@ pub async fn serve(
     let authority = listener.local_addr()?.to_string();
     let origin = format!("http://{authority}");
     let forbidden = format!("Use {origin}/ from the same origin or open it directly.\n");
+    let settings = api.settings.clone();
     let app = api::routes(api)
         .route("/health", get(async || "ok\n"))
         .fallback(get(asset))
@@ -191,9 +194,35 @@ pub async fn serve(
 
     // CLI and MCP traffic uses the private socket with the same HTTP router,
     // authentication and deadlines. Public connections cannot take its slots.
-    let private_app = app.clone().layer(axum::Extension(std::sync::Arc::new(
-        tokio::sync::Semaphore::new(limits.waits),
-    )));
+    let private_settings = settings.clone();
+    let private_app = app
+        .clone()
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            let budget = Duration::from_millis(
+                private_settings.snapshot().number("server.private_read_ms") as u64,
+            );
+            async move {
+                use futures_util::{StreamExt, stream};
+                // Bound the whole body, including authenticated requests. The
+                // handler itself may take much longer, particularly for waits.
+                let deadline = tokio::time::Instant::now() + budget;
+                let (parts, body) = request.into_parts();
+                let body = stream::unfold(body.into_data_stream(), move |mut stream| async move {
+                    let item = match tokio::time::timeout_at(deadline, stream.next()).await {
+                        Ok(item) => item?,
+                        Err(_) => Err(axum::Error::new(std::io::Error::from(
+                            std::io::ErrorKind::TimedOut,
+                        ))),
+                    };
+                    Some((item, stream))
+                });
+                next.run(Request::from_parts(parts, Body::from_stream(body)))
+                    .await
+            }
+        }))
+        .layer(axum::Extension(std::sync::Arc::new(
+            tokio::sync::Semaphore::new(limits.waits),
+        )));
     let mut connections = JoinSet::new();
     let mut commands = JoinSet::new();
     let mut retry = AcceptRetry::default();
@@ -204,14 +233,14 @@ pub async fn serve(
             _ = &mut shutdown => break,
             _ = connections.join_next(), if !connections.is_empty() => {},
             _ = commands.join_next(), if !commands.is_empty() => {},
-            Some(stream) = private.recv(), if commands.len()<limits.waits + SHORT_COMMANDS => {
-                commands.spawn(connection(stream,private_app.clone(),drain.clone()));
+            Some(stream) = private.recv(), if commands.len()<limits.waits + limits.short => {
+                commands.spawn(connection(stream,private_app.clone(),drain.clone(),Some(Duration::from_millis(settings.snapshot().number("server.private_read_ms") as u64))));
             }
             (stream,_) = retry.accept(|| listener.accept()) => {
                 // An idle peer can observe EOF before join_next wins the select.
                 while connections.try_join_next().is_some() {}
                 if connections.len()<limits.public {
-                    connections.spawn(connection(stream,app.clone(),drain.clone()));
+                    connections.spawn(connection(stream,app.clone(),drain.clone(),None));
                 }
             }
         }
@@ -227,13 +256,15 @@ async fn connection(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     app: Router,
     mut drain: watch::Receiver<()>,
+    private: Option<Duration>,
 ) {
     // Hyper restarts this timer on every idle transition, including keep-alive.
     let connection = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         // Bound Hyper's adaptive read buffer too, including during discard.
         .max_buf_size(16 * 1024)
-        .header_read_timeout(Duration::from_secs(5))
+        .keep_alive(private.is_none())
+        .header_read_timeout(private.unwrap_or(Duration::from_secs(5)))
         .serve_connection(
             TokioIo::new(write_deadline::WriteDeadline::new(stream)),
             TowerToHyperService::new(app),
@@ -346,7 +377,7 @@ mod tests {
             peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
                 .await
                 .unwrap();
-            let task = tokio::spawn(connection(socket, app.clone(), drain.clone()));
+            let task = tokio::spawn(connection(socket, app.clone(), drain.clone(), None));
             let start = tokio::time::Instant::now();
             if reads {
                 let mut response = String::new();

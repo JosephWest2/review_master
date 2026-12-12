@@ -2,7 +2,7 @@
 //! clients negotiate once with initialize on the same stdio pipe.
 use crate::client;
 use anyhow::Result;
-use rvw_server::operations::{Action, GUIDANCE, OPERATIONS};
+use rvw_server::operations::OPERATIONS;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::{
@@ -68,21 +68,41 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
             return e;
         }
     }
+    // One discovery snapshot per stdio session, including during a rejected
+    // file edit. Guidelines still go through the live operation on every call.
+    let discovery = if matches!(method, "initialize" | "server/discover" | "tools/list") {
+        match client::discovery().await {
+            Ok(v) => v,
+            Err(_) => return error(id, -32603, "Cannot read daemon discovery information"),
+        }
+    } else {
+        &Value::Null
+    };
     let mut result = match method {
         "initialize" => {
-            json!({"protocolVersion":LEGACY,"capabilities":{"tools":{}},"serverInfo":info,"instructions":GUIDANCE})
+            json!({"protocolVersion":LEGACY,"capabilities":{"tools":{}},"serverInfo":info,"instructions":discovery["instructions"]})
         }
         "server/discover" if modern => {
-            json!({"supportedVersions":[VERSION,LEGACY],"capabilities":{"tools":{}},"instructions":GUIDANCE})
+            json!({"supportedVersions":[VERSION,LEGACY],"capabilities":{"tools":{}},"instructions":discovery["instructions"]})
         }
         "ping" => json!({}),
         "tools/list" => {
-            json!({"tools":OPERATIONS.iter().filter(|o|o.action!=Action::Gate).map(|o|o.tool()).collect::<Vec<_>>()})
+            let tools = discovery["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|tool| {
+                    OPERATIONS
+                        .iter()
+                        .any(|op| op.mcp() && tool["name"] == op.name)
+                })
+                .collect::<Vec<_>>();
+            json!({"tools":tools})
         }
         "tools/call" => {
             let Some(op) = OPERATIONS
                 .iter()
-                .find(|o| o.action != Action::Gate && params["name"] == o.name)
+                .find(|o| o.mcp() && params["name"] == o.name)
             else {
                 return error(id, -32602, "Unknown tool");
             };

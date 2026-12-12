@@ -254,8 +254,8 @@ files, snapshots, boilerplate, fixtures.
 - Choose the files and ranges that will help the reader understand the change.
 - When in doubt between two levels, choose the higher.
 
-The current daemon provides the built-in rubric and option sets. It checks coverage
-and ranges on submission. Configurable policy and rubric warnings come with settings.
+The daemon uses the configured rubric, policy and option sets and checks coverage
+and ranges on submission. The high-priority share warning is planned.
 
 ### Changing the rules
 
@@ -265,8 +265,11 @@ The defaults need no setup. These can override them:
 - files in a repository: `.review-master/rubric.md` for the rubric and `.review-master/config.toml`
   for review policy, such as paths that always need a blocking review.
 
-Repository files are read from the repository's default branch (the branch `origin/HEAD` points
-at, or else the local `main` or `master`; it can be set), never from the commits under review, so a change cannot loosen the rules it is reviewed under. Any change to files under
+Repository files come from the branch that `origin/HEAD` points at, falling back to local
+`main` or `master`. A `repository.default_branch` override can select another branch,
+including the one under review. Each revision records the source commit and any override,
+the original policy for comparison and any settings warnings. See
+[configuration.md](configuration.md#layers). Any change to files under
 `.review-master/` is treated as high priority whatever the agent says.
 
 ## Modes
