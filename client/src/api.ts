@@ -81,6 +81,7 @@ export interface Inbox {
   repositories: string[];
 }
 interface Snapshot {
+  live?: boolean;
   requested: string;
   commit: string | null;
   tree: string | null;
@@ -122,7 +123,13 @@ export interface View {
   pin_pending: boolean;
 }
 export type Destination = { review_id: string; revision: number };
-export type Comparison = Destination & { base_revision?: number | null };
+// Immutable viewer input. A custom comparison can retain its parent review.
+export interface Comparison {
+  review_id?: string;
+  revision?: number;
+  base_revision?: number | null;
+  exploration_id?: string;
+}
 export type ListDestination = Destination | { repo: string };
 export function checked(checks: Checks, item: Item) {
   return Object.hasOwn(checks, item.id);

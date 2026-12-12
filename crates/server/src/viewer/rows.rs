@@ -90,6 +90,16 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn with_rows<T>(
+        &self,
+        reader: &Reader,
+        revision: &Revision,
+        path: &str,
+        f: impl FnOnce(&[Row]) -> Result<T>,
+    ) -> Result<T> {
+        f(&self.file(reader, revision, path)?.data.rows)
+    }
+
     fn file(&self, reader: &Reader, revision: &Revision, path: &str) -> Result<Arc<File>> {
         let key = FileKey {
             head: revision.payload["head"]["manifest"]

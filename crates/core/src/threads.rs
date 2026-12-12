@@ -1,6 +1,11 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+enum CommentAnchor {
+    Request(Value),
+    Quoted(Anchor),
+}
+
 impl Store {
     pub async fn hold_comments(&self, id: Id, hold: bool) -> Result<()> {
         self.run(move |db| {
@@ -32,6 +37,44 @@ impl Store {
         body: String,
         assistant_drafted: bool,
     ) -> Result<Id> {
+        self.add_thread(
+            target,
+            CommentAnchor::Request(anchor),
+            body,
+            assistant_drafted,
+        )
+        .await
+    }
+
+    pub async fn repository_threads(&self, scope: String) -> Result<Vec<Thread>> {
+        self.run(move |db| {
+            let mut stmt = db
+                .sql
+                .prepare("SELECT id FROM threads WHERE scope=? AND review IS NULL ORDER BY id")?;
+            stmt.query_map([scope], |row| row.get(0))?
+                .map(|id| db.thread(id?, None, true))
+                .collect()
+        })
+        .await
+    }
+
+    /// The viewer has already quoted the immutable bytes on the selected side.
+    pub async fn comment_on_snapshot(
+        &self,
+        target: Target,
+        anchor: Anchor,
+        body: String,
+    ) -> Result<Id> {
+        self.add_thread(target, CommentAnchor::Quoted(anchor), body, false)
+            .await
+    }
+    async fn add_thread(
+        &self,
+        target: Target,
+        anchor: CommentAnchor,
+        body: String,
+        assistant_drafted: bool,
+    ) -> Result<Id> {
         if body.trim().is_empty() {
             return Err(Error::Invalid("A comment needs a body".into()));
         }
@@ -52,7 +95,10 @@ impl Store {
             })
             .await?;
         let (scope, name, original, n, mapped) = blocking(move || {
-            let original = kind.anchor(&scope, revisions.first(), anchor)?;
+            let original = match anchor {
+                CommentAnchor::Request(data) => kind.anchor(&scope, revisions.first(), data)?,
+                CommentAnchor::Quoted(quoted) => quoted,
+            };
             let mut mapped = vec![];
             if let Some(from) = revisions.first() {
                 for to in revisions.iter().skip(1) {

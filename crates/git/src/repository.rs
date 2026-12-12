@@ -55,16 +55,20 @@ fn header(line: &str, id: &str, kind: &str) -> Result<usize> {
 impl Operation<'_> {
     pub(super) fn resolve(&mut self, name: &str) -> Result<String> {
         ensure!(
+            self.text(&["rev-parse", "--is-shallow-repository"])? == "false",
+            "shallow repository: local history is incomplete"
+        );
+        self.resolve_local(name)
+    }
+
+    pub(super) fn resolve_local(&mut self, name: &str) -> Result<String> {
+        ensure!(
             !name.is_empty()
                 && name.len() <= 1024
                 && !name.starts_with('-')
                 && !name.contains("..")
                 && !name.contains([':', '\\', '{', '}', '\0', '\n', ' ']),
             "invalid revision name"
-        );
-        ensure!(
-            self.text(&["rev-parse", "--is-shallow-repository"])? == "false",
-            "shallow repository: local history is incomplete"
         );
         let id = self
             .text(&[

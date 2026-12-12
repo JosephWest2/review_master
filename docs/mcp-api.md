@@ -134,8 +134,9 @@ project. The CLI resolves relative paths from the calling directory. A directory
 inside a Git working tree selects its canonical root in every operation. File targets
 are relative to that root. Linked worktrees share Git objects with the main checkout
 and have separate reviews, lists and gates. A plain directory supports exploration
-lists, additions to those lists and waits for standalone events. Submissions, review
-listings, guidelines and the gate require a working tree. Missing directories, the
+lists, additions to those lists, standalone threads and waits for standalone events.
+Use `list_reviews` with `open_threads: true` or `rvw list --open-threads` there. Submissions,
+ordinary review listings, guidelines and the gate require a working tree. Missing directories, the
 filesystem root and the home directory itself are refused.
 
 ## Tools
@@ -685,7 +686,7 @@ threads in its repository.
 **3. A callback (optional, later).** An orchestrator registers a URL with the review and the daemon
 posts each event to it. This suits agents that run outside an interactive session.
 
-**Comments made with no review** *(proposed)* belong to the repository
+**Comments made with no review** belong to the repository
 ([review-model.md](review-model.md#comments-with-no-review)). They reach agents the second way:
 `list_reviews` with `open_threads: true` returns them beside the reviews that have open threads.
 `reply_to_thread` works on them as on any thread, and
@@ -834,9 +835,15 @@ the internal request name `gate` if needed. The check neither registers a scope 
 renews claims.
 
 The table includes planned commands. Bare `rvw` currently starts the daemon and prints
-help. Use `rvw open --browser` for the browser. `rvw .` hands off the current directory
-in the URL fragment `/#explore=<percent-encoded absolute path>`. Opening arbitrary paths, the viewer operations,
-assistant and index commands are future work.
+help. Use `rvw open --browser` for the browser. Opening a path captures the selected
+snapshot before handing off `/#explore=<id>` to the running window or a paired browser.
+Use `--browser` to go directly to the browser. A fragment can only name an existing capture.
+
+A trailing `:number` selects a one-based line unless the literal path exists. Prefix names
+that coincide with commands with `./`. A directory inside a repository opens the first file
+under that path. With no `--at`, the default is `WORKTREE` (`HEAD` for a bare repository).
+Use `rvw . --compare HEAD` for uncommitted changes. Comparisons are direct and resolve
+local commits once, including branches, tags and commit ids.
 
 | Command | Does |
 | --- | --- |
@@ -847,10 +854,10 @@ assistant and index commands are future work.
 | `rvw serve` | Runs the daemon in the foreground. Normally it is started on demand. |
 | `rvw stop` | Stops the daemon if it is running. |
 | `rvw mcp` | Runs the stdio MCP shim |
-| `rvw <path>` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
+| `rvw <path>[:line] [--browser]` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
 | `rvw` | Starts the daemon and prints help. Opening the queue is planned. |
 | `rvw open [--browser] [review]` | Opens the queue or review in the running window, otherwise pairs a browser. `--browser` always uses the browser. |
-| `rvw <path> --at <revision> --compare <revision>` | Opens the repository at any commit, compared with any other |
+| `rvw <path> [--at <revision>] [--compare <revision>]` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
 | `rvw add-items --review rv_7f3a --revision 1 --items items.json` | Adds items to a review |
 | `rvw add-items --repo . --items items.json` | Adds items to a repository list |
@@ -880,6 +887,7 @@ describe the intended interfaces as those features arrive.
 | Add to a review or repository reading list | `add_items` | `rvw add-items` |
 | Write, replace, read or remove a repository list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Settings search, get, list, set and unset | `find_settings`, `change_settings` | `rvw config search`, `get`, `list`, `set`, `unset` |
+| Open a directory, file or line for exploration | No | `rvw <path>[:line] [--at REV] [--compare REV]` |
 | The viewer: context, show, annotate | Yes | Yes |
 | Reading code at a snapshot (the read tools in [assistant.md](assistant.md#how-it-works)) | Yes, when the set is turned on | `rvw code <operation>`, for example `rvw code search` |
 | Settings history and undo, the settings schema, `rvw guidance show` | No | Yes |

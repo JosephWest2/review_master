@@ -440,3 +440,27 @@ fn verification_allows_large_trees_and_expires_idle_caches() {
     assert!(!store.cache_path(&gone).unwrap().exists());
     assert_eq!(store.verification(dir.path()).unwrap(), b"new");
 }
+
+impl Reader {
+    /// Read a bounded batch from a saved manifest. The caller can release all
+    /// blobs before requesting the next batch, even on very large trees.
+    pub fn text_batch<'a>(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[&'a str],
+    ) -> Result<BTreeMap<&'a str, Arc<[u8]>>> {
+        let mut op = self.operation();
+        let files: Vec<_> = paths
+            .iter()
+            .filter_map(|path| {
+                let entry = snapshot.files.get(*path)?;
+                matches!(entry.mode, 0o100644 | 0o100755).then_some((*path, entry))
+            })
+            .collect();
+        op.load(snapshot, files.iter().map(|(_, entry)| *entry))?;
+        Ok(files
+            .into_iter()
+            .filter_map(|(path, e)| Some((path, op.blobs.get(&e.id)?.clone())))
+            .collect())
+    }
+}

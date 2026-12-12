@@ -1210,9 +1210,13 @@ that it is not taken for a branch called "None" (from the owner). Each shows onl
 **The menu.** A first drawing of the second picker's menu listed kinds of comparison (nothing,
 the parent commit, the branch point, the review's base), each with a description and a commit id.
 The owner found it overdone. The menu is a title ("Compare with"), a search field, *None* at the
-top, and then the branch names. Proposed and not yet confirmed: the search also finds tags and
-commit ids, which is how anything that is not a branch is reached; and the first picker's menu is
-the same without *None*. Not decided: how uncommitted work is named in a list of branches.
+top, and then the branch names.
+
+**Proposed defaults in the MVP.** Both menus show *Working tree* and local branches.
+Typing also finds tags. You can enter a commit id or a revision such as `HEAD~1`. Only
+*Compare with* offers *None*. In a review, it also offers earlier revisions. The
+*Revision* control changes which submission you are reading. *Submitted* returns to
+that submission’s original comparison.
 
 A single merged control (`main -> sessions-to-db`) was drawn first and rejected by the owner: the
 two must be separate. What was wrong with the original was only the amount of text.
@@ -1243,7 +1247,8 @@ panel has one field each for Include, Exclude and Contains, a tick for Changed o
 
 - The filters that are on apply together.
 - Include and Exclude match the path from the root of the repository.
-- Contains takes plain text and uses the daemon's search in all files.
+- Contains searches for literal text in the selected snapshot, ignoring case. The tree fills
+  in as the daemon finds matching files.
 - Changed only is greyed out when nothing is being compared.
 - The filters narrow the explorer only, and stay on when the file or the comparison changes.
 - `Shift-e` opens the panel.

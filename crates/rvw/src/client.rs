@@ -69,7 +69,7 @@ pub async fn command_line(op: &Operation, args: Value) -> Result<Value> {
     request(op.name, args, None).await
 }
 
-async fn request(name: &str, args: Value, session: Option<&str>) -> Result<Value> {
+pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> Result<Value> {
     let repair = (name == "change_settings")
         .then(|| {
             let change = args["changes"]

@@ -1,0 +1,158 @@
+.waiting {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.6rem;
+  max-height: 23%;
+  overflow: auto;
+  flex: none;
+}
+.waiting > button,
+.startList {
+  width: 100%;
+  justify-content: space-between;
+  padding: 0.4rem 1rem;
+}
+.startList {
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding-block: 0.75rem;
+}
+.toolbar .selector {
+  flex: none;
+  max-width: clamp(6rem, 16vw, 14rem);
+  color: #d5d9e2;
+  padding: 0.15rem 0.55rem;
+  min-height: 1.9rem;
+  background: var(--panel);
+}
+.toolbar .none {
+  color: var(--muted);
+}
+.picker {
+  position: fixed;
+  z-index: 8;
+  width: min(260px, 96vw);
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  border-radius: 0.7rem;
+  box-shadow: 0 10px 30px #0007;
+  color: #d5d9e2;
+  padding-bottom: 0.45rem;
+}
+.picker input {
+  margin: 0 0.9rem 0.5rem;
+  width: calc(100% - 1.8rem);
+}
+.choices,
+.finder {
+  max-height: 40vh;
+  overflow: auto;
+}
+.choices button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0.5rem 1rem;
+  gap: 1rem;
+}
+.choices :where(button) span {
+  color: var(--blue);
+}
+.chosen,
+.choices button:where(:hover),
+.results button:where(:hover) {
+  background: var(--highlight);
+}
+.findBar,
+.locationHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.4rem 0.85rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.findBar input:not([type="checkbox"]) {
+  padding: 0.25rem 0.6rem;
+  flex: 1;
+  min-width: 8rem;
+  max-width: 22rem;
+}
+.findBar label,
+.findBar span,
+.findBar small,
+.locationHeader small,
+.results small {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.findBar small {
+  max-width: 22rem;
+}
+.findBar button[aria-pressed="true"] {
+  color: var(--blue);
+}
+.locations {
+  background: var(--panel);
+  border-top: 1px solid var(--edge);
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  height: min(29vh, 24rem);
+}
+.locationHeader strong {
+  max-width: 40%;
+}
+.results {
+  overflow: auto;
+  flex: 1;
+}
+.results > div {
+  position: relative;
+}
+.results button {
+  position: absolute;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem minmax(0, 2fr) auto;
+  text-align: left;
+  padding-inline: 1rem;
+  width: 100%;
+  height: 28px;
+}
+.results button span:first-child {
+  color: var(--blue);
+}
+.results button small {
+  text-align: right;
+  padding-right: 0.8rem;
+}
+.results code {
+  font: 0.93rem var(--mono);
+}
+.findMarks {
+  pointer-events: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 4px;
+}
+::highlight(found) {
+  background-color: #c798345e;
+}
+::highlight(current-match) {
+  background-color: var(--amber);
+  color: #14171e;
+}
+@media (max-width: 700px) {
+  .results button {
+    padding-inline: 0.4rem;
+    grid-template-columns: minmax(0, 1fr) 3rem minmax(0, 1fr) auto;
+  }
+  .locationHeader {
+    gap: 0.1rem;
+  }
+  .locationHeader small {
+    display: none;
+  }
+}

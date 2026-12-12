@@ -1,0 +1,50 @@
+import { type Comparison, request, type Target, type View } from "./api";
+
+export interface Exploration
+  extends Omit<View, "entry" | "response" | "held_comments" | "pin_pending"> {
+  entry?: never;
+  held_comments?: never;
+  response?: never;
+  repo: string;
+  target?: Target;
+  git: boolean;
+  list_title?: string;
+}
+export type Workspace = View | Exploration;
+
+export interface Capture {
+  exploration_id: string;
+  changed?: boolean;
+  unchanged?: boolean;
+}
+export function capture(input: {
+  repo?: string;
+  from?: Comparison;
+  restore?: Comparison;
+  at?: string;
+  compare?: string | null;
+  refresh?: boolean;
+  watching?: string;
+}) {
+  return request<Capture>("explore", input);
+}
+export async function loadView(route: Comparison) {
+  const [review, shot] = await Promise.all([
+    route.review_id
+      ? request<View>("get_review", {
+          review_id: route.review_id,
+          revision: route.revision,
+          exploration_id: route.exploration_id,
+        })
+      : undefined,
+    route.exploration_id
+      ? request<Exploration>("get_exploration", {
+          exploration_id: route.exploration_id,
+        })
+      : undefined,
+  ]);
+  const view = review ?? shot;
+  if (!view || (review && shot && review.entry.review.scope !== shot.repo))
+    throw Error("Choose a snapshot of this repository.");
+  return { view, shot };
+}

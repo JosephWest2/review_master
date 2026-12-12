@@ -1,5 +1,6 @@
 import type { Side } from "../api";
 import type { Position } from "../navigation";
+import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
@@ -16,6 +17,7 @@ interface Options {
   wrap: boolean;
   start: number;
   position?: Position;
+  active?: number;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
 }
@@ -49,9 +51,14 @@ export function renderCode(
     parseFloat(getComputedStyle(host).lineHeight),
     wrap,
   );
-  let active = options.start,
-    side: Side = options.position?.side ?? (page.after ? "head" : "base"),
-    column = 1;
+  const restored =
+    options.active !== undefined ? options.position?.active : undefined;
+  let active = options.active ?? options.start,
+    side: Side =
+      restored?.side ??
+      options.position?.side ??
+      (page.after ? "head" : "base"),
+    column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: { x: number; y: number } | undefined;
   let fetching = false,
@@ -61,6 +68,7 @@ export function renderCode(
   let nameTarget = false;
   let origin: typeof pointer;
   const rail = strip(marks, page, jump);
+  const find = findLayer(marks, rows, lines);
   const markers = markerLayer(
     marks,
     rows,
@@ -90,12 +98,17 @@ export function renderCode(
     const row = heights.row(host.scrollTop);
     const data = rows.data.get(row);
     const cell = data?.head ?? data?.base;
+    const selected = rows.data.get(active)?.[side];
     if (cell)
       return {
         line: cell.line,
         side: data?.head ? ("head" as const) : ("base" as const),
         offset: host.scrollTop - heights.top(row),
         left: host.scrollLeft,
+        active:
+          visible(active) && selected
+            ? { side, line: selected.line, column }
+            : undefined,
       };
   }
   function selectionAt(row: number) {
@@ -232,6 +245,7 @@ export function renderCode(
     if (dirty) {
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
       if (selection) shade(rows, lines, selection);
+      find.paint();
     }
     rail.move(top, bottom);
     if (pinned && !visible(active)) pinned = false;
@@ -634,6 +648,7 @@ export function renderCode(
     rect,
     commands,
     markers: markers.update,
+    matches: find.show,
     jump,
     focus,
     target,
@@ -641,6 +656,7 @@ export function renderCode(
     position,
     change,
     destroy() {
+      find.clear();
       controller.abort();
       observer.disconnect();
       cancelAnimationFrame(frame);

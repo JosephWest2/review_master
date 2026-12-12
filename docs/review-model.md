@@ -216,8 +216,9 @@ titled reading list without submitting a review. Like a standalone thread, the l
 events belong to the repository. It has the same items and private check-offs as a review list.
 It has no status, response, queue entry or history entry.
 
-Each repository has room for one current list. You or any agent can add to it. A missing
-list must be set before anyone can append to it. An addition prepared for a list that has
+Each repository has room for one current list. The first item you add while exploring
+starts a list called “Reading list” and is checked against the snapshot on screen.
+An agent sets a list before appending to it. An addition prepared for a list that has
 since been replaced or removed fails as stale.
 
 *(Proposed.)* The same ownership rule applies here. An agent can replace the title and the
@@ -572,7 +573,10 @@ lines. The agent applies it. This is planned for after the first version.
 *(Proposed. See [D22](decisions.md#d22-exploring-and-reviewing-are-one-system).)*
 
 A comment made while exploring, with no review open, belongs to the repository. Its anchor records
-the snapshot, the path and the quoted text. It has the same states as a review thread.
+the snapshot, side, path and quoted text. The original keeps the exploration id and file
+content id. When you switch snapshots, the viewer looks for the quote on that side and
+then the other side. It shows the comment as outdated if the quote cannot be located.
+This leaves the original intact for agents. It has the same states as a review thread.
 No agent submitted anything, so it is for whichever agent next works in that repository. An agent
 finds it where it finds comments left on a non-blocking review: in the repository's open threads.
 It claims the thread, replies, and marks it addressed, as it would on a review.

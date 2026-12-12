@@ -6,6 +6,7 @@ import { Icon } from "./Icon";
 export function Launcher(props: {
   inbox: Inbox;
   active?: string;
+  explore: (repo: string) => void;
   close: () => void;
   open: (id: string) => void;
   resolve: (id: string) => void;
@@ -185,6 +186,15 @@ export function Launcher(props: {
       <div class="repos">
         <h2>Repositories</h2>
         <small>Choose a repository to filter reviews</small>
+        <Show when={repo()}>
+          <button
+            type="button"
+            class="link"
+            onClick={() => props.explore(repo())}
+          >
+            Explore {basename(repo())}
+          </button>
+        </Show>
         <For each={props.inbox.repositories.filter(matches)}>
           {(path) => (
             <button

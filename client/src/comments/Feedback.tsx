@@ -7,8 +7,9 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { type Comparison, type Destination, request, type View } from "../api";
+import { type Comparison, request, type View } from "../api";
 import type { Command } from "../commands";
+import type { Workspace } from "../explore";
 import type { Marker } from "../viewer/markers";
 import type { FileInfo } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
@@ -24,7 +25,7 @@ import {
 import "./feedback.css";
 
 interface Draft {
-  destination: Destination;
+  destination: Comparison;
   anchor: Anchor;
   thread?: string;
 }
@@ -35,12 +36,13 @@ function key(d: Draft) {
   return JSON.stringify([
     d.destination.review_id,
     d.destination.revision,
+    ...(d.destination.exploration_id ? [d.destination.exploration_id] : []),
     d.thread ?? d.anchor,
   ]);
 }
 
 export function feedback(
-  view: () => View | undefined,
+  view: () => Workspace | undefined,
   snapshot: () => Comparison,
   viewer: () => Viewer | undefined,
   source: () => FileInfo | undefined,
@@ -60,16 +62,17 @@ export function feedback(
   // Keep the editor out of the marker update path. A keystroke writes
   // its tab-local draft. Closing the box refreshes the markers once.
   let saved = drafts();
-  const destination = (): Destination => ({
+  const destination = (): Comparison => ({
     review_id: snapshot().review_id,
     revision: snapshot().revision,
+    exploration_id: snapshot().exploration_id,
   });
-  const hold = () => !!view()?.entry.hold_comments;
+  const hold = () => !!view()?.entry?.hold_comments;
   const count = () => view()?.held_comments ?? 0;
   const threads = () => view()?.threads ?? [];
   const current = () => threads().find((t) => t.id === open()?.thread);
   const canPublish = () =>
-    view()?.entry.review.status !== "withdrawn" && count() > 0;
+    view()?.entry?.review.status !== "withdrawn" && count() > 0;
   const unread = (t: Thread) =>
     t.comments.some((c, i) => c.by === "agent" && i >= (seen()[t.id] ?? 0));
   const [before, setBefore] = createSignal<Thread[]>([]);
@@ -276,13 +279,16 @@ export function feedback(
       const a = d.anchor;
       if (
         d.destination.review_id !== review_id ||
+        d.destination.exploration_id !== snapshot().exploration_id ||
         d.thread ||
         !a?.lines ||
         !matches(a)
       )
         continue;
       const left =
-        d.destination.revision === base_revision && a.side === "head";
+        !!base_revision &&
+        d.destination.revision === base_revision &&
+        a.side === "head";
       if (
         !left &&
         (d.destination.revision !== revision ||
@@ -336,7 +342,11 @@ export function feedback(
       run: comment,
     },
     { name: "Comment on file", enabled: active() && !!source(), run: file },
-    { name: "Comment on review", enabled: active(), run: () => create(null) },
+    {
+      name: "Comment on review",
+      enabled: active() && !!view()?.entry,
+      run: () => create(null),
+    },
     {
       name: "Open thread or draft at target",
       enabled: !!marks().length,
@@ -347,7 +357,7 @@ export function feedback(
       name: hold()
         ? "Send future comments immediately"
         : "Hold until I publish",
-      enabled: active(),
+      enabled: active() && !!view()?.entry,
       run: toggle,
     },
     { name: "Publish held comments", enabled: canPublish(), run: publish },
@@ -389,20 +399,22 @@ export function feedback(
             <button type="button" onClick={file} disabled={!source()}>
               Comment on file
             </button>
-            <button type="button" onClick={() => create(null)}>
-              Comment on review
-            </button>
-            <label>
-              <input
-                type="checkbox"
-                checked={hold()}
-                onChange={(e) => {
-                  e.currentTarget.checked = hold();
-                  toggle();
-                }}
-              />{" "}
-              Hold until I publish
-            </label>
+            <Show when={view()?.entry}>
+              <button type="button" onClick={() => create(null)}>
+                Comment on review
+              </button>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={hold()}
+                  onChange={(e) => {
+                    e.currentTarget.checked = hold();
+                    toggle();
+                  }}
+                />{" "}
+                Hold until I publish
+              </label>
+            </Show>
           </Show>
           <Show when={threads().length}>
             <button type="button" onClick={next}>

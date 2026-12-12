@@ -37,6 +37,12 @@ under you: a notice says it changed on disk, and you switch when you choose. A l
 earlier state is carried forward by its quoted text, as a thread's anchor is, and is shown as
 moved or gone if the text is no longer there.
 
+While the viewer is visible it requests a fresh capture every 2.5 seconds for live sides,
+pausing during dialogs and while a reload is pending. A submitted working tree stays
+fixed. Each search uses the saved bytes for one comparison. Search results reopen that
+state. All-files search and Contains share a batched text reader. File search reuses the
+viewer’s cached rows, so typing does not recompute the diff.
+
 Highlighting, outlines, the explorer, search, go-to-definition, references and the assistant all
 work on a snapshot. None of them needs anything else.
 
@@ -58,6 +64,23 @@ definition:
 
 The daemon, the index, the viewer and the assistant are built on the snapshot. Nothing in them may
 assume that a comparison exists.
+
+### Search measurements
+
+A release build opened disposable working trees in headless Chromium. After the tree and
+first file loaded, timing ran from the input event through two animation frames after the
+first visible result, or after all matches were marked for file search.
+
+| Working tree | Query | Time | Budget |
+| --- | --- | ---: | ---: |
+| Git `effcdde3`, 4,879 files | `include` | 91 ms | 200 ms |
+| Rust 1.82 `f6e511ee`, 49,312 files | `use` followed by a space | 92 ms | 200 ms |
+| One 20,000-line text file, one hit per line | `screen` | 33 ms | 50 ms |
+
+Over loopback, three runs returned the first batch in 20–22 ms on Git and 43–48 ms on
+Rust. A separate Contains query with no matches read to the end in 223 ms and 733 ms
+respectively, skipping 35 and 52 entries under the text reader limits. These full scans
+have no early result to display.
 
 ## Reading git without a checkout
 

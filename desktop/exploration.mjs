@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export async function exploration(page, root, env, rvw, pair, { agent, path }) {
+  const repo = join(root, "thread-test");
+  const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const press = (key) => page.keyboard.press(key);
+  const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
+  const row = (name) => page.locator(`.file[data-path="${name}"]`);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const dirty = join(repo, "nested", "untracked.txt");
+  mkdirSync(join(repo, "nested"));
+  writeFileSync(dirty, "Changed on disk\nsecond line\n");
+  run(".");
+  await pair();
+  await page.waitForURL((url) => url.hash.startsWith("#explore="));
+  await source("new value").waitFor();
+  assert.equal(await button("Summary").count(), 0);
+  assert.equal(await button("Respond").count(), 0);
+  await button("Compare with").click();
+  const picker = page.getByLabel("Search branches, tags or commits");
+  await picker.fill("HEAD~1");
+  await picker.press("Enter");
+  await source("old column").waitFor();
+  const post = async (text, body) => {
+    await source(text).hover();
+    await press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(body);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  };
+  await post("old column", "Explore base");
+  await post("new value", "Explore head");
+  const threads = agent("list", { repo, open_threads: true }).threads.filter((t) => !t.review);
+  assert.equal(threads.length, 2);
+  for (const t of threads) {
+    const side = t.comments[0].body.split(" ")[1];
+    assert.equal(t.original.data.side, side);
+    assert.equal(t.original.data.path, path);
+    assert.match(t.original.data.content_id, /^[0-9a-f]{40,64}$/);
+    assert.equal(t.original.quote.startsWith(side === "base" ? "old column" : "new value"), true);
+  }
+  await press("d");
+  await source("old column").waitFor({ state: "hidden" });
+  await press("d");
+  await source("old column").waitFor();
+  await press("Control+Shift+f");
+  const search = page.getByLabel("Search in all files", { exact: true });
+  await search.fill("second line");
+  await page.locator(".results button").nth(1).waitFor();
+  await press("F8");
+  await page.locator(".row.active").filter({ hasText: "second line" }).waitFor();
+  await press("F8");
+  await source("Changed on disk").waitFor();
+  await press("Shift+F8");
+  await source("new value").waitFor();
+  await button("Close locations").click();
+  await press("Control+p");
+  await page
+    .getByLabel("Find a file", { exact: true })
+    .filter({ visible: true })
+    .last()
+    .fill("ntck");
+  await page.locator(".finder .option").first().click();
+  await source("Changed on disk").waitFor();
+  await page.locator(".filter").click();
+  await page.getByLabel("Include", { exact: true }).fill("^nested/");
+  await page.getByLabel("Contains", { exact: true }).fill("second line");
+  await page.getByLabel("Changed only", { exact: true }).click();
+  await page.locator(".filter b").filter({ hasText: "3" }).waitFor();
+  await row("nested/untracked.txt").waitFor();
+  assert.equal(await row(path).count(), 0);
+  await page.getByLabel("Exclude", { exact: true }).fill("untracked");
+  await row("nested/untracked.txt").waitFor({ state: "hidden" });
+  await button("Clear").click();
+  await page.locator(".filter").click();
+  await row(path).click();
+  await source("new value").waitFor();
+  await press("Control+f");
+  const find = page.getByLabel("Search in the file", { exact: true });
+  await find.fill("label 75");
+  await page.locator(".findBar").getByText("0 / 1").waitFor();
+  await find.press("Enter");
+  await page.locator(".row.active").filter({ hasText: "label 75" }).waitFor();
+  await press("Escape");
+  // Absolute scrollTop depends on whether wrapped rows above the viewport
+  // have been measured yet. Compare the same line within the viewport.
+  const position = () =>
+    source("label 75").evaluate(
+      (node) =>
+        node.getBoundingClientRect().top - node.closest(".code").getBoundingClientRect().top,
+    );
+  await page.waitForFunction(() => !document.querySelector(".findBar"));
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  const before = await position();
+  assert.ok(before > 0);
+  await page.locator(".waiting button").first().click();
+  await button("Summary").waitFor();
+  await source("label 75").waitFor();
+  const activeLine = () => page.locator(".code .row.active").textContent();
+  assert.match(await activeLine(), /label 75/);
+  await button("Back to repository").click();
+  await button("Summary").waitFor({ state: "hidden" });
+  await source("label 75").waitFor();
+  assert.match(await activeLine(), /label 75/);
+  assert.ok(
+    Math.abs((await position()) - before) <= 1,
+    `Line moved from ${before} to ${await position()}`,
+  );
+  assert.equal(
+    await page.locator(".code").evaluate((node) => document.activeElement === node),
+    true,
+  );
+  await page.locator(".startList").click();
+  await page.locator('input[name="lines"]').fill("3");
+  await page.locator("dialog").getByText("Add item", { exact: true }).click();
+  await page.locator(".reading .items").getByText(path, { exact: true }).first().waitFor();
+  writeFileSync(join(repo, "extra.txt"), "automatic update");
+  await row("extra.txt").waitFor({ timeout: 12000 });
+  writeFileSync(join(repo, path), "new working contents\n");
+  await button("Reload").waitFor({ timeout: 12000 });
+  await source("new value").waitFor();
+  await button("Reload").click();
+  await source("new working contents").waitFor();
+  run(`${path}:3`, "--at", "HEAD", "--compare", "HEAD~1");
+  await pair();
+  await source("new value").waitFor();
+  await source("old column").waitFor();
+  await button("At").click();
+  await picker.fill("HEAD~1");
+  await picker.press("Enter");
+  await source("new value").waitFor({ state: "hidden" });
+  await source("old column").waitFor();
+  assert.deepEqual(errors, []);
+}

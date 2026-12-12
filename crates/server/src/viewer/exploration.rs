@@ -1,0 +1,468 @@
+use super::*;
+use crate::operations::Action;
+use rvw_core::{Anchor, Kind, Target, Thread};
+use serde_json::{Map, json};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Exploration {
+    pub repo: String,
+    pub payload: Value,
+    pub git: bool,
+    pub target: Option<Value>,
+}
+
+impl Api {
+    pub(crate) async fn exploration(&self, id: &str) -> Result<Exploration> {
+        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("Invalid exploration id"));
+        }
+        let path = self.directory.join("explorations").join(id);
+        let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
+            .await
+            .map_err(|_| Error::Panic)?
+            .map_err(|_| invalid("Reopen this directory with rvw"))?;
+        if blake3::hash(&bytes).to_hex().as_str() != id {
+            return Err(invalid("Cannot verify this exploration"));
+        }
+        serde_json::from_slice(&bytes).map_err(|_| invalid("Cannot read this exploration"))
+    }
+
+    /// Resolve once before dispatching rows, tree, search or navigation. Reads
+    /// never register a scope, resolve moving refs or capture a working tree.
+    pub(crate) async fn viewer_subject(
+        &self,
+        fields: &mut Map<String, Value>,
+    ) -> Result<(String, Revision)> {
+        if let Some(value) = fields.remove("exploration_id") {
+            let shot = self.exploration(&decode::<String>(value)?).await?;
+            let mut revision = if let Some(value) = fields.remove("review_id") {
+                let id = crate::dispatch::review(&value)?;
+                let n = decode(fields.remove("revision").unwrap_or_default())?;
+                let (scope, revision) = self.store.subject(id, n).await?;
+                if scope != shot.repo {
+                    return Err(invalid("Choose a snapshot of this repository"));
+                }
+                revision
+            } else {
+                let items = match self.store.reading_list(shot.repo.clone()).await {
+                    Ok(list) => list.items,
+                    Err(Error::Missing(rvw_core::Missing::ReadingList)) => vec![],
+                    Err(e) => return Err(e),
+                };
+                Revision {
+                    items,
+                    ..Default::default()
+                }
+            };
+            revision.payload = shot.payload;
+            return Ok((shot.repo, revision));
+        }
+        let id = crate::dispatch::review(&fields.remove("review_id").unwrap_or_default())?;
+        let number: u32 = decode(fields.remove("revision").unwrap_or_default())?;
+        let (scope, mut revision) = self.store.subject(id, number).await?;
+        if let Some(base) = fields.remove("base_revision") {
+            revision.payload["base"] = match decode::<Option<u32>>(base)? {
+                None => Value::Null,
+                Some(n) => self.store.subject(id, n).await?.1.payload["head"].take(),
+            };
+        }
+        Ok((scope, revision))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Open {
+    repo: Option<String>,
+    path: Option<PathBuf>,
+    line: Option<u32>,
+    at: Option<String>,
+    compare: Option<String>,
+    from: Option<Map<String, Value>>,
+    restore: Option<Map<String, Value>>,
+    #[serde(default)]
+    refresh: bool,
+    watching: Option<String>,
+}
+
+fn root(path: &Path) -> Result<(PathBuf, PathBuf)> {
+    if !path.is_absolute() || path.is_symlink() {
+        return Err(invalid("Choose an absolute directory or regular file"));
+    }
+    // The requested path may exist only in the chosen commit.
+    let parent = path
+        .ancestors()
+        .find(|p| p.is_dir())
+        .ok_or_else(|| invalid("Directory not found"))?;
+    let relative = path
+        .strip_prefix(parent)
+        .map_err(|_| invalid("Cannot resolve path"))?;
+    let directory = parent
+        .canonicalize()
+        .map_err(|_| invalid("Cannot open directory"))?;
+    let absolute = directory.join(relative);
+    Ok((directory, absolute))
+}
+
+impl Api {
+    pub(crate) async fn explore(&self, input: Value) -> Result<Value> {
+        let set_base = input.get("compare").is_some();
+        let mut open: Open = decode(input)?;
+        let permit = self
+            .viewer
+            .capacity
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("viewer remains open");
+        let (repo, previous, path) = if let Some(from) = &mut open.from {
+            let (repo, rev) = self.viewer_subject(from).await?;
+            (repo, Some(rev), None)
+        } else {
+            let path = open
+                .path
+                .or_else(|| open.repo.map(PathBuf::from))
+                .ok_or_else(|| invalid("Choose a path"))?;
+            let (parent, absolute) = tokio::task::spawn_blocking(move || root(&path))
+                .await
+                .map_err(|_| Error::Panic)??;
+            let repo = self
+                .scope(
+                    parent.to_str().ok_or_else(|| invalid("Expected UTF-8"))?,
+                    Action::GetList,
+                )
+                .await?;
+            let relative = absolute
+                .strip_prefix(&repo)
+                .map_err(|_| invalid("Choose a path in this repository"))?;
+            (repo, None, Some(relative.to_string_lossy().into_owned()))
+        };
+        let restored = if let Some(fields) = &mut open.restore {
+            let (scope, mut rev) = self.viewer_subject(fields).await?;
+            if scope != repo {
+                return Err(invalid("Choose a comparison from this repository"));
+            }
+            Some(rev.payload["base"].take())
+        } else {
+            None
+        };
+        let code = self.code.clone();
+        let directory = self.directory.join("explorations");
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let reader = code.reader(&repo).map_err(read_error)?;
+            let git = rvw_git::repository_exists(Path::new(&repo)).map_err(Error::Io)?;
+            let bare = git && !Path::new(&repo).join(".git").try_exists()?;
+            if !git
+                && (open.at.as_deref().is_some_and(|s| s != "WORKTREE") || open.compare.is_some())
+            {
+                return Err(invalid("Comparisons and commits need a Git repository"));
+            }
+            let mut payload = previous
+                .as_ref()
+                .map(|r| r.payload.clone())
+                .unwrap_or_else(|| json!({"head":null,"base":null}));
+            if let Some(at) = open.at {
+                payload["head"] = reader.capture(&at)?;
+            } else if previous.is_none() || open.refresh && payload["head"]["live"] == true {
+                payload["head"] = reader.capture(if bare { "HEAD" } else { "WORKTREE" })?;
+            }
+            if let Some(base) = restored {
+                payload["base"] = base;
+            } else if set_base {
+                payload["base"] = match open.compare {
+                    Some(name) => reader.capture(&name)?,
+                    None => Value::Null,
+                };
+            } else if open.refresh && payload["base"]["live"] == true {
+                payload["base"] = reader.capture("WORKTREE")?;
+            }
+            if open.refresh && previous.as_ref().is_some_and(|r| r.payload == payload) {
+                return Ok(json!({"unchanged":true}));
+            }
+            if open.line.is_some() && path.as_deref().is_none_or(str::is_empty) {
+                return Err(invalid("Choose a file for a line number"));
+            }
+            let mut target = None;
+            let mut changed = false;
+            if path.as_ref().is_some_and(|s| !s.is_empty())
+                || open.watching.is_some()
+                || open.line.is_some()
+            {
+                let rev = Revision {
+                    payload: payload.clone(),
+                    ..Default::default()
+                };
+                let (head, base) = reader.saved(&rev).map_err(read_error)?;
+                if let Some(path) = path.filter(|p| !p.is_empty()) {
+                    let is_base = !head.files().contains_key(&path)
+                        && base.as_ref().is_some_and(|s| s.files().contains_key(&path));
+                    let name = if is_base || head.files().contains_key(&path) {
+                        path
+                    } else {
+                        if open.line.is_some() {
+                            return Err(invalid("Choose a file for a line number"));
+                        }
+                        let prefix = format!("{path}/");
+                        head.files()
+                            .keys()
+                            .find(|name| name.starts_with(&prefix))
+                            .cloned()
+                            .ok_or_else(|| invalid("Path is missing or ignored in this snapshot"))?
+                    };
+                    let mut value = json!({"path":name});
+                    if let Some(n) = open.line {
+                        if n == 0 {
+                            return Err(invalid("Use one-based lines"));
+                        }
+                        value[if is_base { "base_lines" } else { "lines" }] = json!([[n, n]]);
+                    }
+                    target = Some(value);
+                }
+                if let (Some(name), Some(old)) = (open.watching, previous) {
+                    let (old_head, old_base) = reader.saved(&old).map_err(read_error)?;
+                    changed = head.files().get(&name) != old_head.files().get(&name)
+                        || base.as_ref().and_then(|s| s.files().get(&name))
+                            != old_base.as_ref().and_then(|s| s.files().get(&name));
+                }
+            }
+            let bytes = json(Exploration {
+                repo,
+                git,
+                payload,
+                target,
+            })?;
+            let id = blake3::hash(&bytes).to_hex().to_string();
+            std::fs::create_dir_all(&directory)?;
+            let dest = directory.join(&id);
+            if !dest.exists() {
+                let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+                file.write_all(&bytes)?;
+                file.persist(dest).map_err(|e| Error::Io(e.error))?;
+            }
+            Ok(json!({"exploration_id":id,"changed":changed}))
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
+    pub(crate) async fn get_exploration(&self, id: &str) -> Result<Value> {
+        let shot = self.exploration(id).await?;
+        let mut revision = Revision {
+            payload: shot.payload,
+            title: Path::new(&shot.repo)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            ..Default::default()
+        };
+        let mut title = None;
+        let mut checks = Default::default();
+        match self.store.list_view(shot.repo.clone()).await {
+            Ok(list) => {
+                title = Some(list.list.title);
+                revision.items = list.list.items;
+                checks = list.checks;
+            }
+            Err(Error::Missing(rvw_core::Missing::ReadingList)) => {}
+            Err(e) => return Err(e),
+        }
+        let threads = self.store.repository_threads(shot.repo.clone()).await?;
+        let threads = self
+            .mapped_threads(&shot.repo, &revision, threads, None)
+            .await?;
+        for side in ["head", "base"] {
+            if let Some(obj) = revision.payload[side].as_object_mut() {
+                obj.remove("manifest");
+            }
+        }
+        Ok(
+            json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_title":title,"checks":checks,"threads":threads}),
+        )
+    }
+}
+
+impl Api {
+    pub(crate) async fn mapped_threads(
+        &self,
+        repo: &str,
+        to: &Revision,
+        mut threads: Vec<Thread>,
+        submitted: Option<&Revision>,
+    ) -> Result<Vec<Thread>> {
+        let mut sources = std::collections::HashMap::new();
+        let mut work = vec![];
+        for (i, t) in threads.iter_mut().enumerate() {
+            if t.outdated || t.anchor.data.is_null() {
+                continue;
+            }
+            let source = if let Some(rev) = submitted {
+                &rev.payload
+            } else {
+                let Some(id) = t.original.data["exploration_id"].as_str() else {
+                    continue;
+                };
+                if !sources.contains_key(id) {
+                    let shot = self.exploration(id).await?;
+                    if shot.repo != repo {
+                        return Err(invalid("Wrong repository for thread"));
+                    }
+                    sources.insert(id.to_owned(), shot.payload);
+                }
+                &sources[id]
+            };
+            if ["head", "base"]
+                .iter()
+                .any(|side| source[side]["manifest"] != to.payload[side]["manifest"])
+            {
+                work.push((
+                    i,
+                    Revision {
+                        payload: source.clone(),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        if work.is_empty() {
+            return Ok(threads);
+        }
+        let to = Revision {
+            payload: to.payload.clone(),
+            ..Default::default()
+        };
+        let code = self.code.clone();
+        let repo = repo.to_owned();
+        let permit = self
+            .viewer
+            .capacity
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("viewer remains open");
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            for (index, from) in work {
+                let t = &mut threads[index];
+                if let Some(mapped) = relocate(&code, &repo, &from, &to, &t.anchor)? {
+                    t.anchor = mapped;
+                } else {
+                    t.outdated = true;
+                }
+            }
+            Ok(threads)
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
+    pub(crate) async fn exploration_comment(&self, mut v: Value) -> Result<Value> {
+        let id: String = decode(v["exploration_id"].take())?;
+        let shot = self.exploration(&id).await?;
+        let (target, submitted) = if let Some(review) = v.get("review_id") {
+            let review = crate::dispatch::review(review)?;
+            let revision = decode(v["revision"].take())?;
+            let (scope, rev) = self.store.subject(review, revision).await?;
+            if scope != shot.repo {
+                return Err(invalid("Choose this review's repository"));
+            }
+            (Target::Review { review, revision }, Some(rev))
+        } else {
+            if !v["anchor"].is_object() {
+                return Err(invalid("Choose a file or line"));
+            }
+            (
+                Target::Scope {
+                    scope: shot.repo.clone(),
+                    kind: "code".into(),
+                },
+                None,
+            )
+        };
+        let code = self.code.clone();
+        let data = v["anchor"].take();
+        let anchor = tokio::task::spawn_blocking(move || {
+            let rev = Revision {
+                payload: shot.payload,
+                ..Default::default()
+            };
+            let mut anchor = code.anchor(&shot.repo, Some(&rev), data)?;
+            if let Some(submitted) = submitted {
+                if let Some(mapped) = relocate(&code, &shot.repo, &rev, &submitted, &anchor)? {
+                    return Ok(mapped);
+                }
+                // An excursion may show text outside both submitted sides.
+                anchor.data["lines"] = Value::Null;
+                anchor.data["columns"] = Value::Null;
+                anchor.summary = anchor.data["path"].as_str().unwrap_or_default().into();
+            } else {
+                let (head, base) = code.snapshots(&shot.repo, &rev).map_err(read_error)?;
+                let reader = code.reader(&shot.repo).map_err(read_error)?;
+                let view = reader.compare(&head, base.as_ref()).map_err(read_error)?;
+                let (a, b) = view.entries(anchor.data["path"].as_str().unwrap_or_default());
+                let entry = if anchor.data["side"] == "base" { a } else { b };
+                anchor.data["content_id"] = json!(entry.map(|e| &e.id));
+                anchor.data["exploration_id"] = json!(id);
+            }
+            Ok::<_, Error>(anchor)
+        })
+        .await
+        .map_err(|_| Error::Panic)??;
+        let thread = self
+            .store
+            .comment_on_snapshot(target, anchor, decode(v["body"].take())?)
+            .await?;
+        Ok(json!({"thread_id":rvw_core::thread_id::format(thread)}))
+    }
+}
+
+// Reuse review mapping, first on the original side and then on the other
+// side. A successful move must still quote the original bytes.
+fn relocate(
+    code: &rvw_git::Code,
+    repo: &str,
+    from: &Revision,
+    to: &Revision,
+    anchor: &Anchor,
+) -> Result<Option<Anchor>> {
+    if anchor.data.is_null() {
+        return Ok(Some(anchor.clone()));
+    }
+    let mut bare = anchor.clone();
+    let data = bare
+        .data
+        .as_object_mut()
+        .ok_or_else(|| invalid("Expected a code location"))?;
+    data.remove("exploration_id");
+    data.remove("content_id");
+    if let Some(mapped) = code.remap(repo, from, to, &bare)? {
+        return Ok(Some(mapped));
+    }
+    let (old, other) = if bare.data["side"] == "base" {
+        ("base", "head")
+    } else {
+        ("head", "base")
+    };
+    if to.payload[other].is_null() {
+        return Ok(None);
+    }
+    let swapped = Revision {
+        payload: json!({"head":from.payload[old],"base":null}),
+        ..Default::default()
+    };
+    bare.data["side"] = json!("head");
+    let dest = Revision {
+        payload: json!({"head":to.payload[other],"base":null}),
+        ..Default::default()
+    };
+    let Some(mut mapped) = code.remap(repo, &swapped, &dest, &bare)? else {
+        return Ok(None);
+    };
+    mapped.data["side"] = json!(other);
+    Ok(Some(mapped))
+}

@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { exploration } from "./exploration.mjs";
 import { browserSelections } from "./selections.mjs";
 
 const mac = process.platform === "darwin";
@@ -58,7 +59,10 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   const executablePath = join(runtime, mac ? "MacOS/Electron" : "review-master");
   const resources = join(runtime, mac ? "Resources" : "resources");
   const rvw = join(resources, "rvw");
-  const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: root });
+  const plain = join(root, "plain");
+  mkdirSync(plain);
+  writeFileSync(join(plain, "example.txt"), "Plain directory");
+  const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: plain });
   let app, browser;
   t.after(async () => {
     try {
@@ -184,7 +188,7 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   await page.waitForURL(`${origin}/r/rv_1`);
   assert.match(cli("."), /window/);
   await page.waitForURL((url) => url.hash.startsWith("#explore="));
-  assert.equal(decodeURIComponent(new URL(page.url()).hash.slice(9)), root);
+  await page.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
   assert.match(cli("open"), /window/);
   await page.waitForURL(`${origin}/`);
 
@@ -317,7 +321,10 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   cli(".");
   await pairBrowser();
   await tab.waitForURL((url) => url.hash.startsWith("#explore="));
-  assert.equal(decodeURIComponent(new URL(tab.url()).hash.slice(9)), root);
+  await tab.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
+  assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
+  await exploration(tab, root, env, rvw, pairBrowser, submission);
+  submission.agent("withdraw", { review_id: submission.review.review_id });
   const before = sessions().length;
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
   const reopened = await launch();

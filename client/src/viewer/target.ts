@@ -1,6 +1,7 @@
 import type { Interval, Side } from "../api";
 import type { Command } from "../commands";
 import type { Position } from "../navigation";
+import type { Hit } from "../searchStream";
 import type { Marker } from "./markers";
 import { type Cell, Rows } from "./rows";
 
@@ -27,6 +28,7 @@ export interface Viewer {
   rows: Rows;
   rect(row: number): DOMRect;
   markers(marks: Marker[]): void;
+  matches(hits: Hit[], selected?: Hit): void;
   commands(): Command[];
   target(): CodeTarget | undefined;
   selected(): Selection | undefined;

@@ -76,7 +76,29 @@ impl Store {
         target: Target,
         items: Vec<Item>,
     ) -> Result<Vec<Item>> {
-        self.append(Caller::Owner, key, target, items).await
+        self.append(Caller::Owner, key, target, items, None).await
+    }
+
+    /// Check an exploration addition against the immutable view being read.
+    /// The scope list itself keeps its normal, unpinned item model.
+    pub async fn add_exploration_items(
+        &self,
+        key: Option<String>,
+        scope: String,
+        items: Vec<Item>,
+        snapshot: Revision,
+    ) -> Result<Vec<Item>> {
+        self.append(
+            Caller::Owner,
+            key,
+            Target::Scope {
+                scope,
+                kind: "code".into(),
+            },
+            items,
+            Some(snapshot),
+        )
+        .await
     }
 
     pub async fn add_items(
@@ -91,6 +113,7 @@ impl Store {
             key,
             target,
             items,
+            None,
         )
         .await
     }
@@ -101,10 +124,12 @@ impl Store {
         key: Option<String>,
         target: Target,
         items: Vec<Item>,
+        snapshot: Option<Revision>,
     ) -> Result<Vec<Item>> {
         if items.is_empty() {
             return Err(Error::Invalid("Give at least one item to add".into()));
         }
+        let reader = snapshot.is_some();
         let call = Call::with_caller(caller, "add_items", key, &(&target, &items))?;
         let plan = self
             .run(move |db| {
@@ -124,7 +149,7 @@ impl Store {
                         )
                     }
                     Target::Scope { scope, kind } => {
-                        let list = db.scope_list(scope, kind)?;
+                        let list = db.append_list(scope, kind, reader)?;
                         (
                             scope.clone(),
                             db.kind(kind)?,
@@ -148,7 +173,7 @@ impl Store {
             check_addition(existing, &items)?;
             kind.prepare_items(
                 &scope,
-                revision.as_ref(),
+                revision.as_ref().or(snapshot.as_ref()),
                 ItemSource::Addition(existing),
                 &mut items,
             )?;
@@ -185,13 +210,14 @@ impl Store {
                     if db.list_version(&scope, false)? != version {
                         return Err(Conflict::StaleList.into());
                     }
-                    let mut list = db.scope_list(&scope, &kind)?;
+                    let mut list = db.append_list(&scope, &kind, reader)?;
                     if overlaps(&list.items, &items) {
                         return Err(Conflict::StaleList.into());
                     }
                     append_items(&mut list.items, &items);
                     db.sql.execute(
-                        "UPDATE reading_lists SET document=? WHERE scope=?",
+                        "INSERT INTO reading_lists(document,scope,checks) VALUES(?,?, '{}')
+                        ON CONFLICT(scope) DO UPDATE SET document=excluded.document",
                         params![json!(list), scope],
                     )?;
                     db.list_event(&list, &actor, "items.added", json!({"items":ids}))?;
@@ -491,6 +517,19 @@ impl Db {
             .optional()?
             .ok_or(Error::Missing(Missing::ReadingList))?;
         Ok(from_value(value)?)
+    }
+
+    fn append_list(&self, scope: &str, kind: &str, reader: bool) -> Result<ReadingList> {
+        match self.reading_list(scope) {
+            Err(Error::Missing(Missing::ReadingList)) if reader => Ok(ReadingList {
+                scope: scope.into(),
+                kind: kind.into(),
+                title: "Reading list".into(),
+                items: vec![],
+            }),
+            Ok(list) if list.kind != kind => Err(Error::Missing(Missing::ReadingList)),
+            other => other,
+        }
     }
 
     fn scope_list(&self, scope: &str, kind: &str) -> Result<ReadingList> {

@@ -16,6 +16,8 @@ function ranges(lines?: Interval[]) {
   return lines?.map(([a, b]) => (a === b ? a : `${a}–${b}`)).join(", ");
 }
 export function Reading(props: {
+  repository?: boolean;
+  title?: string;
   items: Item[];
   checks: Checks;
   threads: Thread[];
@@ -73,15 +75,17 @@ export function Reading(props: {
         >
           <Icon name={props.hidden ? "hidden" : "eye"} />
         </button>
-        <button
-          type="button"
-          aria-label="Rubric and policy"
-          title="Rubric and policy"
-          classList={{ warning: props.warning }}
-          onClick={props.rubric}
-        >
-          <Icon name="book" />
-        </button>
+        <Show when={!props.repository}>
+          <button
+            type="button"
+            aria-label="Rubric and policy"
+            title="Rubric and policy"
+            classList={{ warning: props.warning }}
+            onClick={props.rubric}
+          >
+            <Icon name="book" />
+          </button>
+        </Show>
         <Show when={props.editable}>
           <button
             type="button"
@@ -94,6 +98,9 @@ export function Reading(props: {
         </Show>
       </div>
       <div class="items" hidden={!expanded()}>
+        <Show when={props.title && props.title !== "Reading list"}>
+          <h3>{props.title}</h3>
+        </Show>
         <For
           each={Array.from(list().keys())}
           fallback={

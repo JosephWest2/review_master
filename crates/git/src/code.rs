@@ -418,3 +418,45 @@ impl Code {
         }
     }
 }
+
+impl Reader {
+    /// Capture a single side without review policy, pins or a nonempty diff.
+    pub fn capture(&self, name: &str) -> core::Result<Value> {
+        let mut op = self.operation();
+        let snapshot = if name == "WORKTREE" {
+            op.worktree()
+        } else {
+            // Direct comparisons only need the named local commits.
+            let id = op.resolve_local(name).map_err(invalid)?;
+            op.commit(&id)
+        }
+        .map_err(invalid)?;
+        let mut side = op.save(&snapshot, name).map_err(invalid)?;
+        if name == "WORKTREE" {
+            side["live"] = Value::Bool(true);
+        }
+        Ok(side)
+    }
+
+    pub fn refs(&self) -> core::Result<Vec<String>> {
+        let bytes = self
+            .operation()
+            .git(
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/heads",
+                    "refs/tags",
+                ],
+                &[],
+                4 << 20,
+            )
+            .map_err(invalid)?;
+        Ok(bytes
+            .split(|b| *b == b'\n')
+            .filter_map(|line| std::str::from_utf8(line).ok())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect())
+    }
+}

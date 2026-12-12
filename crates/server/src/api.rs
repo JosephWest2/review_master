@@ -41,7 +41,7 @@ pub struct Api {
     pub(super) wait_limit: Option<Duration>,
     pub(super) settings: Arc<settings::Manager>,
     agent: Arc<str>,
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     grant: Arc<Mutex<Option<Grant>>>,
     window_grant: Arc<Mutex<Option<Grant>>>,
     pub(super) desktop: desktop::Desktop,
@@ -313,6 +313,12 @@ async fn agent(
             json!({"instructions":snapshot.instructions(),"operations":operations::OPERATIONS.iter().map(|op|snapshot.tool(op)).collect::<Vec<_>>()}),
         );
     }
+    if command_line && name == "explore" {
+        return match parse(&api, &body) {
+            Ok(input) => api.respond(api.explore(input).await),
+            Err(message) => failure(StatusCode::BAD_REQUEST, "invalid", message),
+        };
+    }
     let Some(op) = operations::OPERATIONS.iter().find(|op| op.name == name) else {
         return failure(StatusCode::NOT_FOUND, "missing", "Unknown agent operation");
     };
@@ -425,6 +431,12 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
                 .await
                 .map(|events| json!({"events":events})),
         );
+    }
+    if name == "search" {
+        return match api.search(input).await {
+            Ok(response) => response,
+            Err(e) => api.respond(Err(e)),
+        };
     }
     if matches!(name.as_str(), "file_rows" | "file_tree" | "markdown") {
         return match api.viewer_request(&name, input).await {

@@ -143,7 +143,28 @@ fn cli() -> Command {
                 ),
         )
         .subcommand(Command::new("desktop").hide(true))
-        .subcommand(Command::new(".").about("Open the current directory"))
+        .arg(
+            Arg::new("path")
+                .value_name("PATH[:LINE]")
+                .help("Explore a file or directory, for example rvw ."),
+        )
+        .arg(
+            Arg::new("at")
+                .long("at")
+                .requires("path")
+                .help("Commit to open (defaults to WORKTREE)"),
+        )
+        .arg(
+            Arg::new("compare")
+                .long("compare")
+                .requires("path")
+                .help("Compare directly with this commit"),
+        )
+        .arg(
+            flag("browser")
+                .requires("path")
+                .help("Open the path in a browser"),
+        )
         .subcommand(Command::new("stop").about("Stop the local daemon"))
         .subcommand(Command::new("mcp").about("Serve review tools over stdio"))
         .subcommand(
@@ -297,6 +318,39 @@ async fn run() -> Result<ExitCode> {
             .ok()
             .filter(|s| !s.trim().is_empty())
     });
+    if let Some(raw) = matches.get_one::<String>("path") {
+        let (path, line) = match raw.rsplit_once(':') {
+            Some((path, digits))
+                if !digits.is_empty()
+                    && digits.bytes().all(|c| c.is_ascii_digit())
+                    && !std::path::Path::new(raw).exists() =>
+            {
+                let n = digits.parse::<u32>()?;
+                ensure!(n > 0, "Use one-based line numbers");
+                (path, Some(n))
+            }
+            _ => (raw.as_str(), None),
+        };
+        ensure!(!path.is_empty(), "Choose a directory or file");
+        let path = env::current_dir()?.join(path);
+        let value = client::request(
+            "explore",
+            json!({
+                "path":path.to_str().context("Expected a UTF-8 path")?, "line":line,
+                "at":matches.get_one::<String>("at"),"compare":matches.get_one::<String>("compare")
+            }),
+            None,
+        )
+        .await?;
+        let id = value["exploration_id"].as_str().context(
+            value["error"]["message"]
+                .as_str()
+                .unwrap_or("Cannot open this path")
+                .to_owned(),
+        )?;
+        install::open(&format!("explore={id}"), matches.get_flag("browser")).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     match matches.subcommand() {
         None => {
             daemon::ensure_running().await?;
@@ -341,13 +395,6 @@ async fn run() -> Result<ExitCode> {
             }
             daemon::ensure_running().await?;
             println!("{}", json!(data::directory()?));
-        }
-        Some((".", _)) => {
-            let cwd = env::current_dir()?;
-            let path = cwd.to_str().context("Expected a UTF-8 directory name")?;
-            let encoded =
-                percent_encoding::utf8_percent_encode(path, percent_encoding::NON_ALPHANUMERIC);
-            install::open(&format!("explore={encoded}"), false).await?;
         }
         Some(("open", m)) => {
             let review = m
