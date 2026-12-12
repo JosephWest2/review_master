@@ -1017,7 +1017,7 @@ how you move between reviews and repositories.
 | Code | Nothing is inserted between lines of code. Threads, drafts, questions and annotations are markers beside their lines, and what they hold opens over the code. |
 | Marks strip | The right edge shows the whole file zoomed out with a coloured mark for each annotation, comment and question. Clicking a mark goes to it. |
 | Right panel | The lists of threads and of annotations in a file are dropped. The note is the only thing in the old panel that was wanted. (The panel itself returned in [D26](#d26-a-right-panel-that-can-be-put-away).) |
-| Header | Title, blocking or not, and the response options. No counters for priorities, unlisted files or must-fix threads, and no sign of whether an agent is listening. |
+| Header | Title, a *Blocking* mark only when the review is blocking (no "non-blocking" label; how it is stored is left to the implementation), and the response options. No counters for priorities, unlisted files or must-fix threads, and no sign of whether an agent is listening. |
 | File explorer | Shows every file, with added, modified and deleted marked when there is a comparison. |
 | Reading list | Curated: written by an agent, or added to by you. Nothing is put into it automatically from the diff, so there are no unlisted items. Operations to add to a list are wanted in the CLI and MCP. Putting a whole diff into a list is possible on request and is not the default. |
 | Exploring | A repository with no review can have a reading list too, made by an agent on request. This fits [D22](#d22-exploring-and-reviewing-are-one-system). |

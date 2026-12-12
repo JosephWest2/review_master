@@ -42,10 +42,12 @@ describes the layout and the interactions. Visual design comes later.
 +------------------------+------------------------------------------------------------------+--+
 ```
 
-- **Header.** The title, whether the review is blocking, a *Summary* button, and the review's
+- **Header.** The title, a *Blocking* mark when the review is blocking, a *Summary* button, and the review's
   response options. The options are whatever the submission set, so the two in the picture are
   an example and not a fixture. See [Responding](#responding). There are no counters in the
-  header and no sign of whether an agent is listening.
+  header and no sign of whether an agent is listening. A review that is not blocking shows no
+  mark at all: there is no "non-blocking" label, here or in the launcher's list. How blocking is
+  stored is left to the implementation.
 - **Summary.** The *Summary* button, beside the response options, shows and hides the summary of
   the whole review. It opens as a box at the top right, under the header and over everything
   else there, the assistant included. The box is big enough to read a real summary, with
