@@ -157,6 +157,9 @@ impl Kind for Sample {
 
     fn pin(&self, _: &str, id: Id, revision: &Revision) -> Result<()> {
         self.pin_calls.fetch_add(1, Ordering::SeqCst);
+        if revision.payload == "permanent" {
+            return Err(Error::Permanent("commit unavailable".into()));
+        }
         if revision.payload == "pin_panic" {
             panic!("pin panic");
         }
@@ -3785,5 +3788,85 @@ async fn owner_vanished_target_stays_unread_with_or_without_replacement() {
         assert_eq!(mine.target, "gone:time.rs");
         assert!(result.carried.is_empty());
         assert!(result.revision.changed.contains("mine"));
+    }
+}
+
+#[tokio::test]
+async fn repository_replacement_cannot_resurrect_a_removed_owner_item() {
+    let (db, kind) = list_store().await;
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    db.add_items(None, None, repo_target(), reader_pair())
+        .await
+        .unwrap();
+    let worker = db.clone();
+    let (release, task) = pause_items(&kind, async move {
+        worker
+            .set_reading_list("s".into(), None, reading_list())
+            .await
+    })
+    .await;
+    db.remove_own_item(None, repo_target(), "mine".into())
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(Error::Conflict(Conflict::StaleList))
+    ));
+}
+
+#[tokio::test]
+async fn advice_never_enters_shared_revision_storage() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let db = Store::open(
+        file.path(),
+        vec![Arc::new(Sample::default())],
+        Settings::default(),
+    )
+    .await
+    .unwrap();
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    let check = |receipt: Receipt| {
+        assert_eq!(receipt.revision.warnings[0]["code"], "unlisted_changes");
+        let warnings: Value = sql.query_row(
+            "SELECT json_extract(document,'$.warnings') FROM revisions WHERE review=? AND number=?",
+            (receipt.review, receipt.revision.number), |row| row.get(0)).unwrap();
+        assert_eq!(warnings, json!([]));
+    };
+    let mut request = input("partial");
+    request.items.clear();
+    let submitted = db.submit("s".into(), None, request).await.unwrap();
+    let id = submitted.review;
+    check(submitted);
+    let mut edit = amendment(id);
+    edit.items = Some(input("partial").items);
+    check(db.amend("s".into(), None, edit).await.unwrap());
+    let mut revision = next(id);
+    revision.payload = json!("partial");
+    revision.items = Some(vec![]);
+    check(db.revise("s".into(), None, revision).await.unwrap());
+}
+
+#[tokio::test]
+async fn permanent_pin_failure_is_reported_once_and_replayed_without_retry() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let kind = Arc::new(Sample::default());
+    for _ in 0..2 {
+        let db = Store::open(file.path(), vec![kind.clone()], Settings::default())
+            .await
+            .unwrap();
+        let result = db
+            .submit("s".into(), Some("key".into()), input("permanent"))
+            .await
+            .unwrap();
+        let warning = json!({"code":"pin_abandoned","message":"commit unavailable"});
+        assert_eq!(result.revision.warnings, std::slice::from_ref(&warning));
+        db.wait_effects_idle().await.unwrap();
+        let saved = db.get_review(result.review).await.unwrap();
+        assert!(!saved.pin_pending);
+        assert_eq!(saved.revision.warnings, [warning]);
+        assert_eq!(kind.pin_calls.load(Ordering::SeqCst), 1);
     }
 }

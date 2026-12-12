@@ -223,9 +223,10 @@ the effective mode, commits and options. The optional `unlisted_changes` warning
 with changes outside those items. It goes only to the submitting agent. The whole diff is
 available in the viewer regardless of the list.
 
-For `WORKTREE`, `head.commit` is null. The result names the captured tree id and lists
-`head.untracked` and `head.omitted` (proposed). The caller gets `untracked_omitted` for
-files excluded by size or count. For a comparison, `base.requested_commit` is the resolved
+For `WORKTREE`, `head.commit` is null. The result lists `head.untracked` and gives the
+captured tree id, or null when a file exceeded the content budget. Omitted entries are
+reported by `omitted_count` and the first 32 paths in `omitted` on the affected side.
+The caller gets `paths_omitted` with the side, count and sample (proposed). For a comparison, `base.requested_commit` is the resolved
 request and `base.commit` is the effective comparison point (proposed). Revision names
 starting with a dash, revision sets and path expressions are refused. A shallow repository
 or missing local object needs a complete local copy. The daemon never fetches.

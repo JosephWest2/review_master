@@ -224,8 +224,9 @@ for that review, so kinds should bound their own I/O.
 
 The store starts retries in the background when it opens and after failures. Each record retries
 after one second, then twice as long each time up to a minute. Separate reviews can proceed
-concurrently. If the kind is no longer registered, the store logs the abandoned operation once
-and stops retrying it. Affected revisions show `pin_abandoned`.
+concurrently. If the kind is no longer registered or the callback returns `Error::Permanent`,
+the store reports the reason and stops retrying. Affected revisions show `pin_abandoned`.
+A missing local commit is permanent. Cleanup of a missing repository succeeds.
 
 The gate considers any review whose kind supplies the requested identity in the named scope
 *(proposed)*. A kind that supplies no identity stays out of that query.

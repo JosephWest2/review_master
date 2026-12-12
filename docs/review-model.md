@@ -143,11 +143,11 @@ work submits the two ends.
 **Work that is not committed** can be submitted too, with `head: "WORKTREE"`. Agents often finish
 with a dirty tree, and many are told not to commit without being asked. The daemon snapshots the
 working tree (tracked changes and untracked files that are not ignored) in a store it owns
-(proposed). It computes the Git tree id in memory. Capturing the files leaves the working
-tree, index, objects and refs untouched. Untracked files are
-included only up to a size and count limit. Anything over the limit is left out and named in a
-warning, which keeps build output out. The limits do not recognise a secret: a small untracked
-file that is not ignored, such as a stray credentials file, is included like any other. So the
+(proposed). It computes the captured tree id in memory when all content ids are known.
+Capturing leaves the working tree, index, objects and refs untouched. Files over the content
+budget keep their size and mode. Untracked paths beyond the count limit are omitted with a
+count and a sample of names. The limits do not recognise a secret. A small untracked file
+that is not ignored, such as a stray credentials file, is included like any other. So the
 result of the submission lists the untracked files that went in, and the review shows them.
 
 **Pinning.** The daemon creates a ref for each commit under `refs/review-master/` in the repository.
@@ -156,7 +156,7 @@ removed. The refs are kept for as long as the review is in your history, and del
 removed from it. These refs are the only repository writes. Each revision has its own refs
 for the committed head, effective base and, if different, the requested base (proposed).
 A working tree has no head ref. When compared by merge base, its parent is the checkout's
-`HEAD` (proposed). A snapshot with omitted untracked files cannot satisfy the gate.
+`HEAD` (proposed). A snapshot with omissions, unavailable bytes or raw filtered changes cannot satisfy the gate.
 
 ## Items
 

@@ -182,8 +182,9 @@ fn worktree_is_raw_ignores_untracked_output_and_never_changes_git() {
         fs::read(r.path.join(".git/index")).unwrap(),
     );
     let wt = r.shot("WORKTREE");
-    assert_eq!(wt.untracked(), [".gitattributes", "extra"]);
-    assert_eq!(wt.omitted(), ["big"]);
+    assert_eq!(wt.untracked(), [".gitattributes", "big", "extra"]);
+    assert!(wt.omitted().is_empty());
+    assert!(wt.files()["big"].unavailable());
     assert!(!wt.files().contains_key("ignored"));
     assert_eq!(
         wt.files()["tracked"].id,
@@ -200,6 +201,8 @@ fn worktree_is_raw_ignores_untracked_output_and_never_changes_git() {
     );
     let view = r.reader.compare(&wt, Some(&base)).unwrap();
     assert_eq!(view.rows("tracked").unwrap().rows[1].text, "dirty");
+    assert_eq!(view.rows("tracked").unwrap().notices, [Notice::RawFilter]);
+    assert!(view.rows("big").unwrap().notices.contains(&Notice::Large));
     assert_eq!(
         r.reader
             .compare(&base, Some(&wt))
@@ -246,7 +249,17 @@ fn hostile_targets_and_bounded_reads() {
         .unwrap()
         .set_len(17 << 20)
         .unwrap();
-    assert!(r.reader.snapshot("WORKTREE").is_err());
+    let large = r.shot("WORKTREE");
+    assert!(large.files()["tracked"].unavailable());
+    assert_eq!(
+        r.reader
+            .compare(&large, None)
+            .unwrap()
+            .rows("tracked")
+            .unwrap()
+            .notices,
+        [Notice::Large]
+    );
 }
 
 impl Repo {
@@ -665,13 +678,9 @@ fn rejects_hostile_tree_components_and_symlinked_pin_directory() {
     r.file("bad-tree", bytes);
     let tree = r.git(&["hash-object", "-w", "--literally", "-t", "tree", "bad-tree"]);
     let commit = r.git(&["commit-tree", &tree, "-m", "unsafe tree"]);
-    assert!(
-        r.reader
-            .snapshot(&commit)
-            .unwrap_err()
-            .to_string()
-            .contains("unsafe")
-    );
+    let shot = r.shot(&commit);
+    assert!(shot.files().is_empty());
+    assert_eq!(shot.omitted(), ["../outside"]);
     let revision = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
     let outside = r._tmp.path().join("outside");
     fs::create_dir(&outside).unwrap();
@@ -912,4 +921,603 @@ async fn symbols_are_resolved_before_matching_owner_ranges() {
         .await
         .unwrap();
     assert_eq!(result.items, owner);
+}
+
+#[tokio::test]
+async fn whole_file_disappears_and_old_rename_paths_resolve_in_revisions() {
+    let r = Repo::new();
+    r.file("gone", "gone");
+    r.file("old", "a");
+    let base = r.commit();
+    let db = r.store().await;
+    let one = db
+        .submit(
+            "s".into(),
+            None,
+            r.submission(json!({"head":"HEAD"}), vec![item(json!({"path":"gone"}))]),
+        )
+        .await
+        .unwrap();
+    fs::remove_file(r.path.join("gone")).unwrap();
+    fs::rename(r.path.join("old"), r.path.join("new")).unwrap();
+    r.commit();
+    let two = db
+        .revise("s".into(), None, next(one.review, json!({"head":"HEAD"})))
+        .await
+        .unwrap();
+    assert_eq!(two.revision.items[0].target["missing"], true);
+    assert!(two.revision.changed.contains("it_1"));
+    let mut revision = next(one.review, json!({"head":"HEAD","base":base}));
+    revision.items = Some(vec![item(json!({"path":"old"}))]);
+    let three = db.revise("s".into(), None, revision).await.unwrap();
+    assert_eq!(three.revision.items[0].target["path"], "new");
+    assert_eq!(
+        three.revision.warnings,
+        [json!({"code":"unlisted_changes","paths":["gone"]})]
+    );
+}
+
+#[test]
+fn large_clean_tree_only_copies_the_modified_file_and_reuses_store_objects() {
+    use std::os::unix::fs::MetadataExt;
+    let r = Repo::new();
+    fs::File::create(r.path.join("large"))
+        .unwrap()
+        .set_len(20 << 20)
+        .unwrap();
+    for n in 1..7 {
+        fs::hard_link(r.path.join("large"), r.path.join(format!("large{n}"))).unwrap();
+    }
+    r.file("small", "first");
+    r.commit();
+    let head = r.shot("HEAD");
+    let cache = r._tmp.path().join("cache");
+    assert_eq!(r.shot("WORKTREE").files(), head.files());
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+    r.file("small", "changed");
+    let shot = r.shot("WORKTREE");
+    let view = r.reader.compare(&shot, Some(&head)).unwrap();
+    assert_eq!(view.changed_paths().unwrap().len(), 1);
+    assert_eq!(view.rows("large").unwrap().notices, [Notice::Large]);
+    let object = cache.join(&shot.files()["small"].id);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+    let original = fs::File::open(&object).unwrap();
+    assert_eq!(shot.tree(), r.shot("WORKTREE").tree());
+    assert_eq!(
+        original.metadata().unwrap().ino(),
+        fs::metadata(object).unwrap().ino()
+    );
+}
+
+#[test]
+fn duplicate_put_preserves_the_original_object() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempdir().unwrap();
+    let store = DirectoryStore::new(dir.path()).unwrap();
+    let id = "a".repeat(40);
+    store.put(&id, b"contents").unwrap();
+    let path = dir.path().join(&id);
+    let file = fs::File::open(&path).unwrap();
+    store.put(&id, b"contents").unwrap();
+    assert_eq!(
+        file.metadata().unwrap().ino(),
+        fs::metadata(path).unwrap().ino()
+    );
+}
+
+#[test]
+fn excess_untracked_paths_have_a_bounded_report() {
+    let r = Repo::new();
+    for n in 0..1101 {
+        r.file(&format!("file{n:04}"), "a");
+    }
+    let rev = r.prepare(json!({"head":"WORKTREE"}), 1).unwrap();
+    let head = &rev.payload["head"];
+    assert_eq!(head["untracked"].as_array().unwrap().len(), 1000);
+    assert_eq!(head["omitted_count"], 101);
+    assert_eq!(head["omitted"].as_array().unwrap().len(), 32);
+    assert_eq!(head["omitted"][0], "file1000");
+}
+
+#[test]
+fn standalone_items_and_quotes_read_only_their_paths_and_write_nothing() {
+    let r = Repo::new();
+    r.file("file", "hello");
+    r.file("other", "unrelated");
+    r.commit();
+    let bare = r._tmp.path().join("bare");
+    r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    r.file("file", "new");
+    for (scope, text) in [(r.scope(), "new"), (bare.to_str().unwrap(), "hello")] {
+        let mut items = [item(json!({"path":"file","lines":[[1,1]]}))];
+        r.code()
+            .prepare_items(scope, None, core::ItemSource::New, &mut items)
+            .unwrap();
+        assert_eq!(
+            r.code()
+                .anchor(scope, None, json!({"path":"file","lines":[1,1]}))
+                .unwrap()
+                .quote
+                .as_deref(),
+            Some(text)
+        );
+        assert_eq!(
+            fs::read_dir(r._tmp.path().join("cache")).unwrap().count(),
+            0
+        );
+    }
+}
+
+#[test]
+fn nested_repositories_and_worktrees_are_reported_and_skipped() {
+    for plain in [true, false] {
+        let r = if plain { Repo::plain() } else { Repo::new() };
+        r.file("ok", "a");
+        if !plain {
+            r.commit();
+            r.git(&["worktree", "add", "-q", "--detach", ".worktrees/feature"]);
+        }
+        r.git(&["init", "-q", "sub"]);
+        r.file("sub/secret", "nested");
+        let s = r.shot("WORKTREE");
+        assert_eq!(s.files().len(), 1);
+        assert!(s.omitted().iter().any(|p| p == "sub/"));
+        if !plain {
+            assert!(s.omitted().iter().any(|p| p == ".worktrees/feature/"));
+        }
+    }
+}
+
+#[test]
+fn user_ignore_rules_are_isolated_from_all_other_configuration() {
+    if std::env::var_os("TEST_IGNORE_CHILD").is_some() {
+        let r = Repo::new();
+        r.file(".env", "secret");
+        r.file("custom", "private");
+        r.file("visible", "ok");
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("git");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("ignore"), ".env\n").unwrap();
+        r.git(&["config", "core.excludesfile", "/dev/null"]);
+        assert!(!r.shot("WORKTREE").files().contains_key(".env"));
+        fs::write(home.join("rules"), "custom\n").unwrap();
+        fs::write(
+            home.join(".gitconfig"),
+            "[core]\n excludesFile = ~/rules\n fsmonitor = touch RAN\n",
+        )
+        .unwrap();
+        let s = r.shot("WORKTREE");
+        assert!(!s.files().contains_key("custom"));
+        assert!(s.files().contains_key(".env") && s.files().contains_key("visible"));
+        assert!(!r.path.join("RAN").exists());
+        return;
+    }
+    let temp = tempdir().unwrap();
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "user_ignore_rules_are_isolated_from_all_other_configuration"
+            ])
+            .env("TEST_IGNORE_CHILD", "1")
+            .env("HOME", temp.path())
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn path_type_changes_never_follow_the_replacement() {
+    let r = Repo::new();
+    r.file("a", "was file");
+    for d in ["b", "c"] {
+        fs::create_dir(r.path.join(d)).unwrap();
+        r.file(&format!("{d}/inside"), "was inside");
+    }
+    r.commit();
+    fs::remove_file(r.path.join("a")).unwrap();
+    fs::create_dir(r.path.join("a")).unwrap();
+    r.file("a/inside", "new");
+    for d in ["b", "c"] {
+        fs::remove_dir_all(r.path.join(d)).unwrap();
+    }
+    r.file("b", "now file");
+    symlink("a", r.path.join("c")).unwrap();
+    let s = r.shot("WORKTREE");
+    assert_eq!(
+        s.files().keys().map(String::as_str).collect::<Vec<_>>(),
+        ["a/inside", "b", "c"]
+    );
+    assert_eq!(s.files()["c"].mode, 0o120000);
+}
+
+#[test]
+fn clean_crlf_and_sparse_entries_reuse_the_index() {
+    for attr in [true, false] {
+        let r = Repo::new();
+        if attr {
+            r.file(".gitattributes", "*.txt text eol=crlf\n");
+        } else {
+            r.git(&["config", "core.autocrlf", "true"]);
+        }
+        fs::create_dir(r.path.join("hidden")).unwrap();
+        r.file("hidden/file", "unseen");
+        r.file("text.txt", "line\r\n");
+        r.commit();
+        let head = r.shot("HEAD");
+        assert_eq!(r.shot("WORKTREE").files(), head.files());
+        r.git(&["sparse-checkout", "set", "--cone", "other"]);
+        assert!(!r.path.join("hidden/file").exists());
+        r.file("text.txt", "line\r\n");
+        let s = r.shot("WORKTREE");
+        assert_eq!(s.files(), head.files());
+        assert_eq!(
+            r.reader
+                .compare(&s, None)
+                .unwrap()
+                .rows("hidden/file")
+                .unwrap()
+                .rows[0]
+                .text,
+            "unseen"
+        );
+    }
+}
+
+#[test]
+fn unusual_tree_index_and_untracked_names_are_handled_per_entry() {
+    use std::os::unix::ffi::OsStrExt;
+    let r = Repo::new();
+    r.file("a\\b", "a");
+    let odd = |name: &[u8]| r.path.join(std::ffi::OsStr::from_bytes(name));
+    fs::write(odd(b"one\xff"), "bad").unwrap();
+    r.commit();
+    fs::write(odd(b"two\xff"), "bad").unwrap();
+    for (at, count) in [("HEAD", 1), ("WORKTREE", 2)] {
+        let shot = r.shot(at);
+        assert!(shot.files().contains_key("a\\b"));
+        assert_eq!(shot.files().len(), 1);
+        assert_eq!(shot.omitted().len(), count);
+    }
+}
+
+#[test]
+fn cleanup_after_removal_is_a_noop() {
+    let r = Repo::new();
+    fs::remove_dir_all(&r.path).unwrap();
+    r.code().cleanup(r.scope(), 42).unwrap();
+}
+
+#[test]
+fn missing_promisor_blob_stays_missing_even_with_file_transport_enabled_locally() {
+    let r = Repo::new();
+    r.file("file", "local");
+    r.commit();
+    let origin = r._tmp.path().join("origin");
+    r.git(&["clone", "-q", "--bare", ".", origin.to_str().unwrap()]);
+    let blob = r.git(&["rev-parse", "HEAD:file"]);
+    r.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    r.git(&["config", "remote.origin.promisor", "true"]);
+    r.git(&["config", "protocol.file.allow", "always"]);
+    r.git(&["config", "remote.origin.uploadpack", "touch RAN"]);
+    let loose = r
+        .path
+        .join(format!(".git/objects/{}/{}", &blob[..2], &blob[2..]));
+    fs::remove_file(&loose).unwrap();
+    let err = r.reader.snapshot("HEAD").unwrap_err();
+    assert!(format!("{err:#}").contains(&blob), "{err:#}");
+    assert!(!loose.exists() && !r.path.join("RAN").exists());
+    assert_eq!(
+        fs::read_dir(r.path.join(".git/objects/pack"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
+    for owner in [false, true] {
+        for revise in [false, true] {
+            let r = Repo::new();
+            r.file("gone", "x");
+            r.file("live", "y");
+            r.file("mine", "z");
+            r.commit();
+            let db = r.store().await;
+            let head = json!({"head":"HEAD"});
+            let one = db
+                .submit(
+                    "s".into(),
+                    None,
+                    r.submission(
+                        head.clone(),
+                        vec![
+                            item(json!({"path":"gone","lines":[[1,1]]})),
+                            item(json!({"path":"live"})),
+                        ],
+                    ),
+                )
+                .await
+                .unwrap();
+            let id = one.review;
+            if owner {
+                db.add_items(
+                    None,
+                    None,
+                    core::Target::Review {
+                        review: id,
+                        revision: 1,
+                    },
+                    vec![item(json!({"path":"mine"}))],
+                )
+                .await
+                .unwrap();
+            }
+            fs::remove_file(r.path.join("gone")).unwrap();
+            r.commit();
+            let two = db
+                .revise("s".into(), None, next(id, head.clone()))
+                .await
+                .unwrap();
+            let mut items = two.revision.items;
+            assert_eq!(items[0].target["missing"], true);
+            items[0].note = "edited".into();
+            items[1].target["missing"] = json!(true);
+            let result = if revise {
+                r.file("more", "z");
+                r.commit();
+                let mut rev = next(id, head);
+                rev.items = Some(items);
+                db.revise("s".into(), None, rev).await.unwrap()
+            } else {
+                db.amend(
+                    "s".into(),
+                    None,
+                    core::Amendment {
+                        review: id,
+                        revision: 2,
+                        title: None,
+                        summary: None,
+                        items: Some(items),
+                    },
+                )
+                .await
+                .unwrap()
+            };
+            assert_eq!(result.revision.items[0].target["missing"], true);
+            assert!(result.revision.items[1].target.get("missing").is_none());
+        }
+    }
+}
+
+#[test]
+fn version_is_detected_once_and_unsupported_git_has_a_clear_error() {
+    if let Ok(mode) = std::env::var("TEST_VERSION_CHILD") {
+        let r = Repo::plain();
+        let bin = r._tmp.path().join("bin");
+        // The parent supplies the isolated PATH so no real executable is a fallback.
+        let git = PathBuf::from(std::env::var_os("PATH").unwrap()).join("git");
+        if mode != "missing" {
+            let real = std::env::var("TEST_REAL_GIT").unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    echo probe >> '{}'
+    echo 'git version {mode}'
+    exit 0
+fi
+exec '{real}' "$@"
+"#,
+                bin.display()
+            );
+            fs::write(&git, script).unwrap();
+            fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if mode == "2.39.1" {
+            for _ in 0..2 {
+                r.shot("WORKTREE");
+            }
+            assert_eq!(fs::read_to_string(bin).unwrap(), "probe\n");
+        } else {
+            let error = format!("{:#}", r.reader.snapshot("WORKTREE").unwrap_err());
+            assert!(error.contains("2.36") && error.contains(&mode), "{error}");
+        }
+        return;
+    }
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    for mode in ["missing", "2.35.1", "2.39.1"] {
+        let temp = tempdir().unwrap();
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "version_is_detected_once_and_unsupported_git_has_a_clear_error"
+                ])
+                .env("TEST_VERSION_CHILD", mode)
+                .env("PATH", temp.path())
+                .env("TEST_REAL_GIT", &real)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[test]
+fn a_missing_commit_is_a_permanent_pin_failure() {
+    let r = Repo::new();
+    r.file("a", "b");
+    r.commit();
+    let mut revision = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
+    revision.payload["head"]["commit"] = json!("a".repeat(40));
+    let err = r.code().pin(r.scope(), 7, &revision).unwrap_err();
+    assert!(matches!(err, core::Error::Permanent(_)), "{err:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_dirty_file_is_read_and_identical_repetition_writes_nothing() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::mem::MaybeUninit;
+    let r = Repo::new();
+    for n in 0..1024 {
+        r.file(&format!("file{n}"), "unchanged");
+    }
+    r.commit();
+    r.file("file17", "edited");
+    let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    inotify::add_watch(&fd, &r.path, WatchFlags::ACCESS).unwrap();
+    let cache = r._tmp.path().join("cache");
+    let first = r.prepare(json!({"head":"WORKTREE"}), 1).unwrap();
+    let mut buf = [MaybeUninit::uninit(); 8192];
+    let mut log = inotify::Reader::new(&fd, &mut buf);
+    let mut read = std::collections::BTreeSet::new();
+    loop {
+        match log.next() {
+            Ok(event) => {
+                if let Some(name) = event.file_name() {
+                    read.insert(name.to_str().unwrap().to_owned());
+                }
+            }
+            Err(rustix::io::Errno::WOULDBLOCK) => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(
+        read,
+        std::collections::BTreeSet::from(["file17".to_owned()])
+    );
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 2); // blob and manifest
+    let writes = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    inotify::add_watch(
+        &writes,
+        &cache,
+        WatchFlags::CREATE | WatchFlags::MODIFY | WatchFlags::MOVED_TO,
+    )
+    .unwrap();
+    let second = r.prepare(json!({"head":"WORKTREE"}), 2).unwrap();
+    assert_eq!(first.payload, second.payload);
+    assert!(matches!(
+        inotify::Reader::new(writes, &mut buf).next(),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    ));
+}
+
+#[test]
+fn configured_programs_cannot_run_during_reads_or_ref_transactions() {
+    let r = Repo::new();
+    r.file(".gitattributes", "* filter=x diff=x\n");
+    r.file("f", "one");
+    let base = r.commit();
+    r.file("f", "two");
+    r.commit();
+    r.file("f", "three");
+    r.file("other", "four");
+    let script = r._tmp.path().join("program");
+    let marker = r._tmp.path().join("ran");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let program = script.to_str().unwrap();
+    for name in [
+        "pre-commit",
+        "post-checkout",
+        "reference-transaction",
+        "post-index-change",
+        "fsmonitor-watchman",
+        "pre-auto-gc",
+    ] {
+        symlink(&script, r.path.join(".git/hooks").join(name)).unwrap();
+    }
+    for key in [
+        "core.fsmonitor",
+        "core.sshCommand",
+        "core.pager",
+        "core.gitProxy",
+        "core.askPass",
+        "core.alternateRefsCommand",
+        "filter.x.clean",
+        "filter.x.smudge",
+        "filter.x.process",
+        "diff.x.textconv",
+        "diff.x.command",
+        "diff.external",
+        "pager.cat-file",
+        "uploadpack.packObjectsHook",
+        "gpg.program",
+    ] {
+        r.git(&["config", key, program]);
+    }
+    for key in [
+        "alias.cat-file",
+        "alias.ls-files",
+        "alias.rev-parse",
+        "credential.helper",
+    ] {
+        r.git(&["config", key, &format!("!{program}")]);
+    }
+    r.file(".git/included", format!("[core]\n fsmonitor = {program}\n"));
+    for (key, value) in [
+        ("include.path", "included"),
+        ("core.hooksPath", ".git/hooks"),
+        ("core.untrackedCache", "true"),
+        ("core.preloadIndex", "true"),
+        ("filter.x.required", "true"),
+        ("gc.auto", "1"),
+        ("maintenance.auto", "true"),
+        ("remote.origin.promisor", "true"),
+        ("extensions.partialClone", "origin"),
+    ] {
+        r.git(&["config", key, value]);
+    }
+    r.git(&["config", "remote.origin.url", &format!("ext::{program}")]);
+    for head in ["HEAD", "WORKTREE"] {
+        let rev = r.prepare(json!({"head":head,"base":base}), 1).unwrap();
+        let code = r.code();
+        let (at, before) = code.snapshots(r.scope(), &rev).unwrap();
+        let rows = r
+            .reader
+            .compare(&at, before.as_ref())
+            .unwrap()
+            .rows("f")
+            .unwrap();
+        assert_eq!(
+            rows.rows.last().unwrap().text,
+            if head == "HEAD" { "two" } else { "three" }
+        );
+        code.pin(r.scope(), 42, &rev).unwrap();
+        code.cleanup(r.scope(), 42).unwrap();
+    }
+    assert!(!marker.exists());
+}
+
+#[test]
+fn schemas_describe_unicode_columns_and_computed_missing_state() {
+    let r = Repo::plain();
+    r.file("file", "aéλz");
+    let schemas = r.code().schemas();
+    assert_eq!(schemas.target["properties"]["missing"]["readOnly"], true);
+    assert_eq!(
+        schemas.anchor["properties"]["columns"]["items"]["minimum"],
+        1
+    );
+    let anchor = r
+        .code()
+        .anchor(
+            r.scope(),
+            None,
+            json!({"path":"file","lines":[1,1],"columns":[2,3]}),
+        )
+        .unwrap();
+    assert_eq!(anchor.quote.as_deref(), Some("éλ"));
 }

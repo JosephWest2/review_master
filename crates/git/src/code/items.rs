@@ -133,10 +133,12 @@ impl Comparison<'_> {
         targets: &[(String, Target)],
         result: &mut ItemChanges,
     ) -> Result<()> {
-        if !self.at.omitted.is_empty() {
-            result
-                .warnings
-                .push(json!({"code":"untracked_omitted","paths":self.at.omitted}));
+        for (side, shot) in [("head", Some(self.at)), ("base", self.base)] {
+            if let Some(shot) = shot
+                && shot.omitted_count > 0
+            {
+                result.warnings.push(json!({"code":"paths_omitted","side":side,"count":shot.omitted_count,"paths":shot.omitted}));
+            }
         }
         if self.base.is_none() {
             return Ok(());
@@ -287,11 +289,15 @@ fn move_lines(
 }
 
 impl Operation<'_> {
-    fn subject(&mut self, revision: Option<&Revision>) -> Result<(Snapshot, Option<Snapshot>)> {
+    fn subject(
+        &mut self,
+        revision: Option<&Revision>,
+        paths: &BTreeSet<String>,
+    ) -> Result<(Snapshot, Option<Snapshot>)> {
         if let Some(r) = revision {
             self.snapshots(r)
         } else {
-            Ok((self.worktree()?, None))
+            Ok((self.standalone(paths)?, None))
         }
     }
     pub(super) fn items(
@@ -302,7 +308,18 @@ impl Operation<'_> {
         symbols: Option<&dyn SymbolResolver>,
     ) -> Result<ItemChanges> {
         ensure!(items.len() <= MAX_FILES, "too many reading list items");
-        let (head, base) = self.subject(revision)?;
+        let mut targets = vec![];
+        let mut range_count = 0;
+        // Read only named files. Batch pack access across the list.
+        for item in items.iter() {
+            self.check()?;
+            let target = Target::parse(&item.target)?;
+            range_count += target.lines.len() + target.base_lines.len();
+            ensure!(range_count <= MAX_FILES, "too many reading list ranges");
+            targets.push((item.id.clone(), target));
+        }
+        let names = targets.iter().map(|(_, t)| t.path.clone()).collect();
+        let (head, base) = self.subject(revision, &names)?;
         let view = Comparison::build(self, &head, base.as_ref())?;
         let previous = match source {
             ItemSource::Inherited(r) | ItemSource::Replacement(r) => Some(r),
@@ -330,16 +347,6 @@ impl Operation<'_> {
         let mut used: BTreeSet<_> = items.iter().chain(existing).map(|i| i.id.clone()).collect();
         let mut next = 1;
         let mut result = ItemChanges::default();
-        let mut targets = vec![];
-        let mut range_count = 0;
-        // Read only named files. Batch pack access across the list.
-        for item in items.iter() {
-            self.check()?;
-            let target = Target::parse(&item.target)?;
-            range_count += target.lines.len() + target.base_lines.len();
-            ensure!(range_count <= MAX_FILES, "too many reading list ranges");
-            targets.push((item.id.clone(), target));
-        }
         let paths: Vec<_> = targets
             .iter()
             .filter(|(_, t)| t.symbol.is_some() || !t.whole() || previous.is_some())
@@ -378,24 +385,39 @@ impl Operation<'_> {
                 t.lines.push([start, end]);
             }
             let prior = prior.get(id);
-            ensure!(
-                !t.missing || previous.is_some() && prior.is_some(),
-                "only carried targets can be missing"
-            );
+            // Only inheritance and the kind's mapped owner items carry computed
+            // state. An echoed agent flag cannot suppress validation or coverage.
+            let before = prior.map(|p| Target::parse(&p.target)).transpose()?;
+            let mapped_owner = previous.is_some()
+                && prior.is_some_and(|p| matches!(p.added_by, Some(core::Author::Human { .. })));
+            if !inherited && !mapped_owner {
+                t.missing = false;
+            }
+            let echoed_missing = before.as_ref().is_some_and(|old| {
+                old.missing
+                    && old.path == t.path
+                    && old.lines == t.lines
+                    && old.base_lines == t.base_lines
+            });
             if let Some(mapping) = &mapping
                 && !t.missing
             {
                 mapping.map(self, t)?;
             }
             if !t.missing && !view.validate(self, t)? {
-                ensure!(inherited, "unknown file or range outside {}", t.path);
+                ensure!(
+                    inherited || echoed_missing,
+                    "unknown file or range outside {}",
+                    t.path
+                );
                 t.missing = true;
             }
-            if let (Some(old), Some(prior)) = (&old, prior) {
-                let before = Target::parse(&prior.target)?;
-                if t.missing || old.content(self, &before)? != view.content(self, t)? {
-                    result.changed.insert(id.clone());
-                }
+            if let (Some(old), Some(before)) = (&old, &before)
+                && (t.missing
+                    || view.entries(&t.path).1.is_some_and(Entry::unavailable)
+                    || old.content(self, before)? != view.content(self, t)?)
+            {
+                result.changed.insert(id.clone());
             }
             item.target = serde_json::to_value(t)?;
         }
@@ -447,9 +469,10 @@ impl Operation<'_> {
                 data,
             });
         }
-        let (head, base) = self.subject(revision)?;
+        let loc: Location = serde_json::from_value(data)?;
+        let (head, base) = self.subject(revision, &BTreeSet::from([loc.target()?.path]))?;
         let view = Comparison::build(self, &head, base.as_ref())?;
-        self.quote(&view, serde_json::from_value(data)?)
+        self.quote(&view, loc)
     }
     fn quote(&mut self, view: &Comparison<'_>, mut loc: Location) -> Result<Anchor> {
         let mut target = loc.target()?;

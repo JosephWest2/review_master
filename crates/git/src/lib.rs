@@ -10,7 +10,7 @@ pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -26,18 +26,30 @@ const MAX_FILES: usize = 100_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
+    /// Empty when the working file exceeded a capture limit. Never a Git id in that case.
     pub id: String,
     pub mode: u32,
     pub size: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+impl Entry {
+    pub fn unavailable(&self) -> bool {
+        self.id.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Snapshot {
     commit: Option<String>,
     tree: String,
     files: BTreeMap<String, Entry>,
     untracked: Vec<String>,
     omitted: Vec<String>,
+    omitted_count: usize,
+    // Keep provenance out of Entry equality: a Git blob and a stored copy
+    // with the same mode and id describe the same file.
+    stored: BTreeSet<String>,
+    raw_filters: BTreeSet<String>,
 }
 
 impl Snapshot {
@@ -52,6 +64,15 @@ impl Snapshot {
     }
     pub fn untracked(&self) -> &[String] {
         &self.untracked
+    }
+    fn omit(&mut self, path: &str) {
+        self.omitted_count += 1;
+        if self.omitted.len() < 32 {
+            self.omitted.push(path.chars().take(4096).collect());
+        }
+    }
+    pub fn omitted_count(&self) -> usize {
+        self.omitted_count
     }
     pub fn omitted(&self) -> &[String] {
         &self.omitted
@@ -81,9 +102,16 @@ impl SnapshotStore for DirectoryStore {
     fn put(&self, id: &str, bytes: &[u8]) -> Result<()> {
         ensure!(bytes.len() <= MAX_OUTPUT, "snapshot object too large");
         let path = self.path(id)?;
+        if path.try_exists()? {
+            return Ok(());
+        }
         let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
         tmp.write_all(bytes)?;
-        tmp.persist(path)?;
+        if let Err(e) = tmp.persist_noclobber(path)
+            && e.error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
         Ok(())
     }
     fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>> {

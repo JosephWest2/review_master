@@ -22,6 +22,7 @@ pub enum Notice {
     LineEndings,
     Submodule,
     Lfs(u64),
+    RawFilter,
     RenameLimit,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -117,7 +118,9 @@ impl<'a> Comparison<'a> {
         for (path, entry) in &old.files {
             op.check()?;
             if !at.files.contains_key(path) {
-                deleted.entry(&entry.id).or_default().push(path);
+                if !entry.unavailable() {
+                    deleted.entry(&entry.id).or_default().push(path);
+                }
                 view.changes.insert(
                     path.clone(),
                     Change {
@@ -130,7 +133,7 @@ impl<'a> Comparison<'a> {
         for (path, entry) in &at.files {
             op.check()?;
             let status = match old.files.get(path) {
-                Some(before) if before == entry => continue,
+                Some(before) if !entry.unavailable() && before == entry => continue,
                 Some(_) => Status::Modified,
                 None => {
                     if let Some(from) = deleted.get_mut(&entry.id).and_then(Vec::pop) {
@@ -240,6 +243,17 @@ impl<'a> Comparison<'a> {
             after: after.cloned(),
             ..Default::default()
         };
+        let path = self.canonical(path);
+        let previous = self
+            .changes
+            .get(path)
+            .and_then(|c| c.previous.as_deref())
+            .unwrap_or(path);
+        if self.at.raw_filters.contains(path)
+            || self.base.is_some_and(|s| s.raw_filters.contains(previous))
+        {
+            result.notices.push(Notice::RawFilter);
+        }
         let data = |entry: Option<&Entry>| -> &[u8] {
             entry
                 .and_then(|e| op.blobs.get(&e.id))
@@ -248,7 +262,7 @@ impl<'a> Comparison<'a> {
         let a = data(before);
         let b = data(after);
         for entry in [before, after].into_iter().flatten() {
-            if entry.size > MAX_DIFF as u64 {
+            if entry.unavailable() || entry.size > MAX_DIFF as u64 {
                 result.notices.push(Notice::Large);
                 return Ok(result);
             }

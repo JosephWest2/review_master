@@ -76,9 +76,12 @@ impl Operation<'_> {
         let key = hash(&bytes, gix_hash::Kind::Sha256)?;
         self.reader.store.put(&key, &bytes)?;
         self.check()?;
-        Ok(
-            json!({"requested":requested,"commit":snapshot.commit,"tree":snapshot.tree,"manifest":key}),
-        )
+        let mut value = json!({"requested":requested,"commit":snapshot.commit,"tree":(!snapshot.tree.is_empty()).then_some(&snapshot.tree),"manifest":key});
+        if snapshot.omitted_count > 0 || snapshot.commit.is_none() {
+            value["omitted"] = json!(snapshot.omitted);
+            value["omitted_count"] = json!(snapshot.omitted_count);
+        }
+        Ok(value)
     }
     fn read(&mut self, value: &Value) -> Result<Snapshot> {
         let key = value["manifest"]
@@ -132,10 +135,12 @@ impl Operation<'_> {
         let mut after = self.save(&head, &req.head)?;
         if head.commit.is_none() {
             after["untracked"] = json!(head.untracked);
-            after["omitted"] = json!(head.omitted);
         }
         Ok(Prepared {
-            identity: head.omitted.is_empty().then_some(head.tree),
+            identity: (head.omitted_count == 0
+                && !head.tree.is_empty()
+                && head.raw_filters.is_empty())
+            .then_some(head.tree),
             payload: json!({"head":after,"base":base}),
             ..Default::default()
         })
@@ -148,10 +153,10 @@ impl Kind for Code {
     }
     fn schemas(&self) -> Schemas {
         let ranges = json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}});
-        let target = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"lines":ranges,"base_lines":ranges,"symbol":{"type":"string"}}});
+        let target = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"lines":ranges,"base_lines":ranges,"symbol":{"type":"string"},"missing":{"type":"boolean","readOnly":true}}});
         Schemas {
             payload: json!({"type":"object","required":["head"],"properties":{"head":{"type":"string"},"base":{"type":["string","null"]},"compare":{"enum":["merge_base","direct"]}}}),
-            anchor: json!({"type":["object","null"],"properties":{"path":{"type":"string"},"side":{"enum":["head","base"]},"lines":{"type":"array","minItems":2,"maxItems":2}}}),
+            anchor: json!({"type":["object","null"],"properties":{"path":{"type":"string"},"side":{"enum":["head","base"]},"lines":ranges["items"],"columns":ranges["items"]}}),
             target,
             response: json!({"type":"null"}),
         }
@@ -233,14 +238,22 @@ impl Kind for Code {
                 refs.push((role, id.to_owned()));
             }
         }
-        self.reader(scope)
-            .and_then(|r| {
-                r.operation()
-                    .update_refs(review, Some((revision.number, refs)))
-            })
+        if refs.is_empty() {
+            return Ok(());
+        }
+        if !Path::new(scope).try_exists()? {
+            return Err(core::Error::Permanent("repository no longer exists".into()));
+        }
+        let reader = self.reader(scope).map_err(invalid)?;
+        let mut op = reader.operation();
+        op.check_pins(&refs)?;
+        op.update_refs(review, Some((revision.number, refs)))
             .map_err(invalid)
     }
     fn cleanup(&self, scope: &str, review: Id) -> core::Result<()> {
+        if !Path::new(scope).try_exists().map_err(core::Error::Io)? {
+            return Ok(());
+        }
         self.reader(scope)
             .and_then(|r| r.operation().update_refs(review, None))
             .map_err(invalid)

@@ -221,7 +221,14 @@ impl Store {
             if keep.is_empty() {
                 kind.prepare_items(&list.scope, None, ItemSource::New, &mut list.items)?;
             } else {
-                merge_reader_items(kind.as_ref(), &list.scope, None, &mut list.items, &keep)?;
+                merge_reader_items(
+                    kind.as_ref(),
+                    &list.scope,
+                    None,
+                    &mut list.items,
+                    &keep,
+                    &keep,
+                )?;
             }
             validate_items(&list.items)?;
             attribute(&mut list.items, &keep, &author);

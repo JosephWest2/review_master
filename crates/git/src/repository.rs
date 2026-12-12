@@ -1,14 +1,16 @@
 use super::*;
 use anyhow::{anyhow, bail};
 use gix_hash::Kind;
-use rustix::fs::{Mode, OFlags, openat, readlinkat};
-use std::{collections::BTreeSet, io::ErrorKind, os::unix::fs::PermissionsExt};
+use rustix::fs::{Mode, OFlags};
+use std::io::ErrorKind;
+
+mod worktree;
 
 pub(super) fn path_ok(path: &str) -> Result<()> {
     ensure!(
         !path.is_empty()
             && path.len() <= 4096
-            && !path.contains(['\0', '\\'])
+            && !path.contains('\0')
             && path
                 .split('/')
                 .all(|s| !matches!(s, "" | "." | "..") && !s.eq_ignore_ascii_case(".git")),
@@ -35,10 +37,10 @@ fn lines(ids: &[String]) -> Result<Vec<u8>> {
 }
 fn header(line: &str, id: &str, kind: &str) -> Result<usize> {
     let mut fields = line.split(' ');
-    ensure!(
-        fields.next() == Some(id) && fields.next() == Some(kind),
-        "missing local {kind} {id}"
-    );
+    ensure!(fields.next() == Some(id), "unexpected object id");
+    let actual = fields.next().context("missing object type")?;
+    ensure!(actual != "missing", "missing local {kind} {id}");
+    ensure!(actual == kind, "expected {kind} {id}, found {actual}");
     Ok(fields.next().context("missing object size")?.parse()?)
 }
 
@@ -122,13 +124,21 @@ impl Operation<'_> {
     }
 
     pub(super) fn commit(&mut self, id: &str) -> Result<Snapshot> {
+        self.commit_paths(id, None)
+    }
+
+    fn commit_paths(&mut self, id: &str, only: Option<&BTreeSet<String>>) -> Result<Snapshot> {
         let commit = self.batch(&[id.to_owned()], "commit", MAX_FILE + 128)?;
         let tree = gix_object::CommitRefIter::from_bytes(&commit[0], hash_kind(id))
             .tree_id()
             .map_err(|e| anyhow!("{e}"))?
             .to_string();
         let mut pending = vec![(String::new(), tree.clone())];
-        let mut files = BTreeMap::new();
+        let mut shot = Snapshot {
+            commit: Some(id.to_owned()),
+            tree: tree.clone(),
+            ..Default::default()
+        };
         let mut seen = BTreeSet::new();
         while !pending.is_empty() {
             self.check()?;
@@ -137,18 +147,31 @@ impl Operation<'_> {
             for ((prefix, _), data) in std::mem::take(&mut pending).into_iter().zip(trees) {
                 for entry in gix_object::TreeRefIter::from_bytes(&data, hash_kind(id)) {
                     let entry = entry.map_err(|e| anyhow!("{e}"))?;
-                    let name = std::str::from_utf8(entry.filename)?;
-                    ensure!(!name.contains('/'), "unsafe tree component");
+                    let name = String::from_utf8_lossy(entry.filename);
                     let path = format!("{prefix}{name}");
-                    path_ok(&path)?;
                     self.charge(path.len())?;
+                    if matches!(name, std::borrow::Cow::Owned(_))
+                        || name.contains('/')
+                        || path_ok(&path).is_err()
+                    {
+                        shot.omit(&path);
+                        continue;
+                    }
                     ensure!(seen.insert(path.clone()), "duplicate tree entry");
                     ensure!(seen.len() <= MAX_FILES, "tree entry limit exceeded");
                     let oid = entry.oid.to_string();
                     if entry.mode.is_tree() {
-                        pending.push((format!("{path}/"), oid));
-                    } else {
-                        files.insert(
+                        let directory = format!("{path}/");
+                        if only.is_none_or(|paths| {
+                            paths
+                                .range(directory.clone()..)
+                                .next()
+                                .is_some_and(|p| p.starts_with(&directory))
+                        }) {
+                            pending.push((directory, oid));
+                        }
+                    } else if only.is_none_or(|paths| paths.contains(&path)) {
+                        shot.files.insert(
                             path,
                             Entry {
                                 id: oid,
@@ -160,7 +183,13 @@ impl Operation<'_> {
                 }
             }
         }
-        // Check availability and sizes, without materialising any file contents.
+        self.sizes(&mut shot.files)?;
+        Ok(shot)
+    }
+
+    // Query metadata only, including for unchanged index entries whose
+    // checkout size can differ from the canonical blob size.
+    fn sizes(&mut self, files: &mut BTreeMap<String, Entry>) -> Result<()> {
         let ids: Vec<_> = files
             .values()
             .filter(|e| e.mode != 0o160000)
@@ -179,13 +208,7 @@ impl Operation<'_> {
             }
         }
         self.check()?;
-        Ok(Snapshot {
-            commit: Some(id.to_string()),
-            tree,
-            files,
-            untracked: vec![],
-            omitted: vec![],
-        })
+        Ok(())
     }
 
     pub(super) fn load<'b>(
@@ -197,13 +220,14 @@ impl Operation<'_> {
         let mut total = 0;
         for entry in entries {
             self.check()?;
-            if entry.size > MAX_DIFF as u64
+            if entry.unavailable()
+                || entry.size > MAX_DIFF as u64
                 || entry.mode == 0o160000
                 || self.blobs.contains_key(&entry.id)
             {
                 continue;
             }
-            if shot.commit.is_none() {
+            if shot.stored.contains(&entry.id) {
                 let data = self.reader.store.get(&entry.id, MAX_DIFF)?;
                 self.charge(data.len())?;
                 ensure!(
@@ -225,10 +249,13 @@ impl Operation<'_> {
     }
 
     // Encode each directory bottom-up, including Git's special ordering
-    // for tree names. This gives gate checks the exact tree identity of
-    // a future commit without invoking write-tree or writing any objects.
+    // for tree names. This describes the capture. A later commit may use
+    // different filters, attributes or a different selection of files.
     fn tree_id(&self, files: &BTreeMap<String, Entry>, kind: Kind) -> Result<String> {
         use gix_object::{Tree, WriteTo, tree};
+        if files.values().any(Entry::unavailable) {
+            return Ok(String::new());
+        }
         let mut dirs = BTreeMap::from([("", Tree::empty())]);
         for (path, entry) in files {
             self.check()?;
@@ -272,166 +299,6 @@ impl Operation<'_> {
         }
         bail!("missing root tree")
     }
-
-    pub(super) fn worktree(&mut self) -> Result<Snapshot> {
-        let root = &self.reader.root;
-        let plain = !root.join(".git").try_exists()?;
-        reject_link(&root.join(".git"))?;
-        let mut files = BTreeMap::new();
-        let mut tracked = BTreeSet::new();
-        let mut untracked = Vec::new();
-        let mut omitted = Vec::new();
-        let mut candidates = Vec::new();
-        let mut kind = Kind::Sha1;
-        if !plain {
-            if self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
-                kind = Kind::Sha256;
-            }
-            let mut cmd = self.command();
-            cmd.env("GIT_WORK_TREE", root)
-                .args(["ls-files", "--stage", "-z"]);
-            let index = String::from_utf8(self.run(cmd, &[], MAX_OUTPUT)?)?;
-            for record in index.split_terminator('\0') {
-                self.check()?;
-                let (meta, path) = record.split_once('\t').context("invalid index record")?;
-                path_ok(path)?;
-                let mut fields = meta.split(' ');
-                let mode = fields.next().unwrap_or_default();
-                let id = fields.next().context("missing index id")?;
-                ensure!(fields.next() == Some("0"), "unmerged index entry {path}");
-                check_id(id)?;
-                ensure!(
-                    tracked.insert(path.to_owned()) && tracked.len() <= MAX_FILES,
-                    "duplicate or excessive index entries"
-                );
-                if mode == "160000" {
-                    files.insert(
-                        path.into(),
-                        Entry {
-                            mode: 0o160000,
-                            id: id.into(),
-                            size: 0,
-                        },
-                    );
-                } else {
-                    candidates.push((path.to_owned(), false));
-                }
-            }
-        } else {
-            ensure!(
-                !(root.join("HEAD").is_file() && root.join("objects").is_dir()),
-                "bare repository has no working tree"
-            );
-        }
-        // Supply a temporary, empty index for a plain directory. Git applies
-        // nested ignore rules without creating a .git or touching the source.
-        let mut cmd = self.command();
-        let temp;
-        if plain {
-            temp = tempfile::tempdir()?;
-            for name in ["objects", "refs"] {
-                fs::create_dir(temp.path().join(name))?;
-            }
-            fs::write(temp.path().join("HEAD"), b"ref: refs/heads/main\n")?;
-            cmd.env("GIT_DIR", temp.path());
-        }
-        cmd.env("GIT_WORK_TREE", root)
-            .args(["ls-files", "--others", "--exclude-standard", "-z"]);
-        let others = String::from_utf8(self.run(cmd, &[], MAX_OUTPUT)?)?;
-        for path in others.split_terminator('\0') {
-            self.check()?;
-            path_ok(path)?;
-            ensure!(
-                files.len() + candidates.len() < MAX_FILES,
-                "file count limit exceeded"
-            );
-            candidates.push((path.into(), !plain));
-        }
-        let dir = fs::File::open(root)?;
-        for (path, extra) in candidates {
-            self.check()?;
-            if extra && (untracked.len() >= 1000 || self.bytes >= MAX_BYTES) {
-                omitted.push(path);
-                continue;
-            }
-            let limit = if extra { 1 << 20 } else { MAX_FILE };
-            let (mode, bytes) = match disk_file(&dir, &path, limit) {
-                Ok(Some(pair)) => pair,
-                Ok(None) if extra => {
-                    omitted.push(path);
-                    continue;
-                }
-                Ok(None) => bail!("file exceeds snapshot size limit: {path}"),
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(e) => return Err(e).with_context(|| format!("cannot safely open {path}")),
-            };
-            if extra && bytes.len() > MAX_BYTES - self.bytes {
-                omitted.push(path);
-                continue;
-            }
-            self.charge(bytes.len())?;
-            let id = hash(&bytes, kind)?;
-            self.reader.store.put(&id, &bytes)?;
-            if extra {
-                untracked.push(path.clone());
-            }
-            files.insert(
-                path,
-                Entry {
-                    mode,
-                    id,
-                    size: bytes.len() as u64,
-                },
-            );
-        }
-        let tree = self.tree_id(&files, kind)?;
-        self.check()?;
-        Ok(Snapshot {
-            commit: None,
-            tree,
-            files,
-            untracked,
-            omitted,
-        })
-    }
-}
-
-// Resolve one component at a time relative to already-open directories.
-// A symlink contributes its link text, never bytes from its destination.
-fn disk_file(root: &fs::File, path: &str, limit: usize) -> std::io::Result<Option<(u32, Vec<u8>)>> {
-    let mut dir = root.try_clone()?;
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let mut parts = path.split('/').peekable();
-    while let Some(name) = parts.next() {
-        if parts.peek().is_some() {
-            dir = openat(&dir, name, flags | OFlags::DIRECTORY, Mode::empty())?.into();
-            continue;
-        }
-        let file: fs::File = match openat(&dir, name, flags, Mode::empty()) {
-            Ok(fd) => fd.into(),
-            Err(rustix::io::Errno::LOOP) => {
-                let bytes = readlinkat(&dir, name, Vec::new())?.into_bytes();
-                return Ok(Some((0o120000, bytes)));
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(std::io::Error::other("expected a regular file"));
-        }
-        if metadata.len() > limit as u64 {
-            return Ok(None);
-        }
-        let mut bytes = Vec::new();
-        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-        let mode = if metadata.permissions().mode() & 0o100 != 0 {
-            0o100755
-        } else {
-            0o100644
-        };
-        return Ok((bytes.len() <= limit).then_some((mode, bytes)));
-    }
-    Err(std::io::Error::other("empty path"))
 }
 
 impl Operation<'_> {
@@ -463,6 +330,24 @@ impl Operation<'_> {
             reject_link(&common.join(name))?;
         }
         Ok(common)
+    }
+
+    pub(super) fn check_pins(&mut self, refs: &[(&str, String)]) -> rvw_core::Result<()> {
+        let ids: Vec<_> = refs.iter().map(|(_, id)| id.clone()).collect();
+        let input = lines(&ids).map_err(|e| rvw_core::Error::Permanent(e.to_string()))?;
+        let response = self
+            .git(&["cat-file", "--batch-check"], &input, 4096)
+            .map_err(|e| rvw_core::Error::Invalid(format!("{e:#}")))?;
+        let response = String::from_utf8_lossy(&response);
+        for (id, line) in ids.iter().zip(response.lines()) {
+            if line == format!("{id} missing") {
+                return Err(rvw_core::Error::Permanent(format!(
+                    "missing local commit {id}"
+                )));
+            }
+            header(line, id, "commit").map_err(|e| rvw_core::Error::Invalid(e.to_string()))?;
+        }
+        Ok(())
     }
 
     pub(super) fn update_refs(
@@ -588,4 +473,12 @@ pub(super) fn validate_root(root: &Path) -> Result<()> {
         Err(e) => return Err(e.into()),
     }
     Ok(())
+}
+
+#[test]
+fn wrong_object_type_is_distinct_from_a_missing_object() {
+    let msg = header("abc blob 12", "abc", "tree")
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("blob") && msg.contains("tree") && !msg.contains("missing"));
 }
