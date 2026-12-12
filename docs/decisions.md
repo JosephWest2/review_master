@@ -31,6 +31,7 @@ here. The table gives the state of each.
 | D23 | Changes from the outside review of 2026-12-11 | Proposed |
 | D24 | Solid code, a plain header and a curated reading list | From the owner 2026-12-11. Two placements still open |
 | D25 | One list of everything, and plain comment and question boxes | From the owner 2026-12-11. Rail or launcher still open. Dropping intents from the model is proposed |
+| D26 | A right panel that can be put away | From the owner 2026-12-11. What goes where is still open |
 
 ## D1: Application shell
 
@@ -1012,7 +1013,7 @@ how you move between reviews and repositories.
 | --- | --- |
 | Code | Nothing is inserted between lines of code. Threads, drafts, questions and annotations are markers beside their lines, and what they hold opens over the code. |
 | Marks strip | The right edge shows the whole file zoomed out with a coloured mark for each annotation, comment and question. Clicking a mark goes to it. |
-| Right panel | There is none. The note is the only thing in it that was wanted. The lists of threads and of annotations in a file are dropped. |
+| Right panel | The lists of threads and of annotations in a file are dropped. The note is the only thing in the old panel that was wanted. (The panel itself returned in [D26](#d26-a-right-panel-that-can-be-put-away).) |
 | Header | Title, blocking or not, and the response options. No counters for priorities, unlisted files or must-fix threads, and no sign of whether an agent is listening. |
 | File explorer | Shows every file, with added, modified and deleted marked when there is a comparison. |
 | Reading list | Curated: written by an agent, or added to by you. Nothing is put into it automatically from the diff, so there are no unlisted items. Operations to add to a list are wanted in the CLI and MCP. Putting a whole diff into a list is possible on request and is not the default. |
@@ -1072,4 +1073,28 @@ list above the fold. Nothing in the stored statuses changes.
 - **Exploring.** With the rail, a repository you are exploring is one more item in the list and
   leaves it when you resolve it. With the launcher, exploring starts from the repository list and
   is not an item among the reviews.
+
+## D26: A right panel that can be put away
+
+**Status.** From the owner, 2026-12-11, after seeing rounds 2 and 3 of the
+[mockups](mockups/README.md) with no right panel. What goes where is still open.
+
+**Decided.**
+
+- There is a right panel, and it can be put away. The left panel can be put away too.
+- Three things need a home:
+  - **A chat with the assistant.** This is also how a reading list gets written when there is
+    none: you ask for one.
+  - **The note for the open file or item**, for example an agent's overview of the file.
+  - **The summary of the whole review.**
+- The panel does not get back the lists of threads and annotations that
+  [D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list) dropped.
+
+**Still open.** Where the note and the summary sit. The owner's ideas for the summary: pointing
+at or clicking the title shows it, or a card at the top right that is shown by default and can be
+hidden. Round 4 draws three arrangements.
+
+**What this needs from the model.** A review needs a summary field, written by the submitting
+agent, beside its title. The assistant needs an operation that writes or adds to a reading list,
+which is the same operation issue #17 adds for agents and for the reader.
 
