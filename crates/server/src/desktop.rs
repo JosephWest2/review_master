@@ -77,6 +77,10 @@ impl Api {
     pub async fn open_window(&self, target: &str) -> bool {
         let path = if target.is_empty() {
             "/".to_owned()
+        } else if target.starts_with("view=vw_") {
+            // From the launcher or an exploration, a fragment alone is
+            // same-document navigation and skips the window handshake.
+            format!("/?view#{target}")
         } else if target.starts_with("explore=") {
             format!("/#{target}")
         } else {

@@ -1,0 +1,69 @@
+.marker.annotation {
+  --amber: #c5a2ff;
+}
+.code .marker.annotation {
+  border-radius: 50%;
+}
+.code .marker.annotation::after {
+  display: none;
+}
+.code :where(.marker) + .marker.annotation {
+  left: 1.35rem;
+}
+.threadMarks .marker:not(.annotation) {
+  width: calc(60% - 3px);
+}
+.threadMarks .marker.annotation {
+  width: 40%;
+  left: 60%;
+}
+.annotationBox .contents section {
+  padding: 1rem;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--edge);
+}
+.annotationBox b {
+  color: #c5a2ff;
+}
+.agentBanner,
+.narration {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  background: var(--raised);
+  border-bottom: 1px solid var(--edge);
+  padding: 0.4rem 1rem;
+  max-height: 18vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.agentBanner span,
+.narration b {
+  color: var(--blue);
+}
+.agentBanner button {
+  margin-left: auto;
+}
+.agentBanner .markdown,
+.narration .markdown,
+.locations .markdown {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+.locations .markdown > * {
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.results button.agentPlace {
+  grid-template-columns: minmax(0, 1fr) 5rem minmax(0, 2fr) 9rem;
+}
+.results button.agentPlace:disabled {
+  opacity: 0.8;
+  cursor: default;
+}
+.results button.agentPlace:disabled small:last-child {
+  color: var(--amber);
+}

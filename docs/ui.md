@@ -575,6 +575,14 @@ can see that a file has annotations or comments without scrolling through it. Ea
 own colour: annotations purple, comments yellow, questions another colour. Clicking a mark in the
 strip goes to its line. There is no separate list of the threads or annotations in a file.
 
+An agent's location list opens below the code without moving the reader. `F8` and `Shift-F8`
+step through verified places. A tour adds the current stop's narration beside the code.
+A single untitled place opens directly and goes into jump history. `Alt-Left` returns to
+the earlier position. Use `n` to toggle annotations, or search for a set by name in the
+command palette to hide it or step through it. The marker previews the note and opens it
+over the code. The footer gives access to unverified notes without pointing to a guessed
+location. Each list, tour and note identifies its agent and caller session.
+
 With no review open, `c` works the same way. The comment belongs to the repository, it goes out
 at once, and the next agent that works there picks it up
 ([review-model.md](review-model.md#comments-with-no-review), proposed).

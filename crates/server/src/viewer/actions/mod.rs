@@ -1,0 +1,335 @@
+//! Browser reports describe the last displayed snapshot. Shows are queued per
+//! window until acknowledged. Only annotations survive the daemon.
+mod locations;
+mod windows;
+
+use super::*;
+use crate::{dispatch::review, operations::Action};
+use locations::{Place, places};
+use serde_json::json;
+use std::{collections::BTreeMap, io::Write, path::PathBuf};
+use windows::Window;
+pub(super) use windows::Windows;
+
+fn filters(previous: &Value, patch: Option<&Value>) -> Result<Value> {
+    let mut next = previous.clone();
+    let Some(patch) = patch else { return Ok(next) };
+    if patch.is_null() {
+        return Ok(json!({}));
+    }
+    for (key, value) in patch
+        .as_object()
+        .ok_or_else(|| invalid("Expected file filters or null"))?
+    {
+        match key.as_str() {
+            "include" | "exclude" if value.is_string() => {
+                tree::pattern(key, value.as_str().unwrap())?;
+            }
+            "contains" if value.as_str().is_some_and(|s| s.len() <= 4096) => {}
+            "changed" if value.is_boolean() => {}
+            "include" | "exclude" | "contains" | "changed" if value.is_null() => {}
+            _ => {
+                return Err(invalid(
+                    "Expected include and exclude patterns, contains text or a changed flag",
+                ));
+            }
+        }
+        if value.is_null() || value == false || value == "" {
+            next.as_object_mut().unwrap().remove(key);
+        } else {
+            next[key] = value.clone();
+        }
+    }
+    Ok(next)
+}
+
+fn reference(value: &Value) -> Value {
+    if value == "working-tree" {
+        json!("WORKTREE")
+    } else {
+        value.clone()
+    }
+}
+fn name(side: &Value) -> Value {
+    if side.is_null() {
+        json!("none")
+    } else if side["requested"] == "WORKTREE" {
+        json!("working-tree")
+    } else {
+        side["requested"].clone()
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Set {
+    agent: String,
+    session: String,
+    snapshot: Value,
+    notes: Vec<Place>,
+}
+type Sets = BTreeMap<String, Set>;
+
+fn read_sets(path: &PathBuf) -> Result<Sets> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|_| invalid("Cannot read annotation sets"))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Sets::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+impl Api {
+    fn sets_path(&self, repo: &str, shot: &Value) -> PathBuf {
+        let id = blake3::hash(json!([repo, shot["review_id"]]).to_string().as_bytes());
+        self.directory
+            .join("annotations")
+            .join(id.to_hex().as_str())
+    }
+    async fn update_set(
+        &self,
+        path: PathBuf,
+        key: String,
+        session: String,
+        set: Option<Set>,
+    ) -> Result<()> {
+        tokio::task::spawn_blocking(move || {
+            let mut sets = read_sets(&path)?;
+            if sets
+                .get(&key)
+                .is_some_and(|existing| existing.session != session)
+            {
+                return Err(invalid("Choose a set name belonging to this session"));
+            }
+            if let Some(set) = set {
+                sets.insert(key, set);
+            } else {
+                sets.remove(&key);
+            }
+            let directory = path.parent().unwrap();
+            std::fs::create_dir_all(directory)?;
+            let mut file = tempfile::NamedTempFile::new_in(directory)?;
+            file.write_all(&json(sets)?)?;
+            file.as_file().sync_all()?;
+            file.persist(path).map_err(|e| Error::Io(e.error))?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+    async fn checked_sets(&self, shot: Value) -> Result<Value> {
+        let (repo, rev) = self.subject(&shot).await?;
+        let path = self.sets_path(&repo, &shot);
+        let sets = tokio::task::spawn_blocking(move || read_sets(&path))
+            .await
+            .map_err(|_| Error::Panic)??;
+        let mut groups = vec![];
+        let mut places = vec![];
+        for (key, set) in sets {
+            let len = set.notes.len();
+            places.extend(set.notes);
+            groups.push((
+                len,
+                json!({"set":key,"agent":set.agent,"session":set.session,"snapshot":set.snapshot}),
+            ));
+        }
+        let mut notes = self.check_places(repo, rev, places).await?.into_iter();
+        let mut result = vec![];
+        for (len, mut set) in groups {
+            set["notes"] = Value::Array(notes.by_ref().take(len).collect());
+            result.push(set);
+        }
+        Ok(Value::Array(result))
+    }
+    async fn subject(&self, shot: &Value) -> Result<(String, Revision)> {
+        let mut fields = shot
+            .as_object()
+            .ok_or_else(|| invalid("Expected a displayed snapshot"))?
+            .clone();
+        self.viewer_subject(&mut fields).await
+    }
+
+    async fn pick(&self, from: &Value, input: &Value) -> Result<Value> {
+        if input.get("at").is_none() && input.get("compare").is_none() {
+            return Ok(from.clone());
+        }
+        let mut capture = json!({"from":from});
+        if let Some(at) = input.get("at") {
+            capture["at"] = reference(at);
+        }
+        // The selector identifies the revision for comments. Keep the saved
+        // head itself unchanged so the viewer can verify the comparison.
+        let mut base_revision = from["base_revision"].as_u64();
+        if let Some(compare) = input.get("compare") {
+            base_revision = None;
+            let n = compare.as_u64().or_else(|| compare.as_str()?.parse().ok());
+            if compare == "none" {
+                capture["compare"] = Value::Null;
+            } else if !from["review_id"].is_null() && (compare == "base" || n.is_some()) {
+                let mut restore =
+                    json!({"review_id":from["review_id"],"revision":from["revision"]});
+                if let Some(n) = n {
+                    if n == 0 || n >= from["revision"].as_u64().unwrap_or(0) {
+                        return Err(invalid("Choose an earlier review revision"));
+                    }
+                    restore["base_revision"] = json!(n);
+                    base_revision = Some(n);
+                }
+                capture["restore"] = restore;
+            } else if compare.is_string() {
+                capture["compare"] = reference(compare);
+            } else {
+                return Err(invalid("Choose a comparison"));
+            }
+        }
+        let mut result = self.explore(capture).await?;
+        result.as_object_mut().unwrap().remove("changed");
+        if !from["review_id"].is_null() {
+            result["review_id"] = from["review_id"].clone();
+            result["revision"] = from["revision"].clone();
+            if let Some(n) = base_revision {
+                result["base_revision"] = json!(n);
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) async fn viewer_action(
+        &self,
+        action: Action,
+        session: String,
+        v: Value,
+    ) -> Result<Value> {
+        let review_id = &v["review_id"];
+        let (repo, latest) = match (v["repo"].as_str(), v.get("review_id")) {
+            (Some(path), None) => (self.scope(path, Action::GetList).await?, None),
+            (None, Some(id)) => {
+                let review = self.store.get_review(review(id)?).await?.review;
+                (review.scope, Some(review.latest_revision))
+            }
+            _ => return Err(invalid("Give either repo or review_id")),
+        };
+        let windows = &self.viewer.actions;
+        // Serialize producers so successive picker/filter patches compose
+        // even before a renderer has acknowledged the first one.
+        let _write = windows.writer.lock().await;
+        let existing = windows.select(&repo, review_id, v["view"].as_str())?;
+        let opening = existing.is_none();
+        let window = if let Some(w) = existing {
+            w
+        } else {
+            let shot = if let Some(revision) = latest {
+                json!({"review_id":v["review_id"],"revision":revision})
+            } else {
+                let mut input = json!({"repo":repo});
+                if let Some(at) = v.get("at") {
+                    input["at"] = reference(at);
+                }
+                if let Some(compare) = v.get("compare") {
+                    input["compare"] = if compare == "none" {
+                        Value::Null
+                    } else {
+                        reference(compare)
+                    };
+                }
+                let capture = self.explore(input).await?;
+                json!({"exploration_id":capture["exploration_id"]})
+            };
+            Window::new(repo.clone(), shot)?
+        };
+        let from = &window.context["snapshot"];
+        let shot = if opening && latest.is_none() {
+            from.clone()
+        } else {
+            self.pick(from, &v).await?
+        };
+        let (scope, rev) = self.subject(&shot).await?;
+        if scope != repo {
+            return Err(invalid("The window has switched repository"));
+        }
+        let files = filters(&window.context["files"], v.get("files"))?;
+        let mut result = window.context.clone();
+        windows::update_context(&mut result, shot.clone(), files.clone());
+        result["view"] = json!(window.id);
+        result["opening"] = json!(opening);
+        result["repo"] = json!(repo);
+        result["at"] = name(&rev.payload["head"]);
+        result["compare"] = shot["base_revision"]
+            .as_u64()
+            .map_or_else(|| name(&rev.payload["base"]), Value::from);
+        result["head_commit"] = rev.payload["head"]["commit"].clone();
+        result["base_commit"] = rev.payload["base"]["commit"].clone();
+        let mut command = None;
+        let agent = v["agent"].as_str().unwrap_or(&session).to_owned();
+        if agent.trim().is_empty() {
+            return Err(invalid("Give an agent name or omit it to use the session"));
+        }
+        if action == Action::Show {
+            let tour = v["tour"] == true;
+            let list = if let Some(input) = v.get("locations") {
+                places(input, false, tour)?
+            } else if !tour
+                && ["at", "compare", "files"]
+                    .iter()
+                    .any(|k| v.get(*k).is_some())
+            {
+                vec![]
+            } else {
+                return Err(invalid("Give locations or a picker or filter change"));
+            };
+            let checked = self.check_places(repo.clone(), rev, list).await?;
+            result["locations"] = json!(checked);
+            let mut message = json!({"agent":agent,"session":session,"title":v["title"],"tour":tour,
+                "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some()});
+            // Make the first screen one delivery. Later rows use the same
+            // Markdown renderer on demand when the list scrolls.
+            command = Some(
+                tokio::task::spawn_blocking(move || {
+                    if let Some(title) = message["title"].as_str() {
+                        message["title_events"] = Value::Array(markdown::events(title)?);
+                    }
+                    for place in message["locations"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .take(48)
+                    {
+                        if let Some(reason) = place["reason"]
+                            .as_str()
+                            .or_else(|| place["narration"].as_str())
+                        {
+                            place["events"] = Value::Array(markdown::events(reason)?);
+                        }
+                    }
+                    Ok::<_, Error>(message)
+                })
+                .await
+                .map_err(|_| Error::Panic)??,
+            );
+        } else if action == Action::Annotate {
+            let key = v["set"].as_str().unwrap();
+            if key.trim().is_empty() || (v["clear"] == true) == v.get("notes").is_some() {
+                return Err(invalid("Name the set and give notes or clear:true"));
+            }
+            let set = if v["clear"] == true {
+                result["notes"] = json!([]);
+                None
+            } else {
+                let notes = places(&v["notes"], true, false)?;
+                result["notes"] = json!(self.check_places(repo.clone(), rev, notes.clone()).await?);
+                Some(Set {
+                    agent,
+                    session: session.clone(),
+                    snapshot: shot.clone(),
+                    notes,
+                })
+            };
+            self.update_set(self.sets_path(&repo, &shot), key.into(), session, set)
+                .await?;
+            result["set"] = json!(key);
+            windows.notes_changed();
+        }
+        windows.publish(window, opening, command, shot, files)?;
+        Ok(result)
+    }
+}

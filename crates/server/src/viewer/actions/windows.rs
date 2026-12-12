@@ -1,0 +1,305 @@
+use super::*;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+fn empty_context(shot: Value) -> Value {
+    json!({"snapshot":shot,"files":{},"file":null,"note":null,"visible":null,"selection":null,"target":null})
+}
+
+// Picker and filter changes compose immediately. Only the viewer can supply
+// file and pointer details for a different snapshot.
+pub(super) fn update_context(context: &mut Value, shot: Value, files: Value) {
+    if context["snapshot"] != shot {
+        *context = empty_context(shot);
+    }
+    context["files"] = files;
+}
+
+#[derive(Clone)]
+pub(super) struct Window {
+    pub id: String,
+    pub context: Value,
+    repo: String,
+    browser: Option<i64>,
+    used: Instant,
+    seen: Instant,
+    reported: u64,
+    last: u64,
+    queue: VecDeque<Arc<Value>>,
+}
+
+impl Window {
+    pub fn new(repo: String, shot: Value) -> Result<Self> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(|_| invalid("Cannot allocate a window handle"))?;
+        Ok(Self {
+            id: format!("vw_{:032x}", u128::from_le_bytes(bytes)),
+            repo,
+            context: empty_context(shot),
+            browser: None,
+            used: Instant::now(),
+            seen: Instant::now(),
+            reported: 0,
+            last: 0,
+            queue: VecDeque::new(),
+        })
+    }
+}
+
+pub(in crate::viewer) struct Windows {
+    entries: Mutex<HashMap<String, Window>>,
+    pub writer: tokio::sync::Mutex<()>,
+    wake: watch::Sender<u64>,
+}
+impl Default for Windows {
+    fn default() -> Self {
+        Self {
+            entries: Default::default(),
+            writer: Default::default(),
+            wake: watch::channel(0).0,
+        }
+    }
+}
+impl Windows {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Window>> {
+        let mut entries = self.entries.lock().unwrap();
+        entries.retain(|_, w| {
+            w.seen.elapsed() < Duration::from_secs(if w.browser.is_some() { 35 } else { 60 })
+        });
+        entries
+    }
+    pub(super) fn select(
+        &self,
+        repo: &str,
+        review: &Value,
+        id: Option<&str>,
+    ) -> Result<Option<Window>> {
+        let entries = self.entries();
+        let matching = |w: &&Window| {
+            w.repo == repo && (review.is_null() || w.context["snapshot"]["review_id"] == *review)
+        };
+        if let Some(id) = id {
+            return entries
+                .get(id)
+                .filter(matching)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| {
+                    invalid("That window is no longer showing this repository or review")
+                });
+        }
+        Ok(entries
+            .values()
+            .filter(matching)
+            // A killed renderer cannot send pagehide. After missed polls
+            // stop routing new calls there, but retain its replay queue.
+            .filter(|w| w.browser.is_none() || w.seen.elapsed() < Duration::from_secs(5))
+            .max_by_key(|w| w.used)
+            .cloned())
+    }
+    pub fn notes_changed(&self) {
+        self.wake.send_modify(|epoch| *epoch += 1);
+    }
+    pub(super) fn publish(
+        &self,
+        window: Window,
+        opening: bool,
+        command: Option<Value>,
+        shot: Value,
+        files: Value,
+    ) -> Result<()> {
+        if command.is_none() && !opening {
+            return Ok(());
+        }
+        let mut entries = self.entries();
+        let id = window.id.clone();
+        if opening {
+            entries.insert(id.clone(), window.clone());
+        }
+        let w = entries
+            .get_mut(&id)
+            .ok_or_else(|| invalid("Window closed"))?;
+        if let Some(mut command) = command {
+            if w.context["snapshot"] != window.context["snapshot"] {
+                return Err(invalid("Window moved. Check its context again"));
+            }
+            if w.queue.len() >= 32 {
+                return Err(invalid("Window has not caught up yet"));
+            }
+            w.last += 1;
+            command["seq"] = json!(w.last);
+            w.queue.push_back(Arc::new(command));
+            update_context(&mut w.context, shot, files);
+            self.wake.send_modify(|_| {});
+        }
+        Ok(())
+    }
+    fn pending(&self, id: &str, browser: i64) -> Option<Value> {
+        let mut entries = self.entries();
+        let w = entries.get_mut(id)?;
+        if w.browser != Some(browser) {
+            return None;
+        }
+        w.seen = Instant::now();
+        w.queue.front().map(|v| v.as_ref().clone())
+    }
+}
+
+impl Api {
+    pub(crate) async fn viewer_owner(
+        &self,
+        browser: i64,
+        action: &str,
+        mut input: Value,
+    ) -> Result<Value> {
+        if action == "viewer_notes" {
+            return self.checked_sets(input["snapshot"].take()).await;
+        }
+        let id = input["view"]
+            .as_str()
+            .filter(|s| {
+                s.starts_with("vw_")
+                    && s.len() == 35
+                    && s[3..].bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .ok_or_else(|| invalid("Expected a window handle"))?
+            .to_string();
+        let windows = &self.viewer.actions;
+        if action == "viewer_close" {
+            let mut entries = windows.entries();
+            if entries.get(&id).is_some_and(|w| w.browser == Some(browser)) {
+                entries.remove(&id);
+            }
+            return Ok(json!({}));
+        }
+        if action == "viewer_start" {
+            let entries = windows.entries();
+            let w = entries
+                .get(&id)
+                .filter(|w| w.browser.is_none())
+                .ok_or_else(|| invalid("This window request expired"))?;
+            return Ok(w
+                .queue
+                .front()
+                .map(|v| &v["from"])
+                .unwrap_or(&w.context["snapshot"])
+                .clone());
+        }
+        let context = input["context"].take();
+        let shot = &context["snapshot"];
+        let known = windows
+            .entries()
+            .get(&id)
+            .filter(|w| w.context["snapshot"] == *shot)
+            .map(|w| w.repo.clone());
+        let repo = match known {
+            Some(repo) => repo,
+            None => self.subject(shot).await?.0,
+        };
+        let report: u64 = decode(input["report"].take())?;
+        let ack: u64 = decode(input["ack"].take())?;
+        if !context["files"].is_object() {
+            return Err(invalid("Expected filters"));
+        }
+        let mut entries = windows.entries();
+        let w = if let Some(w) = entries.get_mut(&id) {
+            w
+        } else {
+            let mut w = Window::new(repo.clone(), shot.clone())?;
+            w.id = id.clone();
+            w.last = ack;
+            entries.entry(id).or_insert(w)
+        };
+        if report > w.reported {
+            w.reported = report;
+            if w.browser != Some(browser) {
+                windows.wake.send_modify(|_| {});
+            }
+            w.browser = Some(browser);
+            w.seen = Instant::now();
+            if input["active"] == true {
+                w.used = w.seen;
+            }
+            w.queue.retain(|v| v["seq"].as_u64().unwrap() > ack);
+            // An explicit navigation wins over commands in flight for an old snapshot.
+            if w.queue
+                .front()
+                .is_some_and(|first| first["from"] != *shot && first["snapshot"] != *shot)
+            {
+                w.queue.clear();
+            }
+            if w.queue.is_empty() {
+                w.context = context;
+                w.repo = repo;
+            }
+        }
+        Ok(json!({}))
+    }
+
+    pub(crate) async fn viewer_events(&self, browser: i64, mut v: Value) -> Result<Value> {
+        let hold = Duration::from_millis(self.settings.snapshot().number("server.wait_ms") as u64);
+        let version = decode(v["version"].take())?;
+        let after = decode(v["after"].take())?;
+        let Some(id) = v["view"].as_str() else {
+            return self.store.owner_events(version, after, hold).await;
+        };
+        let windows = &self.viewer.actions;
+        let mut wake = windows.wake.subscribe();
+        let ready = windows.pending(id, browser).is_some() || v["annotations"] != *wake.borrow();
+        let mut data = if ready {
+            self.store
+                .owner_events(version, after, Duration::ZERO)
+                .await?
+        } else {
+            tokio::select! {
+                data=self.store.owner_events(version,after,hold.min(Duration::from_secs(2)))=>data?,
+                _=wake.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
+            }
+        };
+        data["registered"] = json!(
+            windows
+                .entries()
+                .get(id)
+                .is_some_and(|w| w.browser == Some(browser))
+        );
+        data["annotations"] = json!(*wake.borrow());
+        data["show"] = json!(windows.pending(id, browser));
+        Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missed_polls_preserve_replay_without_taking_new_calls() {
+        let windows = Windows::default();
+        let mut live =
+            Window::new("repo".into(), json!({"review_id":"rv_1","revision":1})).unwrap();
+        live.browser = Some(1);
+        live.used -= Duration::from_secs(10);
+        let mut lost = Window::new("repo".into(), json!({"exploration_id":"old"})).unwrap();
+        lost.browser = Some(2);
+        lost.seen -= Duration::from_secs(8);
+        lost.queue.push_back(Arc::new(json!({"seq":1})));
+        let id = lost.id.clone();
+        windows.entries().insert(id.clone(), lost);
+        windows.entries().insert(live.id.clone(), live.clone());
+        let recent = || {
+            windows
+                .select("repo", &Value::Null, None)
+                .unwrap()
+                .unwrap()
+                .id
+        };
+        assert_eq!(recent(), live.id);
+        assert!(windows.pending(&id, 1).is_none());
+        assert_eq!(windows.pending(&id, 2).unwrap()["seq"], 1);
+        assert_eq!(recent(), id);
+    }
+}

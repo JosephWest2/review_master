@@ -1,0 +1,427 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+function tools(root, env, rvw) {
+  const repo = join(root, "thread-test");
+  const run = (args, input) =>
+    JSON.parse(
+      execFileSync(rvw, args, {
+        env: { ...env, RVW_SESSION: "author" },
+        cwd: repo,
+        input: JSON.stringify(input),
+        encoding: "utf8",
+      }),
+    );
+  function mcp(name, args) {
+    const result = run(["mcp"], {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name,
+        arguments: args,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    });
+    assert.equal(result.result?.isError, false, JSON.stringify(result));
+    return result.result.structuredContent;
+  }
+  return { repo, run, mcp };
+}
+
+async function report(page, action, ready = () => true) {
+  const sent = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.ok() &&
+      r.request().postDataJSON().active &&
+      ready(r.request().postDataJSON().context),
+  );
+  await action();
+  await sent;
+}
+
+async function settledTarget(page, code) {
+  const reports = [];
+  const record = (r) => {
+    if (r.url().endsWith("/owner/viewer_state")) reports.push(r.postDataJSON());
+  };
+  page.on("request", record);
+  try {
+    const sweep = (steps) =>
+      code.evaluate(async (host, steps) => {
+        const rows = [...host.querySelectorAll(".source")].filter((e) =>
+          /^label [0-2]$/.test(e.textContent),
+        );
+        for (let i = 0; i < steps; i++) {
+          await new Promise(requestAnimationFrame);
+          const row = rows[i === steps - 1 ? 2 : i % 2];
+          const { left, top, height } = row.getBoundingClientRect();
+          host.dispatchEvent(
+            new PointerEvent("pointermove", {
+              bubbles: true,
+              clientX: left + 4,
+              clientY: top + height / 2,
+            }),
+          );
+          if (!row.closest(".row.active")) throw Error("Pointer did not move the mark locally");
+        }
+      }, steps);
+    await report(
+      page,
+      () => sweep(16),
+      (c) => c.target?.text === "label 2",
+    );
+    assert.equal(reports.length, 1, "only the settled target is reported");
+    await sweep(1);
+    await page.keyboard.press("Shift");
+    await code.dispatchEvent("scroll");
+    await page.waitForTimeout(250);
+    assert.equal(reports.length, 1, "unchanged context stays local");
+    return reports[0];
+  } finally {
+    page.off("request", record);
+  }
+}
+
+export async function viewerActions(
+  page,
+  root,
+  env,
+  rvw,
+  { agent, path, review },
+  t,
+  exploring = false,
+) {
+  const { repo, run, mcp } = tools(root, env, rvw);
+  const target = exploring ? { repo } : { review_id: review.review_id };
+  const code = page.locator(".code");
+  const row = (text) => code.locator(".source").filter({ hasText: text }).first();
+  const press = (key) => page.keyboard.press(key);
+  await row("new value").waitFor();
+  await report(
+    page,
+    () => row("new value").dblclick(),
+    (c) => c.selection?.start.line === 3,
+  );
+  const context = agent("context", target);
+  assert.ok(!context.opening && context.file === path, JSON.stringify(context));
+  assert.equal(context.target.line, 3);
+  assert.equal(context.selection.start.line, 3);
+  assert.ok(context.visible.head[0] <= 3 && context.visible.head[1] >= 3);
+  assert.equal(mcp("get_context", target).view, context.view);
+  const settled = await settledTarget(page, code);
+  assert.deepEqual(mcp("get_context", target).target, settled.context.target);
+  const list = {
+    ...target,
+    agent: "Guide",
+    title: "**Walkthrough**",
+    locations: [
+      { path, lines: [1, 1], quote: "🍐 e\u0301 日本語", reason: "**First** result" },
+      { path, lines: [9, 9], quote: "new value", reason: "Where it changed" },
+      { path, lines: [2, 2], quote: "nowhere", reason: "Vanished text" },
+    ],
+  };
+  // End the measurement after a paint containing all three rendered reasons.
+  const moving = await page.evaluate(() => {
+    window.painted = new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (document.querySelectorAll(".results button .markdown").length !== 3) return;
+        observer.disconnect();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(Date.now())));
+      });
+      observer.observe(document.body, { subtree: true, childList: true });
+    });
+    // An unchanged target must not suppress the acknowledgement, even
+    // while the pointer keeps moving outside the code.
+    const move = () => window.dispatchEvent(new PointerEvent("pointermove"));
+    move();
+    return setInterval(move, 16);
+  });
+  const acknowledged = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.ok() &&
+      r.request().postDataJSON().ack > settled.ack,
+  );
+  const start = Date.now();
+  const result = agent("show", list);
+  await acknowledged;
+  await page.evaluate((timer) => clearInterval(timer), moving);
+  assert.equal(result.view, context.view);
+  assert.deepEqual(
+    result.locations.map((p) => p.status),
+    ["found", "corrected", "unverified"],
+  );
+  assert.deepEqual(result.locations[1].lines, [3, 3]);
+  const panel = page.locator(".locations");
+  await panel.getByText("Where it changed").waitFor();
+  await panel.getByText("corrected", { exact: true }).waitFor();
+  await panel.getByText("unverified", { exact: true }).waitFor();
+  await panel.getByText("Vanished text").waitFor();
+  t.diagnostic(
+    `CLI start to painted list with reasons (${exploring ? "exploration" : "review"}) ${(await page.evaluate(() => window.painted)) - start} ms`,
+  );
+  await panel.locator("strong").filter({ hasText: "First" }).waitFor();
+  await panel.getByText("Guide · author").waitFor();
+  assert.equal(await panel.locator("button.agentPlace:disabled").count(), 1);
+  assert.equal(await code.locator(".range").count(), 0);
+  await press("F8");
+  await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
+  await press("Shift+F8");
+  await code.locator(".range").filter({ hasText: "new value" }).waitFor();
+  const tour = {
+    ...list,
+    view: context.view,
+    title: "Tour",
+    tour: true,
+    locations: list.locations.map((p, i) => ({ ...p, narration: `Stop **story ${i}**` })),
+  };
+  assert.deepEqual(
+    mcp("show", tour).locations.map((p) => p.status),
+    result.locations.map((p) => p.status),
+  );
+  await panel.getByText("Tour", { exact: true }).first().waitFor();
+  await press("F8");
+  await page.locator(".narration strong").filter({ hasText: "story 0" }).waitFor();
+  await panel.getByRole("button", { name: "Close locations" }).click();
+  const base = { path, side: "base", quote: "old column", lines: [3, 3] };
+  const single = mcp("show", { ...target, locations: [base] });
+  assert.equal(single.locations[0].status, exploring ? "unverified" : "found");
+  if (exploring) {
+    await panel.locator("button:disabled").waitFor();
+    await panel.getByRole("button", { name: "Close locations" }).click();
+  } else {
+    await code.locator(".range").filter({ hasText: "old column" }).waitFor();
+    await press("Alt+ArrowLeft");
+    await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
+  }
+  const notes = {
+    ...target,
+    agent: "Guide",
+    set: "Overview",
+    notes: [
+      { path, lines: [1, 2], quote: "日本語", body: "**Read** together" },
+      { path, lines: [3, 3], quote: "new value", body: "Updated value" },
+    ],
+  };
+  const marks = code.locator(".marker.annotation");
+  const strip = page.locator(".threadMarks .annotation");
+  const answer = agent("annotate", notes);
+  assert.deepEqual(
+    answer.notes.map((n) => n.status),
+    ["found", "found"],
+  );
+  await marks.nth(1).waitFor();
+  // Two nearby notes share a slot on this 5,000-line file. Both
+  // descriptions must be reachable, with no control covering the other.
+  const shared = page.locator('.threadMarks .annotation[aria-label*="Updated value"]');
+  await shared.waitFor();
+  assert.match(await shared.getAttribute("aria-label"), /Read/);
+  for (const body of ["Read together", "Updated value"]) {
+    await shared.click();
+    await page.locator(".annotationBox").filter({ hasText: body }).waitFor();
+    await press("Escape");
+  }
+  await press("n");
+  await marks.first().waitFor({ state: "detached" });
+  assert.equal(await strip.count(), 0);
+  await press("n");
+  await marks.first().click();
+  await page.locator(".annotationBox strong").filter({ hasText: "Read" }).waitFor();
+  await press("Escape");
+  notes.notes[0].body = "Replacement";
+  assert.deepEqual(
+    mcp("annotate", notes).notes.map((n) => n.status),
+    ["found", "found"],
+  );
+  await code.locator(".annotation[aria-label*='Replacement']").waitFor();
+  if (exploring) {
+    const file = join(repo, path);
+    const saved = readFileSync(file, "utf8");
+    writeFileSync(file, saved.replace("new value", "inserted\nnew value"));
+    await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
+    await code.locator(".row[aria-label*='line 4'] .annotation[aria-label*='corrected']").waitFor();
+    writeFileSync(file, saved.replace("new value", "lost"));
+    await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
+    await page.getByText("Unverified notes").waitFor();
+    assert.equal(await strip.count(), 1);
+    writeFileSync(file, saved);
+  }
+  const clear = { ...target, set: notes.set, clear: true };
+  assert.deepEqual(mcp("annotate", clear).notes, []);
+  await marks.first().waitFor({ state: "detached" });
+  await strip.first().waitFor({ state: "detached" });
+  assert.deepEqual(agent("annotate", clear).notes, []);
+  const flags = [
+    "show",
+    ...(exploring ? [] : ["--review", review.review_id]),
+    "--at",
+    "HEAD",
+    "--compare",
+    "HEAD~1",
+    "--include",
+    "labels",
+    "--exclude",
+    "test",
+    "--contains",
+    "new value",
+    "--changed",
+  ];
+  run(flags);
+  await page.locator(".filter b").filter({ hasText: "4" }).waitFor();
+  const filters = mcp("get_context", target);
+  assert.equal(filters.at, "HEAD");
+  assert.equal(filters.compare, "HEAD~1");
+  assert.deepEqual(filters.files, {
+    include: "labels",
+    exclude: "test",
+    contains: "new value",
+    changed: true,
+  });
+  mcp("show", { ...target, files: { exclude: null }, compare: "none" });
+  await page.locator(".filter b").filter({ hasText: "2" }).waitFor();
+  assert.deepEqual(agent("context", target).files, {
+    include: "labels",
+    contains: "new value",
+    changed: true,
+  });
+  run([
+    "show",
+    ...(exploring ? [] : ["--review", review.review_id]),
+    "--no-filters",
+    "--compare",
+    exploring ? "HEAD~1" : "base",
+  ]);
+  await page.locator(".filter b").waitFor({ state: "hidden" });
+  await row("old column").waitFor();
+  assert.deepEqual(agent("context", target).files, {});
+}
+
+export async function viewerComparison(page, root, env, rvw, { agent, path }) {
+  const { repo, run, mcp } = tools(root, env, rvw);
+  const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
+  write("earlier version");
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  write("submitted version");
+  agent("revise", { review_id, head: "WORKTREE" });
+  write("live version");
+  const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
+  const registered = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.ok() &&
+      r.request().postDataJSON().context.snapshot.review_id === review_id,
+  );
+  await page.goto(url);
+  await registered;
+  await source("submitted version").waitFor();
+  const earlier = source("earlier version");
+  const compare = page.getByRole("button", { name: "Compare with", exact: true });
+  const { view } = mcp("show", { review_id, compare: 1 });
+  async function commentOnEarlier(head) {
+    await source(head).waitFor();
+    await earlier.waitFor();
+    assert.equal((await compare.textContent()).trim(), "Revision 1");
+    const context = agent("context", { review_id });
+    assert.equal(context.view, view);
+    assert.equal(context.compare, 1);
+    assert.equal(context.snapshot.base_revision, 1);
+    await earlier.hover();
+    await page.keyboard.press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(head);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  }
+  await commentOnEarlier("submitted version");
+  run(["show", "--review", review_id, "--at", "working-tree"]);
+  await commentOnEarlier("live version");
+  const threads = agent("wait", { reviews: [review_id] })
+    .events.filter((e) => e.type === "thread.created")
+    .map((e) => e.thread);
+  assert.equal(threads.length, 2);
+  for (const thread of threads) {
+    assert.equal(thread.revision, 1);
+    assert.equal(thread.original.quote, "earlier version");
+    assert.deepEqual(thread.original.data, { path, side: "head", lines: [1, 1], columns: null });
+  }
+  agent("withdraw", { review_id });
+}
+
+// Start a second, independently paired browser. Drop a response carrying a
+// command to exercise delivery from the last acknowledgement on reconnect.
+export async function viewerWindows(browser, first, root, env, rvw, { agent, path, review }) {
+  const { repo, run, mcp } = tools(root, env, rvw);
+  const current = agent("context", { repo });
+  const second = await browser.newPage();
+  second.setDefaultTimeout(5000);
+  const review_id = review.review_id;
+  const location = { path, lines: [3, 3], quote: "new value", reason: "Retry this stop" };
+  try {
+    let dropped = false;
+    await second.route("**/owner/events", async (route) => {
+      if (dropped) return route.continue();
+      const response = await route.fetch();
+      if ((await response.json()).show) {
+        dropped = true;
+        return route.abort();
+      }
+      return route.fulfill({ response });
+    });
+    const pending = mcp("show", { review_id, title: "Reconnect", locations: [location] });
+    assert.equal(pending.opening, true);
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+    await second.locator(".locations").getByText("Retry this stop").waitFor();
+    assert.equal(dropped, true);
+    assert.equal(await second.getByLabel("Earlier lists").count(), 0);
+    await report(second, () =>
+      second.locator(".code .source").filter({ hasText: "new value" }).hover(),
+    );
+    assert.equal(agent("context", { repo }).view, pending.view);
+    assert.equal(agent("context", { review_id }).view, pending.view);
+    const named = agent("show", {
+      repo,
+      view: current.view,
+      title: "Only here",
+      locations: [location],
+    });
+    assert.equal(named.view, current.view);
+    await first.locator(".locations").getByText("Only here").waitFor();
+    assert.equal(await second.locator(".locations").getByText("Only here").count(), 0);
+    assert.throws(
+      () => run(["show", "--view", current.view, "--repo", join(root, "plain"), "--no-filters"]),
+      /invalid|Command failed/,
+    );
+    await first.bringToFront();
+    await report(first, () =>
+      first.locator(".code .source").filter({ hasText: "new value" }).hover(),
+    );
+    assert.equal(mcp("get_context", { repo }).view, current.view);
+    const prior = await first.locator(".code").evaluate((el) => el.scrollTop);
+    agent("annotate", {
+      review_id,
+      set: "Separate",
+      notes: [{ path, lines: [3, 3], quote: "new value", body: "Review only" }],
+    });
+    await second.locator(".code .annotation").waitFor();
+    assert.equal(await first.locator(".annotation").count(), 0);
+    assert.equal(await first.locator(".code").evaluate((el) => el.scrollTop), prior);
+    agent("annotate", { review_id, set: "Separate", clear: true });
+    await second.locator(".code .annotation").waitFor({ state: "hidden" });
+  } finally {
+    await second.close();
+  }
+}

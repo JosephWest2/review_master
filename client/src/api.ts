@@ -35,6 +35,7 @@ export interface Target {
   path: string;
   lines?: Interval[];
   base_lines?: Interval[];
+  checked_base?: boolean;
   symbol?: string;
   missing?: boolean;
 }

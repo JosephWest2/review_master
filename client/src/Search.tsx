@@ -10,6 +10,7 @@ import {
 import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
 import type { LocationList, Locations } from "./locations";
+import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import type { Viewer } from "./viewer/target";
 
@@ -33,7 +34,18 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
   return (
     <section class="locations" aria-label="Location list">
       <div class="locationHeader">
-        <strong class="cut">{l.list()?.title}</strong>
+        <Show
+          when={l.list()?.by}
+          fallback={<strong class="cut">{l.list()?.title}</strong>}
+        >
+          <strong class="cut">
+            <Markdown
+              text={l.list()?.title ?? ""}
+              events={l.list()?.titleEvents}
+            />
+          </strong>
+          <span class="cut">{l.list()?.by}</span>
+        </Show>
         <span>
           {l.index() >= 0 ? `${l.index() + 1} / ` : ""}
           {rows().length}
@@ -100,7 +112,11 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
                   title={[hit.target.path, hit.preview, hit.reason]
                     .filter(Boolean)
                     .join(" · ")}
-                  classList={{ chosen: index() === l.index() }}
+                  disabled={hit.status === "unverified"}
+                  classList={{
+                    chosen: index() === l.index(),
+                    agentPlace: !!hit.status,
+                  }}
                   style={{ top: `${index() * 28}px` }}
                   onClick={() => l.select(index())}
                 >
@@ -112,8 +128,26 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
                         : range.join("–")
                       : ""}
                   </small>
-                  <code class="cut">{hit.preview}</code>
-                  <span class="cut">{hit.reason}</span>
+                  <Show
+                    when={hit.status}
+                    fallback={
+                      <>
+                        <code class="cut">{hit.preview}</code>
+                        <span class="cut">{hit.reason}</span>
+                      </>
+                    }
+                  >
+                    <span class="cut">
+                      <Markdown
+                        text={hit.reason ?? hit.narration ?? ""}
+                        events={hit.events}
+                      />
+                    </span>
+                    <small>
+                      {hit.target.base_lines ? "base · " : ""}
+                      {hit.status}
+                    </small>
+                  </Show>
                 </button>
               );
             }}
@@ -450,8 +484,21 @@ export function searchTools(
   );
   const Panel = () => (
     <Show when={locations.list()}>
+      <Show
+        when={
+          locations.list()?.tour &&
+          locations.list()?.locations[locations.index()]?.narration
+        }
+      >
+        {(text) => (
+          <div class="narration">
+            <b>Stop {locations.index() + 1}</b>
+            <Markdown text={text()} />
+          </div>
+        )}
+      </Show>
       <LocationPanel locations={locations} close={dismiss} />
     </Show>
   );
-  return { commands, start, Bar, Panel, key };
+  return { commands, start, Bar, Panel, key, stop: () => setMode() };
 }

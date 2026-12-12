@@ -51,7 +51,15 @@ function append(root: Branch, file: File) {
   parent.file = file;
 }
 
+export interface Filters {
+  include?: string | null;
+  exclude?: string | null;
+  contains?: string | null;
+  changed?: boolean | null;
+}
 export interface ExplorerActions {
+  filters: () => Filters;
+  patch: (files: Filters | null) => void;
   reveal: () => void;
   filter: () => void;
 }
@@ -153,6 +161,18 @@ export function Explorer(props: {
     observer.observe(tree);
     onCleanup(() => observer.disconnect());
     props.bind({
+      filters: () => ({
+        include: include() || undefined,
+        exclude: exclude() || undefined,
+        contains: contains() || undefined,
+        changed: changed() || undefined,
+      }),
+      patch: (f) => {
+        if (!f || "include" in f) setInclude(f?.include ?? "");
+        if (!f || "exclude" in f) setExclude(f?.exclude ?? "");
+        if (!f || "contains" in f) setContains(f?.contains ?? "");
+        if (!f || "changed" in f) setChanged(f?.changed ?? false);
+      },
       reveal: () => {
         setExpanded(true);
         requestAnimationFrame(() => {

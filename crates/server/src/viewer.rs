@@ -1,5 +1,6 @@
 //! Viewer reads resolve a saved review or exploration. Only explicit exploration
 //! actions capture new snapshots from paths or revision names.
+mod actions;
 mod exploration;
 mod markdown;
 mod rows;
@@ -14,17 +15,21 @@ use serde_json::Value;
 use std::sync::Arc;
 
 pub(super) struct Viewer {
+    actions: actions::Windows,
     searches: Arc<tokio::sync::Semaphore>,
     capacity: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
+    quotes: rows::Lru<(rows::FileKey, bool), String>,
 }
 
 impl Default for Viewer {
     fn default() -> Self {
         Self {
+            actions: Default::default(),
             searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             cache: Default::default(),
+            quotes: Default::default(),
         }
     }
 }

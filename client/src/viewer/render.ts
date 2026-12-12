@@ -10,6 +10,7 @@ import {
   type Point,
   type Selection,
   selectionBounds,
+  selectionContext,
   type Viewer,
 } from "./target";
 
@@ -61,7 +62,7 @@ export function renderCode(
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: { x: number; y: number } | undefined;
-  let fetching = false,
+  let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
   let travel = 0,
@@ -143,6 +144,49 @@ export function renderCode(
           : undefined,
       };
   }
+  function context(refresh: () => void) {
+    const visibleLines: Partial<Record<Side, [number, number]>> = {};
+    const bottom = heights.row(host.scrollTop + host.clientHeight - 1);
+    for (let i = heights.row(host.scrollTop); i <= bottom; i++) {
+      const row = rows.data.get(i);
+      for (const which of ["head", "base"] as const) {
+        const line = row?.[which]?.line;
+        if (line)
+          visibleLines[which] = [visibleLines[which]?.[0] ?? line, line];
+      }
+    }
+    const t = visible(active) ? target() : undefined;
+    // A keyboard extension can have scrolled to an unloaded endpoint.
+    // Let the viewport request supply it and paint the new target first.
+    const loading = fetching && visible(active) && !lines.has(active);
+    const range = selection
+      ? loading && selection.focus.row === active
+        ? fetching
+        : selectionContext(rows, page, selection)
+      : null;
+    if (range instanceof Promise) {
+      // Re-sample the live viewer after loading. Never send captured state
+      // or hold up an acknowledgement while waiting for a selection.
+      range
+        .then(() => {
+          if (!signal.aborted) refresh();
+        })
+        .catch(() => {}); // A later report can retry a missing page.
+    }
+    return {
+      visible: visibleLines,
+      target: t
+        ? {
+            path: t.path,
+            side: t.side,
+            line: t.cell.line,
+            column: t.column,
+            text: t.cell.text,
+          }
+        : null,
+      selection: range instanceof Promise ? null : range,
+    };
+  }
   function selectionAt(row: number) {
     if (!selection || selection.pendingSide) return;
     const { first, last, end } = selectionBounds(selection);
@@ -214,14 +258,14 @@ export function renderCode(
     } else host.removeAttribute("aria-activedescendant");
   }
   function load(first: number, end: number) {
-    fetching = true;
-    rows.ensure(first, end).then(
+    fetching = rows.ensure(first, end);
+    fetching.then(
       () => {
-        fetching = false;
+        fetching = undefined;
         if (!signal.aborted) draw();
       },
       (e) => {
-        fetching = false;
+        fetching = undefined;
         if (!signal.aborted) options.fail(e);
       },
     );
@@ -726,6 +770,7 @@ export function renderCode(
     target,
     selected,
     position,
+    context,
     change,
     destroy() {
       find.clear();

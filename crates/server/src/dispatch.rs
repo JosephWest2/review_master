@@ -51,6 +51,10 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                 Some("boolean") => value.is_boolean(),
                 _ => {
                     value.is_string()
+                        || (op.action == Action::Show
+                            && name == "files"
+                            && (value.is_object() || value.is_null()))
+                        || (op.action == Action::Show && name == "compare" && value.is_u64())
                         || (name == "base" && value.is_null())
                         || (name == "options" && value.is_array())
                 }
@@ -294,6 +298,10 @@ impl Api {
         {
             return Err(invalid("Use the caller session for this request"));
         }
+        if op.viewer() {
+            self.store.heartbeat(session.clone()).await?;
+            return self.viewer_action(op.action, session, v).await;
+        }
         if op.settings() || op.action == Guidelines {
             self.store.heartbeat(session.clone()).await?;
             return self
@@ -319,7 +327,7 @@ impl Api {
         let kind = "code".to_owned();
         Ok(match op.action {
             Guidelines | Find | Change | GetSetting | SettingsList | Unset | Log | Undo
-            | Schema | Guidance => unreachable!(),
+            | Schema | Guidance | Context | Show | Annotate => unreachable!(),
             Submit | Revise => {
                 let mut payload = json!({});
                 for k in ["head", "base", "compare"] {
@@ -545,6 +553,12 @@ impl Api {
         if action == "comment" && v.get("exploration_id").is_some() {
             return self.exploration_comment(v).await;
         }
+        if matches!(
+            action,
+            "viewer_start" | "viewer_state" | "viewer_notes" | "viewer_close"
+        ) {
+            return self.viewer_owner(browser.id(), action, v).await;
+        }
         if action == "explore" {
             return self.explore(v).await;
         }
@@ -572,15 +586,7 @@ impl Api {
             );
         }
         if action == "events" {
-            let hold = self.settings.snapshot().number("server.wait_ms") as u64;
-            return self
-                .store
-                .owner_events(
-                    decode(v["version"].take())?,
-                    decode(v["after"].take())?,
-                    std::time::Duration::from_millis(hold),
-                )
-                .await;
+            return self.viewer_events(browser.id(), v).await;
         }
         if matches!(
             action,

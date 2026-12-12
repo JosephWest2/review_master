@@ -6,7 +6,7 @@ export interface Marker {
   side: Side;
   line: number;
   title: string;
-  kind: "comment" | "draft" | "resolved";
+  kind: "comment" | "draft" | "resolved" | "annotation";
   unread?: boolean;
   open(row: number): void;
 }
@@ -38,7 +38,7 @@ export function markerLayer(
   function button(items: Located[], top?: number) {
     const group = items.map((item) => item.mark);
     const first = group[0];
-    const key = `${top === undefined ? "gutter" : "strip"}:${first.side}:${first.line}`;
+    const key = `${top === undefined ? "gutter" : "strip"}:${first.kind === "annotation" ? "notes" : "comments"}:${first.side}:${first.line}`;
     const mark = document.createElement("button");
     mark.type = "button";
     mark.tabIndex = -1;
@@ -70,6 +70,14 @@ export function markerLayer(
     };
     return mark;
   }
+  // A thread and an annotation can share a line. Each has a separate
+  // control, including in slots representing more than one display row.
+  function append(box: Element, items: Located[], top?: number) {
+    const comments = items.filter(({ mark }) => mark.kind !== "annotation");
+    const notes = items.filter(({ mark }) => mark.kind === "annotation");
+    if (comments.length) box.append(button(comments, top));
+    if (notes.length) box.append(button(notes, top));
+  }
   function layout() {
     // Rows can be much closer than one pixel on the overview. One
     // hit area per slot keeps adjacent buttons from covering each other.
@@ -85,7 +93,7 @@ export function markerLayer(
     }
     layer.replaceChildren();
     for (const [slot, group] of slots)
-      layer.append(button(group, ((slot + 0.5) * height) / count));
+      append(layer, group, ((slot + 0.5) * height) / count);
   }
   const resize = new ResizeObserver(layout);
   resize.observe(root);
@@ -103,7 +111,10 @@ export function markerLayer(
       groups.set(box, [...(groups.get(box) ?? []), ...marks]);
     }
     for (const [box, group] of groups)
-      box.append(button(group.map((mark) => ({ mark, row }))));
+      append(
+        box,
+        group.map((mark) => ({ mark, row })),
+      );
   }
   function update(marks: Marker[]) {
     const id = ++generation;

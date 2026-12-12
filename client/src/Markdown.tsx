@@ -9,7 +9,7 @@ import { type Interval, request } from "./api";
 import { element, highlight } from "./viewer/paint";
 import type { Token } from "./viewer/rows";
 
-interface Event {
+export interface MarkdownEvent {
   kind: string;
   tag: string;
   lines: Interval;
@@ -41,10 +41,10 @@ const tags: Record<string, string> = {
   h6: "h6",
 };
 
-function build(events: Event[]) {
+function build(events: MarkdownEvent[]) {
   const root = element("article", "markdown");
   let node = root;
-  const stack: Event[] = [];
+  const stack: MarkdownEvent[] = [];
   for (const event of events) {
     switch (event.kind) {
       case "start": {
@@ -101,6 +101,7 @@ export function Markdown(props: {
   text: string;
   line?: number;
   document?: boolean;
+  events?: MarkdownEvent[];
 }) {
   let host!: HTMLDivElement;
   const [error, setError] = createSignal("");
@@ -113,7 +114,11 @@ export function Markdown(props: {
     setError("");
     host.replaceChildren();
     if (!text) return;
-    request<{ events: Event[] }>("markdown", { text }, abort.signal)
+    if (props.events) {
+      host.append(build(props.events));
+      return;
+    }
+    request<{ events: MarkdownEvent[] }>("markdown", { text }, abort.signal)
       .then(({ events }) => {
         if (abort.signal.aborted) return;
         const doc = build(events);

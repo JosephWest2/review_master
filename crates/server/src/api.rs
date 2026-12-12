@@ -97,6 +97,9 @@ impl Api {
     pub fn grant(&self, review: &str) -> Result<String> {
         anyhow::ensure!(
             review.is_empty()
+                || review
+                    .strip_prefix("view=vw_")
+                    .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
                 || review.strip_prefix("explore=").is_some_and(|path| path
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'%'))

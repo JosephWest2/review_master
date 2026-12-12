@@ -1,11 +1,15 @@
 import { createSignal } from "solid-js";
 import type { Comparison, Target } from "./api";
+import type { MarkdownEvent } from "./Markdown";
 
 export interface Location {
   target: Target;
   preview?: string;
   reason?: string;
   group?: string;
+  status?: "found" | "corrected" | "unverified";
+  narration?: string;
+  events?: MarkdownEvent[];
 }
 
 export interface LocationList {
@@ -13,6 +17,9 @@ export interface LocationList {
   snapshot: Comparison;
   locations: Location[];
   status?: string;
+  by?: string;
+  tour?: boolean;
+  titleEvents?: MarkdownEvent[];
 }
 
 // Producers can replace a streaming list without making each batch a history entry.
@@ -32,16 +39,18 @@ export function locationLists(
   }
   function select(i: number) {
     const current = list();
-    if (!current?.locations[i]) return;
+    if (!current?.locations[i] || current.locations[i].status === "unverified")
+      return;
     setIndex(i);
     visit(current.snapshot, current.locations[i]);
   }
   function step(delta: number) {
-    const length = list()?.locations.length;
-    if (length)
-      select(
-        ((index() < 0 && delta < 0 ? 0 : index()) + delta + length) % length,
-      );
+    const entries = list()?.locations ?? [];
+    let i = index() < 0 && delta < 0 ? 0 : index();
+    for (let n = 0; n < entries.length; n++) {
+      i = (i + delta + entries.length) % entries.length;
+      if (entries[i].status !== "unverified") return select(i);
+    }
   }
   return { list, earlier, index, show, update: setList, select, step };
 }

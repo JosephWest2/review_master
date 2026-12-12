@@ -14,7 +14,7 @@ pub(super) struct Filter {
     limit: Option<usize>,
 }
 
-fn pattern(field: &str, s: &str) -> Result<Option<Regex>> {
+pub(super) fn pattern(field: &str, s: &str) -> Result<Option<Regex>> {
     if s.is_empty() {
         return Ok(None);
     }

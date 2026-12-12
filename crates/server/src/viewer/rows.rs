@@ -34,11 +34,27 @@ pub(super) struct Request {
 }
 
 #[derive(PartialEq)]
-struct FileKey {
+pub(super) struct FileKey {
     head: String,
     base: Option<String>,
     path: String,
     budgets: Budgets,
+}
+
+impl FileKey {
+    pub(super) fn new(reader: &Reader, revision: &Revision, path: &str) -> Result<Self> {
+        Ok(Self {
+            head: revision.payload["head"]["manifest"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing snapshot"))?
+                .into(),
+            base: revision.payload["base"]["manifest"]
+                .as_str()
+                .map(String::from),
+            path: path.into(),
+            budgets: reader.budgets().clone(),
+        })
+    }
 }
 
 struct File {
@@ -53,14 +69,14 @@ struct File {
 
 // Small, byte-bounded LRU lists shared across sessions. No lock held
 // while reading objects, computing diffs, parsing, or serializing a page.
-struct Lru<K, V>(Mutex<VecDeque<(K, Arc<V>, usize)>>);
+pub(super) struct Lru<K, V>(Mutex<VecDeque<(K, Arc<V>, usize)>>);
 impl<K, V> Default for Lru<K, V> {
     fn default() -> Self {
         Self(Default::default())
     }
 }
 impl<K: PartialEq, V> Lru<K, V> {
-    fn get(&self, key: &K) -> Option<Arc<V>> {
+    pub(super) fn get(&self, key: &K) -> Option<Arc<V>> {
         let mut list = self.0.lock().unwrap();
         let i = list.iter().position(|(k, _, _)| k == key)?;
         let item = list.remove(i)?;
@@ -68,7 +84,7 @@ impl<K: PartialEq, V> Lru<K, V> {
         list.push_front(item);
         Some(result)
     }
-    fn insert(&self, key: K, value: V, cost: usize, budget: usize) -> Arc<V> {
+    pub(super) fn insert(&self, key: K, value: V, cost: usize, budget: usize) -> Arc<V> {
         let value = Arc::new(value);
         if cost <= budget {
             let mut list = self.0.lock().unwrap();
@@ -101,17 +117,7 @@ impl Cache {
     }
 
     fn file(&self, reader: &Reader, revision: &Revision, path: &str) -> Result<Arc<File>> {
-        let key = FileKey {
-            head: revision.payload["head"]["manifest"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing snapshot"))?
-                .into(),
-            base: revision.payload["base"]["manifest"]
-                .as_str()
-                .map(String::from),
-            path: path.into(),
-            budgets: reader.budgets().clone(),
-        };
+        let key = FileKey::new(reader, revision, path)?;
         if let Some(file) = self.files.get(&key) {
             return Ok(file);
         }

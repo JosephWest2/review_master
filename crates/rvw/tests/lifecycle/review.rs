@@ -1,3 +1,5 @@
+#[path = "actions.rs"]
+mod actions;
 #[path = "viewer.rs"]
 mod viewer;
 

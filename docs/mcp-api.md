@@ -593,7 +593,38 @@ carried over.
 
 ### show and annotate
 
-*(Proposed shapes.)* To show a list of places in the window the owner has open:
+All three viewer tools take either `repo` or `review_id`. A repository matches both exploration
+and review windows. A review matches only that review. The CLI uses the current directory
+unless you give `--repo` or `--review`. As with review operations, identify the caller with
+`RVW_SESSION`, `--session` or `caller`. An optional `agent` on `show` and `annotate` supplies
+a display name alongside that session.
+
+`get_context` (`rvw context`) returns the most recently used matching window's `view` handle,
+`repo`, `snapshot` (the saved exploration or review and revision, or both), `at`, `compare`,
+`head_commit`, `base_commit`, and configured `files`. A live side has no commit id. The file
+and current item's note are `file` and `note`. In source view, `visible` gives the first and
+last visible line on each side. `target` gives the active path, side, line, column and line
+text. `selection` gives the source `side` used for copying, even when the pointer is on the
+other side. Its `start` and `end` use one-based lines and Unicode scalar columns. The end is
+exclusive, so selecting through the newline on line 5 ends at line 6, column 1. With
+`whole: true`, both line numbers are inclusive and both columns are 1. This includes the
+last line ending if present. Absent targets and selections are null. While a selection
+boundary loads, the viewer reports a null selection and updates it when ready.
+The viewer marks code locally as the pointer moves. It reports the new target
+and visible lines after 100 ms of quiet, so a call during movement can still see the previous
+position. Switching files and acknowledging a `show` do not wait for the pointer to stop.
+When `show` changes the snapshot, both `show` and `get_context` report the new pickers and
+filters immediately. The file, note, visible lines, target and selection are null until the
+viewer reports them for that snapshot.
+
+A call can include `view` (`--view`) to keep using the same window. A closed handle or one
+outside the requested repository or review gives an error. A call without a handle opens a
+matching window if necessary. The result then has `opening: true` and a handle that works
+while the window loads. The file and pointer details arrive when the window reports them.
+The daemon keeps shows in order until the window acknowledges them. A brief disconnect
+can resume on the same handle. Leaving the snapshot discards undelivered moves for it.
+
+For example, an agent can show a list of places in the window the owner has open.
 
 ```json
 {
@@ -648,7 +679,24 @@ shows, an agent can set while the owner is looking at it
 
 `view` is the handle `get_context` returned, and is optional. One location with no title opens
 that place. Adding `narration` to each location and `"tour": true` makes the list a tour. The
-result says, for each location, whether it was found as given, corrected, or left unverified.
+result returns `locations` in order, each with a `status` of `found`, `corrected` or `unverified`.
+The same check applies to the `notes` returned by `annotate`.
+
+Give a repository-relative path, an inclusive pair of one-based lines and optionally `side`
+(`head` by default, or `base` for the left side). A quote starts anywhere on the first line and
+can span lines within the range. The daemon checks the displayed snapshot after applying the
+pickers. It matches exact text with CRLF and LF treated alike. A unique match within 80 lines
+can move the start while keeping the range length. A missing, blank or repeated quote, an
+invalid range, an unavailable file or a missing comparison side leaves an unverified entry.
+The viewer skips those entries when stepping through a list. Lists retain the snapshot they
+were checked against.
+
+The CLI accepts `--locations` and `--notes` as JSON arrays, file names or `-` for stdin. Each
+call can send up to 256 places. Use `--title` for a list, `--tour` for a narrated tour, and
+`--set` for notes. Sending notes again replaces the named set. The same caller session can
+clear it with `--set NAME --clear`. Set names belong to a review or, in exploration, to the
+repository. The daemon saves them outside the repository and checks them again when the
+displayed snapshot changes. Clearing a set also removes its unverified notes.
 
 To leave notes on code, and to clear them:
 

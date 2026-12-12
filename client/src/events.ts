@@ -1,3 +1,4 @@
+import type { ShowAction, ViewerSession } from "./agents";
 import { OwnerError, request } from "./api";
 
 export interface Notice {
@@ -8,7 +9,11 @@ export interface Notice {
   repo?: string;
   warnings?: unknown[];
 }
+
 interface Update {
+  show?: ShowAction;
+  annotations: number;
+  registered: boolean;
   version: number;
   after: number;
   events: Notice[];
@@ -21,6 +26,7 @@ export async function stream(
   refresh: () => Promise<void>,
   notice: (n: Notice) => void,
   connection: (message: string) => void,
+  session: ViewerSession,
 ) {
   let version: number | undefined;
   const cursor = sessionStorage.getItem("rvw.after");
@@ -28,20 +34,31 @@ export async function stream(
   let retry = 250;
   while (!signal.aborted) {
     try {
+      const started = performance.now();
       const data: Update = await request<Update>(
         "events",
-        { version, after },
+        { version, after, view: session.view, annotations: session.epoch() },
         signal,
       );
       if (signal.aborted) return;
+      await session.receive(
+        data.show,
+        data.annotations,
+        retry > 250,
+        data.registered,
+      );
       if (version !== data.version || retry > 250) await refresh();
       for (const event of data.events) notice(event);
       after = data.after;
       sessionStorage.setItem("rvw.after", String(after));
       connection("");
       retry = 250;
-      if (version === data.version)
-        await new Promise((r) => setTimeout(r, 250));
+      if (
+        !data.show &&
+        version === data.version &&
+        performance.now() - started < 10
+      )
+        await new Promise((r) => setTimeout(r, 10));
       version = data.version;
     } catch (error) {
       if (signal.aborted) return;

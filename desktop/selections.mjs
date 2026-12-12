@@ -25,6 +25,16 @@ export async function browserSelections(page, { agent, review }) {
   const press = (key) => page.keyboard.press(key);
   const code = page.locator(".code");
   const field = page.locator(".blurb textarea");
+  async function context(action, ready) {
+    const sent = page.waitForResponse((r) => {
+      if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+      const { selection, target } = r.request().postDataJSON().context;
+      return selection && ready(selection, target);
+    });
+    await action();
+    await sent;
+    return agent("context", { review_id: review.review_id });
+  }
   async function jump(side, line) {
     await press("Control+g");
     await page.getByLabel("Line side").selectOption(side);
@@ -63,7 +73,16 @@ export async function browserSelections(page, { agent, review }) {
       await press("z");
       await code.locator("#row-0").filter({ hasText: "row 98" }).waitFor();
       await jump(side, layout === "unified" && side === "base" ? 101 : 99);
-      await press("Control+a");
+      const all = await context(
+        () => press("Control+a"),
+        (s) => s.whole,
+      );
+      assert.deepEqual(all.selection, {
+        side,
+        whole: true,
+        start: { line: 98, column: 1 },
+        end: { line: 1103, column: 1 },
+      });
       await check("collapsed", side, [98, 1103], large(side).slice(97, 1103).join("\n"));
 
       await open(side === "base" ? "selection-deletions.txt" : "selection-additions.txt");
@@ -143,11 +162,36 @@ export async function browserSelections(page, { agent, review }) {
             ["shrink", "row 6"],
           ]) {
             await dragTo(before, 3, "row 4");
-            await extendTo("another", 4);
+            const gap = await context(
+              () => extendTo("another", 4),
+              (s, t) => s.side === "head" && t?.text === "another",
+            );
+            assert.equal(gap.target.side, "base");
+            assert.equal(gap.target.line, 7);
+            assert.deepEqual(gap.selection, {
+              side: "head",
+              whole: false,
+              start: { line: 4, column: 1 },
+              end: { line: 6, column: 1 },
+            });
             await check(`${action} on deletion`, "base", [7, 7], "another");
-            await page.mouse.move(...(await at("row 5", 3)));
+            const back = await context(
+              async () => page.mouse.move(...(await at("row 5", 3))),
+              (_, t) => t?.text === "row 5",
+            );
+            assert.deepEqual(back.selection, gap.selection);
             await check(`${action} to gap`, "head", [4, 5], "row 4\nrow 5\n", [1, 6]);
           }
+          const reverse = await context(
+            () => dragTo("another", 4, "row 7"),
+            (s, t) => s.side === "head" && t?.text === "another",
+          );
+          assert.deepEqual(reverse.selection, {
+            side: "head",
+            whole: false,
+            start: { line: 6, column: 1 },
+            end: { line: 7, column: 1 },
+          });
         }
       }
 

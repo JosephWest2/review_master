@@ -28,6 +28,16 @@ fn name(tag: TagEnd) -> Option<&'static str> {
 }
 
 pub(super) fn render(text: &str) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Document {
+        events: Vec<Value>,
+    }
+    json(Document {
+        events: events(text)?,
+    })
+}
+
+pub(super) fn events(text: &str) -> Result<Vec<Value>> {
     if text.len() > 1 << 20 {
         return Err(invalid("Markdown exceeds 1 MiB"));
     }
@@ -124,11 +134,7 @@ pub(super) fn render(text: &str) -> Result<Vec<u8>> {
         ]);
         events.push(data);
     }
-    #[derive(Serialize)]
-    struct Document {
-        events: Vec<Value>,
-    }
-    json(Document { events })
+    Ok(events)
 }
 
 #[cfg(test)]

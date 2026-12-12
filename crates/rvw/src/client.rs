@@ -41,6 +41,10 @@ pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<V
         }
     };
     let value = request(op.name, args, Some(&session)).await?;
+    if op.viewer() && value["opening"] == true {
+        let view = value["view"].as_str().context("Missing window handle")?;
+        crate::install::launch(&format!("view={view}"), false, false).await?;
+    }
     if op.action == Action::Wait
         && let Some(ms) = value["retry_after_ms"].as_u64()
     {

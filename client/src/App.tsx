@@ -11,6 +11,7 @@ import {
   Switch,
 } from "solid-js";
 import { AnswerButtons, Gate, Hold, Policy, Respond, Summary } from "./Answers";
+import { agents } from "./agents";
 import {
   type Choice,
   type Comparison,
@@ -94,7 +95,7 @@ export function App() {
   const [messages, setMessages] = createSignal<Message[]>([]);
   const [ready, setReady] = createSignal(false);
   const [previousBase, setPreviousBase] = createSignal<string>();
-  let explorer: ExplorerActions | undefined;
+  const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
   let navigation = 0,
     refreshId = 0,
@@ -475,7 +476,7 @@ export function App() {
   function changeSnapshot(next: Comparison, replace = false) {
     const here = place();
     if (!here) return;
-    open(
+    return open(
       {
         ...next,
         item: here.item,
@@ -602,6 +603,29 @@ export function App() {
     },
     fail,
   );
+  const session = agents(
+    snapshot,
+    path,
+    () => current()?.note,
+    viewer,
+    explorer,
+    locations,
+    search.stop,
+    async (shot, target) => {
+      if (target) {
+        setChanges(false);
+        await open({ ...shot, target });
+      } else {
+        lastScope = scope();
+        lastComparison = compared() ? snapshot() : undefined;
+        await changeSnapshot(shot);
+      }
+    },
+    fail,
+  );
+  createEffect(() =>
+    viewer()?.markers([...comments.marks(), ...session.marks()]),
+  );
   function switchTo(n: number) {
     const item = place()?.item;
     open({ review_id: review()?.id, revision: n, item });
@@ -661,8 +685,8 @@ export function App() {
   });
   function reveal(filter = false) {
     setSidebar(true);
-    if (filter) explorer?.filter();
-    else explorer?.reveal();
+    if (filter) explorer()?.filter();
+    else explorer()?.reveal();
   }
   function toggleWrap() {
     preserve(() => setWrap(!wrap()));
@@ -675,6 +699,7 @@ export function App() {
     const compareOn = compared();
     return [
       ...comments.commands(),
+      ...session.commands(),
       ...search.commands(),
       { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
       ...(viewer()?.commands() ?? []),
@@ -803,7 +828,13 @@ export function App() {
     if (id) setLastItem(id);
   });
   function key(e: KeyboardEvent) {
-    if (panel() || e.isComposing || e.defaultPrevented || !document.hasFocus())
+    if (
+      panel() ||
+      session.open() ||
+      e.isComposing ||
+      e.defaultPrevented ||
+      !document.hasFocus()
+    )
       return;
     if (
       comments.visible() &&
@@ -841,8 +872,10 @@ export function App() {
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     const controller = new AbortController();
-    stream(controller.signal, refresh, setting, setOffline);
-    open(history.state ?? link(), true);
+    stream(controller.signal, refresh, setting, setOffline, session);
+    const start = session.start();
+    if (start) start.then((route) => open(route, true)).catch(fail);
+    else open(history.state ?? link(), true);
     onCleanup(() => {
       controller.abort();
       narrow.removeEventListener("change", resize);
@@ -1045,7 +1078,7 @@ export function App() {
                   membership={membership()}
                   open={file}
                   bind={(api) => {
-                    explorer = api;
+                    setExplorer(api);
                   }}
                   first={(path) => {
                     if (!place()?.target)
@@ -1200,6 +1233,7 @@ export function App() {
                     </button>
                   </div>
                 </Show>
+                <session.Banner />
                 <search.Bar />
                 <Code
                   place={place() as Place}
@@ -1242,6 +1276,7 @@ export function App() {
                 <kbd>?</kbd> Commands
               </button>
               <comments.Controls />
+              <session.Controls />
               <button type="button" onClick={() => search.start("all")}>
                 Search
               </button>
@@ -1266,6 +1301,7 @@ export function App() {
               </span>
             </footer>
             <comments.Popup />
+            <session.Popup />
             <Switch>
               <Match when={panel() === "policy"}>
                 <Policy view={data() as View} close={closePanel} />
