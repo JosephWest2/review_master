@@ -224,6 +224,7 @@ fn connect(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS browsers(
            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB NOT NULL,
            paired INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS browser_expiry ON browsers(expires);
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
@@ -577,6 +578,7 @@ impl Db {
                 "SELECT min(t) FROM (SELECT min(due) t FROM responses WHERE due IS NOT NULL
              AND review NOT IN (SELECT value FROM json_each(?))
              UNION ALL SELECT max(?,min(expires)) FROM threads WHERE expires IS NOT NULL
+             UNION ALL SELECT min(expires) FROM browsers
              UNION ALL SELECT ?)",
             )?
             .query_row(params![json!(failed), self.claim_retry.next, retry], |r| {
@@ -595,6 +597,7 @@ impl Db {
         if self.panic_on_expire.replace(false) {
             panic!("fault in expire");
         }
+        self.transaction(|db| db.expire_browsers())?;
         let ids = self
             .sql
             .prepare_cached("SELECT review FROM responses WHERE due<=? ORDER BY due,review")?

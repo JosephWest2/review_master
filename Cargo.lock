@@ -1094,6 +1094,7 @@ dependencies = [
  "blake3",
  "constant_time_eq",
  "getrandom",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "include_dir",

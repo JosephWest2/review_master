@@ -16,8 +16,8 @@ use std::{
     process::ExitCode,
 };
 
-// Do not copy an agent client's credentials to the daemon or desktop opener.
-fn child_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+// Keep agent credentials out of the detached daemon.
+fn daemon_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     command.env_clear();
     for key in [
@@ -29,20 +29,8 @@ fn child_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command 
         "TMPDIR",
         "USER",
         "LOGNAME",
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XAUTHORITY",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_RUNTIME_DIR",
         "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
         "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "XDG_CURRENT_DESKTOP",
-        "XDG_SESSION_TYPE",
-        "XDG_DATA_DIRS",
-        "XDG_CONFIG_DIRS",
-        "KDE_FULL_SESSION",
     ] {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
@@ -125,6 +113,7 @@ fn cli() -> Command {
         .subcommand(
             Command::new("sessions")
                 .about("List paired browser sessions")
+                .arg(flag("history").help("Include ended sessions and delivered response ids"))
                 .subcommand(
                     Command::new("revoke")
                         .about("Revoke a browser session by id or all sessions")
@@ -247,16 +236,15 @@ async fn run() -> Result<ExitCode> {
                     "Give a browser session id or all"
                 );
                 format!("revoke {id}")
+            } else if m.get_flag("history") {
+                "history".into()
             } else {
                 "sessions".into()
             };
             daemon::ensure_running().await?;
             println!(
                 "{}",
-                control::endpoint(&data::directory()?, Some(&command))
-                    .await?
-                    .1
-                    .unwrap()
+                control::endpoint(&data::directory()?, &command).await?
             );
         }
         Some(("stop", _)) => daemon::stop().await?,

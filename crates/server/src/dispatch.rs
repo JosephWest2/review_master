@@ -188,7 +188,13 @@ impl Api {
                 if forbidden(root)
                     || !Reader::new(root, objects)
                         .and_then(|reader| reader.is_worktree_root())
-                        .unwrap_or(false)
+                        .map_err(|error| {
+                            if format!("{error:#}").contains("timed out") {
+                                invalid("Git timed out checking the working tree")
+                            } else {
+                                invalid("Git failed to check the working tree")
+                            }
+                        })?
                 {
                     return Err(invalid("Expected a Git working tree"));
                 }

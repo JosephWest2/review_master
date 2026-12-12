@@ -46,11 +46,15 @@ with the argument `mcp`, then run `rvw open`.
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/mcp#user-scope) | `.claude.json` in the home directory or in [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) when set | `mcpServers.review_master` with `type: stdio` |
 | [Codex](https://developers.openai.com/codex/mcp/) | `config.toml` in `CODEX_HOME` (default `.codex` under home) | `mcp_servers.review_master` |
+| [Antigravity CLI](https://antigravity.google/docs/mcp/) | `.gemini/config/mcp_config.json` under home | `mcpServers.review_master` |
 | [Gemini CLI](https://geminicli.com/docs/reference/configuration/) | `.gemini/settings.json` under `GEMINI_CLI_HOME` (default home) | `mcpServers.review_master` |
 
 The installer looks for the client directories, including `.claude`, or Claude's user
-file. It edits just the user entry. This lets it plan the same change as Claude Code's
-`claude mcp add --scope user` without invoking the client or rewriting other settings.
+file. Antigravity uses the `.gemini/config` directory. The older Gemini CLI must also
+have a `gemini` executable on PATH for installation, since both clients use `.gemini`.
+For Claude Code the installer edits just the user entry, then reads it back to verify
+the command, arguments and environment. Restart Claude Code if it was already running.
+If verification fails, quit the client and rerun `rvw install`.
 All entries specify the absolute command, arguments and the non-secret `HOME`,
 `XDG_DATA_HOME` and `RVW_PORT` in `env`. Git still needs to be on the client's path.
 Codex offers explicit forwarding through `env_vars`, [Gemini filters inherited
@@ -71,8 +75,16 @@ servers, review data and browser sessions.
 control socket for a single-use ticket. The daemon writes a mode `0600` HTML file in
 the mode `0700` data directory. Only its path reaches `xdg-open` or `open`. It navigates
 to the public pairing page with the ticket in a fragment. The client immediately clears
-the fragment from history and posts the ticket in the body. Redemption, replacement
-or the 60-second deadline removes the file. The next start cleans up after a crash.
+the fragment from the address bar and posts the ticket in the body. Browser history
+can retain the original `/pair#…` entry in Chrome and Firefox. After pairing, its ticket
+is already spent. Redemption, replacement or the 60-second deadline removes the file.
+The next start cleans up after a crash.
+
+The desktop may accept the request without opening a window. Open the printed file
+in your browser by hand if needed. A Snap or Flatpak browser may be unable to read
+the file. Use a browser with access to the data directory, keeping the file private.
+If launching fails after installation, the client changes remain in place. Run
+`rvw open` to try again or get a fresh file.
 Review links contain only ids. The viewer is separate work.
 
 A page on another origin cannot use the API or read reviews. The daemon checks Host,
@@ -83,7 +95,10 @@ a fresh random credential, kept in origin-scoped local storage and sent only in
 port. The server stores only a hash of the secret. A session expires after 30 days
 without authenticated use. `rvw sessions` lists active ids, pairing times, last use
 and expiry in Unix milliseconds. Use `rvw sessions revoke 3` or `rvw sessions revoke all`
-to invalidate one or all. Pair again with `rvw open`.
+to invalidate one or all. Revoking all also cancels any unused ticket. Pair again with
+`rvw open`. Use `rvw sessions --history` for past sessions and the review and revision
+ids of their delivered responses. End times for sessions removed before auditing
+was added are unknown.
 
 Other unprivileged users cannot access the store, agent token or private socket.
 No credential is passed in process arguments, child environments, request lines or
@@ -102,7 +117,11 @@ run locally even when startup would fail. `rvw stop` shuts down either kind and 
 nothing is running. SIGINT and SIGTERM also request an orderly shutdown.
 
 A startup lock serialises concurrent commands. A private Unix socket carries the daemon's
-semantic version, executable hash, listening port and shutdown requests. A newer command
+semantic version, executable hash, listening port and shutdown requests. CLI and
+MCP requests use HTTP over this same socket with the usual token and request checks.
+The daemon tries to raise its file limit, reserves descriptors for local work and
+closes excess loopback connections immediately. Idle connections, including keep-alive,
+get five seconds to send the next request headers. A newer command
 replaces an older daemon. At the same version a changed executable or a different requested
 port also triggers replacement. A command reuses a matching or newer daemon, and an explicit
 `rvw serve` reports that it is already running in that case.

@@ -795,7 +795,7 @@ settings, guidance, assistant and index commands are future work.
 | Command | Does |
 | --- | --- |
 | `rvw uninstall [--dry-run]` | Removes installed client entries (proposed) |
-| `rvw sessions` | Lists active browser sessions (proposed) |
+| `rvw sessions [--history]` | Lists active browser sessions or includes ended sessions and delivered response ids (proposed) |
 | `rvw sessions revoke <id>` or `rvw sessions revoke all` | Revokes browser access (proposed) |
 | `rvw install [--dry-run]` | Adds the MCP server for [supported clients](zero-setup.md#what-happens-on-a-new-machine) and opens the browser for pairing. |
 | `rvw serve` | Runs the daemon in the foreground. Normally it is started on demand. |

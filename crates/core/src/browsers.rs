@@ -9,10 +9,25 @@ impl Browser {
     }
 }
 
+impl Db {
+    // Archive only public metadata, then destroy the authenticator in the same transaction.
+    pub(super) fn expire_browsers(&self) -> Result<()> {
+        self.sql.execute(
+            "INSERT INTO events(scope,kind,actor,at,name,data)
+             SELECT '','browser','system',expires,'browser.expired',
+                    json_object('browser_session',id,'last_used',last_used)
+             FROM browsers WHERE expires<=?",
+            [self.now],
+        )?;
+        self.sql
+            .execute("DELETE FROM browsers WHERE expires<=?", [self.now])?;
+        Ok(())
+    }
+}
+
 impl Store {
     pub async fn pair_browser(&self, digest: [u8; 32]) -> Result<i64> {
         self.run(move |db| {
-            db.sql.execute("DELETE FROM browsers WHERE expires<=?",[db.now])?;
             db.sql.execute("INSERT INTO browsers(digest,paired,last_used,expires) VALUES(?,?,?,?)",
                 params![digest,db.now,db.now,db.now+IDLE])?;
             let id=db.sql.last_insert_rowid();
@@ -62,8 +77,56 @@ impl Store {
         .await
     }
 
+    pub async fn browser_history(&self) -> Result<Vec<Value>> {
+        self.run(|db| {
+            let mut sessions=BTreeMap::new();
+            let mut query=db.sql.prepare(
+                "SELECT json_extract(data,'$.browser_session'), name, at,
+                        json_extract(data,'$.last_used'), review, json_extract(data,'$.revision')
+                 FROM events WHERE name IN ('browser.paired','browser.expired','browser.revoked','response.set')
+                 ORDER BY seq")?;
+            let mut rows=query.query([])?;
+            while let Some(row)=rows.next()? {
+                let Some(id)=row.get::<_,Option<i64>>(0)? else { continue };
+                let name:String=row.get(1)?;
+                let at:Time=row.get(2)?;
+                if name=="browser.paired" {
+                    // Older stores did not record why or when a session ended.
+                    sessions.insert(id,json!({"id":id,"paired_at":at,"last_used":null,
+                        "ended":"unknown","ended_at":null,"responses":[]}));
+                } else if let Some(session)=sessions.get_mut(&id) {
+                    if name=="response.set" {
+                        session["responses"].as_array_mut().unwrap().push(json!({
+                            "review_id":review_id::format(row.get(4)?),"revision":row.get::<_,u32>(5)?
+                        }));
+                    } else {
+                        session["ended"]=json!(name.trim_start_matches("browser."));
+                        session["ended_at"]=json!(at);
+                        session["last_used"]=json!(row.get::<_,Time>(3)?);
+                    }
+                }
+            }
+            let mut active=db.sql.prepare("SELECT id,last_used FROM browsers")?;
+            let mut rows=active.query([])?;
+            while let Some(row)=rows.next()? {
+                if let Some(session)=sessions.get_mut(&row.get::<_,i64>(0)?) {
+                    session["last_used"]=json!(row.get::<_,Time>(1)?);
+                    session["ended"]=Value::Null;
+                }
+            }
+            Ok(sessions.into_values().collect())
+        }).await
+    }
+
     pub async fn revoke_browsers(&self, id: Option<i64>) -> Result<usize> {
         self.run(move |db| {
+            db.sql.execute(
+                "INSERT INTO events(scope,kind,actor,at,name,data)
+                 SELECT '','browser','human',?2,'browser.revoked',
+                        json_object('browser_session',id,'last_used',last_used)
+                 FROM browsers WHERE ?1 IS NULL OR id=?1",
+                params![id, db.now],
+            )?;
             Ok(db
                 .sql
                 .execute("DELETE FROM browsers WHERE ?1 IS NULL OR id=?1", [id])?)

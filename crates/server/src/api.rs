@@ -116,6 +116,9 @@ impl Api {
     pub async fn sessions(&self) -> Result<String> {
         Ok(serde_json::to_string(&self.store.browsers().await?)?)
     }
+    pub async fn history(&self) -> Result<String> {
+        Ok(serde_json::to_string(&self.store.browser_history().await?)?)
+    }
     pub async fn revoke(&self, id: Option<i64>) -> Result<String> {
         if id.is_none() {
             self.grant.lock().unwrap().take();
@@ -124,9 +127,18 @@ impl Api {
     }
 
     fn sensitive(&self, s: &str) -> bool {
-        // The two prefixes are public, so redaction needs no session lookup.
-        s.contains("rvwb_")
-            || s.contains("rvwt_")
+        let key = |suffix: &str| {
+            suffix
+                .as_bytes()
+                .get(..64)
+                .is_some_and(|value| value.iter().all(u8::is_ascii_hexdigit))
+        };
+        s.match_indices("rvwt_").any(|(i, _)| key(&s[i + 5..]))
+            || s.match_indices("rvwb_").any(|(i, _)| {
+                let rest = &s[i + 5..];
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                digits > 0 && rest[digits..].strip_prefix('.').is_some_and(key)
+            })
             || s.as_bytes()
                 .windows(self.agent.len())
                 .any(|part| constant_time_eq(part, self.agent.as_bytes()))
@@ -211,9 +223,12 @@ async fn agent(
         .and_then(|s| s.to_str().ok())
         .unwrap_or_default()
         .trim();
+    if api.sensitive(session) {
+        return failure(StatusCode::BAD_REQUEST, "invalid", CREDENTIAL);
+    }
     let Some(session) = rvw_core::AgentSession::new(session.to_owned())
         .ok()
-        .filter(|_| sessions.next().is_none() && !api.sensitive(session))
+        .filter(|_| sessions.next().is_none())
     else {
         return failure(
             StatusCode::BAD_REQUEST,
@@ -230,15 +245,25 @@ async fn agent(
     let Some(op) = operations::OPERATIONS.iter().find(|op| op.name == name) else {
         return failure(StatusCode::NOT_FOUND, "missing", "Unknown agent operation");
     };
-    let Some(input) = parse(&api, &body) else {
-        return failure(StatusCode::BAD_REQUEST, "invalid", "Expected a JSON object");
+    let input = match parse(&api, &body) {
+        Ok(input) => input,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };
     api.respond(api.dispatch(op, session, input).await)
 }
 
-fn parse(api: &Api, body: &Bytes) -> Option<Value> {
-    let value: Value = serde_json::from_slice(body).ok()?;
-    (value.is_object() && !api.sensitive(&value.to_string())).then_some(value)
+const CREDENTIAL: &str =
+    "Input refused because it looks like it contains a Review Master credential";
+
+fn parse(api: &Api, body: &Bytes) -> Result<Value, &'static str> {
+    let value = serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or("Expected a JSON object")?;
+    if api.sensitive(&value.to_string()) {
+        return Err(CREDENTIAL);
+    }
+    Ok(value)
 }
 
 async fn owner(
@@ -272,8 +297,9 @@ async fn owner(
         Ok(None) => return unauthorized(),
         Err(e) => return api.respond(Err(e)),
     };
-    let Some(input) = parse(&api, &body) else {
-        return failure(StatusCode::BAD_REQUEST, "invalid", "Expected a JSON object");
+    let input = match parse(&api, &body) {
+        Ok(input) => input,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };
     api.respond(api.owner(browser, &name, input).await)
 }
@@ -365,7 +391,13 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let mut api = Api::open(tmp.path(), port, "a".repeat(64)).await.unwrap();
         api.wait_limit = Duration::from_millis(50);
-        let short = tokio::spawn(serve(listener, api.clone(), std::future::pending()));
+        let short = tokio::spawn(serve(
+            listener,
+            api.clone(),
+            16,
+            mpsc::channel(1).1,
+            std::future::pending(),
+        ));
         let mut response = String::new();
         let start = Instant::now();
         timeout(
@@ -406,7 +438,13 @@ mod tests {
             )
             .await
             .unwrap();
-        let long = tokio::spawn(serve(listener, api, std::future::pending()));
+        let long = tokio::spawn(serve(
+            listener,
+            api,
+            16,
+            mpsc::channel(1).1,
+            std::future::pending(),
+        ));
         let stream = wait_request(port).await;
         store
             .reply(

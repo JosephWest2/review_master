@@ -35,7 +35,7 @@ pub async fn ensure_running() -> Result<()> {
         return Ok(());
     }
 
-    let mut command = crate::child_command(env::current_exe()?);
+    let mut command = crate::daemon_command(env::current_exe()?);
     command
         .args(["serve", "--detached"])
         .current_dir(&dir)
@@ -70,6 +70,28 @@ pub async fn ensure_running() -> Result<()> {
     ready.context("timed out starting rvw serve")?
 }
 
+fn connection_limit() -> usize {
+    use rustix::process::{Resource::Nofile, getrlimit, setrlimit};
+    // macOS can report an unlimited hard limit but reject values above
+    // kern.maxfilesperproc. Try progressively smaller raises in that case.
+    let mut limit = getrlimit(Nofile);
+    let current = limit.current.unwrap_or(u64::MAX);
+    let mut target = limit.maximum.unwrap_or(65536);
+    while target > current {
+        limit.current = Some(target);
+        if setrlimit(Nofile, limit).is_ok() {
+            break;
+        }
+        target /= 2;
+    }
+    // Leave descriptors for private commands, SQLite, Git pipes and pairing.
+    getrlimit(Nofile)
+        .current
+        .unwrap_or(u64::MAX)
+        .saturating_sub(64)
+        .clamp(1, 512) as usize
+}
+
 pub async fn serve(detached: bool) -> Result<()> {
     let dir = data::directory()?;
     if !detached {
@@ -85,6 +107,7 @@ pub async fn serve(detached: bool) -> Result<()> {
 }
 
 async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
+    let limit = connection_limit();
     let socket = dir.join("daemon.sock");
     let lock = if detached {
         data::inherited_lock(dir)?
@@ -122,7 +145,8 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     eprintln!("Review Master listening at http://{address}");
 
     let (shutdown, receiver) = oneshot::channel();
-    let server = rvw_server::serve(http, api.clone(), async move {
+    let (private, commands) = tokio::sync::mpsc::channel(4);
+    let server = rvw_server::serve(http, api.clone(), limit, commands, async move {
         let _ = receiver.await;
     });
     tokio::pin!(server);
@@ -133,7 +157,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
         }
         _ = interrupt.recv() => Ok(None),
         _ = terminate.recv() => Ok(None),
-        result = control::wait_for_stop(&control, build.greeting(address.port()), api) => result.map(Some),
+        result = control::wait_for_stop(&control, build.greeting(address.port()), api, private) => result.map(Some),
     };
     let _ = shutdown.send(());
     // Allow requests to finish, but a stalled HTTP peer cannot block a restart.

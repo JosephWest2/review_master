@@ -331,7 +331,24 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         .join(".gemini");
     let claude = location("CLAUDE_CONFIG_DIR");
     let config = claude.as_ref().unwrap_or(&home).join(".claude.json");
-    let mut paths = vec![codex.join("config.toml"), gemini.join("settings.json")];
+    let mut paths = vec![codex.join("config.toml")];
+    // Antigravity uses the actual home even when Gemini CLI has an override.
+    let google = home.join(".gemini");
+    if google.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        paths.push(google.join("config/mcp_config.json"));
+    }
+    // The shared directory alone does not identify the legacy client.
+    if remove
+        || env::var_os("PATH").is_some_and(|path| {
+            env::split_paths(&path).any(|dir| {
+                dir.join("gemini")
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+            })
+        })
+    {
+        paths.push(gemini.join("settings.json"));
+    }
     if config.try_exists()? || claude.unwrap_or_else(|| home.join(".claude")).is_dir() {
         paths.push(config);
     }
@@ -340,6 +357,7 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
     let mut receipts: BTreeMap<String, Value> =
         serde_json::from_str(before.as_deref().unwrap_or("{}"))?;
     let mut changes = vec![];
+    let mut verify_claude = None;
     for path in paths {
         let parent = path.parent().unwrap();
         if !parent.try_exists()? {
@@ -357,6 +375,9 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
             .to_str()
             .context("Expected UTF-8 configuration path")?
             .to_owned();
+        if remove && !receipts.contains_key(&key) {
+            continue;
+        }
         let (original, mode) = read(&path)?;
         let text = original.as_deref().unwrap_or_default();
         let mut receipt=receipts.get(&key).cloned().unwrap_or_else(|| {
@@ -376,7 +397,16 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         } else {
             edit.json(text)
         };
-        let Some(next) = result.with_context(|| format!("Updating {}", path.display()))? else {
+        let next = result.with_context(|| format!("Updating {}", path.display()))?;
+        if !remove
+            && path.ends_with(".claude.json")
+            && (next.is_some()
+                || serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
+                    .is_ok_and(|v| v["mcpServers"][NAME] == server))
+        {
+            verify_claude = Some((path.clone(), server.clone()));
+        }
+        let Some(next) = next else {
             println!("Unchanged {}", path.display());
             continue;
         };
@@ -387,15 +417,16 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
             receipt["server"] = server.clone();
             receipts.insert(key, receipt);
         }
-        let action = match (dry, remove) {
-            (true, true) => "Would remove",
-            (true, false) => "Would add or repair",
-            (false, true) => "Removing",
-            (false, false) => "Added or repaired",
-        };
-        println!("{action} {NAME} in {}", path.display());
-        if dry && !remove {
-            println!("  {server}");
+        if dry {
+            let action = if remove {
+                "Would remove"
+            } else {
+                "Would add or repair"
+            };
+            println!("{action} {NAME} in {}", path.display());
+            if !remove {
+                println!("  {server}");
+            }
         }
         changes.push(Change {
             path,
@@ -411,6 +442,7 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         return Ok(());
     }
     if !changes.is_empty() {
+        let configs = changes.len();
         data::directory()?;
         let after = if receipts.is_empty() {
             None
@@ -426,8 +458,40 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
             });
         }
         apply(&changes)?;
+        for change in &changes[..configs] {
+            let action = if remove {
+                "Removed"
+            } else {
+                "Added or repaired"
+            };
+            println!("{action} {NAME} in {}", change.path.display());
+        }
     }
-    if remove { Ok(()) } else { open(None).await }
+    if let Some((path, expected)) = verify_claude {
+        let (current, _) = read(&path)?;
+        let config = serde_json::from_str::<Value>(
+            current
+                .as_deref()
+                .unwrap_or_default()
+                .trim_start_matches('\u{feff}'),
+        )
+        .ok();
+        ensure!(
+            config.is_some_and(|v| v["mcpServers"][NAME] == expected),
+            "Could not verify {NAME} in {}. Quit Claude Code and rerun rvw install",
+            path.display()
+        );
+        println!(
+            "Verified {NAME} in {}. Restart Claude Code if it is running.",
+            path.display()
+        );
+    }
+    if !remove {
+        open(None)
+            .await
+            .context("MCP configuration step completed. To finish browser pairing, run rvw open")?;
+    }
+    Ok(())
 }
 pub async fn open(review: Option<&String>) -> Result<()> {
     if let Some(id) = review
@@ -440,9 +504,7 @@ pub async fn open(review: Option<&String>) -> Result<()> {
     daemon::ensure_running().await?;
     let dir = data::directory()?;
     let request = format!("pair {}", review.map(String::as_str).unwrap_or_default());
-    let (port, file) = control::endpoint(&dir, Some(&request)).await?;
-    let origin = format!("http://{}", rvw_server::address(port));
-    let file = file.unwrap();
+    let file = control::endpoint(&dir, &request).await?;
     ensure!(
         file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
         "Invalid pairing path"
@@ -452,15 +514,26 @@ pub async fn open(review: Option<&String>) -> Result<()> {
     } else {
         "xdg-open"
     };
-    let status = crate::child_command(opener)
-        .arg(dir.join(file))
+    let path = dir.join(file);
+    println!(
+        "To pair manually, open {} in your browser within 60 seconds.",
+        path.display()
+    );
+    let mut command = std::process::Command::new(opener);
+    for (key, _) in env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"RVW_") {
+            command.env_remove(key);
+        }
+    }
+    let status = command
+        .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .context("Could not launch the browser")?;
-    ensure!(status.success(), "Could not open the browser");
-    println!("Opened {origin}/ for browser pairing");
+        .with_context(|| format!("Could not run {opener}"))?;
+    ensure!(status.success(), "{opener} failed with {status}");
+    println!("Asked the desktop to open the browser for pairing.");
     Ok(())
 }
 

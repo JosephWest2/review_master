@@ -384,8 +384,9 @@ views. Its defaults are conservative.
   [D4](decisions.md#d4-enforcing-a-blocking-review), the separation prevents mistakes.
   An agent with a shell, or any code it runs as you, can read the store and use the
   control socket to act as you. There is no security boundary against that process.
-  Pairing and response events let you see when a browser was paired and which session
-  answered. A process with write access to the store can also alter that record.
+  `rvw sessions --history` shows pairing, last use, revocation or idle expiry and the
+  review and revision ids of delivered responses still in the event log. The audit
+  uses public session numbers. A process with write access to the store can alter it.
 - **Planned access controls.** A coding client launched for the assistant will get a
   separate credential limited to that session and the assistant's tools. Repository
   access can later be restricted to listed directories.
