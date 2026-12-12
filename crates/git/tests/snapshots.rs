@@ -1754,6 +1754,36 @@ fn schemas_describe_unicode_columns_and_computed_missing_state() {
     assert_eq!(anchor.quote.as_deref(), Some("éλ"));
 }
 
+#[test]
+fn quote_preserves_line_endings_and_scalar_boundaries() {
+    let r = Repo::plain();
+    r.file("file", "\t🍐a\r\n\nλz");
+    for (lines, columns, expected) in [
+        ([1, 3], [2, 1], "🍐a\r\n\nλ"),
+        ([1, 1], [4, 4], "\r\n"),
+        ([2, 3], [1, 2], "\nλz"),
+    ] {
+        let anchor = r
+            .code()
+            .anchor(
+                r.scope(),
+                None,
+                json!({"path":"file","lines":lines,"columns":columns}),
+            )
+            .unwrap();
+        assert_eq!(anchor.quote.as_deref(), Some(expected));
+    }
+    assert!(
+        r.code()
+            .anchor(
+                r.scope(),
+                None,
+                json!({"path":"file","lines":[3,3],"columns":[3,3]})
+            )
+            .is_err()
+    );
+}
+
 fn prune(r: &Repo) {
     r.git(&["reflog", "expire", "--expire=now", "--all"]);
     r.git(&["gc", "-q", "--prune=now"]);

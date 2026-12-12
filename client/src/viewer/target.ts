@@ -1,5 +1,7 @@
 import type { Side } from "../api";
+import type { Command } from "../commands";
 import type { Position } from "../navigation";
+import type { Marker } from "./markers";
 import { type Cell, Rows } from "./rows";
 
 // Columns are one-based Unicode scalar boundaries. The end is exclusive.
@@ -23,6 +25,9 @@ export interface CodeTarget extends Point {
 }
 export interface Viewer {
   rows: Rows;
+  rect(row: number): DOMRect;
+  markers(marks: Marker[]): void;
+  commands(): Command[];
   target(): CodeTarget | undefined;
   position(): Position | undefined;
   jump(row: number, side?: Side): void;

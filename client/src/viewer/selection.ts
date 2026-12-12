@@ -1,5 +1,4 @@
-import type { Side } from "../api";
-import type { Row, Rows } from "./rows";
+import type { Rows } from "./rows";
 import {
   ordered,
   type Point,
@@ -7,44 +6,6 @@ import {
   selectedText,
   units,
 } from "./target";
-
-// Use the browser's shaped glyph boundaries for tabs, ligatures, wide
-// characters, combining marks and soft wraps. Offsets exclude the gutter.
-export function hit(
-  line: HTMLElement,
-  row: Row,
-  x: number,
-  y: number,
-  side?: Side,
-): Point | undefined {
-  const cells = line.querySelectorAll<HTMLElement>(".cell");
-  const cell =
-    cells.length === 1
-      ? cells[0]
-      : cells[
-          side
-            ? Number(side === "head")
-            : Number(x >= cells[1].getBoundingClientRect().left)
-        ];
-  const source = cell.querySelector("code");
-  if (!source) return;
-  const which = side ?? (cell.dataset.side as Side);
-  const value = row[which];
-  if (!value) return;
-  const box = source.getBoundingClientRect();
-  const pos = document.caretPositionFromPoint(
-    Math.max(box.left + 1, Math.min(x, box.right - 1)),
-    Math.max(box.top + 1, Math.min(y, box.bottom - 1)),
-  );
-  let column = 1;
-  if (pos && source.contains(pos.offsetNode)) {
-    const range = document.createRange();
-    range.selectNodeContents(source);
-    range.setEnd(pos.offsetNode, pos.offset);
-    column += Array.from(range.toString()).length;
-  } else if (x > box.left) column += Array.from(value.text).length;
-  return { row: Number(line.dataset.row), side: which, column };
-}
 
 export function word(point: Point, text: string): Selection {
   const offset = units(text, point.column);

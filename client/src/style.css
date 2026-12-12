@@ -315,7 +315,7 @@ main {
 }
 .cap > :first-child,
 .items h3,
-.resolved {
+.launcher .resolved {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   font-size: 0.8rem;
@@ -637,10 +637,14 @@ main {
   overflow-x: auto;
   scrollbar-width: none;
 }
-.row.active .source {
+.row.active[data-active="head"] [data-side="head"] .source,
+.row.active[data-active="base"] [data-side="base"] .source,
+.code:not(.split) .row.active .source {
   background: linear-gradient(90deg, #7aa2f72b, transparent 80%);
 }
-.row.active .sign {
+.row.active[data-active="head"] [data-side="head"] .sign,
+.row.active[data-active="base"] [data-side="base"] .sign,
+.code:not(.split) .row.active .sign {
   border-left: 2px solid var(--blue);
 }
 .head {
@@ -943,7 +947,7 @@ textarea {
 .resolve {
   color: var(--muted);
 }
-.resolved {
+.launcher .resolved {
   color: #b4bfd2;
   width: 100%;
   justify-content: start;
@@ -1052,7 +1056,7 @@ textarea {
     padding: 1rem;
     overflow: visible;
   }
-  footer button:nth-child(n + 3) {
+  footer > button:nth-child(n + 4) {
     display: none;
   }
   .marks {

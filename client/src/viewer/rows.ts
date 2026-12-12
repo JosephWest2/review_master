@@ -73,6 +73,10 @@ export function query(
 // The first page can begin anywhere, including at the end of the file.
 // Offsets are display rows, so never infer a page boundary from a line number.
 export class Rows {
+  private offsets = {
+    head: new Map<number, number>(),
+    base: new Map<number, number>(),
+  };
   readonly data = new Map<number, Row>();
   private pending = new Map<number, Promise<Page>>();
   readonly ready: Promise<Page>;
@@ -96,6 +100,8 @@ export class Rows {
     return page.then((value) => {
       value.rows.forEach((row, i) => {
         this.data.set(value.offset + i, row);
+        if (row.head) this.offsets.head.set(row.head.line, value.offset + i);
+        if (row.base) this.offsets.base.set(row.base.line, value.offset + i);
       });
       return value;
     });
@@ -118,6 +124,8 @@ export class Rows {
     }
   }
   async locate(side: Side, line: number) {
+    const local = this.offsets[side].get(line);
+    if (local !== undefined) return local;
     const page = await request<Page>("file_rows", {
       ...this.input,
       lines: undefined,

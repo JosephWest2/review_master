@@ -9,6 +9,7 @@ impl Store {
                 "UPDATE reviews SET hold_comments=? WHERE id=?",
                 params![hold, id],
             )?;
+            db.changed.set(true);
             Ok(())
         })
         .await
@@ -28,7 +29,6 @@ impl Store {
         &self,
         target: Target,
         anchor: Value,
-        intent: Intent,
         body: String,
         assistant_drafted: bool,
     ) -> Result<Id> {
@@ -77,17 +77,9 @@ impl Store {
                 db.bump_generation(id)?;
             }
             db.sql.execute(
-                "INSERT INTO threads(scope,kind,review,revision,intent,state,original)
-                 VALUES(?,?,?,?,?,?,?)",
-                params![
-                    scope,
-                    name,
-                    id,
-                    n,
-                    json!(intent),
-                    json!(State::Open),
-                    json!(original)
-                ],
+                "INSERT INTO threads(scope,kind,review,revision,state,original)
+                 VALUES(?,?,?,?,?,?)",
+                params![scope, name, id, n, json!(State::Open), json!(original)],
             )?;
             let thread = db.sql.last_insert_rowid();
             for (number, anchor) in mapped {
@@ -258,14 +250,14 @@ impl Db {
     }
 
     fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
-        let (scope, review, revision, intent, state, addressed_in, claimed_by, original, mapped, kind) = self
+        let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind) = self
             .sql
             .query_row(
-                "SELECT t.scope,t.review,t.revision,t.intent,t.state,t.addressed_in,t.claimed_by,t.original,a.mapped,t.kind
+                "SELECT t.scope,t.review,t.revision,t.legacy_intent,t.state,t.addressed_in,t.claimed_by,t.original,a.mapped,t.kind
              FROM threads t LEFT JOIN reviews r ON r.id=t.review
              LEFT JOIN anchors a ON a.thread=t.id AND a.revision=coalesce(?,r.latest) WHERE t.id=?",
                 params![n, id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get::<_, Option<Value>>(8)?, r.get(9)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<Value>>(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get::<_, Option<Value>>(8)?, r.get(9)?)),
             )
             .optional()?
             .ok_or(Error::Missing(Missing::Thread))?;
@@ -295,7 +287,7 @@ impl Db {
             scope,
             review,
             revision,
-            intent: from_value(intent)?,
+            legacy_intent: legacy_intent.map(from_value).transpose()?,
             state: from_value(state)?,
             addressed_in,
             claimed_by,
@@ -453,7 +445,9 @@ impl Db {
             "INSERT INTO comments(thread,author,body,at,draft) VALUES(?,?,?,?,?)",
             params![id, json!(by), body, self.now, draft],
         )?;
-        if !draft {
+        if draft {
+            self.changed.set(true);
+        } else {
             self.announce(id, self.sql.last_insert_rowid())?;
         }
         Ok(())

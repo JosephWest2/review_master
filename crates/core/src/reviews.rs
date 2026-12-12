@@ -717,6 +717,10 @@ impl Store {
             let (mut revision, pin_pending) = db.revision_status(id, n)?;
             retain_resource_warnings(&mut revision);
             Ok(View {
+                held_comments: db.sql.query_row(
+                    "SELECT count(*) FROM comments c JOIN threads t ON c.thread=t.id WHERE t.review=? AND c.draft",
+                    [id], |r| r.get(0),
+                )?,
                 pin_pending,
                 entry,
                 revision,
@@ -1214,11 +1218,11 @@ impl Db {
         };
         let revision = self.revision(id, n)?;
         let checks = self.checks(id, n)?;
-        let (open_threads, open_must_fix) = self.sql.query_row(
-            "SELECT count(*),count(*) FILTER (WHERE intent=?) FROM threads t WHERE review=? AND state=?
+        let open_threads = self.sql.query_row(
+            "SELECT count(*) FROM threads t WHERE review=? AND state=?
              AND EXISTS(SELECT 1 FROM comments WHERE thread=t.id AND NOT draft)",
-            params![json!(Intent::MustFix), id, json!(State::Open)],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            params![id, json!(State::Open)],
+            |r| r.get(0),
         )?;
         Ok(Summary {
             id,
@@ -1241,7 +1245,6 @@ impl Db {
                 unread: revision.items.len() - checks.len(),
             },
             open_threads,
-            open_must_fix,
             updated,
         })
     }

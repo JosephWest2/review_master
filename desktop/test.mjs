@@ -15,12 +15,13 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
 import { exerciseClient } from "./client.mjs";
+import { browserComments, desktopComment, fixture } from "./comments.mjs";
 
 const mac = process.platform === "darwin";
 const flags = ["--password-store=basic", "--use-mock-keychain"];
 if (!mac) flags.push("--ozone-platform=x11");
 
-test("installed Review Master", { timeout: 90000 }, async (t) => {
+test("installed Review Master", { timeout: 120000 }, async (t) => {
   const root = realpathSync(mkdtempSync(join(process.env.RVW_TEST_PARENT ?? "/tmp", "rvw-")));
   const prefix = join(root, "Local Apps");
   const env = { PATH: `${root}:${process.env.PATH}`, RVW_PORT: "0", TMPDIR: root };
@@ -296,10 +297,14 @@ test("installed Review Master", { timeout: 90000 }, async (t) => {
   assert.equal(await window.evaluate((w) => w.isVisible()), true);
   assert.equal(app.windows().length, 1);
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
+  const submission = fixture(root, env, rvw);
+  cli("open", submission.review.review_id);
+  await desktopComment(page);
   await app.close();
   app = null;
 
   // With the window closed the link and the CLI work in the browser alone.
+  await browserComments(tab, submission);
   const browserStart = performance.now();
   await tab.goto(review);
   await tab.locator("#root > *").first().waitFor();

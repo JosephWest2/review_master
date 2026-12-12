@@ -303,7 +303,6 @@ async fn comment(db: &Store, id: Id) -> Id {
             revision: 1,
         },
         json!("session.rs 61-64"),
-        Intent::MustFix,
         "Delete it".into(),
         true,
     )
@@ -358,7 +357,7 @@ async fn two_revisions_step_by_step() {
     let page = poll(&db, id, Until::Actionable).await;
     assert_eq!(names(&page), ["thread.created"]);
     assert_eq!(page.events[0].data["thread"]["anchor"]["quote"], "expired");
-    assert_eq!(page.reviews[&id].open_must_fix, 1);
+    assert_eq!(page.reviews[&id].open_threads, 1);
     assert_eq!(page.reviews[&id].items.read, 1);
     approve(&db, id, 1).await;
     assert_eq!(
@@ -857,7 +856,6 @@ async fn standalone_claims_lapse_after_inactivity_and_replies_are_atomic() {
                 kind: "sample".into(),
             },
             json!("paragraph"),
-            Intent::Question,
             "Why?".into(),
             false,
         )
@@ -1088,7 +1086,6 @@ async fn invalid_kind_data_and_options_are_rejected_without_events() {
                 revision: 1
             },
             Value::Null,
-            Intent::Note,
             "bad".into(),
             false
         )
@@ -1269,7 +1266,6 @@ async fn surviving_anchors_move_and_only_changed_addressed_threads_auto_resolve(
                 revision: 1,
             },
             json!("survives"),
-            Intent::Suggestion,
             "Read".into(),
             false,
         )
@@ -1495,14 +1491,14 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     assert_eq!(
         sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
     for version in [27, 0] {
         sql.pragma_update(None, "user_version", version).unwrap();
         let Err(error) = Store::open(&path, vec![], Settings::default()).await else {
             panic!("accepted schema {version}")
         };
-        assert!(matches!(error, Error::Schema { found, supported:2 } if found == version));
+        assert!(matches!(error, Error::Schema { found, supported:3 } if found == version));
         assert!(error.to_string().contains(&format!("version {version}")));
         assert_eq!(
             sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
@@ -1527,7 +1523,6 @@ async fn old_revision_comments_and_undo_preserve_the_latest() {
             revision: 1,
         },
         json!("survives"),
-        Intent::Note,
         "Earlier".into(),
         false,
     )
@@ -1842,7 +1837,7 @@ async fn json_for_each_event_and_stored_document() {
         json!({"type":"items.amended","by":"agent","session":"s","revision":1,"removed":[],"moved":[]}),
         json!({"type":"thread.created","by":"human","thread":{
             "id":"th_1","scope":"example","kind":"sample","review":"rv_1","revision":1,
-            "intent":"must_fix","state":"open","addressed_in":null,"claimed_by":null,
+           "state":"open","addressed_in":null,"claimed_by":null,
             "original":anchor,"anchor":anchor,"outdated":false,
             "comments":[{"by":"human","assistant_drafted":true,"body":"Delete it","at":0,"draft":false}]}}),
         json!({"type":"thread.claimed","by":"agent","session":"s","thread":"th_1","claimed_by":"s"}),
@@ -3063,6 +3058,7 @@ async fn version_one_upgrade_keeps_curated_items_checks_and_keyed_receipts() {
     sql.execute_batch(
         r#"
         DROP TABLE reading_lists;
+        ALTER TABLE threads RENAME COLUMN legacy_intent TO intent;
         PRAGMA user_version=1;
         UPDATE revisions SET document=json_insert(json_remove(document,'$.items[0].added_by','$.items[0].section'),'$.items[0].priority','high',
             '$.items[#]',json('{"id":"old","priority":"generated","target":"other","note":""}'));
@@ -3978,4 +3974,70 @@ async fn legacy_sections_in_documents_and_every_keyed_list_call_survive_restart(
             ));
         }
     }
+}
+
+#[tokio::test]
+async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let id = submit(&db, "old").await;
+    db.check(id, 1, "it_1".into(), true).await.unwrap();
+    let thread = comment(&db, id).await;
+    let reply = Reply {
+        thread,
+        claim: true,
+        body: Some("Looking".into()),
+        state: None,
+    };
+    db.reply("s".into(), Some("take".into()), reply.clone())
+        .await
+        .unwrap();
+    db.revise("s".into(), None, next(id)).await.unwrap();
+    let before = db.view(id, None).await.unwrap();
+    let cursor = poll(&db, id, Until::Any).await.cursor;
+    drop(db);
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch(
+        r#"
+        ALTER TABLE threads DROP COLUMN legacy_intent;
+        ALTER TABLE threads ADD COLUMN intent TEXT NOT NULL DEFAULT '"question"';
+        UPDATE calls SET result=json_set(result,'$.intent','question') WHERE tool='reply_to_thread';
+        PRAGMA user_version=2;
+    "#,
+    )
+    .unwrap();
+    drop(sql);
+
+    let db = clock.open(file.path()).await;
+    let view = db.view(id, None).await.unwrap();
+    assert_eq!(json!(view.checks), json!(before.checks));
+    let mut expected = json!(before.threads[0]);
+    expected["intent"] = json!("question");
+    assert_eq!(json!(view.threads[0]), expected);
+    let saved = db
+        .reply("s".into(), Some("take".into()), reply)
+        .await
+        .unwrap();
+    assert_eq!(saved.legacy_intent.as_deref(), Some("question"));
+    assert_eq!(saved.comments.len(), 2);
+    let fresh = comment(&db, id).await;
+    db.resolve(thread, true).await.unwrap();
+    let page = db
+        .wait(
+            "s".into(),
+            Watch::Reviews(vec![id]),
+            cursor,
+            Until::Any,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert_eq!(names(&page), ["thread.created", "thread.state_changed"]);
+    assert_eq!(
+        page.events[0].data["thread"]["id"],
+        thread_id::format(fresh)
+    );
+    assert!(page.events[0].data["thread"].get("intent").is_none());
+    assert_eq!(page.reviews[&id].open_threads, 1);
 }

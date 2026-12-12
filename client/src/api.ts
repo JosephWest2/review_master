@@ -1,5 +1,6 @@
 // Keep browser pairing and request policy in the same module used by handoff.js.
 import { owner } from "../public/session.js";
+import type { Thread } from "./comments/model";
 
 export class OwnerError extends Error {
   constructor(
@@ -112,11 +113,12 @@ export interface Revision {
 }
 export type Checks = Record<string, { at: number; carried: boolean }>;
 export interface View {
+  held_comments: number;
   entry: Entry;
   revision: Revision;
   checks: Checks;
   response: Answer | null;
-  threads: unknown[];
+  threads: Thread[];
   pin_pending: boolean;
 }
 export type Destination = { review_id: string; revision: number };
