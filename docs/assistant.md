@@ -13,12 +13,15 @@ They do it through a small set of tools that the daemon offers over MCP and as `
   matters.
 - **The agent that submitted a review**, showing you what it did.
 - **The built-in assistant**, a chat inside Review Master for the quick question you do not want to
-  leave the window for. It is optional, and it has no tool the others lack.
+  leave the window for. It is part of the product, and it has no tool the others lack. It runs on
+  a connection you set up: a coding agent's client that Review Master wraps, or an API key
+  ([Providers and keys](#providers-and-keys)).
 
 So the tools are the design, and who calls them is a choice. The first part of this document is
 about the tools. The built-in assistant and how it connects to a model come after.
 
-> How a question asked with `q` is routed between these agents is still being settled. See
+> A question asked with `q` goes to the built-in assistant. In a review, the blurb can also send
+> it to the agent that submitted the change. That routing is a proposal. See
 > [D16](decisions.md#d16-who-answers-a-question).
 
 ## What it is for
@@ -144,7 +147,7 @@ same code intelligence the viewer uses.
 ```mermaid
 flowchart LR
     you["You"] -->|"ask, in its own chat"| ext["An agent you already use<br/>or the one that submitted a review"]
-    you -->|"ask, in the chat panel or with q"| loop["Built-in assistant<br/>optional"]
+    you -->|"ask, in the chat panel or with q"| loop["Built-in assistant"]
     ext -->|"MCP or CLI"| tools["Viewer tools<br/>get_context, show, annotate"]
     loop --> tools
     loop -->|"read tools"| intel["Code intelligence<br/>index, diff, snapshot"]

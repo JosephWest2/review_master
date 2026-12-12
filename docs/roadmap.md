@@ -214,7 +214,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Port.** What is the daemon's fixed port? | M1 |
 | **Comments while exploring.** Should comments made outside any review be collected where agents can pick them up? Until this is answered, `c` has nowhere to send a comment when there is no review. | M2 |
 | **Changing code from inside.** Asking an agent for a change from the viewer and reading the result as a diff is under consideration ([D14](decisions.md#d14-changing-code-from-inside-review-master)). Is it wanted? | After M5 |
-| **Who answers questions.** Should questions go to the submitting agent, or an attached one, with no model run by Review Master itself? ([D16](decisions.md#d16-who-answers-a-question)) | Spike 3 for the evidence; M2 for the answer, since it decides whether `q` ships in M2 with comments or in M5 with a built-in assistant |
+| **Where `q` goes.** The built-in assistant is a requirement ([D16](decisions.md#d16-who-answers-a-question)). Should a question blurb in a review also offer the agent that submitted the change? | M5 |
 | **Plain click.** Should a plain click on a name go to its definition, as a link does, or only `Ctrl`-click and `g`? ([D15](decisions.md#d15-pointing-not-a-cursor)) | M2 |
 | **Without a pointer.** Is a target set by a jump and moved with the arrow keys enough for keyboard-only use, or is it a cursor coming back by another door? Screen-reader use is unsolved and needs its own design. ([D15](decisions.md#d15-pointing-not-a-cursor)) | Spike 2 |
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |

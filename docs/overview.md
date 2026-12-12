@@ -70,7 +70,7 @@ flowchart TB
         core["Review core<br/>reviews, items, threads, responses, event log"]
         git["Git snapshot layer<br/>object reads, tree and blob diff"]
         intel["Code intelligence<br/>tree-sitter parse, highlight, symbol index"]
-        asst["Built-in assistant, optional<br/>same viewer tools as any agent"]
+        asst["Built-in assistant<br/>same viewer tools as any agent"]
         store[("SQLite<br/>review state")]
         cache[("Cache keyed by blob id<br/>tokens, symbols, diffs")]
         api --> core
@@ -139,8 +139,8 @@ protocol, it can be replaced (for example by a native one) without touching the 
 at a snapshot. Reading-list items, comment anchors, definition results, search hits and everything
 an agent says about code are all locations, shown through the same clickable lists. Agents reach
 the viewer through a few tools that any of them can call: one you are talking to in another
-window can open a commented list of files in this one, or leave notes on the code. A built-in
-assistant is an option that uses the same tools. See [assistant.md](assistant.md).
+window can open a commented list of files in this one, or leave notes on the code. The built-in
+assistant uses the same tools. See [assistant.md](assistant.md).
 
 **7. The review loop does not know what a diff is.** Submitting, reading in priority order, marking,
 commenting and answering are implemented once, in a core that is the same for every kind of review.
@@ -226,7 +226,7 @@ recommendation, and the reasoning is in [decisions.md](decisions.md) under the s
 | Markdown | A CommonMark parser in the daemon, with source positions for every block | Rendered views of Markdown files and of everything agents write. Blocks map back to lines, so comments work on rendered text. |
 | MCP | `rmcp`, the official Rust SDK | A stdio shim by default, streamable HTTP as well. Client behaviour is confirmed in a spike. |
 | Storage | SQLite for review state, a blob-keyed cache for derived data | Cache format to be settled in the first spike |
-| Assistant | A tool-use loop in the daemon over a provider interface, or a coding agent's own client given the same tools | You pick which. Optional: everything else works without it. |
+| Assistant | A tool-use loop in the daemon over a provider interface, or a coding agent's own client given the same tools | A requirement of the product. You pick how it connects. Everything else works before a connection is set up. |
 | Voice | A speech provider interface in the daemon | The default is chosen per platform. See [voice.md](voice.md). |
 | Settings | One registry in the daemon, stored as a TOML file | The CLI, the MCP tools, the settings page and the reference are generated from it. See [configuration.md](configuration.md). |
 | Web client | TypeScript, SolidJS, Vite | The framework is a low-stakes choice because the code viewer is framework-independent |
@@ -375,7 +375,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | Any agent, including one started separately, can work with your open window: open files, post a list of places with commentary | [assistant.md](assistant.md#any-agent-can-drive-the-viewer), [decisions.md](decisions.md#d20-the-viewers-tools-are-open-to-any-agent) |
 | Annotations: notes an agent leaves on sections of code, opened from a marker beside the lines | [assistant.md](assistant.md#annotations) |
 | Switches you add yourself for how the built-in agent answers, each option with its own prompt (for example simple or detailed explanations) | [assistant.md](assistant.md#selectors-your-own-switches-for-how-it-answers) |
-| A built-in agent as an option, for quick questions, on the same tools | [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d16-who-answers-a-question) |
+| A built-in agent, for quick questions, on the same tools, connected by wrapping a coding agent's client or with an API key | [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d16-who-answers-a-question) |
 | A Markdown parser and a rendered display of Markdown, built in | [code-intelligence.md](code-intelligence.md#markdown), [ui.md](ui.md#markdown) |
 | The command line as a first-class interface for agents, equal to MCP | [mcp-api.md](mcp-api.md#the-command-line) |
 | Built like a shell: fixed mechanisms, with option sets and the guidance given to agents configurable by the person using it | [configuration.md](configuration.md#what-agents-are-told-is-configuration-too), [decisions.md](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration) |

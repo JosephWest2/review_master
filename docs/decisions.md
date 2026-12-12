@@ -15,13 +15,13 @@ here. The table gives the state of each.
 | D7 | Where highlighting happens | Proposed |
 | D8 | Plugin mechanism | Proposed |
 | D9 | Git library | Proposed |
-| D10 | Assistant runtime | Proposed |
+| D10 | Assistant runtime | Both ways to connect confirmed by the owner 2026-12-11. Per-client checks open |
 | D11 | Voice providers | Proposed |
 | D12 | Settings | Accepted 2026-12-11 (one point open) |
 | D13 | A diff is a layer | Accepted 2026-12-11 (the selector's form is proposed) |
 | D14 | Changing code from inside Review Master | Under consideration |
 | D15 | Pointing, not a cursor | Working design, from the owner 2026-12-11 (additions proposed) |
-| D16 | Who answers a question | Partly settled: both, on one set of tools. Routing of `q` proposed |
+| D16 | Who answers a question | Settled 2026-12-11: a built-in assistant is a requirement, and the tools are open to any agent. Routing of `q` proposed |
 | D17 | Agent-facing guidance assumes capable agents | Accepted 2026-12-11 |
 | D18 | The submission sets the response options | Working design, from the owner 2026-12-11 (additions proposed) |
 | D19 | Mechanism in the core, behaviour in configuration | Working design, from the owner 2026-12-11 (additions proposed) |
@@ -268,7 +268,10 @@ credentials come from?
 | **A small loop in the daemon**, written against provider APIs behind one interface | In-process access to the index, so tool calls cost microseconds. Full control of streaming. Any provider with an API key, and local models. No extra runtime. | Needs an API key, which many people do not have or do not want to set up. Tool-use loops, streaming and prompt caching are maintained here, once per provider API. |
 | **A coding agent's own client** (Claude Code, Codex, Antigravity), run as a subprocess and given the tools over MCP | No key. Uses the subscription the person already has. The loop, context management and caching already exist. | Slower to start, and more tokens per request. Less control. The client's own tools (file edits, shell) must be reliably switched off. Depends on each agent's terms. |
 
-**Recommendation.** Offer both, and let the person pick. Neither is used until they do.
+**Recommendation.** Offer both, and let the person pick. Neither is used until they do. The owner
+confirmed this on 2026-12-11, when the built-in assistant became a requirement
+([D16](#d16-who-answers-a-question)): it connects by wrapping a coding agent's client or with an
+API key.
 
 The tools are defined once and served by the daemon, so the two options share almost everything:
 the read tools, the handles, the location check and the viewer tools. They differ only in what runs
@@ -379,9 +382,9 @@ case, since it already runs commands as you and a setting gives it nothing new.
 | --- | --- |
 | **Leave it.** The assistant changes any setting, like every other caller. | Simplest, and what this decision says today. The notice and the undo are the only defence. |
 | **Narrow the assistant only.** For the handful of settings that run repository code or add a destination, the assistant shows the change for one click. Everything else it applies at once. Coding agents are unaffected. | Closes the path. It is not the guarded class rejected above: it applies to one caller and to four or five settings. |
-| **No built-in assistant.** | The question goes away if [D16](#d16-who-answers-a-question) removes it. |
 
-The recommendation is the second, unless D16 makes it moot.
+The recommendation is the second. The built-in assistant is now a requirement
+([D16](#d16-who-answers-a-question)), so this does not go away by itself.
 
 ## D13: A diff is a layer
 
@@ -507,11 +510,11 @@ with the cursor itself.
 
 ## D16: Who answers a question
 
-**Status.** Partly settled. Raised by the owner on 2026-12-11. Later the same day the owner leaned
-towards both: the tools are open to any agent ([D20](#d20-the-viewers-tools-are-open-to-any-agent)),
-and a built-in assistant is kept as an option on the same tools, because quick one-off questions
-about a code base are worth having an answer to without leaving the window. See "Where it
-stands" at the end of this entry. The analysis below is kept as it was written.
+**Status.** Settled by the owner on 2026-12-11, the day it was raised. A built-in assistant is a
+requirement, because quick one-off questions about a code base are worth having an answer to
+without leaving the window. The tools it uses are open to any agent
+([D20](#d20-the-viewers-tools-are-open-to-any-agent)). See "Where it stands" at the end of this
+entry. The analysis below is kept as it was written, and its recommendation was not taken.
 
 **Question.** When you ask a question at a piece of code, who answers: a model that Review Master
 runs itself, or an agent that is already there? And if agents that are already there can answer,
@@ -585,13 +588,16 @@ already describes.
 - **The roadmap.** Under B, `q` belongs in M2 with comments, and M5 loses the provider interface.
   Under A it stays in M5.
 
-**Where it stands (2026-12-11).** Neither A nor B alone. The viewer's tools are offered to every
-agent, so the infrastructure is the same whoever answers, and the built-in assistant is one
-caller of it. What is left to settle is only where `q` goes. *(Proposed.)* To the built-in
-assistant when one is connected, since it answers in seconds and that is what `q` is for. In a
-review, the question blurb also offers the agent that submitted it, for questions about why. With
-no built-in assistant connected, `q` goes to the submitting agent, or to a session that has
-attached to the window. The measurements in spike 3 still apply to that last path.
+**Where it stands (2026-12-11).** Option C, in a simpler form than the table gives it. The
+built-in assistant is a requirement. The viewer's tools are offered to every agent, so the
+infrastructure is the same whoever answers, and the built-in assistant is one caller of it. It
+connects in one of the two ways in [D10](#d10-assistant-runtime): a wrapped coding agent's
+client, or an API key.
+
+What is left is where `q` goes. *(Proposed.)* To the built-in assistant, since it answers in
+seconds and that is what `q` is for. In a review, the question blurb also offers the agent that
+submitted the change, for questions about why. Before a connection is set up, the blurb shows
+the ways to connect. The measurements in spike 3 apply to the path through the submitting agent.
 
 ## D17: Agent-facing guidance assumes capable agents
 
@@ -775,7 +781,7 @@ way round?
 
 **Decision.** No. The tools are the design. Any agent can call them, including one that was
 started separately from Review Master and that you are talking to somewhere else. A built-in
-assistant, if there is one, is another caller with the same tools.
+assistant is another caller with the same tools.
 
 The owner's example: with Review Master open, you tell your Claude session "in my rvw window,
 point me to the files related to the transaction system". It opens those files in the window that

@@ -20,7 +20,7 @@ It works out of the box. There is no language to configure and no compiler or la
 install: you can review Java on a machine with no JDK.
 
 Two things sit beside the code review loop. Agents can work with the viewer: one you are already
-talking to, or an optional built-in assistant, answers questions by taking you to the code. It
+talking to, or the built-in assistant, answers questions by taking you to the code. It
 opens files at exact lines, lists places for you to click through, and leaves notes on the code. And code is only the first kind of review: the same loop is designed to
 carry questions, decisions and, through plugins, things like images and 3D models.
 
