@@ -302,6 +302,8 @@ You see reviews in two lists.
 
 **Responding is what takes a review out of the queue.** There is no separate step to mark it done.
 Choosing *Seen* on a non-blocking review, or *Approve* on a blocking one, moves it to the history.
+It moves at once, with an undo offered for the length of the undo window described below. Until
+that window passes, an agent still sees the review as pending.
 
 **A review can come back.** If the agent submits a revision, the review is pending again and
 returns to the queue, marked as a revision of something you have already answered.
@@ -363,6 +365,8 @@ as a follow-up review.
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
 options, such as *Seen*, and you can also close it without responding.
 
+*(Proposed, the rest of this section.)*
+
 **Withdrawn and closed both end a review.** No revision can be added to an ended review, so it
 cannot return to the queue, and an agent waiting on it is told. They differ in who ended it and in
 what happens to your response.
@@ -374,7 +378,7 @@ what happens to your response.
 
 In the two lists the difference is only the label. It matters to agents, and to `rvw gate`.
 
-*(Proposed.)* **No status changes because of something that happened in git.** An earlier draft
+**No status changes because of something that happened in git.** An earlier draft
 closed a review when the daemon found its head merged into the default branch. That is removed. A
 squash or a rebase gives the merged work new commit ids, a question or a plan has no commits, and
 uncommitted work is on no branch, so the rule would have worked for some reviews and not others.

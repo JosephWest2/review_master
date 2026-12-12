@@ -378,6 +378,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | A built-in agent, for quick questions, on the same tools, connected by wrapping a coding agent's client or with an API key | [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d16-who-answers-a-question) |
 | A Markdown parser and a rendered display of Markdown, built in | [code-intelligence.md](code-intelligence.md#markdown), [ui.md](ui.md#markdown) |
 | The command line as a first-class interface for agents, equal to MCP | [mcp-api.md](mcp-api.md#the-command-line) |
+| A queue of what is waiting for you and a history of what you have dealt with, which you can go back to | [review-model.md](review-model.md#queue-and-history), [decisions.md](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git) |
 | Built like a shell: fixed mechanisms, with option sets and the guidance given to agents configurable by the person using it | [configuration.md](configuration.md#what-agents-are-told-is-configuration-too), [decisions.md](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration) |
 | Guidance and interfaces for agents that stay right as agents get better: goals and reasons, not rules written out of fear | [mcp-api.md](mcp-api.md#written-for-capable-agents), [decisions.md](decisions.md#d17-agent-facing-guidance-assumes-capable-agents) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |

@@ -131,7 +131,8 @@ need for it.
 
 **What the gate checks.** An approval covers one exact tree: the head of the revision you approved.
 `rvw gate <commit>` exits 0 only if that commit's tree id equals the head tree of a revision whose
-response is a go-ahead option, and that revision is still the review's latest. A commit that is in no review fails. So does anything
+response is a go-ahead option, and that revision is still the review's latest. A commit that is in no review fails, and so does one
+whose review the agent withdrew ([D21](#d21-a-queue-and-a-history-and-status-that-does-not-follow-git), proposed). So does anything
 added, amended or rebased after approval, unless the result has the same tree. Comparing trees and
 not commit ids means a rebase or squash that changes nothing passes. A response still inside its
 undo window does not count. A review of uncommitted work approves the snapshot's tree, so the commit
@@ -827,9 +828,10 @@ annotations yourself, as notes to yourself or for the next agent.
 **Status.** The queue and the history are from the owner, 2026-12-11, and are the working design.
 Removing merge detection is proposed. The owner raised the concern and did not decide it.
 
-**Question.** A review had four statuses and one inbox. Two things were unclear. A review you had
-answered stayed in the inbox until it was closed, by you or by the daemon finding its work merged.
-And the owner was uneasy about status depending on the state of the git repository.
+**Question.** A review had four statuses and one inbox of "everything waiting for you". Two things
+were unclear. The documents did not say where a review went once you had answered it, or how you
+got back to it. And one transition, closing a review when the daemon found its work merged, made
+status depend on the state of the git repository, which the owner was uneasy about.
 
 **Decision.** You see two lists. The **queue** is what is waiting for you. The **history** is
 everything you have dealt with, and you can go back to any of it. Responding moves a review from
@@ -841,6 +843,7 @@ one to the other. See [review-model.md](review-model.md#queue-and-history).
 | --- | --- |
 | **The four statuses stay as stored.** `pending` is the queue. `responded`, `withdrawn` and `closed` are the history, shown as a label. | The owner saw no harm in keeping withdrawn and closed apart, and no need for the two to look different. The difference is real for an agent: a withdrawn review's go-ahead stops counting, and a closed one's stands. |
 | **No status changes because of git.** Closing a review when its head is found merged is removed. | It worked for some reviews and not others: a squash or rebase changes commit ids, a question has no commits, and uncommitted work is on no branch. With a history, it also changed nothing you see. |
+| **Withdrawn and closed both end a review.** No revision can be added to either. A withdrawn review's go-ahead stops counting, for an agent and for `rvw gate`. | An ended review that could be revised would come back to the queue after you or the agent said it was over. A go-ahead on a request the agent took back should not let anything proceed. |
 | **An agent has nothing to do to finish a review.** No tool for an agent to close one. | A review leaves the queue when you respond, so nothing is left waiting for someone to tidy up. `withdraw_review` stays, for taking a pending request out of the queue. |
 | **A revision brings a review back to the queue.** A reply on a thread does not. It marks the history entry. | The queue is for what needs an answer. |
 | **A history entry keeps its pinned commits**, and nothing is removed by default. | A history you can go back to has to be able to open the code. This replaces archiving after a retention period. |
