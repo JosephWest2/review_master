@@ -262,7 +262,7 @@ You can also speak to it. Holding the voice key records, and releasing it sends.
 ## Asking in place
 
 The quickest way to ask is at the code. Point at something, or select it, and press `q`. A question
-blurb opens under the line, and what you type or say is sent as soon as you press `Enter`. An empty
+blurb opens over the code beside the line, and what you type or say is sent as soon as you press `Enter`. An empty
 question asks for an explanation of the target.
 
 The answer is written into the blurb. It comes from the same assistant, with the same read and show

@@ -29,6 +29,7 @@ here. The table gives the state of each.
 | D21 | A queue and a history, and status that does not follow git | Queue and history from the owner 2026-12-11. The rest proposed |
 | D22 | Exploring and reviewing are one system | Proposed. The question is the owner's, 2026-12-11 |
 | D23 | Changes from the outside review of 2026-12-11 | Proposed |
+| D24 | Solid code, a plain header and a curated reading list | From the owner 2026-12-11. Two placements still open |
 
 ## D1: Application shell
 
@@ -81,7 +82,7 @@ machine" objection if it matures. Both are worth rechecking when the decision is
 **Recommendation.** Leaning towards the custom renderer, with CodeMirror 6 as the baseline it has
 to beat. Review needs none of what makes an editor complex. But the viewer does need things an
 editor core gives for free: selection and copy across rows that are not rendered, search, wrapped
-lines, and rows of different heights for inline threads, blurbs and notes. It does not need a text
+lines, and boxes that float over the code for threads, blurbs and notes ([D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list)). It does not need a text
 cursor ([D15](#d15-pointing-not-a-cursor)), which removes one thing an editor core was wanted for.
 It adds one thing both options have to do: map the pointer to a token and a line, on every kind of
 row, in the time of a frame. Neither change settles the choice. The custom renderer is worth it
@@ -997,3 +998,38 @@ listed with the open question and not designed.
 options named were checked here. The vendors' pages on terms, time limits and billing were read by
 the reviewer and are recorded as reported. The reviewer ran no model and used no one's
 credentials, so nothing about isolation or billing was tested.
+
+## D24: Solid code, a plain header and a curated reading list
+
+**Status.** From the owner, 2026-12-11, in feedback on the [mockups](mockups/README.md). Two
+placements are still open and are being tried in mockups: where the current item's note sits, and
+how you move between reviews and repositories.
+
+**Decided.**
+
+| Subject | Decision |
+| --- | --- |
+| Code | Nothing is inserted between lines of code. Threads, drafts, questions and annotations are markers beside their lines, and what they hold opens over the code. |
+| Marks strip | The right edge shows the whole file zoomed out with a coloured mark for each annotation, comment and question. Clicking a mark goes to it. |
+| Right panel | There is none. The note is the only thing in it that was wanted. The lists of threads and of annotations in a file are dropped. |
+| Header | Title, blocking or not, and the response options. No counters for priorities, unlisted files or must-fix threads, and no sign of whether an agent is listening. |
+| File explorer | Shows every file, with added, modified and deleted marked when there is a comparison. |
+| Reading list | Curated: written by an agent, or added to by you. Nothing is put into it automatically from the diff, so there are no unlisted items. Operations to add to a list are wanted in the CLI and MCP. Putting a whole diff into a list is possible on request and is not the default. |
+| Exploring | A repository with no review can have a reading list too, made by an agent on request. This fits [D22](#d22-exploring-and-reviewing-are-one-system). |
+
+**What this replaces.** The earlier design had the daemon add an *unlisted* item for every change
+the agent's list did not cover, and counted them in the header. That is withdrawn. Until the other
+documents are brought into line, this decision wins where they mention unlisted items or coverage
+shown to the reader: [review-model.md](review-model.md), [mcp-api.md](mcp-api.md),
+[overview.md](overview.md) and [roadmap.md](roadmap.md).
+
+**Still open.**
+
+- Where the note sits: under the open item in the reading list, as a line above the code, or as a
+  card over the empty side of the code.
+- How you move between reviews and repositories: tabs at the top of the sidebar, a list that is
+  always shown, or a list that drops from the title.
+- Whether a changed file that is in nobody's list should be pointed out anywhere other than in the
+  file explorer.
+- Whether a peek panel may still open between lines, since it shows code and not a block of text.
+

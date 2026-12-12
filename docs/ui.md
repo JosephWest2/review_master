@@ -22,40 +22,46 @@ describes the layout and the interactions. Visual design comes later.
 
 ```
 +----------------------------------------------------------------------------------------------+
-| Move sessions to the database    BLOCKING    High 2/5  Medium 1/9  Low 0/4  Unlisted 3       |
-| agent waiting                                          [Request changes]  [Approve]          |
-+------------------------+--------------------------------------------------+------------------+
-| READING LIST           | src / auth / session.rs            Unified  ...  | NOTE             |
-| HIGH                   |--------------------------------------------------| Replaces the     |
-| > session.rs    41-97  |  39   fn load(&self, id: &Id) -> Option<Session> | in-memory map    |
-|   0042_sessions.sql    |  40       let row = self.db.get(id)?;            | with a table...  |
-| MEDIUM                 |  41 -     self.map.get(id).cloned()              |                  |
-|   mod.rs               |  41 +     let session = Session::from(row);      | THREADS          |
-|   login.rs             |  42 +     if session.expires_at < now {          | must fix  61-64  |
-| LOW                    |  43 +         return None;                       | "This leaves the |
-|   Cargo.lock           |  44 +     }                                      |  expired row..." |
-| UNLISTED (3)           |  45 +     Some(session)                          |                  |
-|   session.rs (rest)    |  46   }                                          |                  |
-|------------------------|                                                  |                  |
-| FILES                  |                                                  |                  |
-| v src                  |                                                  |                  |
-|   v auth               |                                                  |                  |
-|     > session.rs   M   |                                                  |                  |
-|       mod.rs       M   |                                                  |                  |
-+------------------------+--------------------------------------------------+------------------+
+| Move sessions to the database    BLOCKING                     [Request changes]  [Approve]   |
++------------------------+------------------------------------------------------------------+--+
+| READING LIST           | src / auth / session.rs                             Unified  ... |  |
+| HIGH                   |------------------------------------------------------------------|= |
+| > session.rs    41-97  |  39     fn load(&self, id: &Id) -> Option<Session>               |= |
+|   0042_sessions.sql    |  40     let row = self.db.get(id)?;                              |=o|
+| MEDIUM                 |  41 -   self.map.get(id).cloned()                                |= |
+|   mod.rs               |  41 + i let session = Session::from(row);                        |[]|
+|   login.rs             |  42 + 2 if session.expires_at < now {                            |[o|
+| LOW                    |  43 +       return None;                                         |[]|
+|   Cargo.lock           |  44 +   }                                                        |= |
+|------------------------|  45 +   Some(session)                                            |= |
+| FILES                  |  46     }                                                        |=o|
+| v src                  |                                                                  |= |
+|   v auth               |                                                                  |  |
+|     > session.rs   M   |                                                                  |  |
+|       token.rs         |                                                                  |  |
++------------------------+------------------------------------------------------------------+--+
 ```
 
-- **Header.** Title, mode, how much is read per priority, whether an agent is listening, and the
-  review's response options. The options are whatever the submission set, so the two in the
-  picture are an example and not a fixture. See [Responding](#responding).
+- **Header.** The title, whether the review is blocking, and the review's response options. The
+  options are whatever the submission set, so the two in the picture are an example and not a
+  fixture. See [Responding](#responding). There are no counters in the header and no sign of
+  whether an agent is listening.
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
-- **Centre.** The code viewer.
-- **Right panel.** The current item's note, the threads in this file, and any sets of annotations
-  on it. It collapses. The
-  [symbols list](#finding-things) and the assistant's chat open here when asked for.
+- **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
+  or an annotation is a marker beside its line (`i` and `2` in the picture), and what it holds
+  opens over the code. See [Over the code, never between the lines](#over-the-code-never-between-the-lines).
+- **Marks strip.** At the right edge, the whole file zoomed out, with a coloured mark where each
+  annotation, comment and question is. Clicking a mark goes to it.
+- **No right panel.** The current item's note is shown with the item. The
+  [symbols list](#finding-things) and the assistant's chat open on the right when asked for, and
+  close again.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
   find-references, a search in all files, or the assistant.
+
+Where the note sits, and how you move between reviews and repositories, are being settled with
+[mockups](mockups/README.md). The rest of this section follows the owner's feedback on them
+([D24](decisions.md#d24-solid-code-a-plain-header-and-a-curated-reading-list)).
 
 Above all reviews sit two lists, across repositories and agents. The **queue** is everything
 waiting for you, with blocking requests first. Each entry shows its kind (a code review, a
@@ -115,10 +121,15 @@ step into from a repository you are already reading, as well as something you op
 
 ## Reading list
 
-Items grouped by priority, in the agent's order, then the unlisted items: changed files the agent
-did not list, and the rest of files it listed only in part. Each row shows the file name, the line
-ranges, whether you have checked it off, and a count of open threads. Selecting a row opens the
-file at the first range.
+Items grouped by priority, in the order their author gave them. Each row shows the file name, the
+line ranges, whether you have checked it off, and a count of open threads. Selecting a row opens
+the file at the first range. The header of the list says how many items you have read.
+
+The list is curated. An agent writes it, or you add to it yourself, and nothing is put into it
+automatically: a changed file that nobody listed is not in the list. You find such a file in the
+[file explorer](#file-explorer), which marks every changed file and shows a dot in the priority
+colour on the ones that are in the list. A repository with no review can have a reading list too,
+written by an agent when you ask for one.
 
 `x` checks the current item off and moves to the next. A check-off means you have read the item.
 It says nothing about what you thought of it: that goes in a comment.
@@ -132,10 +143,9 @@ The header shows the answers this review offers, as buttons. The submitting agen
 one review may offer only *Seen*, another *Approve* and *Reject*, another three alternatives. Each
 can carry a line saying what the agent will do if you choose it.
 
-`r` opens them from the keyboard: a number picks an option, and there is a field for a note. Beside
-the options the header shows how many items are unread, how many of those the agent did not list,
-and how many must-fix threads are open. Nothing stops you answering with things unread. You can
-see that you are. See [review-model.md](review-model.md#responding).
+`r` opens them from the keyboard: a number picks an option, and there is a field for a note.
+Nothing stops you answering with things unread, and the reading list shows how many you have
+read. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 
@@ -143,11 +153,12 @@ The explorer shows the tree of the snapshot. For a commit it is read from git, s
 what is in the commit and nothing else. For a working tree it is read from the files on disk,
 leaving out what the ignore files leave out.
 
-- Changed files carry a status letter and a dot in their priority colour. Directories show a count
-  of changed files beneath them.
+- The tree shows every file in the snapshot, changed or not. When there is a comparison, changed
+  files carry a status letter (added, modified, deleted), and the ones in the reading list a dot
+  in their priority colour. Directories show a count of changed files beneath them.
 - **Opening any file reveals it in the tree**: the tree expands to the file and scrolls it into
   view, whether you got there from the reading list, a link, or go-to-definition.
-- A toggle switches between the whole repository and changed files only.
+- A toggle narrows the tree to changed files only. The whole repository is the default.
 - The file finder opens any file in the snapshot by name. See [Finding things](#finding-things).
 
 ## Code viewer
@@ -357,19 +368,32 @@ So the custom renderer has to beat a read-only CodeMirror 6 in a spike before it
 
 Commenting has to be as cheap as thinking the thought.
 
-- Point at a line and press `c`. A comment blurb opens under the line, ready to type or dictate
-  into. With text selected, the selection is the anchor. Otherwise the line is.
+- Point at a line and press `c`. A comment blurb opens over the code beside the line, ready to
+  type or dictate into. With text selected, the selection is the anchor. Otherwise the line is.
 - The intent is must fix, suggestion, question or note, and the default is suggestion. `Tab`
   moves from the text to the intent, where one letter picks it.
 - `Enter` starts a new line and `Ctrl-Enter` posts. `Escape` closes the blurb and keeps the
   draft.
-- Threads show inline under their lines and in the right panel. Replies from the agent appear live.
+- A thread shows as a marker beside its lines. Replies from the agent appear live, and the marker
+  shows that there is something new.
 - Comments can also be left on a whole file or on the review.
 
 A comment is for the agent that submitted the review. It reaches that agent with the rest of your
 feedback, as you go or held until you respond, as
 [review-model.md](review-model.md#feedback-as-you-go) describes. It is not answered on the spot.
 For an answer now, ask the assistant with `q`.
+
+### Over the code, never between the lines
+
+The code stays solid. A thread, a draft, a question to the assistant and an annotation are each a
+small marker in the gutter beside the line they belong to. Pointing at a marker previews what it
+holds. Clicking it opens it in a box that floats over the code, and `Escape` closes the box. The
+lines of code never move apart to make room.
+
+The marks strip at the right edge shows the same markers for the whole file, zoomed out, so you
+can see that a file has annotations or comments without scrolling through it. Each kind has its
+own colour: annotations purple, comments yellow, questions another colour. Clicking a mark in the
+strip goes to its line. There is no separate list of the threads or annotations in a file.
 
 With no review open, `c` works the same way. The comment belongs to the repository, it goes out
 at once, and the next agent that works there picks it up
@@ -384,7 +408,7 @@ you reach from inside the viewer. There are two ways in, and they are one conver
 
 ### Asking in place
 
-Point at code and press `q`. A question blurb opens under the line. Type or dictate the question
+Point at code and press `q`. A question blurb opens over the code beside the line. Type or dictate the question
 and press `Enter` (`Shift-Enter` starts a new line). It goes to the assistant at once, with the target attached: the token, the line,
 the function around it, and the selection if there is one. The answer appears in the blurb as it
 is written.
@@ -547,7 +571,7 @@ jump history cover what the motions were wanted for.
 
 - The daemon sends rows and tokens. The client does no diffing and no parsing.
 - The viewer draws only the rows on screen. Code rows share one height, so positions are computed,
-  not measured. The exceptions (wrapped lines, inline threads, blurbs, pinned notes, peek panels)
+  not measured. The exceptions (wrapped lines and peek panels)
   are measured, kept in an index of offsets, and measured again when the width, the font or their
   content changes.
 - The target is found from the pointer by arithmetic on those offsets and on the row's tokens. It
