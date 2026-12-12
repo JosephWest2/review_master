@@ -17,15 +17,15 @@ reaches an agent. Each tool is also a command, listed under
   fallback for the other. A few rare operations are commands only, and
   [the table below](#which-operations-are-where) says which.
 - **Few tools, short descriptions.** A tool list costs an agent context, though how much depends
-  on the client: some load a tool's full description only when it is needed. The code review loop
-  needs nine tools, two more change settings, and three let an agent work with your open window.
+  on the client: some load a tool's full description only when it is needed. The tools below cover
+  reviews, reading lists, settings and your open window.
   The tools for reading code at a snapshot are a set that is off unless turned on. What the list
   really costs in each client is measured in spike 3 and not assumed.
 - **Results are compact.** A tool returns ids, counts and warnings, not file contents. Agents
   already have the code.
 - **Calls that create something accept an optional idempotency key** (`key`). Repeating a call
   with its key after a lost response returns the thing that was already created. This applies to `submit_review`,
-  `submit_revision`, `reply_to_thread` and the tools for other kinds.
+  `submit_revision`, `reply_to_thread`, changes to reading lists and the tools for other kinds.
 - **State is the truth, events are notifications.** `get_review` always returns the current state.
   An agent that lost its cursor loses nothing: a wait without one starts each review from its
   beginning.
@@ -98,6 +98,10 @@ and `session` fields in `submit_review` are labels for the UI on top of that.
 | --- | --- |
 | `get_guidelines` | Returns the priority rubric, the suggested note length, the option sets on offer and the review policy for a repository. Worth reading once per repository. Not required before submitting. |
 | `submit_review` | Submits a code change for review |
+| `add_items` | Appends items to the latest revision or to a repository reading list |
+| `set_reading_list` | Writes or replaces the current titled reading list for a repository |
+| `get_reading_list` | Returns the repository list with item ids and authors |
+| `remove_reading_list` | Removes the repository list and its check-offs |
 | `amend_review` | Changes the title, summary or items of a review that has no response yet |
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
 | `get_review` | Returns the current state: status, how far you have read, threads, response |
@@ -200,24 +204,90 @@ The response:
   "stats": { "files": 21, "added": 1840, "removed": 312 },
   "items": [
     { "id": "it_1", "path": "src/auth/session.rs", "priority": "high", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_1" },
+    { "id": "it_2", "path": "migrations/0042_sessions.sql", "priority": "high", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_2" },
     { "id": "it_3", "path": "src/auth/mod.rs", "priority": "medium", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_3" },
-    { "id": "it_5", "path": "src/auth/session.rs", "priority": "unlisted", "rest_of_file": true, "url": "http://127.0.0.1:4810/r/rv_7f3a/it_5" },
-    { "id": "it_6", "path": "src/util/time.rs", "priority": "unlisted", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_6" },
-    { "id": "it_7", "path": "src/auth/mod.rs", "priority": "unlisted", "rest_of_file": true, "url": "http://127.0.0.1:4810/r/rv_7f3a/it_7" }
+    { "id": "it_4", "path": "Cargo.lock", "priority": "low", "url": "http://127.0.0.1:4810/r/rv_7f3a/it_4" }
   ],
   "warnings": [
-    { "code": "unlisted_changes", "items": ["it_5", "it_6", "it_7"] },
+    { "code": "unlisted_changes", "paths": ["src/auth/session.rs", "src/util/time.rs", "src/auth/mod.rs"] },
     { "code": "range_outside_change", "item": "it_3", "lines": [10, 14] }
   ]
 }
 ```
 
-The `items` list is abbreviated here. The result gives back what the daemon settled on, so that an
-agent need not guess: the revision number, the mode after policy was applied, what the base and
-head resolved to, and the options in force with their go-ahead flags, including the defaults when
-none were sent. Warnings do not reject the submission. Changed code that no
-item covers is added by the daemon as unlisted items, which get ids like any other. The agent can
-fix the list with `amend_review`.
+The result includes only the submitted items, in order, with their ids and links. It also gives
+the effective mode, commits and options. The optional `unlisted_changes` warning names paths
+with changes outside those items. It goes only to the submitting agent. The whole diff is
+available in the viewer regardless of the list.
+
+### add_items
+
+The submitting session, another agent or the reader's own tools can append to the current
+revision, even after a response. The viewer offers the same action. The operation returns the
+added items with ids and `added_by` and emits `items.added`. It leaves status and responses
+alone. A stale revision, withdrawn review or closed review refuses additions. If the repository
+list was replaced or removed during preparation, the call fails as stale. Concurrent additions
+with distinct ids can both land. If they pick the same id, the later commit fails as stale.
+Retrying without an id lets the kind choose one from the current list.
+
+```json
+{
+  "review_id": "rv_7f3a", "revision": 1, "key": "clock",
+  "items": [
+    {"path": "src/util/time.rs", "priority": "low", "note": "Clock used for expiry."}
+  ]
+}
+```
+
+To include every changed file on request, send an item for each one. Omitting a file from
+the list leaves it in the file explorer. To append while exploring, pass `repo` instead of a review and revision.
+
+```json
+{
+  "repo": ".", "items": [
+    {"path": "src/auth/mod.rs", "priority": "medium", "note": "Start at the login handler."}
+  ]
+}
+```
+
+### Replacing items *(proposed)*
+
+An agent's explicit `items` in `amend_review`, `submit_revision` or `set_reading_list` replaces
+the items agents added. Only the reader can remove their own additions. A matching target
+appears once, in the agent's position with the agent's new note and priority. It keeps the
+reader's id, `added_by` and check-off. Other reader additions follow in their existing order.
+On a new revision, a change to the content still resets the check-off. An addition that lands
+while a replacement is being prepared makes that replacement stale.
+
+An `amend_review` that supplies items returns fresh coverage advice, including any
+`unlisted_changes`. This replaces the advice saved for that revision. A keyed retry still
+returns the original receipt.
+
+### Repository reading lists
+
+Ask an agent to make a reading list while exploring a repository. It calls `set_reading_list`
+with a title and items. This writes the repository's one current list without opening a review.
+Replacing a list resets check-offs for agent items and keeps the reader's additions as
+[described above](#replacing-items-proposed). Both writing and replacing emit `reading_list.set`.
+
+```json
+{
+  "repo": ".", "title": "How sessions expire", "key": "expiry-tour",
+  "items": [
+    {"path": "src/auth/session.rs", "lines": [[41, 97]], "priority": "high", "note": "Follow the expiry check on read."}
+  ]
+}
+```
+
+Both `set_reading_list` and `get_reading_list` return the list. The following argument works for
+`get_reading_list` and `remove_reading_list`. Removing discards the list and its check-offs,
+emits `reading_list.removed` and leaves earlier events available. Reading or adding to a missing
+list reports that there is no list. When the list contains reader additions, only the reader
+can remove it *(proposed)*. Check-offs are private and emit no events.
+
+```json
+{"repo": "."}
+```
 
 ### Links
 
@@ -281,8 +351,8 @@ wait, and the rule for an agent is one line: pass back the cursor from your last
   from the history is reported as `removed`.
 - A page advances each position only to the last matching event returned for that target.
   Switching filters starts there. Positions outside this wait stay in the cursor *(proposed)*.
-  A repository position tracks its standalone threads. Removal is reported once per cursor,
-  even on a session wait.
+  A repository position tracks its standalone threads and reading list. Removal is reported
+  once per cursor, even on a session wait.
 - The state returned beside the events is read in the same step as they are, so the two never
   disagree.
 
@@ -312,7 +382,7 @@ wait, and the rule for an agent is one line: pass back the cursor from your last
   "reviews": {
     "rv_7f3a": {
       "status": "pending", "mode": "blocking", "latest_revision": 1, "response": null,
-      "items": { "read": 2, "unread": 4, "unread_unlisted": 3 }, "open_threads": 1
+      "items": { "read": 2, "unread": 2 }, "open_threads": 1
     }
   },
   "timed_out": false
@@ -375,7 +445,9 @@ refused, with the name of the session that holds it.
 
 **Keys and callers** *(proposed)*. A `key` is optional. Without one, each call runs independently,
 even with identical input. A supplied key must be nonempty and is remembered per session and
-per tool. Repeating a call with the same key and the same content returns the first result. The same key with different
+per tool. The reader's own list calls can use keys without an agent session. Their keys are
+separate from every agent's and scoped per tool. Repeating a call with the same key and the
+same content returns the first result. The same key with different
 content is refused, since it means two different calls were given one name. The session is a name
 the agent's client carries, from its environment or `--session`, and not the MCP connection. So an
 agent keeps its claims and its keys across a reconnect, and when it moves between tool calls and
@@ -396,8 +468,10 @@ then reports the removal, so a delayed retry cannot recreate the review.
 ```
 
 `base` is optional and only needed after a rebase. `items` is optional: without it, the existing
-items are carried onto the new head. `addresses` moves the listed threads to *addressed* and ties
-them to this revision. The response has the same shape as `submit_review` and lists which check-offs
+items, including later additions, carry onto the new head. An explicit list
+[keeps the reader's additions](#replacing-items-proposed) even when the agent sends `[]` *(proposed)*.
+`addresses` moves the listed threads to *addressed* and ties them to this revision.
+The response has the same shape as `submit_review` and lists which check-offs
 carried over.
 
 ### show and annotate
@@ -634,6 +708,10 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | `rvw open [review]` | Opens the UI, or a review, and pairs the browser the first time |
 | `rvw <path> --at <revision> --compare <revision>` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
+| `rvw add-items --review rv_7f3a --revision 1 --items items.json` | Adds items to a review |
+| `rvw add-items --repo . --items items.json` | Adds items to a repository list |
+| `rvw reading-list set --repo . --title "How sessions expire" --items items.json` | Writes or replaces a repository list |
+| `rvw reading-list get --repo .`, `rvw reading-list remove --repo .` | Reads or removes the repository list |
 | `rvw guidelines` | Prints the rubric, the option sets and the review policy for a repository |
 | `rvw amend`, `rvw revise`, `rvw reply`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
 | `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
@@ -652,6 +730,8 @@ The command is `rvw`. `rvm` was considered and rejected because it is Ruby Versi
 | Operations | MCP tool | Command |
 | --- | --- | --- |
 | The review loop: guidelines, submit, amend, revise, status, wait, reply, withdraw, list | Yes | Yes |
+| Add to a review or repository reading list | `add_items` | `rvw add-items` |
+| Write, replace, read or remove a repository list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Settings: find and change | Yes | Yes |
 | The viewer: context, show, annotate | Yes | Yes |
 | Reading code at a snapshot (the read tools in [assistant.md](assistant.md#how-it-works)) | Yes, when the set is turned on | `rvw code <operation>`, for example `rvw code search` |

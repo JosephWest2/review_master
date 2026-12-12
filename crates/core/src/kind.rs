@@ -7,10 +7,7 @@ use crate::{Anchor, Error, Id, Item, OptionSets, Result, Revision};
 pub struct Prepare<'a> {
     pub scope: &'a str,
     pub number: u32,
-    /// None on an amendment. Keep the same snapshot and rules.
-    pub payload: Option<Value>,
-    /// None on a revision asks the kind to carry the list forward.
-    pub items: Option<Vec<Item>>,
+    pub payload: Value,
     pub previous: Option<&'a Revision>,
 }
 
@@ -18,14 +15,29 @@ pub struct Prepare<'a> {
 pub struct Prepared {
     pub payload: Value,
     pub rules: Value,
-    pub items: Vec<Item>,
-    /// Stable ids whose content changed, whether previously read or unread.
-    pub changed: BTreeSet<String>,
-    pub warnings: Vec<Value>,
     /// Exact identity eligible for gate checks, absent for unrelated subjects.
     pub identity: Option<String>,
     pub require_blocking: bool,
     pub require_read: bool,
+}
+
+/// Targets supplied for the current snapshot need no remapping. Replacements
+/// can still reuse ids, so the kind compares their contents for check-offs.
+pub enum ItemSource<'a> {
+    New,
+    /// Existing list, including standalone items. Reserve its ids when
+    /// assigning new ones. Only the additions appear in the mutable slice.
+    Addition(&'a [Item]),
+    Replacement(&'a Revision),
+    Inherited(&'a Revision),
+}
+
+#[derive(Default)]
+pub struct ItemChanges {
+    /// Stable ids whose content changed, whether previously read or unread.
+    pub changed: BTreeSet<String>,
+    /// Advice for the submitting agent only, omitted from shared views.
+    pub warnings: Vec<Value>,
 }
 
 /// JSON schemas exposed to callers by the daemon. Preparation and validation
@@ -43,7 +55,7 @@ pub struct Schemas {
 /// `validate_response` runs inside the write transaction. Both must be cheap
 /// and must not access the repository.
 ///
-/// prepare, anchor and remap run away from SQLite with no transaction open.
+/// prepare, prepare_items, anchor and remap run away from SQLite with no transaction open.
 /// Calls can overlap, fail or be discarded if the review changes. They may
 /// read a repository and write content-addressed objects. They must leave no
 /// other effects behind and must never name resources after a review.
@@ -61,8 +73,19 @@ pub trait Kind: Send + Sync + 'static {
     fn schemas(&self) -> Schemas;
     fn options(&self, scope: &str) -> OptionSets;
 
-    /// Validate and prepare the subject, assign stable ids and complete the list.
+    /// Resolve the subject independently of the reading list.
     fn prepare(&self, request: Prepare<'_>) -> Result<Prepared>;
+
+    /// Validate targets and assign stable ids in place. A standalone list
+    /// has no revision. On carry-forward, map the previous
+    /// targets onto the new subject and report changes by id.
+    fn prepare_items(
+        &self,
+        scope: &str,
+        revision: Option<&Revision>,
+        source: ItemSource<'_>,
+        items: &mut [Item],
+    ) -> Result<ItemChanges>;
 
     /// Validate, summarise and quote an anchor. No revision for standalone threads.
     fn anchor(&self, scope: &str, revision: Option<&Revision>, data: Value) -> Result<Anchor>;

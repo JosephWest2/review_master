@@ -134,7 +134,7 @@ A non-blocking review, end to end.
   come in M3.
 - Submitting uncommitted work with `head: "WORKTREE"`.
 - The snapshot as the unit everything is built on, with the comparison optional from the first
-  commit. Tree and blob diff, the row model, coverage by changed line and unlisted items, the degraded cases.
+  commit. Tree and blob diff, the row model, optional coverage advice for the agent and the degraded cases.
   Coverage and check-off carry-over are tested on a one-line item inside a large addition, a
   context file rewritten between revisions, a change that only deletes, a change of mode only, a
   rename and a binary file.
@@ -144,6 +144,7 @@ A non-blocking review, end to end.
 - `rvw .` and `rvw <path>`: any directory, in a git repository or not, with no review and no
   agent. Exploring is available from the first milestone, since it is the viewer without a
   comparison.
+- Curated reading lists on reviews and repositories. The reader and agents can add items.
 - The web client: queue and history, reading list with priorities and notes, the code viewer in the default
   view, the file explorer with reveal. A desktop notification when a review arrives.
 - The settings registry exists from the first commit, with `rvw config`, `find_settings` and

@@ -59,7 +59,7 @@ flowchart TB
 | **Item target**: what a reading-list item points at | A file and line ranges | Nothing; a question has no items |
 | **Anchor**: what a comment attaches to | Side, path, lines, columns | The question as a whole. A span of its text, later. |
 | **Default options**: the answers offered when a submission names none | *Approve* and *Request changes* when blocking, *Seen* when not | One option, *Answer*. Your note is the answer. |
-| **Completeness rule** | Every changed line, and every change to a file as a whole, is covered by an item, when there is a base | None |
+| **Coverage advice** | Can warn the submitting agent about changes outside the list | None |
 | **Carry-forward**: what survives a new revision | Items, check-offs and threads, by content | Not applicable |
 | **Renderer**: how you see it | The code viewer | Text, choices, an answer box |
 | **Agent guidance**: when and how to use it | The priority rubric | When to ask instead of deciding |
@@ -71,7 +71,7 @@ The table rows are the interface the core calls a kind through. In full, a kind 
   besides the chosen option;
 - validation and preparation of a submission, such as resolving commits and computing the diff,
   followed by pinning once the store has saved the revision;
-- the completeness rule, which may add items;
+- validation of the supplied items and assignment of stable ids, also for repository lists;
 - the default options, for a submission that names none;
 - carry-forward of items, check-offs and threads to a new revision;
 - a text summary for any anchor, so that an agent can read a comment's position without the view;
@@ -91,8 +91,10 @@ commit.
 
 ```mermaid
 erDiagram
+    SCOPE ||--o| READING_LIST : has
+    READING_LIST |o--o{ ITEM : lists
     REVIEW ||--|{ REVISION : has
-    REVISION ||--o{ ITEM : lists
+    REVISION |o--o{ ITEM : lists
     REVIEW ||--o{ THREAD : has
     REVIEW ||--o{ EVENT : emits
     REVISION ||--|{ OPTION : offers
@@ -121,6 +123,7 @@ erDiagram
     ITEM {
         string id "the same in every revision"
         string priority
+        string added_by
         string note
         json target "validated by the kind"
     }
@@ -190,7 +193,12 @@ code review, and can wait on both at once.
 
 Each kind supplies its own option sets and schemas. The store checks item ids and priorities,
 the review being followed, addressed threads and option names before asking the kind to prepare
-anything. The kind validates the payload and targets, fills gaps in the list and reports changes.
+anything. The kind resolves the subject in `prepare`. In `prepare_items` it validates targets,
+assigns ids and reports changes. The slice has exactly the items supplied or carried forward.
+A standalone list has a scope and no revision. For additions, `ItemSource::Addition` gives
+the kind the existing items so it can avoid their ids. For an explicit new revision list,
+the kind first maps reader additions to the new subject. It then checks the combined list
+and returns coverage advice for the caller's receipt. Shared views omit that advice.
 It also validates anchors and response data. The store calls `options` on its worker and
 `validate_response` inside the write transaction. Both must be cheap and avoid repository access.
 Guidance and rendering belong at the edges.
@@ -199,7 +207,9 @@ Preparation and anchor mapping run outside the store thread with no transaction 
 read the repository and write content-addressed objects. The store can discard their results
 without cleanup. It reserves a fresh review id separately, so even a rolled-back submission
 leaves a gap. A short transaction checks that the review is still open and that the revision,
-mode, reading list and set of anchors still match what the kind used.
+mode, amendments and set of anchors still match what the kind used. An append during preparation
+requires mapping an inherited list again. An explicit replacement instead fails as stale.
+The core checks the latest repository list event before committing an addition or replacement.
 
 After committing, the store calls `pin` with the scope, review id and revision. This is where
 a kind can name resources after a review. After a removal commits, `cleanup` releases the review's
@@ -222,7 +232,7 @@ The gate considers any review whose kind supplies the requested identity in the 
 
 | Store operation | Question | Plan |
 | --- | --- | --- |
-| Prepare | Check the question and optional context. Return no items. Refuse a revision. | Store the Markdown and validate section targets. Fill gaps with unlisted sections. |
+| Prepare | Check the question and optional context. Return no items. Refuse a revision. | Store the Markdown and validate section targets. |
 | Default options | *Answer* with a note | *Proceed* or *Revise* |
 | Carry a list | Nothing to carry | Keep a section id when it moves. Report changed text so the core drops its check-off. |
 | Anchor | The question itself, summarised by its title | A paragraph id and text span, with a quote and a heading for the summary |

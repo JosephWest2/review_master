@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::ControlFlow::{Break, Continue},
 };
 
@@ -57,80 +57,99 @@ impl Store {
             Break(result) => return result.finish().await,
             Continue(plan) => plan,
         };
-        let (prepared, input) = blocking(move || {
+        let (mode, mut revision, storage, warnings, input) = blocking(move || {
             let mut input = input;
-            let p = kind.prepare(Prepare {
+            let prepared = kind.prepare(Prepare {
                 scope: &input.scope,
                 number: 1,
-                payload: Some(input.payload.take()),
-                items: Some(std::mem::take(&mut input.items)),
+                payload: input.payload.take(),
                 previous: None,
             })?;
-            Ok((p, input))
-        })
-        .await?;
-        let mode = if prepared.require_blocking {
-            Mode::Blocking
-        } else {
-            input.mode
-        };
-        let default_options = input.options.is_none();
-        let options = if default_options && mode != input.mode {
-            sets.resolve(mode, None)?
-        } else {
-            options
-        };
-        self.commit_subject(move |db| {
-            if let Some(result) = call.replay(db)? {
-                return Ok(Break(result));
-            }
-            if let Some(id) = input.follows {
-                db.summary(id)?;
-            }
-            db.sql.execute(
-                "INSERT INTO reviews(id,scope,kind,agent,session,follows,blocking,latest,
-                                     hold_comments,updated) VALUES(?,?,?,?,?,?,?,1,?,?)",
-                params![
-                    id,
-                    input.scope,
-                    input.kind,
-                    input.agent,
-                    call.session,
-                    input.follows,
-                    mode == Mode::Blocking,
-                    db.settings.hold_comments,
-                    db.now
-                ],
-            )?;
-            let revision = Revision {
+            let mode = if prepared.require_blocking {
+                Mode::Blocking
+            } else {
+                input.mode
+            };
+            let default_options = input.options.is_none();
+            let options = if default_options && mode != input.mode {
+                sets.resolve(mode, None)?
+            } else {
+                options
+            };
+            let mut revision = Revision {
                 number: 1,
-                title: input.title,
-                summary: input.summary,
-                notes: String::new(),
+                title: std::mem::take(&mut input.title),
+                summary: std::mem::take(&mut input.summary),
                 options,
                 default_options,
+                payload: prepared.payload,
+                rules: prepared.rules,
                 ..Revision::default()
             };
-            let (revision, storage) = revision.with_subject(prepared)?;
-            db.insert_revision(id, &revision, &storage)?;
-            db.event(
-                id,
-                &call.actor(),
-                "review.submitted",
-                json!({"revision":1,"mode":mode}),
-            )?;
-            call.save(
-                db,
-                Some(id),
-                Receipt {
-                    review: id,
-                    mode,
-                    revision,
-                    carried: vec![],
-                },
-            )
-            .map(Continue)
+            let mut items = std::mem::take(&mut input.items);
+            let changes =
+                kind.prepare_items(&input.scope, Some(&revision), ItemSource::New, &mut items)?;
+            validate_items(&items)?;
+            revision.items = items;
+            revision.changed = changes.changed;
+            let storage = Storage {
+                identity: prepared.identity,
+                require_read: prepared.require_read,
+            };
+            Ok((mode, revision, storage, changes.warnings, input))
         })
+        .await?;
+        self.dispatch(move |db| {
+            let result = db.transaction(move |db| {
+                if let Some(result) = call.replay(db)? {
+                    return Ok(Break(result));
+                }
+                if let Some(id) = input.follows {
+                    db.summary(id)?;
+                }
+                db.sql.execute(
+                    "INSERT INTO reviews(id,scope,kind,agent,session,follows,blocking,latest,
+                                     hold_comments,updated) VALUES(?,?,?,?,?,?,?,1,?,?)",
+                    params![
+                        id,
+                        input.scope,
+                        input.kind,
+                        input.agent,
+                        call.session,
+                        input.follows,
+                        mode == Mode::Blocking,
+                        db.settings.hold_comments,
+                        db.now
+                    ],
+                )?;
+                attribute(&mut revision.items, &[], &call.author());
+                revision.warnings = warnings;
+                db.insert_revision(id, &revision, &storage)?;
+                db.event(
+                    id,
+                    &call.actor(),
+                    "review.submitted",
+                    json!({"revision":1,"mode":mode}),
+                )?;
+                call.save(
+                    db,
+                    Some(id),
+                    Receipt {
+                        review: id,
+                        mode,
+                        revision,
+                        carried: vec![],
+                    },
+                )
+                .map(Continue)
+            })?;
+            Ok(match result {
+                Break(replay) => db.effects.replay(replay),
+                Continue(saved) => db.pin_subject(saved),
+            })
+        })
+        .await?
+        .finish()
         .await
     }
 
@@ -165,13 +184,13 @@ impl Store {
             Continue(plan) => plan,
         };
         let number = base.revision.number + 1;
-        let (base, storage, revision, mode, mapped) = blocking(move || {
+        let inherit = input.items.is_none();
+        let mut plan = blocking(move || {
             let scope = &base.review.scope;
             let prepared = base.kind.prepare(Prepare {
                 scope,
                 number,
-                payload: Some(input.payload),
-                items: input.items,
+                payload: input.payload,
                 previous: Some(&base.revision),
             })?;
             let mode = if prepared.require_blocking {
@@ -188,71 +207,55 @@ impl Store {
             let revision = Revision {
                 number,
                 notes: input.notes,
+                payload: prepared.payload,
+                rules: prepared.rules,
                 options,
                 default_options,
                 title: base.revision.title.clone(),
                 summary: base.revision.summary.clone(),
                 ..Revision::default()
             };
-            let (revision, storage) = revision.with_subject(prepared)?;
+            let storage = Storage {
+                identity: prepared.identity,
+                require_read: prepared.require_read,
+            };
             let mut mapped = BTreeMap::new();
             for (thread, from, original) in threads {
                 mapped.insert(thread, base.kind.remap(scope, &from, &revision, &original)?);
             }
-            Ok((base, storage, revision, mode, mapped))
+            Ok(RevisionPlan {
+                base,
+                storage,
+                revision,
+                mode,
+                mapped,
+                call,
+                addresses: input.addresses,
+                inherit,
+            })
         })
         .await?;
-        self.commit_subject(move |db| {
-            if let Some(result) = call.replay(db)? {
-                return Ok(Break(result));
-            }
-            let review = base.check(db)?;
-            if mode != review.mode {
-                db.event(
-                    id,
-                    "system",
-                    "review.mode_changed",
-                    json!({"mode":mode,"cause":call.session}),
-                )?;
-            }
-            db.insert_revision(id, &revision, &storage)?;
-            let mut carried = vec![];
-            let checks = db.checks(id, review.latest_revision)?;
-            for item in &revision.items {
-                if let Some(check) = checks.get(&item.id)
-                    && !revision.changed.contains(&item.id)
-                {
-                    db.sql.execute(
-                        "INSERT INTO checks VALUES(?,?,?,?,1)",
-                        params![id, number, item.id, check.at],
-                    )?;
-                    carried.push(item.id.clone());
+        let mut replacement = input.items;
+        loop {
+            let warnings;
+            (plan, warnings) = blocking(move || plan.prepare_list(replacement)).await?;
+            let result = self
+                .dispatch(
+                    move |db| match db.transaction(|db| plan.commit(db, warnings))? {
+                        RevisionCommit::Remap(updated) => Ok(Continue(updated)),
+                        RevisionCommit::Saved(receipt) => Ok(Break(db.pin_subject(receipt))),
+                        RevisionCommit::Replay(receipt) => Ok(Break(db.effects.replay(receipt))),
+                    },
+                )
+                .await?;
+            match result {
+                Break(pin) => return pin.finish().await,
+                Continue(updated) => {
+                    plan = *updated;
+                    replacement = None;
                 }
             }
-            db.sql.execute(
-                "UPDATE reviews SET latest=?,blocking=?,updated=?,new_activity=0 WHERE id=?",
-                params![number, mode == Mode::Blocking, db.now, id],
-            )?;
-            db.event(
-                id,
-                &call.actor(),
-                "revision.added",
-                json!({"revision":number,"notes":revision.notes,"carried":carried}),
-            )?;
-            db.move_threads(&review, number, &call.session, &input.addresses, mapped)?;
-            call.save(
-                db,
-                Some(id),
-                Receipt {
-                    review: id,
-                    mode,
-                    revision,
-                    carried,
-                },
-            )
-            .map(Continue)
-        })
-        .await
+        }
     }
 
     pub async fn amend(
@@ -283,17 +286,19 @@ impl Store {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
-        let (base, prepared) = if let Some(items) = input.items {
+        let (base, prepared) = if let Some(mut items) = input.items {
+            let author = call.author();
             blocking(move || {
-                let p = base.kind.prepare(Prepare {
-                    scope: &base.review.scope,
-                    number: n,
-                    payload: None,
-                    items: Some(items),
-                    previous: Some(&base.revision),
-                })?;
-                validate_items(&p.items)?;
-                Ok((base, Some(p)))
+                merge_reader_items(&mut items, &reader_items(&base.revision.items))?;
+                let changes = base.kind.prepare_items(
+                    &base.review.scope,
+                    Some(&base.revision),
+                    ItemSource::Replacement(&base.revision),
+                    &mut items,
+                )?;
+                validate_items(&items)?;
+                attribute(&mut items, &base.revision.items, &author);
+                Ok((base, Some((items, changes))))
             })
             .await?
         } else {
@@ -308,6 +313,9 @@ impl Store {
                 return Err(Conflict::Stale(Box::new(review)).into());
             }
             let mut revision = db.revision(id, n)?;
+            if prepared.is_some() && revision.items != base.revision.items {
+                return Err(Conflict::Stale(Box::new(review)).into());
+            }
             let mut fields = json!({"revision":n});
             if let Some(title) = input.title.filter(|t| *t != revision.title) {
                 fields["title"] = json!(title);
@@ -317,25 +325,29 @@ impl Store {
                 fields["summary"] = json!(summary);
                 revision.summary = summary;
             }
-            let prepared = prepared.filter(|p| p.items != revision.items);
+            if let Some((_, changes)) = &prepared {
+                retain_resource_warnings(&mut revision);
+                revision.warnings.extend_from_slice(&changes.warnings);
+            }
+            let prepared = prepared.filter(|(items, _)| *items != revision.items);
             if fields.get("title").is_some() || fields.get("summary").is_some() {
                 db.event(id, &call.actor(), "review.amended", fields)?;
             } else if prepared.is_none() {
                 return Err(Error::Invalid("The amendment changes nothing".into()));
             }
-            if let Some(prepared) = prepared {
+            if let Some((items, changes)) = prepared {
                 let mut lowered = vec![];
                 let mut removed = vec![];
                 let checks = db.checks(id, n)?;
                 for old in &revision.items {
-                    let new = prepared.items.iter().find(|i| i.id == old.id);
+                    let new = items.iter().find(|i| i.id == old.id);
                     if checks.contains_key(&old.id) {
                         match new {
                             None => removed.push(old.id.clone()),
                             Some(i) if i.priority > old.priority => lowered.push(old.id.clone()),
                             _ => {}
                         }
-                        if new.is_none() || prepared.changed.contains(&old.id) {
+                        if new.is_none() || changes.changed.contains(&old.id) {
                             db.sql.execute(
                                 "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
                                 params![id, n, old.id],
@@ -343,12 +355,8 @@ impl Store {
                         }
                     }
                 }
-                revision.items = prepared.items;
-                revision.changed.extend(prepared.changed);
-                revision
-                    .warnings
-                    .retain(|w| w["code"] == "pin_failed" || w["code"] == "pin_abandoned");
-                revision.warnings.extend(prepared.warnings);
+                revision.items = items;
+                revision.changed.extend(changes.changed);
                 db.event(
                     id,
                     &call.actor(),
@@ -401,7 +409,7 @@ impl Store {
         note: Option<String>,
         data: Value,
     ) -> Result<()> {
-        self.run(move |db| {
+        self.change_hold(id, "hold replaced", move |db| {
             let review = db.active(id)?;
             db.ensure_delivered(id)?;
             let revision = db.revision(id, n)?;
@@ -452,7 +460,7 @@ impl Store {
     }
 
     pub async fn undo(&self, id: Id) -> Result<()> {
-        self.run(move |db| {
+        self.change_hold(id, "hold cancelled", move |db| {
             db.ensure_delivered(id)?;
             if db.sql.execute(
                 "DELETE FROM responses WHERE review=? AND state='held'",
@@ -466,21 +474,24 @@ impl Store {
         .await
     }
 
-    async fn end_review(
+    // A backwards clock step can make a failing hold replaceable again.
+    // Retire its retry only after the replacement or cancellation commits.
+    async fn change_hold(
         &self,
         id: Id,
+        outcome: &'static str,
         f: impl FnOnce(&Db) -> Result<()> + Send + 'static,
     ) -> Result<()> {
         self.dispatch(move |db| {
             db.transaction(f)?;
-            db.end_delivery_retry(id, "review ended");
+            db.end_delivery_retry(id, outcome);
             Ok(())
         })
         .await
     }
 
     pub async fn close(&self, id: Id) -> Result<()> {
-        self.end_review(id, move |db| {
+        self.change_hold(id, "review ended", move |db| {
             db.active(id)?;
             if db.deliveries.contains_key(&id) {
                 db.keep_unsent(id)?;
@@ -498,7 +509,7 @@ impl Store {
 
     pub async fn withdraw(&self, session: String, key: Option<String>, id: Id) -> Result<()> {
         let call = Call::new(session, "withdraw_review", key, &review_id::format(id))?;
-        self.end_review(id, move |db| {
+        self.change_hold(id, "review ended", move |db| {
             if let Some(result) = call.replay(db)? {
                 return Ok(result);
             }
@@ -579,7 +590,8 @@ impl Store {
     pub async fn get_review(&self, id: Id) -> Result<AgentReview> {
         self.run(move |db| {
             let review = db.summary(id)?;
-            let (revision, pin_pending) = db.revision_status(id, review.latest_revision)?;
+            let (mut revision, pin_pending) = db.revision_status(id, review.latest_revision)?;
+            retain_resource_warnings(&mut revision);
             let threads = db.review_threads(id, revision.number, false)?;
             Ok(AgentReview {
                 pin_pending,
@@ -609,7 +621,8 @@ impl Store {
         self.run(move |db| {
             let entry = db.entry(id)?;
             let n = number.unwrap_or(entry.review.latest_revision);
-            let (revision, pin_pending) = db.revision_status(id, n)?;
+            let (mut revision, pin_pending) = db.revision_status(id, n)?;
+            retain_resource_warnings(&mut revision);
             Ok(View {
                 pin_pending,
                 entry,
@@ -660,8 +673,13 @@ impl Store {
         let mut reply = self
             .dispatch(move |db| {
                 db.transaction(|db| {
-                    let review = db.summary(id)?;
-                    if review.status == Status::Pending && !db.deliveries.contains_key(&id) {
+                    let entry = db.entry(id)?;
+                    let review = entry.review;
+                    let retrying_latest = db.deliveries.contains_key(&id)
+                        && entry
+                            .held
+                            .is_some_and(|held| held.response.revision == review.latest_revision);
+                    if review.status == Status::Pending && !retrying_latest {
                         return Err(Conflict::Pending.into());
                     }
                     db.sql.execute(
@@ -688,24 +706,203 @@ impl Store {
     }
 }
 
-fn submitted_items(items: &[Item]) -> Result<()> {
-    if items.iter().any(|i| i.priority == Priority::Unlisted) {
-        return Err(Error::Invalid(
-            "Only the kind can add unlisted items".into(),
-        ));
-    }
-    validate_items(items)
+// Kind advice belongs to the submitting caller. Pin status is shared.
+fn retain_resource_warnings(revision: &mut Revision) {
+    revision
+        .warnings
+        .retain(|w| w["code"] == "pin_failed" || w["code"] == "pin_abandoned");
 }
 
-fn validate_items(items: &[Item]) -> Result<()> {
+pub(super) fn reader_items(items: &[Item]) -> Vec<Item> {
+    items
+        .iter()
+        .filter(|i| matches!(i.added_by, Some(Author::Human { .. })))
+        .cloned()
+        .collect()
+}
+
+// Match on the target in the destination snapshot. The agent supplies the
+// new note and priority, while the reader keeps the id and its check-off.
+pub(super) fn merge_reader_items(items: &mut Vec<Item>, keep: &[Item]) -> Result<()> {
+    if keep.is_empty() {
+        return Ok(());
+    }
+    let by_id: BTreeMap<_, _> = keep.iter().map(|i| (&i.id, &i.target)).collect();
+    let by_target: HashMap<_, _> = keep.iter().map(|i| (&i.target, &i.id)).collect();
+    for item in items.iter() {
+        if let Some(target) = by_id.get(&item.id)
+            && **target != item.target
+        {
+            return Err(Conflict::ReaderItems.into());
+        }
+    }
+    let mut matched = BTreeSet::new();
+    items.retain_mut(|item| {
+        let Some(&id) = by_target.get(&item.target) else {
+            return true;
+        };
+        item.id.clone_from(id);
+        matched.insert(id)
+    });
+    items.extend(keep.iter().filter(|i| !matched.contains(&i.id)).cloned());
+    Ok(())
+}
+
+pub(super) fn submitted_items(items: &[Item]) -> Result<()> {
     let mut ids = BTreeSet::new();
     if items
         .iter()
-        .any(|i| i.id.trim().is_empty() || !ids.insert(&i.id))
+        .any(|i| !i.id.is_empty() && (i.id.trim().is_empty() || !ids.insert(&i.id)))
     {
         return Err(Error::Invalid("Each item needs a unique id".into()));
     }
     Ok(())
+}
+
+pub(super) fn validate_items(items: &[Item]) -> Result<()> {
+    if items.iter().any(|i| i.id.is_empty()) {
+        return Err(Error::Invalid("Missing item id".into()));
+    }
+    submitted_items(items)
+}
+
+pub(super) fn attribute(items: &mut [Item], previous: &[Item], author: &Author) {
+    let known: BTreeMap<_, _> = previous.iter().map(|i| (&i.id, &i.added_by)).collect();
+    for item in items {
+        item.added_by = known
+            .get(&item.id)
+            .map_or_else(|| Some(author.clone()), |by| (*by).clone());
+    }
+}
+
+struct RevisionPlan {
+    base: Snapshot,
+    storage: Storage,
+    revision: Revision,
+    mode: Mode,
+    mapped: BTreeMap<Id, Option<Anchor>>,
+    call: Call,
+    addresses: Vec<Id>,
+    inherit: bool,
+}
+
+enum RevisionCommit {
+    Saved(Receipt),
+    Replay(Receipt),
+    Remap(Box<RevisionPlan>),
+}
+
+impl RevisionPlan {
+    fn prepare_list(mut self, replacement: Option<Vec<Item>>) -> Result<(Self, Vec<Value>)> {
+        let mut items = replacement.unwrap_or_else(|| self.base.revision.items.clone());
+        let mut mapped_changes = BTreeSet::new();
+        if !self.inherit {
+            let mut keep = reader_items(&self.base.revision.items);
+            if !keep.is_empty() {
+                mapped_changes = self
+                    .base
+                    .kind
+                    .prepare_items(
+                        &self.base.review.scope,
+                        Some(&self.revision),
+                        ItemSource::Inherited(&self.base.revision),
+                        &mut keep,
+                    )?
+                    .changed;
+                merge_reader_items(&mut items, &keep)?;
+            }
+        }
+        let changes = self.base.kind.prepare_items(
+            &self.base.review.scope,
+            Some(&self.revision),
+            if self.inherit {
+                ItemSource::Inherited(&self.base.revision)
+            } else {
+                ItemSource::Replacement(&self.base.revision)
+            },
+            &mut items,
+        )?;
+        validate_items(&items)?;
+        attribute(&mut items, &self.base.revision.items, &self.call.author());
+        self.revision.items = items;
+        self.revision.changed = changes.changed;
+        self.revision.changed.extend(mapped_changes);
+        Ok((self, changes.warnings))
+    }
+
+    fn commit(mut self, db: &Db, warnings: Vec<Value>) -> Result<RevisionCommit> {
+        if let Some(result) = self.call.replay(db)? {
+            return Ok(RevisionCommit::Replay(result));
+        }
+        let review = self.base.check(db)?;
+        let id = review.id;
+        // Only appends can change this list without changing generation.
+        // Re-map the inherited list without resolving the subject again.
+        if review.items.read + review.items.unread > self.base.revision.items.len() {
+            if !self.inherit {
+                return Err(Conflict::Stale(Box::new(review)).into());
+            }
+            self.base.revision = db.revision(id, review.latest_revision)?;
+            self.revision.items.clear();
+            self.revision.changed.clear();
+            return Ok(RevisionCommit::Remap(Box::new(self)));
+        }
+        let Self {
+            call,
+            storage,
+            mut revision,
+            mode,
+            addresses,
+            mapped,
+            ..
+        } = self;
+        let number = revision.number;
+        if mode != review.mode {
+            db.event(
+                id,
+                "system",
+                "review.mode_changed",
+                json!({"mode":mode,"cause":call.session}),
+            )?;
+        }
+        revision.warnings = warnings;
+        db.insert_revision(id, &revision, &storage)?;
+        let mut carried = vec![];
+        let checks = db.checks(id, review.latest_revision)?;
+        for item in &revision.items {
+            if let Some(check) = checks.get(&item.id)
+                && !revision.changed.contains(&item.id)
+            {
+                db.sql.execute(
+                    "INSERT INTO checks VALUES(?,?,?,?,1)",
+                    params![id, number, item.id, check.at],
+                )?;
+                carried.push(item.id.clone());
+            }
+        }
+        db.sql.execute(
+            "UPDATE reviews SET latest=?,blocking=?,updated=?,new_activity=0 WHERE id=?",
+            params![number, mode == Mode::Blocking, db.now, id],
+        )?;
+        db.event(
+            id,
+            &call.actor(),
+            "revision.added",
+            json!({"revision":number,"notes":revision.notes,"carried":carried}),
+        )?;
+        db.move_threads(&review, number, &call.session, &addresses, mapped)?;
+        call.save(
+            db,
+            Some(id),
+            Receipt {
+                review: id,
+                mode,
+                revision,
+                carried,
+            },
+        )
+        .map(RevisionCommit::Saved)
+    }
 }
 
 struct Storage {
@@ -713,26 +910,8 @@ struct Storage {
     require_read: bool,
 }
 
-impl Revision {
-    fn with_subject(mut self, p: Prepared) -> Result<(Self, Storage)> {
-        validate_items(&p.items)?;
-        self.payload = p.payload;
-        self.rules = p.rules;
-        self.warnings = p.warnings;
-        self.items = p.items;
-        self.changed = p.changed;
-        Ok((
-            self,
-            Storage {
-                identity: p.identity,
-                require_read: p.require_read,
-            },
-        ))
-    }
-}
-
 impl Db {
-    fn generation(&self, id: Id) -> Result<i64> {
+    pub(super) fn generation(&self, id: Id) -> Result<i64> {
         Ok(self
             .sql
             .query_row("SELECT generation FROM reviews WHERE id=?", [id], |r| {
@@ -912,11 +1091,6 @@ impl Db {
             items: Progress {
                 read: checks.len(),
                 unread: revision.items.len() - checks.len(),
-                unread_unlisted: revision
-                    .items
-                    .iter()
-                    .filter(|i| i.priority == Priority::Unlisted && !checks.contains_key(&i.id))
-                    .count(),
             },
             open_threads,
             open_must_fix,
