@@ -159,8 +159,10 @@ ITEMS = [
  ("medium","login.rs","88–120",False,False,0),
  ("medium","logout.rs","",False,False,0),
 ]
+EYE = '<svg class="eye" width="15" height="11" viewBox="0 0 14 10"><path d="M1 5c1.6-2.7 3.6-4 6-4s4.4 1.3 6 4c-1.6 2.7-3.6 4-6 4S2.6 7.7 1 5z" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="7" cy="5" r="1.8" fill="currentColor"/></svg>'
+EYE_OFF = EYE.replace('class="eye"', 'class="eye off"').replace('</svg>', '<path d="M2 9.5L12 .5" stroke="currentColor" stroke-width="1.3"/></svg>')
 def reading_list(note_inline=False):
-    o = ['<div class="sec"><span>READING LIST</span><span>3 of 10 read</span></div>']
+    o = [f'<div class="sec"><span>READING LIST</span><span class="rl">3 of 10 read{EYE}</span></div>']
     last = None
     for pr, f, rng, read, cur, th in ITEMS:
         if pr != last: o.append(f'<div class="grp {pr}">{pr.upper()}</div>'); last = pr
@@ -222,6 +224,7 @@ aside{background:var(--panel);overflow:hidden}.left{border-right:1px solid var(-
 .tc{background:#3a3016;color:#ffcb6b;font-size:10px;padding:0 5px;border-radius:99px}
 .it-note{font-size:12px;line-height:1.55;color:#b9c0cf;padding:7px 14px 9px 35px;background:#182036;box-shadow:inset 2px 0 var(--accent);border-bottom:1px solid var(--line)}
 .filesbox{border-top:1px solid var(--line);margin-top:8px;flex:1;overflow:hidden}
+.rl{display:inline-flex;align-items:center;gap:8px}.eye{color:#a9b1c2}.eye.off{color:var(--accent)}
 .fbtn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:6px;padding:2px 8px;letter-spacing:0;font-size:11px;color:var(--mut)}.fbtn.on{color:#a9c1ff;border-color:#3a4a78;background:#1a2238}.fbtn em{font-style:normal;font-weight:600;background:var(--accent);color:#0e1014;border-radius:99px;padding:0 5px;font-size:10px;line-height:14px}
 .fpanel{padding:2px 14px 8px;display:grid;grid-template-columns:56px 1fr;gap:6px 8px;align-items:center;font-size:12px;color:var(--mut)}.fpanel .in{display:flex;justify-content:space-between;align-items:center;border:1px solid var(--line);border-radius:6px;background:#11141a;padding:3px 8px;color:var(--fg);font:12px "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;height:25px}.fpanel .in small{color:#5b6475;font-size:11px}.fpanel .in.focus{border-color:var(--accent)}
 .fpanel .row{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;padding-top:2px}.fpanel .cb{display:flex;align-items:center;gap:7px;color:var(--fg)}.fpanel .cb i{width:13px;height:13px;border-radius:3px;background:var(--accent);color:#0e1014;font-style:normal;font-size:9px;font-weight:700;display:flex;align-items:center;justify-content:center;line-height:1;padding-bottom:3px}.fpanel .clr{font-size:11.5px}
@@ -444,21 +447,23 @@ page("c8-summary-open", C8, f"""<div class="app"><header><span class="tg l on"><
 <div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}
 <div class="sumbox"><div class="sh"><span>SUMMARY · FROM CLAUDE-CODE</span><span><kbd>Esc</kbd> close</span></div><div class="sb">{SUMBODY}</div><div class="sf">21 files · +1,840 −312 · revision 1</div></div></div>""")
-# C9: a reading list with sections the agent named, and sub-lists
-def free_list():
-    def it(f, rng="", read=False, cur=False, th=0, sub=False):
-        return f'<div class="it{" cur" if cur else ""}{" read" if read else ""}{" insub" if sub else ""}"><i class="chk">{"✓" if read else ""}</i><span class="f">{f}</span><span class="r">{rng}</span>{f"<span class=tc>{th}</span>" if th else ""}</div>'
+# C9: a reading list with sections the agent named, one level deep
+def free_list(hide=False):
+    def it(f, rng="", read=False, cur=False, th=0):
+        if hide and read: return ""
+        return f'<div class="it{" cur" if cur else ""}{" read" if read else ""}"><i class="chk">{"✓" if read else ""}</i><span class="f">{f}</span><span class="r">{rng}</span>{f"<span class=tc>{th}</span>" if th else ""}</div>'
     return "".join([
-        '<div class="sec"><span>READING LIST</span><span>3 of 11 read</span></div>',
+        f'<div class="sec"><span>READING LIST</span><span class="rl">3 of 11 read{EYE_OFF if hide else EYE}</span></div>',
         '<div class="grp free">START HERE</div>', it("session.rs", "41–97", cur=True, th=1), it("0042_sessions.sql", read=True),
-        '<div class="grp free">AUTH</div>',
-        '<div class="sub">▾ Callers of the store</div>', it("middleware.rs", "30–71", sub=True), it("login.rs", "88–120", sub=True), it("logout.rs", sub=True),
-        '<div class="sub">▾ Removed</div>', it("expiry.rs", sub=True), it("mod.rs", read=True, sub=True),
+        '<div class="grp free">AUTH</div>', it("store.rs", "12–58", read=True), it("middleware.rs", "30–71"), it("login.rs", "88–120"), it("logout.rs"), it("expiry.rs"),
         '<div class="grp free">WEB FRONT END</div>', it("SessionBanner.tsx", "12–40"), it("api/session.ts", read=True),
         '<div class="grp free fold">▸ SKIM · 2</div>'])
-C9 = C5 + """.grp.free{color:#a9b1c2}.sub{padding:5px 14px 2px 24px;font-size:11.5px;color:#8f98aa}.it.insub{padding-left:35px}.pd{background:#7c8597 !important}"""
-page("c9-free-form-sections", C9, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header><aside class="left">{free_list()}<div class="filesbox">{files()}</div></aside>
+C9 = C5 + """.grp.free{color:#a9b1c2}.pd{background:#7c8597 !important}"""
+def c9(name, hide):
+    page(name, C9, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header><aside class="left">{free_list(hide)}<div class="filesbox">{files()}</div></aside>
 <main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
+c9("c9-free-form-sections", False)
+c9("tmp-c9-hidden", True)
 print("ok")

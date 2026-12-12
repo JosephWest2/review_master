@@ -159,10 +159,13 @@ the line ranges, whether you have checked it off, and a count of open threads. S
 opens the file at the first range. The header of the list says how many items you have read.
 
 The sections are the author's. High, medium and low are the sections an agent uses when it has no
-better idea, and it can as well write "Start here", "Auth" and "Web front end", with lists inside
-a section
-([D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). The shape of this is
-still being worked out with the owner, and what is built today is the three priorities.
+better idea, and it can as well write "Start here", "Auth" and "Web front end". There is one
+level: sections hold items, and nothing nests inside a section
+([D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). What is built today is
+the three priorities.
+
+Every item has a checkbox, in every section. An eye button in the list's header hides the items
+you have checked off, and shows them again.
 
 The list is curated. An agent writes it, or you add to it yourself, and nothing is put into it
 automatically: a changed file that nobody listed is not in the list. You find such a file in the

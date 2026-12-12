@@ -82,9 +82,10 @@ only the note and its expand control: the owner dropped "HIGH, 1 of 5" from it.
 
 ### C9. Sections the agent named
 
-A reading list whose sections are the author's own, two of them with lists inside, in place of
-high, medium and low ([D32](../decisions.md#d32-the-sections-of-a-reading-list-are-free-form)).
-A sketch to think with, not a settled design.
+A reading list whose sections are the author's own, in place of high, medium and low
+([D32](../decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). There is one level
+of sections, every item has a checkbox, and the eye in the header hides the items already
+checked off. A first drawing had lists inside sections, which the owner did not want.
 
 ![C9](c9-free-form-sections.png)
 
