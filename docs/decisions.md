@@ -139,13 +139,16 @@ has the same head tree as the commit. It exits 0 only if all three of these hold
 an outside review on 2026-12-11)*:
 
 - there is at least one such review;
-- every blocking one has a go-ahead as the response to its latest revision;
-- at least one of them, blocking or not, has a go-ahead.
+- no blocking one among them is still pending;
+- among those whose options included a go-ahead, the response given most recently is a go-ahead.
 
 So a commit that is in no review fails. A tree with one approved review and a second blocking
-review still waiting fails, and so does a tree whose blocking review was answered with anything
-but a go-ahead. An answer to an earlier revision does not count. Neither does an answer to a
-question, or to a review that only asked whether to carry on, because neither is a go-ahead.
+review still waiting fails. A tree that was approved in one review and then answered with
+*Request changes* in a later one fails, and the other way round it passes, because your latest
+word decides. A review that offered no go-ahead counts neither for nor against once it is
+answered: a question, or a review that only asked whether to carry on, does not stop a later
+approval of the same tree, and cannot stand in for one. An answer to an earlier revision does not
+count.
 Anything added, amended or rebased after approval fails too, unless the result has the same tree. Comparing trees and
 not commit ids means a rebase or squash that changes nothing passes. A response still inside its
 undo window does not count. A review of uncommitted work approves the snapshot's tree, so the commit
@@ -927,7 +930,7 @@ cases, as they did before.
 | Addition | Why |
 | --- | --- |
 | **A comment made with no review belongs to the repository.** It is an ordinary thread, and agents find it in the repository's open threads. | `c` did nothing outside a review, which was the clearest sign of two systems. Notes you make while reading code are worth as much to the next agent as notes on a diff. |
-| **A thread, and its events, can be stored with no review**, under the repository. On the working tree it records the path, the quoted text and the file's content id, and writes nothing to the repository. | The stored model hung every thread off a review. This is the one change to it. The review record itself is not split or renamed. |
+| **A thread, and its events, can be stored with no review**, under the repository. On the working tree it records the path, the quoted text and the file's content id, and writes nothing to the repository. | The stored model hung every thread off a review. The review record itself is not split or renamed. |
 | **A repository open in the viewer shows the reviews waiting on it**, where the reading list would be. | The queue was the only way into a review. |
 | **Opening a review from a repository stays in the same window**, and a file in both stays open at the same place. Leaving the review puts the repository back. | A review is the repository at a particular comparison, with a list and a request added. It should feel like that. |
 
@@ -964,7 +967,7 @@ checked against the documents before anything was changed, and all seven of the 
 
 | Finding | Change |
 | --- | --- |
-| A go-ahead did not say what it allowed. *Go on* could have let a merge through, and an old review of a tree could pass the gate while a new blocking one waited. | A go-ahead means the revision answered may land. The gate looks at every code review of the tree. [D4](#d4-enforcing-a-blocking-review), [review-model.md](review-model.md#responding) |
+| A go-ahead did not say what it allowed. *Go on* could have let a merge through, and an old review of a tree could pass the gate while a new blocking one waited. | A go-ahead means the revision answered may land. The gate looks at every code review of the tree: none may be blocking and still pending, and the latest answer among those that offered a go-ahead has to be one. [D4](#d4-enforcing-a-blocking-review), [review-model.md](review-model.md#responding) |
 | A revision arriving inside the undo window had no defined outcome. | A response is for one named revision, a held response is stored, and each case has one outcome. [review-model.md](review-model.md#status) |
 | Items hung off the review, so an earlier revision could not be reopened as it was. Threads with no review could not be stored. | Each revision keeps its own list, check-offs, options and rules. Threads and events can belong to a repository. [review-model.md](review-model.md#vocabulary) |
 | A waiting agent could miss the end of a review, and one position across several reviews could lose events. | The default wait wakes on anything that changes whether to wait. The cursor is opaque and holds a position per review. [mcp-api.md](mcp-api.md#wait_for_feedback) |
@@ -973,7 +976,7 @@ checked against the documents before anything was changed, and all seven of the 
 | The accuracy bar could be passed by rarely jumping, and 200 identifiers could not support it. | Errors are counted over jumps, the sample is widened, and several answers mean a list. [code-intelligence.md](code-intelligence.md#measuring-it) |
 | The cache key, and trust in an index found in the repository. | The language is part of the key. A found index's answer is used for a jump only where the parser does not disagree. [code-intelligence.md](code-intelligence.md#using-what-is-already-there) |
 | The pointer rules left cases open. | Rules for scrolling, focus and rows that change height. [ui.md](ui.md#pointing-not-a-cursor) |
-| Results lacked fields a caller needs, and the two interfaces were said to be equal when they were not. | Fuller results, rules for keys and callers, a table of which operations are where, examples of `show` and `annotate`. [mcp-api.md](mcp-api.md#which-operations-are-where) |
+| Results lacked fields a caller needs, and the two interfaces were said to offer the same operations when a few are commands only. | Fuller results, rules for keys and callers, a table of which operations are where, examples of `show` and `annotate`. [mcp-api.md](mcp-api.md#which-operations-are-where) |
 | The spikes left out some of the hardest budgets. | An end-to-end path in spike 2, a client test in spike 3, and a fourth spike that models the lifecycle. [roadmap.md](roadmap.md#spikes) |
 
 **Left to the owner**, and written into the [open questions](roadmap.md#open-questions) without

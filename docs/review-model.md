@@ -451,7 +451,7 @@ Two rules keep that from disrupting you:
 - **You can hold feedback.** With the per-review switch *hold until I publish*, your
   comments are saved as drafts. Drafts are not part of the review's state yet: they produce no
   events and agents cannot read them. **Publish** makes them real all at once and appends their
-  events then. Responding publishes any drafts first. The default for the switch is a user
+  events then. Responding publishes any drafts with the response, when it is delivered. The default for the switch is a user
   setting.
 
 ## Threads and comments
@@ -526,8 +526,8 @@ It claims the thread, replies, and marks it addressed, as it would on a review.
   the content id of the file as it was. The file may change afterwards, and the thread follows its
   text as any thread does. Nothing is written to the repository for it: no ref and no snapshot
   commit.
-- **In the stored model**, a thread and its events can belong to a repository with no review. The
-  diagram above shows threads under a review only, and gains that one optional relation.
+- **In the stored model**, a thread and its events can belong to a repository with no review, as
+  the diagram at the top of this document shows.
 
 ## Revisions
 

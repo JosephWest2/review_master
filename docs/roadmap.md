@@ -1,6 +1,6 @@
 # Roadmap
 
-The order is: test the three riskiest assumptions with throwaway spikes, then build the code review
+The order is: test the riskiest assumptions with four throwaway spikes, then build the code review
 loop in milestones that each end in something usable.
 
 ```mermaid
@@ -8,6 +8,7 @@ flowchart LR
     s1["Spike 1<br/>navigation"] --> m1
     s2["Spike 2<br/>viewer"] --> m1
     s3["Spike 3<br/>MCP clients"] --> m1
+    s4["Spike 4<br/>lifecycle"] --> m1
     m1["M1<br/>read a change"] --> m2["M2<br/>navigate and comment"]
     m2 --> m3["M3<br/>blocking reviews"]
     m3 --> m4["M4<br/>questions"]

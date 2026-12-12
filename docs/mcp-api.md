@@ -79,11 +79,11 @@ daemon's token itself, so nothing is configured.
 The daemon also serves MCP over streamable HTTP on the loopback interface, for clients that cannot
 launch a process.
 
-The two differ in one way that matters: how long a tool call may wait. At the time of writing,
-Claude Code applies a 60-second limit to each request to an HTTP server and none to a stdio server,
-and Codex's default limit is several minutes. The daemon therefore chooses the wait length itself,
-per transport and client (see `wait_for_feedback` below). These limits change between client
-versions, and the [third spike](roadmap.md#spike-3-mcp-client-behaviour) measures them.
+The two differ in one way that matters: how long a tool call may wait. The limits differ by
+client, transport and version, and published figures do not always match what a client does
+([D6](decisions.md#d6-feedback-delivery) records what was found). The daemon therefore chooses the
+wait length itself, per client, transport and version (see `wait_for_feedback` below), from a
+table that the [third spike](roadmap.md#spike-3-mcp-client-behaviour) fills by measurement.
 
 The official Rust SDK, `rmcp`, provides both transports.
 
@@ -177,7 +177,7 @@ transaction system" in your Review Master window. The built-in assistant uses th
 | `base`, `head` | Any git revision, resolved to commit ids on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
-| `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says it lets the work proceed. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
+| `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says that choosing it means the revision may land as it is. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
 | `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. |
 | `follows` | Optional. The id of an earlier review that this one follows up on. |
@@ -453,7 +453,8 @@ posts each event to it. This suits agents that run outside an interactive sessio
 `list_reviews` with `open_threads: true` returns them beside the reviews that have open threads,
 and the session-start hook mentions them. `reply_to_thread` works on them as on any thread, and
 `wait_for_feedback` can name a repository in place of a review, for an agent that wants to hear
-about new ones as they are made.
+about new ones as they are made. The cursor holds a position for a repository as it does for a
+review.
 
 ### What waiting costs
 
@@ -591,7 +592,7 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
 | `rvw guidance show` | Prints everything an agent is told |
 | `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
-| `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review with a go-ahead, and no blocking review of that tree is without one. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
+| `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review, your latest answer to such a review is a go-ahead, and no blocking review of that tree is still pending. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 

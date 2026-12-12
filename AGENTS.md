@@ -20,8 +20,10 @@ is no code yet. Start with `docs/overview.md`.
   `docs/extensibility.md`.
 - Everything works with no configuration. A change that adds a required setting, a required
   install or a first-run question needs a default that removes it. See `docs/zero-setup.md`.
-- MCP and the `rvw` command line are equal interfaces for agents. Do not design or describe an
-  agent operation as available through only one of them.
+- MCP and the `rvw` command line are both first-class interfaces for agents. The command line
+  offers every operation. MCP offers the ones an agent uses during a session. Do not describe an
+  agent operation as available through MCP only, and list any new operation in the table in
+  `docs/mcp-api.md` that says which are where.
 - Keep mechanism and behaviour apart. Mechanisms (tools, events, the stored model) are fixed and
   few. What agents are told, what answers a review offers and what the defaults are belong in
   configuration, where a person can change them. See D19 in `docs/decisions.md`.
