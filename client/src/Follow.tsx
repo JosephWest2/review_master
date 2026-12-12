@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
 import type { Location, LocationList, Locations } from "./locations";
+import type { Place } from "./navigation";
 import {
   type Badge,
   badges,
@@ -38,6 +39,7 @@ function location(
 
 interface Peek {
   location: Location;
+  origin: () => Place | undefined;
   side: Side;
   cells: Cell[];
 }
@@ -47,7 +49,8 @@ export function followCode(
   snapshot: () => Comparison,
   viewer: () => Viewer | undefined,
   lists: Locations,
-  visit: (at: Comparison, location: Location) => void,
+  originFor: (column: number) => () => Place | undefined,
+  visit: (at: Comparison, location: Location, from?: Place) => void,
   fail: (error: unknown) => void,
 ) {
   const [peek, setPeek] = createSignal<Peek>();
@@ -83,6 +86,7 @@ export function followCode(
     const { cell, path, side } = point;
     const { link, column, incomplete, complete, pending } =
       v.rows.links.name(point);
+    const origin = originFor(column);
     const name = link
       ? cell.text.slice(
           units(cell.text, link.columns[0]),
@@ -131,7 +135,7 @@ export function followCode(
       if (answer.kind === "jump") {
         const found = location(answer.target, side, answer.badge, name);
         if (action !== "peek") {
-          visit(at, found);
+          visit(at, found, origin());
           return;
         }
         const page = await request<Page>(
@@ -141,7 +145,7 @@ export function followCode(
         );
         if (signal.aborted) return;
         const cells = page.rows.flatMap((row) => row[side] ?? []);
-        setPeek({ location: found, side, cells });
+        setPeek({ location: found, origin, side, cells });
       } else if (answer.kind === "matches") {
         const rows = answer.targets.map((t) =>
           location(t, side, answer.badge, name),
@@ -149,6 +153,7 @@ export function followCode(
         const limited = result.incomplete ? "Index incomplete" : "";
         let list: LocationList = {
           snapshot: at,
+          origin,
           title: [uses ? "Where used" : "Definitions", name, side]
             .filter(Boolean)
             .join(" · "),
@@ -261,7 +266,7 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ location, side, cells }) => (
+        {({ location, origin, side, cells }) => (
           <section class="peek" aria-label="Peek definition">
             <div class="locationHeader">
               <span class="provenance">{location.badge}</span>
@@ -277,7 +282,7 @@ export function followCode(
                 class="link"
                 onClick={() => {
                   close();
-                  visit(snapshot(), location);
+                  visit(snapshot(), location, origin());
                 }}
               >
                 Open definition

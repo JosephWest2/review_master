@@ -459,8 +459,11 @@ or with any comparison.
   split view. A jump outside the loaded rows opens the whole file so that a
   definition hidden by *Changes only* is visible. The browser's Back and Forward
   buttons and `Alt-Left` and `Alt-Right` restore the comparison, layout, scroll
-  position and targeted name. The reading list keeps its selection. Press `b`
-  to return to the item.
+  position and targeted name. Back returns to the name you followed, including
+  a selected name or the name that opened a peek or list. As you step through
+  a list, Back returns to the previous location. The banner identifies the
+  destination of each jump, even within a file. The reading list keeps its
+  selection. Press `b` to return to the item.
 - You can read while indexing runs. A request that needs the index waits for it
   and shows progress. Moving to a different target cancels that request. An
   incomplete index is marked on the list.

@@ -41,6 +41,7 @@ async function documentText(input: Query, page: Page) {
 }
 export function Code(props: {
   place: Place;
+  badge?: string;
   input: Query | undefined;
   wrap: boolean;
   rendered?: boolean;
@@ -56,7 +57,8 @@ export function Code(props: {
 }) {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   const [message, setMessage] = createSignal("");
-  const [banner, setBanner] = createSignal("");
+  const [notices, setNotices] = createSignal("");
+  const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
   const [doc, setDoc] = createSignal<string>();
   const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
@@ -75,7 +77,7 @@ export function Code(props: {
     });
     setDoc(undefined);
     setVisible(false);
-    setBanner("");
+    setNotices("");
     props.report("");
     if (!input || place.target?.missing) {
       setMessage(
@@ -94,7 +96,6 @@ export function Code(props: {
       const info = page.notices.map((n) =>
         typeof n === "string" ? n : JSON.stringify(n),
       );
-      if (place.badge) info.push(place.badge);
       if (page.head.limit || page.base.limit)
         info.push(`Plain text · ${page.head.limit ?? page.base.limit}`);
       if (page.comparison && !page.status)
@@ -104,7 +105,7 @@ export function Code(props: {
         info.push(
           `Mode ${page.before.mode.toString(8)} → ${page.after.mode.toString(8)}`,
         );
-      setBanner(info.join(" · "));
+      setNotices(info.join(" · "));
       const asDocument =
         markdown(page.path) &&
         (rendered ?? (!page.comparison || page.status === "Added"));

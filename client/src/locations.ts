@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import type { Comparison, Target } from "./api";
+import type { Place } from "./navigation";
 
 export interface Location {
   target: Target;
@@ -16,12 +17,13 @@ export interface LocationList {
   locations: Location[];
   status?: string;
   badge?: string;
+  origin?: () => Place | undefined;
   more?: () => void;
 }
 
 // Producers can replace a streaming list without making each batch a history entry.
 export function locationLists(
-  visit: (snapshot: Comparison, location: Location) => void,
+  visit: (snapshot: Comparison, location: Location, from?: Place) => void,
 ) {
   const [list, setList] = createSignal<LocationList>();
   const [earlier, setEarlier] = createSignal<LocationList[]>([]);
@@ -38,7 +40,7 @@ export function locationLists(
     const current = list();
     if (!current?.locations[i]) return;
     setIndex(i);
-    visit(current.snapshot, current.locations[i]);
+    visit(current.snapshot, current.locations[i], current.origin?.());
   }
   function step(delta: number) {
     const length = list()?.locations.length;

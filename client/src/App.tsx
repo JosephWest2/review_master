@@ -62,7 +62,14 @@ export function App() {
   const waiting = () => inbox().queue.filter((e) => e.review.scope === scope());
   const payload = () => shot()?.revision.payload ?? rev()?.payload;
   const git = () => shot()?.git ?? true;
-  const [place, setPlace] = createSignal<Place>();
+  const [place, setFilePlace] = createSignal<Place>();
+  // A jump within loaded rows changes the banner without reopening the file.
+  const [arrival, setArrival] =
+    createSignal<Pick<Place, "position" | "badge">>();
+  function setPlace(next: Place) {
+    setArrival(next);
+    setFilePlace(next);
+  }
   const [source, setSource] = createSignal<FileInfo>();
   const [viewer, setViewer] = createSignal<Viewer>();
   const [inbox, setInbox] = createSignal<Inbox>({
@@ -282,24 +289,46 @@ export function App() {
     setChoice(option);
     modal("respond");
   }
-  function state(here: Place): Place {
+  function state(here: Place, column?: number): Place {
+    const position = viewer()?.position() ?? here.position;
+    const active = position?.active;
+    const landed = arrival()?.position?.active;
+    const atDestination =
+      active &&
+      landed &&
+      active.side === landed.side &&
+      active.line === landed.line &&
+      (column ?? active.column) === landed.column;
     return {
       ...here,
-      position: viewer()?.position() ?? here.position,
+      position:
+        active && column !== undefined
+          ? { ...position, active: { ...active, column } }
+          : position,
+      badge: atDestination ? arrival()?.badge : undefined,
       changes: changes(),
       split: split(),
     };
   }
-  function save() {
+  // A selection can supply a different name than the pointer. Capture it
+  // before a peek or a list takes the pointer away. Later steps in a list
+  // start from the last visit, not the original lookup.
+  function originFor(column: number) {
+    const id = navigation;
     const here = place();
-    if (here) remember(state(here), true);
+    const from = here && state(here, column);
+    return () => (id === navigation ? from : undefined);
   }
-  function move(next: Place, replace = false, focus = true) {
+  function save(from?: Place) {
+    const here = place();
+    if (here) remember(from ?? state(here), true);
+  }
+  function move(next: Place, replace = false, focus = true, from?: Place) {
     navigation++;
     const item = selectedItem();
     if (!next.item && item) next.reading = { id: item.id, target: item.target };
     if (!replace) {
-      save();
+      save(from);
       dismissSidebar();
     }
     focusNext = focus;
@@ -322,12 +351,13 @@ export function App() {
   function preserve(action: () => void) {
     const here = place();
     if (!here) return;
-    const position = viewer()?.position();
     const focused = document.activeElement?.classList.contains("code") ?? false;
     batch(() => {
       action();
       focusNext = focused;
-      setPlace({ ...here, position });
+      const next = state(here);
+      setPlace(next);
+      remember(next, true);
     });
   }
   function comparison(base_revision?: number | null) {
@@ -605,7 +635,7 @@ export function App() {
       clearInterval(timer);
     });
   });
-  function visit(at: Comparison, location: Location) {
+  function visit(at: Comparison, location: Location, from?: Place) {
     const { target, column = 1, badge } = location;
     const side = target.base_lines ? "base" : "head";
     const line = (target.base_lines ?? target.lines)?.[0]?.[0] ?? 1;
@@ -618,6 +648,7 @@ export function App() {
       ...at,
       target,
       position,
+      split: split(),
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
     };
@@ -639,19 +670,27 @@ export function App() {
       const row = v.rows.loaded(side, line);
       if (row !== undefined) {
         navigation++;
-        save();
+        save(from);
+        setArrival(next);
         v.jump(row, side, column);
         remember(state(here));
         return;
       }
     }
     batch(() => {
-      move(next);
+      move(next, false, true, from);
       setRendered(false);
     });
   }
   const locations = locationLists(visit);
-  const follow = followCode(snapshot, viewer, locations, visit, fail);
+  const follow = followCode(
+    snapshot,
+    viewer,
+    locations,
+    originFor,
+    visit,
+    fail,
+  );
   createEffect(
     on(snapshot, (at) => {
       const list = locations.list();
@@ -1269,6 +1308,7 @@ export function App() {
                 <search.Bar />
                 <Code
                   place={place() as Place}
+                  badge={arrival()?.badge}
                   input={input()}
                   wrap={wrap()}
                   rendered={rendered()}

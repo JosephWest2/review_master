@@ -96,10 +96,16 @@ export async function point(page, line, name, side = "head") {
     },
     { name, side },
   );
+  return [x, y];
 }
 
 export async function followNames(page) {
   const press = (key) => page.keyboard.press(key);
+  const marked = (name) =>
+    page.waitForFunction(
+      (name) => CSS.highlights.get("follow")?.values().next().value?.toString() === name,
+      name,
+    );
   const active = (path, side, line) =>
     page
       .locator(
@@ -120,15 +126,48 @@ export async function followNames(page) {
     await page.locator(".signature").filter({ hasText: "function compute" }).waitFor();
     await press("v");
     await page.locator(".peek").filter({ hasText: "return value + 1" }).waitFor();
-    await press("Escape");
+    await point(page, "math.compute", "local", "head");
+    await page.getByRole("button", { name: "Open definition" }).click();
+    await active("lib.ts", "base", 2);
+    await page.goBack();
+    await active("main.ts", "base", 5);
+    await marked("compute");
     await press("g");
     await active("lib.ts", "base", 2);
     await press("Alt+ArrowLeft");
     await active("main.ts", "base", 5);
+    await press("s");
+    await page.locator(".code:not(.split) .source").first().waitFor();
     await press("Alt+ArrowRight");
     await active("lib.ts", "base", 2);
+    assert.ok(await page.locator(".code.split").isVisible());
+    await marked("compute");
+    await point(page, "return value", "value");
+    await press("g");
+    await active("lib.ts", "head", 3);
+    const banner = page.locator(".banner");
+    assert.equal(await banner.textContent(), "Scoped · head · line 3");
+    await page.goBack();
+    await active("lib.ts", "head", 4);
+    await marked("value");
+    assert.equal(await banner.count(), 0);
+    await page.goForward();
+    await active("lib.ts", "head", 3);
+    await marked("value");
+    assert.equal(await banner.textContent(), "Scoped · head · line 3");
     await page.locator(".item.current").filter({ hasText: "main.ts" }).waitFor();
     await press("b");
+    await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
+    await point(page, "math.compute", "local");
+    await press("g");
+    await active("lib.ts", "head", 3);
+    await page.goBack();
+    await active("main.ts", "head", 5);
+    await marked("compute");
+    await press("g");
+    await active("lib.ts", "head", 3);
+    await page.goBack();
+    await active("main.ts", "head", 5);
     await point(page, "math.compute", "compute");
     const mod = process.platform === "darwin" ? "Meta" : "Control";
     await page.keyboard.down(mod);
@@ -168,7 +207,8 @@ export async function followNames(page) {
       assert.equal(await page.locator(".code").getAttribute("aria-label"), "main.ts");
       await page.getByRole("button", { name: "Close locations" }).click();
     }
-    await point(page, "math.compute", "compute");
+    await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
+    await point(page, "math.compute", "local");
     await press("w");
     await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
     const hits = await page.locator(".results button").allTextContents();
@@ -179,6 +219,20 @@ export async function followNames(page) {
     await page.locator(".locationHeader").getByText("69", { exact: true }).waitFor();
     await press("Shift+F8");
     await active("uses.ts", "head", 68);
+    await page.goBack();
+    await active("main.ts", "head", 5);
+    await marked("compute");
+    await page.goForward();
+    await active("uses.ts", "head", 68);
+    await marked("compute");
+    await press("Shift+F8");
+    await active("uses.ts", "head", 67);
+    await page.goBack();
+    await active("uses.ts", "head", 68);
+    assert.match(await banner.textContent(), /Syntactic uses · head · line 68/);
+    await page.goForward();
+    await active("uses.ts", "head", 67);
+    assert.match(await banner.textContent(), /Syntactic uses · head · line 67/);
     await page.getByRole("button", { name: "Close locations" }).click();
     await press("b");
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
