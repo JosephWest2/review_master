@@ -5,7 +5,7 @@ import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
-import type { Page, Rows } from "./rows";
+import { type Page, Rows } from "./rows";
 import { copy, shade, word } from "./selection";
 import {
   type Point,
@@ -67,6 +67,9 @@ export function renderCode(
   let pointer: { x: number; y: number } | undefined;
   let fetching = false,
     frame = 0;
+  let previousTop: number | undefined;
+  let travel = 0,
+    lastMove = 0;
   let pinned = true;
   let blank = false;
   let chooseSide = false;
@@ -239,7 +242,6 @@ export function renderCode(
     markName();
   }
   function load(first: number, end: number) {
-    if (fetching || signal.aborted) return;
     fetching = true;
     rows.ensure(first, end).then(
       () => {
@@ -252,10 +254,38 @@ export function renderCode(
       },
     );
   }
+  function readAhead(edge: number, step: 1 | -1, lead: number) {
+    // A jump can leave holes between cached pages. Find the nearest one.
+    for (let distance = 0; distance < lead; distance++) {
+      const row = edge + step * distance;
+      if (row < 0 || row >= total) return;
+      if (rows.data.has(row)) continue;
+      // The API always reads forward. When moving up, end the page at
+      // the gap and stop backing up if we hit another cached page.
+      let start = row;
+      if (step < 0) {
+        const limit = Math.max(0, row + 1 - Rows.pageSize);
+        while (start > limit && !rows.data.has(start - 1)) start--;
+      }
+      // Request just one page even if the byte limit cuts it short.
+      load(start, start + 1);
+      return;
+    }
+  }
   function draw() {
     const y = host.scrollTop;
     const top = heights.row(y);
     const bottom = heights.row(y + host.clientHeight);
+    const movement = top - (previousTop ?? top);
+    const scrolling = movement && Math.abs(movement) <= bottom - top;
+    // Count travel even during a fetch. A redraw without movement neither
+    // extends the run nor triggers the longer lookahead.
+    if (movement) {
+      const now = performance.now();
+      if (now - lastMove > 100 || travel * movement < 0) travel = 0;
+      travel = scrolling ? travel + movement : 0;
+      lastMove = now;
+    }
     const first = Math.max(0, top - 10),
       end = Math.min(total, bottom + 12);
     let dirty = false;
@@ -298,7 +328,9 @@ export function renderCode(
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
       host.scrollTop = y + heights.top(anchor) - before;
-    }
+      // Remeasuring wrapped rows can change the top row without scrolling.
+      previousTop = heights.row(host.scrollTop);
+    } else previousTop = top;
     if (dirty) {
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
       if (selection) shade(rows, lines, selection);
@@ -308,10 +340,17 @@ export function renderCode(
     if (pinned && !visible(active)) pinned = false;
     if (pointer && !pinned) point(pointer.x, pointer.y);
     else announce();
-    if (missing >= 0)
+    if (fetching || signal.aborted) return;
+    if (missing >= 0) {
       load(Math.max(0, missing - (missing < top ? 128 : 0)), end);
-    else if (end < total && !rows.data.has(Math.min(total - 1, end + 192)))
+    } else if (scrolling) {
+      const lead =
+        Rows.pageSize * (Math.abs(travel) > 2 * (bottom - top) ? 2 : 1);
+      if (movement > 0) readAhead(end, 1, lead);
+      else readAhead(first - 1, -1, lead);
+    } else if (end < total && !rows.data.has(Math.min(total - 1, end + 192))) {
       load(end, Math.min(total, end + 193));
+    }
   }
   function at(x: number, y: number, force?: Side, boundary = false) {
     const box = host.getBoundingClientRect();

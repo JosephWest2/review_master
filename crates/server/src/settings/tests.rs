@@ -46,11 +46,15 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
     .await
     .unwrap();
     vault.unavailable.store(true, Ordering::Relaxed);
+    // Publish one edit. Truncating the live file would expose a valid reset to the watcher.
+    let config = dir.path().join("config.toml");
+    let tmp = config.with_extension("tmp");
     std::fs::write(
-        dir.path().join("config.toml"),
+        &tmp,
         "assistant.address='https://new.invalid'\nreview.undo_ms=77\nassistant.model='edited'",
     )
     .unwrap();
+    std::fs::rename(tmp, config).unwrap();
     call(Action::Undo, json!({"id":earlier["id"]}))
         .await
         .unwrap();

@@ -183,23 +183,36 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
     await promisify(execFile)(executablePath, [...flags, link], { env, timeout: 10000 });
     await page.waitForURL(link);
   }
-  assert.equal(await window.evaluate((w) => w.isVisible()), true);
-  assert.equal(app.windows().length, 1);
+  const checkWindow = async () => {
+    assert.equal(app.windows().length, 1);
+    assert.equal(await window.evaluate((w) => w.isVisible()), true);
+  };
+  await checkWindow();
   assert.match(cli("open", "rv_1"), /window/);
   await page.waitForURL(`${origin}/r/rv_1`);
   assert.match(cli("."), /window/);
   await page.waitForURL((url) => url.hash.startsWith("#explore="));
   await page.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
+  await checkWindow();
   assert.match(cli("open"), /window/);
   await page.waitForURL(`${origin}/`);
+  await page.locator(".launcher .queue").waitFor();
+  await checkWindow();
 
-  // Navigation can finish before the newly raised renderer has input focus.
-  await page.locator("#root > *").first().click();
-  await page.waitForFunction(() => document.hasFocus());
+  // A click waits for stable animation frames and can itself give the window
+  // focus. Check the focus from the handoff even when Xvfb stalls frames.
+  await page.waitForFunction(
+    () => document.visibilityState === "visible" && document.hasFocus(),
+    undefined,
+    { polling: 50 },
+  );
+  assert.equal(await window.evaluate((w) => w.isFocused() && w.webContents.isFocused()), true);
   await page.evaluate(() => {
     window.keys = [];
     window.addEventListener("keydown", (event) => {
       if (event.key === "Shift" || event.key === "Control") return;
+      if (!event.isTrusted || !document.hasFocus() || document.visibilityState !== "visible")
+        return;
       window.keys.push([event.ctrlKey, event.shiftKey, event.code]);
     });
   });
@@ -235,13 +248,13 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   await click("mailto:nobody@example.org", "_self");
   await click("data:text/html,bad", "_blank");
   await click("custom:action", "_blank");
-  // The local link unloads this renderer. Start navigation after the
-  // evaluate call so it can return before its execution context disappears.
+  // The local link unloads this renderer. Let evaluate return before navigating
+  // without waiting for another animation frame in the queue.
   await page.evaluate((href) => {
     const link = document.createElement("a");
     Object.assign(link, { href, target: "_blank" });
     document.body.append(link);
-    requestAnimationFrame(() => link.click());
+    scheduler.postTask(() => link.click());
   }, `${origin}/r/rv_2`);
   await page.waitForURL(`${origin}/r/rv_2`);
   assert.deepEqual(await app.evaluate(() => globalThis.links), [
