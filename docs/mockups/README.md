@@ -14,7 +14,7 @@ summary of the whole review. Each screen puts them somewhere different.
 | --- | --- | --- | --- |
 | C1 | Top of the panel | In the panel | In the panel |
 | C2 | Drops from the title, with what each answer does | Under the open item in the reading list | The whole panel |
-| C3 | A card over the code, which can be hidden | One line above the code | Panel put away |
+| C3 | First a card over the code, which the owner rejected. Now behind a *Summary* button in the header (C8) | One line above the code, kept by the owner | Panel put away |
 | C4 (exploring) | None: there is no review | In the panel | In the panel |
 
 ### C1. Everything in the panel
@@ -49,13 +49,47 @@ The same arrangement with both sides open.
 
 [Open the page](c5-c3-with-both-sides-open.html)
 
-The second of the two pickers, open. Two small pickers replace "at review head 4b77, compared
-with review base 9c1e" in every screen of this round
+The second of the two pickers, open: a title, a search field, *None*, and the branch names. Two
+small pickers replace "at review head 4b77, compared with review base 9c1e" in every screen of
+this round
 ([D29](../decisions.md#d29-a-compact-comparison-control-that-agents-can-set)).
 
 ![Comparison control open](c6-comparison-control-open.png)
 
 [Open the page](c6-comparison-control-open.html)
+
+### C7. The file filters, open
+
+The switch between all files and changed files is gone from every screen of this round. In its
+place is a *Filter* button, shown here open with all four filters on
+([D30](../decisions.md#d30-four-file-filters-in-the-explorer)).
+
+![C7](c7-file-filters-open.png)
+
+[Open the page](c7-file-filters-open.html)
+
+### C8. The summary, open
+
+A *Summary* button beside the answers shows and hides the summary. It opens at the top right,
+over the assistant and part of the code, and leaves the header alone
+([D26](../decisions.md#d26-a-right-panel-that-can-be-put-away)). C3 and the screens after it
+carry the button and no longer have the card over the code. The line above the code now holds
+only the note and its expand control: the owner dropped "HIGH, 1 of 5" from it.
+
+![C8](c8-summary-open.png)
+
+[Open the page](c8-summary-open.html)
+
+### C9. Sections the agent named
+
+A reading list whose sections are the author's own, in place of high, medium and low
+([D32](../decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). There is one level
+of sections, every item has a checkbox, and the eye in the header hides the items already
+checked off. A first drawing had lists inside sections, which the owner did not want.
+
+![C9](c9-free-form-sections.png)
+
+[Open the page](c9-free-form-sections.html)
 
 ### C4. Exploring, with the assistant
 

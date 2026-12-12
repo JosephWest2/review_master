@@ -1015,7 +1015,7 @@ how you move between reviews and repositories.
 | Code | Nothing is inserted between lines of code. Threads, drafts, questions and annotations are markers beside their lines, and what they hold opens over the code. |
 | Marks strip | The right edge shows the whole file zoomed out with a coloured mark for each annotation, comment and question. Clicking a mark goes to it. |
 | Right panel | The lists of threads and of annotations in a file are dropped. The note is the only thing in the old panel that was wanted. (The panel itself returned in [D26](#d26-a-right-panel-that-can-be-put-away).) |
-| Header | Title, blocking or not, and the response options. No counters for priorities, unlisted files or must-fix threads, and no sign of whether an agent is listening. |
+| Header | Title, a *Blocking* mark only when the review is blocking (no "non-blocking" label; how it is stored is left to the implementation), and the response options. No counters for priorities, unlisted files or must-fix threads, and no sign of whether an agent is listening. |
 | File explorer | Shows every file, with added, modified and deleted marked when there is a comparison. |
 | Reading list | Curated: written by an agent, or added to by you. Nothing is put into it automatically from the diff, so there are no unlisted items. Operations to add to a list are wanted in the CLI and MCP. Putting a whole diff into a list is possible on request and is not the default. |
 | Exploring | A repository with no review can have a reading list too, made by an agent on request. This fits [D22](#d22-exploring-and-reviewing-are-one-system). |
@@ -1089,11 +1089,22 @@ list above the fold. Nothing in the stored statuses changes.
   [D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list) dropped.
 
 **Working reference.** Of the arrangements in round 4 the owner called C3 "getting close"
-(2026-12-11): the summary is a card at the top right of the code, shown by default, that can be
-hidden; the note is one line above the code that opens to the whole note; the right panel is the
-assistant. The button that puts the left panel away sits at the far left of the header, before
-the launcher button, and the one for the right panel at the far right. This is a reference, not
-yet final.
+(2026-12-11). The right panel is the assistant. The button that puts the left panel away sits at
+the far left of the header, before the launcher button, and the one for the right panel at the
+far right. This is a reference, not yet final. Two parts of it have since been settled by the
+owner:
+
+- **The note** is one line above the code that expands to the whole note and collapses again.
+  The owner: stick with that for now, and drop the "HIGH, 1 of 5" text from it completely, so it
+  is only the note and the control.
+- **The summary** is not a card over the code, which is what C3 first drew. A *Summary* button
+  in the header, beside the response options, shows and hides it. It opens as a box at the top
+  right that covers everything there except the header, the assistant included, and is big
+  enough to read a real summary without being huge
+  ([mockup C8](mockups/README.md#c8-the-summary-open)). The owner on seeing it: "you nailed
+  it". Proposed: it is open the first time a
+  review is opened and stays closed once closed; `i` and the button toggle it, and `Escape`
+  closes it.
 
 **What this needs from the model.** Nothing new for the summary: a review already carries one,
 written by the submitting agent ([mcp-api.md](mcp-api.md)). The assistant needs an operation that
@@ -1165,9 +1176,15 @@ does not let the model be chosen per request shows what it is using and offers n
 
 **Form.** Two pickers side by side with "vs" between them: `[sessions-to-db] vs [main]`. The
 first is what you are looking at, the second what it is compared with, and each is picked on its
-own. With no comparison the second reads *nothing*. Each shows only a name, a branch or tag where
-one exists and a short commit id where it does not. Each picker's menu holds the full choices,
-the commit ids, and which choice is the review's.
+own. With no comparison the second reads *None*, in a different colour from a branch name so
+that it is not taken for a branch called "None" (from the owner). Each shows only a name.
+
+**The menu.** A first drawing of the second picker's menu listed kinds of comparison (nothing,
+the parent commit, the branch point, the review's base), each with a description and a commit id.
+The owner found it overdone. The menu is a title ("Compare with"), a search field, *None* at the
+top, and then the branch names. Proposed and not yet confirmed: the search also finds tags and
+commit ids, which is how anything that is not a branch is reached; and the first picker's menu is
+the same without *None*. Not decided: how uncommitted work is named in a list of branches.
 
 A single merged control (`main -> sessions-to-db`) was drawn first and rejected by the owner: the
 two must be separate. What was wrong with the original was only the amount of text.
@@ -1175,4 +1192,124 @@ two must be separate. What was wrong with the original was only the amount of te
 **For agents.** `show` takes `at` and `compare`, so an agent can set either in the window the
 owner has open, and `rvw show --at --compare` does the same from the command line
 ([mcp-api.md](mcp-api.md#show-and-annotate)). `get_context` already reports both.
+
+## D30: Four file filters in the explorer
+
+**Status.** From the owner, 2026-12-11. The details listed last are proposed.
+
+**From the owner.**
+
+- The explorer had a switch between all files and changed files. That is replaced by a filter
+  panel that drops down.
+- It has four filters: include files matching a regular expression, exclude files matching a
+  regular expression, show changed files only, and show files that have a given text inside them.
+- There is no "all" option. All is the default, and you turn filters on.
+- An agent must be able to change all of this while the owner is looking at it: the four filters,
+  and which commit is shown against which ([D29](#d29-a-compact-comparison-control-that-agents-can-set)).
+
+**Form.** A *Filter* button at the top of the explorer, which shows how many filters are on. The
+panel has one field each for Include, Exclude and Contains, a tick for Changed only, and *Clear*
+([ui.md](ui.md#filters), [mockup](mockups/README.md#c7-the-file-filters-open)).
+
+**Proposed, not yet confirmed.**
+
+- The filters that are on apply together.
+- Include and Exclude match the path from the root of the repository.
+- Contains takes plain text and uses the daemon's search in all files.
+- Changed only is greyed out when nothing is being compared.
+- The filters narrow the explorer only, and stay on when the file or the comparison changes.
+- `Shift-e` opens the panel.
+
+**For agents.** `show` takes `files`, with a field for each filter, beside `at` and `compare`
+([mcp-api.md](mcp-api.md#show-and-annotate)). The rule is general: whatever the owner can set
+about what the window shows, an agent can set too. Proposed: the same call later covers the
+other view choices (unified or split, changes only) if that is wanted.
+
+## D31: A pull request can be reviewed, and its description is the summary
+
+**Status.** From the owner, 2026-12-11. How it is done is proposed. Nothing here is built yet.
+
+**From the owner.**
+
+- Review Master should be usable for reviewing pull requests.
+- The summary of the whole review can be pulled from the pull request: its description goes where
+  an agent's summary would go.
+
+**Proposed form.**
+
+- `rvw pr <number or URL>`, run in the repository, opens a pull request as a review. The title is
+  the pull request's title, the summary is its description, and the two commits compared are its
+  base and its head. The summary card says it came from the pull request and links to it.
+- The description is Markdown and is rendered as Markdown is elsewhere.
+- There is no reading list until someone writes one
+  ([D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list)). The assistant can be asked
+  for one.
+- Running it again after the pull request has new commits adds a revision and refreshes the
+  summary.
+- An agent can already do the same by hand: it submits a review and passes the description as
+  `summary`. Nothing new is needed for that.
+- The pull request is read through the hosting service's own command-line tool that the owner
+  has signed in to (`gh` for GitHub, which comes first), run as the owner would run it. The
+  daemon does not look for or read tokens, in line with
+  [zero-setup.md](zero-setup.md#connecting-the-assistant).
+
+**Not decided.**
+
+- Whether anything goes back to the pull request: comments, or the answer as an approval. Until
+  that is decided nothing is written to the hosting service. This is the open question about a
+  hosting service in [roadmap.md](roadmap.md#open-questions).
+- Whether comments already on the pull request are shown.
+- When it is built. The proposal is after the first usable version.
+
+## D32: The sections of a reading list are free-form
+
+**Status.** From the owner, 2026-12-11. The shape is decided. What happens to the things tied
+to the three priorities is proposed and awaits the owner. Nothing is built from this yet: what
+exists is high, medium and low.
+
+**From the owner.**
+
+- High, medium and low should not be the only way to arrange a reading list. At its core the
+  list is free-form: whoever writes it can make it however it wants.
+- An agent could use high, medium and low, or name its own sections, for example one for auth
+  and one for the web front end.
+- There may be defaults.
+- One level only. A reading list has sections, and a section holds items. There are no lists
+  inside a section: the owner does not want a hierarchy.
+- A section can be called anything: high, medium and low, or "Notes", or an author's name.
+- Every item has a checkbox, whatever section it is in, because you check things off as you
+  read.
+- An eye button shows or hides the items you have checked off.
+
+**Shape.**
+
+- A reading list is an ordered list of sections. A section has a title and items.
+- Order is the author's, and is the reading order.
+- The eye sits in the list's header beside "3 of 11 read". With checked-off items hidden, a
+  section with nothing left is hidden too, and the count in the header stays.
+
+**Proposed.**
+
+- Items can also sit at the top with no section.
+- The default, when an agent has no better arrangement, is three sections named High, Medium and
+  Low, and the rubric goes on saying what those three mean.
+- A section can start folded, which is how "Low" is shown today.
+- The owner adds an item to any section, or to none.
+- The eye's setting is remembered.
+
+**What this changes, for the owner to weigh.** Several things are tied to the three priorities
+today and need a new footing or go away:
+
+| Tied to priority today | Proposed |
+| --- | --- |
+| The colour of a section's title and of the dot in the file explorer | The three default names keep their colours. Any other section is neutral, and the dot only says "in the reading list". |
+| The event that tells the owner an item's priority was lowered after they read it | Becomes "moved to another section", which is reported without judging it as lower. |
+| The warning to an agent that it marked too much code high | Applies only when the default sections are used. |
+| The rule that changes under `.review-master/` are high whatever the agent says | Needs another form, for example a section the daemon adds itself. Not solved here. |
+| An item's `priority` field in what agents send | Replaced by where the item sits. `priority: "high"` stays accepted as shorthand for the default section. |
+
+**Not decided.** Whether a section carries a note of its own, and whether priority survives as
+an optional mark on an item beside its section.
+
+[Mockup C9](mockups/README.md#c9-sections-the-agent-named) shows a list arranged this way.
 

@@ -22,7 +22,7 @@ describes the layout and the interactions. Visual design comes later.
 
 ```
 +----------------------------------------------------------------------------------------------+
-| Move sessions to the database    BLOCKING                     [Request changes]  [Approve]   |
+| Move sessions to the database    BLOCKING           [Summary] [Request changes]  [Approve]   |
 +------------------------+------------------------------------------------------------------+--+
 | READING LIST           | src / auth / session.rs                             Unified  ... |  |
 | HIGH                   |------------------------------------------------------------------|= |
@@ -34,7 +34,7 @@ describes the layout and the interactions. Visual design comes later.
 | LOW                    |  43 +       return None;                                         |[]|
 |   Cargo.lock           |  44 +   }                                                        |= |
 |------------------------|  45 +   Some(session)                                            |= |
-| FILES                  |  46     }                                                        |=o|
+| FILES         [Filter] |  46     }                                                        |=o|
 | v src                  |                                                                  |= |
 |   v auth               |                                                                  |  |
 |     > session.rs   M   |                                                                  |  |
@@ -42,10 +42,22 @@ describes the layout and the interactions. Visual design comes later.
 +------------------------+------------------------------------------------------------------+--+
 ```
 
-- **Header.** The title, whether the review is blocking, and the review's response options. The
-  options are whatever the submission set, so the two in the picture are an example and not a
-  fixture. See [Responding](#responding). There are no counters in the header and no sign of
-  whether an agent is listening.
+- **Header.** The title, a *Blocking* mark when the review is blocking, a *Summary* button, and the review's
+  response options. The options are whatever the submission set, so the two in the picture are
+  an example and not a fixture. See [Responding](#responding). There are no counters in the
+  header and no sign of whether an agent is listening. A review that is not blocking shows no
+  mark at all: there is no "non-blocking" label, here or in the launcher's list. How blocking is
+  stored is left to the implementation.
+- **Summary.** The *Summary* button, beside the response options, shows and hides the summary of
+  the whole review. It opens as a box at the top right, under the header and over everything
+  else there, the assistant included. The box is big enough to read a real summary, with
+  headings and lists, and scrolls if the summary is longer. It is not a card over the code
+  ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
+  wrote, or the pull request's description when the review was opened from a pull request
+  ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)).
+- **Note bar.** One line above the code carries the note for the open item, and a control that
+  expands it to the whole note and collapses it again. It carries nothing else: no priority and
+  no "1 of 5".
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
@@ -54,8 +66,7 @@ describes the layout and the interactions. Visual design comes later.
 - **Marks strip.** At the right edge, the whole file zoomed out, with a coloured mark where each
   annotation, comment and question is. Clicking a mark goes to it.
 - **Right panel.** It can be put away, and so can the left panel. It is where you talk to the
-  assistant, including asking it to write a reading list. The note for the open file and the
-  summary of the whole review need a place too, in the panel or elsewhere
+  assistant, including asking it to write a reading list
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). It holds no list of the threads
   or annotations in a file. The [symbols list](#finding-things) opens here when asked for.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
@@ -63,8 +74,7 @@ describes the layout and the interactions. Visual design comes later.
 
 You move between reviews and repositories with a launcher: a button at the top left opens it
 over the whole window, with reviews (open, then resolved) beside repositories. This is the working
-reference, chosen from the [mockups](mockups/README.md) over a rail and over sidebar tabs. Where
-the note and the summary sit is still being settled there. The rest of this section follows the owner's feedback on them
+reference, chosen from the [mockups](mockups/README.md) over a rail and over sidebar tabs. The rest of this section follows the owner's feedback on them
 ([D24](decisions.md#d24-solid-code-a-plain-header-and-a-curated-reading-list)).
 
 Above all reviews sit two lists, across repositories and agents. The **queue** is everything
@@ -86,26 +96,37 @@ src / auth / session.rs      [ sessions-to-db  v ]  vs  [ main  v ]
 ```
 
 The first picker is what you are looking at and the second is what it is compared with. They are
-picked independently. With no comparison the second reads *nothing*. Each shows only a name: a
-branch or tag where there is one, a short commit id where there is not. The header carries no
-other words. Each picker's menu gives the commit ids and says which choice is the review's
+picked independently. With no comparison the second reads *None*. Each shows only a name, and the
+header carries no other words
 ([D29](decisions.md#d29-a-compact-comparison-control-that-agents-can-set)).
 
-- **The first picker** is the snapshot you are looking at: a commit, a branch, or the working tree.
-- **The second picker** is what the diff is against. Its choices are:
-  - *nothing*: the code as it is, with no diff;
-  - the parent commit;
-  - the point where this branch left the default branch;
-  - `HEAD`, when looking at the working tree, which shows what is uncommitted;
-  - any other branch, tag or commit;
-  - in a review: the review's base (the default there), or an earlier revision, which shows only
-    what changed since.
+Each picker opens a short menu, and the two menus are the same apart from their title and one
+line:
+
+```
+COMPARE WITH
+[ Search...            ]
+  None
+* main
+  sessions-to-db
+  fix-login-test
+```
+
+- a title: "Compare with" on the second picker;
+- a search field;
+- *None* at the top of the second picker's menu, which shows the code as it is with no diff. It
+  is in a different colour from the branch names, in the menu and in the picker, so that it is
+  not taken for a branch called "None";
+- the branch names, and nothing else. There are no descriptions, no commit ids and no groups.
+
+Anything that is not a branch is reached by typing: the search also finds tags and commit ids
+(proposed). An agent can set either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
 
 Changing either one changes what the diff layer shows and nothing else. The file stays open at the
 same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
 they were. One key turns the comparison off and on, for a quick look at the code without the diff.
 
-Opening a directory with no review, `rvw .`, starts with the working tree compared with nothing.
+Opening a directory with no review, `rvw .`, starts with the working tree and no comparison.
 It is meant to be as habitual as opening an editor in a directory. A directory that is not in a git
 repository opens the same way: it is a snapshot of the files on disk, with everything except
 comparisons. Opening a review starts with the review's head compared with its base, and adds the
@@ -133,9 +154,18 @@ step into from a repository you are already reading, as well as something you op
 
 ## Reading list
 
-Items grouped by priority, in the order their author gave them. Each row shows the file name, the
-line ranges, whether you have checked it off, and a count of open threads. Selecting a row opens
-the file at the first range. The header of the list says how many items you have read.
+Items grouped into sections, in the order their author gave them. Each row shows the file name,
+the line ranges, whether you have checked it off, and a count of open threads. Selecting a row
+opens the file at the first range. The header of the list says how many items you have read.
+
+The sections are the author's. High, medium and low are the sections an agent uses when it has no
+better idea, and it can as well write "Start here", "Auth" and "Web front end". There is one
+level: sections hold items, and nothing nests inside a section
+([D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). What is built today is
+the three priorities.
+
+Every item has a checkbox, in every section. An eye button in the list's header hides the items
+you have checked off, and shows them again.
 
 The list is curated. An agent writes it, or you add to it yourself, and nothing is put into it
 automatically: a changed file that nobody listed is not in the list. You find such a file in the
@@ -170,8 +200,52 @@ leaving out what the ignore files leave out.
   in their priority colour. Directories show a count of changed files beneath them.
 - **Opening any file reveals it in the tree**: the tree expands to the file and scrolls it into
   view, whether you got there from the reading list, a link, or go-to-definition.
-- A toggle narrows the tree to changed files only. The whole repository is the default.
+- The tree shows everything until you narrow it. See [Filters](#filters).
 - The file finder opens any file in the snapshot by name. See [Finding things](#finding-things).
+
+### Filters
+
+A *Filter* button at the top of the explorer drops a small panel over the tree. It holds four
+filters, and each is off until you use it
+([D30](decisions.md#d30-four-file-filters-in-the-explorer)):
+
+```
+FILES                      [Filter 4]
+Include   [ ^src/                .* ]
+Exclude   [ test|\.lock$         .* ]
+Contains  [ SessionStore            ]
+[x] Changed only               Clear
+6 of 214 files
+```
+
+| Filter | What you give it | What is left in the tree |
+| --- | --- | --- |
+| **Include** | A regular expression | Files whose path matches |
+| **Exclude** | A regular expression | Files whose path does not match |
+| **Contains** | Text | Files with that text inside them |
+| **Changed only** | A tick | Files that differ in the current comparison |
+
+There is no "all" choice, because all is what you have with no filter on. A field with nothing in
+it is off. The button shows how many filters are on, also while the panel is closed, and *Clear*
+turns them all off. The tree keeps the directories that lead to a file that is left, opens them,
+and says how many files are left.
+
+The details below are proposed:
+
+- The filters that are on apply together: a file is shown when it passes every one of them.
+- Include and Exclude match the path from the root of the repository, anywhere in it unless the
+  expression is anchored. An expression that does not parse is marked, and that filter stays off.
+- Contains is the daemon's [search in all files](#finding-things) with a different result: it
+  narrows the tree, where the search lists the matching lines. It looks in the snapshot you are
+  looking at, so a deleted file never matches, and the tree fills in as files are found.
+- With no comparison, Changed only is greyed out.
+- The filters narrow the explorer only. The reading list and the file finder are not affected.
+- The filters stay as they are when you open another file or change either picker.
+
+An agent can set the filters while you are looking, as it can set the two pickers: you ask for
+"only the changed files that mention SessionStore", and the panel fills in. This is from the
+owner. It goes through `show` ([mcp-api.md](mcp-api.md#show-and-annotate)), and the panel stays
+yours to change afterwards.
 
 ## Code viewer
 
@@ -531,6 +605,8 @@ the command palette lists every action with its current key.
 | Changes only / whole file | `z` |
 | Markdown: rendered / source | `m` |
 | Show the explorer and reveal the current file | `e` |
+| Show or hide the summary of the review | `i` (proposed) |
+| Filter the files in the explorer | `Shift-e` (proposed) |
 | Show or hide annotations | `n` |
 | Scroll | The wheel, `PageUp` `PageDown`, `Home` `End`, and the arrow keys (which move the target instead once a jump has set one) |
 | Select text | Drag, or double-click a word |

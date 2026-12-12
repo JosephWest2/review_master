@@ -159,8 +159,10 @@ ITEMS = [
  ("medium","login.rs","88–120",False,False,0),
  ("medium","logout.rs","",False,False,0),
 ]
+EYE = '<svg class="eye" width="15" height="11" viewBox="0 0 14 10"><path d="M1 5c1.6-2.7 3.6-4 6-4s4.4 1.3 6 4c-1.6 2.7-3.6 4-6 4S2.6 7.7 1 5z" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="7" cy="5" r="1.8" fill="currentColor"/></svg>'
+EYE_OFF = EYE.replace('class="eye"', 'class="eye off"').replace('</svg>', '<path d="M2 9.5L12 .5" stroke="currentColor" stroke-width="1.3"/></svg>')
 def reading_list(note_inline=False):
-    o = ['<div class="sec"><span>READING LIST</span><span>3 of 10 read</span></div>']
+    o = [f'<div class="sec"><span>READING LIST</span><span class="rl">3 of 10 read{EYE}</span></div>']
     last = None
     for pr, f, rng, read, cur, th in ITEMS:
         if pr != last: o.append(f'<div class="grp {pr}">{pr.upper()}</div>'); last = pr
@@ -175,15 +177,25 @@ TREE = [(0,"app","open","21"),(1,".github","dir",""),(1,"docs","dir",""),(1,"mig
  (3,"mod.rs","file","M"),(3,"password.rs","file",""),(3,"session.rs","sel","M"),(3,"store.rs","file","M"),(3,"token.rs","file",""),
  (2,"db","dir","7"),(2,"http","dir",""),(2,"util","dir","4"),(2,"main.rs","file",""),
  (1,"Cargo.lock","file","M"),(1,"Cargo.toml","file",""),(1,"README.md","file","M")]
-def files(status=True):
-    seg = '<span class="seg sm"><i class="on">All</i><i>Changed 21</i></span>' if status else '<span>every file at main</span>'
-    o = [f'<div class="sec"><span>FILES</span>{seg}</div><div class="tree">']
-    for d, name, kind, st in TREE:
+FUNNEL = '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 1h10L6.2 5.6V9.4L3.8 8.2V5.6z" fill="currentColor"/></svg>'
+# The tree that is left by: include ^src/, exclude test|\.lock$, contains SessionStore, changed only
+FTREE = [(0,"app","open","6"),(1,"src","open","6"),(2,"auth","open","4"),(3,"login.rs","file","M"),(3,"middleware.rs","file","M"),
+ (3,"session.rs","sel","M"),(3,"store.rs","file","M"),(2,"db","open","2"),(3,"mod.rs","file","M"),(3,"sessions.rs","file","A")]
+def filter_panel():
+    return ('<div class="fpanel"><label>Include</label><div class="in"><span>^src/</span><small>.*</small></div>'
+            '<label>Exclude</label><div class="in"><span>test|\\.lock$</span><small>.*</small></div>'
+            '<label>Contains</label><div class="in focus"><span>SessionStore<i class="caret"></i></span></div>'
+            '<div class="row"><span class="cb"><i>✓</i>Changed only</span><span class="clr">Clear</span></div></div>'
+            '<div class="fcount">6 of 214 files</div>')
+def files(status=True, flt=False):
+    btn = f'<span class="fbtn on">{FUNNEL}Filter<em>4</em></span>' if flt else f'<span class="fbtn">{FUNNEL}Filter</span>'
+    o = [f'<div class="sec"><span>FILES</span>{btn}</div>{filter_panel() if flt else ""}<div class="tree">']
+    for d, name, kind, st in (FTREE if flt else TREE):
         if not status: st = ""
         isdir = kind in ("dir", "open")
         arrow = ("▾" if kind == "open" else "▸") if isdir else ""
         cls = "tr" + (" dir" if isdir else "") + (" sel" if kind == "sel" else "") + (f" st-{st}" if st and not isdir else "") + (" touched" if st else "")
-        pd = f'<i class="pd {LISTED[name]}"></i>' if status and name in LISTED and not isdir else ""
+        pd = f'<i class="pd {LISTED[name]}"></i>' if status and name in LISTED and not isdir and not (flt and d == 3 and name == "mod.rs") else ""
         badge = f'<span class="cnt">{st}</span>' if isdir and st else (f'{pd}<span class="st">{st}</span>' if st else "")
         o.append(f'<div class="{cls}" style="padding-left:{14 + d*14}px"><span class="ar">{arrow}</span><span class="nm">{name}</span>{badge}</div>')
     o.append("</div>")
@@ -212,6 +224,11 @@ aside{background:var(--panel);overflow:hidden}.left{border-right:1px solid var(-
 .tc{background:#3a3016;color:#ffcb6b;font-size:10px;padding:0 5px;border-radius:99px}
 .it-note{font-size:12px;line-height:1.55;color:#b9c0cf;padding:7px 14px 9px 35px;background:#182036;box-shadow:inset 2px 0 var(--accent);border-bottom:1px solid var(--line)}
 .filesbox{border-top:1px solid var(--line);margin-top:8px;flex:1;overflow:hidden}
+.rl{display:inline-flex;align-items:center;gap:8px}.eye{color:#a9b1c2}.eye.off{color:var(--accent)}
+.fbtn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:6px;padding:2px 8px;letter-spacing:0;font-size:11px;color:var(--mut)}.fbtn.on{color:#a9c1ff;border-color:#3a4a78;background:#1a2238}.fbtn em{font-style:normal;font-weight:600;background:var(--accent);color:#0e1014;border-radius:99px;padding:0 5px;font-size:10px;line-height:14px}
+.fpanel{padding:2px 14px 8px;display:grid;grid-template-columns:56px 1fr;gap:6px 8px;align-items:center;font-size:12px;color:var(--mut)}.fpanel .in{display:flex;justify-content:space-between;align-items:center;border:1px solid var(--line);border-radius:6px;background:#11141a;padding:3px 8px;color:var(--fg);font:12px "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;height:25px}.fpanel .in small{color:#5b6475;font-size:11px}.fpanel .in.focus{border-color:var(--accent)}
+.fpanel .row{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;padding-top:2px}.fpanel .cb{display:flex;align-items:center;gap:7px;color:var(--fg)}.fpanel .cb i{width:13px;height:13px;border-radius:3px;background:var(--accent);color:#0e1014;font-style:normal;font-size:9px;font-weight:700;display:flex;align-items:center;justify-content:center;line-height:1;padding-bottom:3px}.fpanel .clr{font-size:11.5px}
+.fcount{padding:6px 14px 5px;border-top:1px solid var(--line);font-size:11px;color:var(--mut)}
 .seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}.seg i{font-style:normal;padding:3px 10px}.seg .on{background:var(--panel2);color:var(--fg)}.seg.sm{letter-spacing:0;font-size:10.5px}.seg.sm i{padding:1px 7px}
 .tr{display:flex;align-items:center;gap:5px;height:19px;font-size:12.5px;color:#8f98aa;padding-right:14px}.tr .ar{width:10px;font-size:9px;color:#5b6475}.tr .nm{flex:1}.tr.dir{color:#a9b1c2}
 .tr.touched .nm{color:var(--fg)}.tr .st{font:600 10.5px Inter;width:12px;text-align:center}.st-M .st{color:#ffcb6b}.st-A .st{color:#7fd88f}.st-D .st{color:#ff8a80}.st-D .nm{text-decoration:line-through;color:#a9777a!important}
@@ -250,6 +267,9 @@ footer{display:flex;gap:16px;align-items:center;padding:0 14px;background:var(--
 FOOT = '<footer><span><kbd>c</kbd> comment</span><span><kbd>q</kbd> ask</span><span><kbd>g</kbd> definition</span><span><kbd>w</kbd> where used</span><span><kbd>x</kbd> check off and next</span><span><kbd>n</kbd> annotations</span><span><kbd>e</kbd> explorer</span><span><kbd>?</kbd> all keys</span><span class="r">Rust · revision 1 · target: <span class="mono">Session::from_row</span>, line 57</span></footer>'
 CMP = '<span class="cmp"><b>sessions-to-db</b><small>▾</small></span><span class="vs">vs</span><span class="cmp"><b>main</b><small>▾</small></span>'
 BAR = f'<div class="bar"><b>src / auth / session.rs</b>{CMP}<div class="seg"><i class="on">Unified</i><i>Split</i><i>Changes only</i></div></div>'
+SBTN = '<button class="btn sum">Summary</button>'
+BTNS_ONLY = '<button class="btn">Request changes <kbd>r 1</kbd></button><button class="btn go">Approve <kbd>r 2</kbd></button>'
+BTNS_S = '<span class="grow"></span>' + SBTN + BTNS_ONLY
 BTNS = '<span class="grow"></span><button class="btn">Request changes <kbd>r 1</kbd></button><button class="btn go">Approve <kbd>r 2</kbd></button>'
 TITLE = '<h1>Move sessions to the database</h1><span class="badge">BLOCKING</span>'
 
@@ -303,9 +323,10 @@ CSSR = """
 .qi.old b{color:#8f98aa;font-weight:400}.rsec{margin:10px 12px 4px;padding-top:10px;border-top:1px solid var(--line);font-size:11px;color:var(--mut);letter-spacing:.03em}
 .strip{display:flex;gap:10px;align-items:center;height:30px;flex:none;padding:0 14px;border-bottom:1px solid var(--line);background:#121722;font-size:12px;color:#b9c0cf}.strip .tag{font-size:10px;font-weight:700;letter-spacing:.08em;color:#ff8a80;flex:none}.strip .tx{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.strip .more{margin-left:auto;flex:none;color:var(--mut);font-size:11px}
 .btn.quiet{background:transparent;color:var(--mut)}
+.btn.sum{background:transparent;color:#b9c0cf;margin-right:6px}.btn.sum.open{border-color:var(--accent);color:#fff;background:#1a2238}
 .tourhead{padding:2px 14px 8px}.tourhead b{display:block;font-weight:600}.tourhead small{color:var(--mut);font-size:11px}.it-note b{color:#fff;font-weight:500}.ask{margin:8px 14px 2px;padding:6px 10px;border:1px dashed #39425a;border-radius:7px;color:var(--mut);font-size:12px}
 """
-def side(note_inline): return f'<aside class="left">{reading_list(note_inline=note_inline)}<div class="filesbox">{files()}</div></aside>'
+def side(note_inline, flt=False): return f'<aside class="left">{reading_list(note_inline=note_inline)}<div class="filesbox">{files(flt=flt)}</div></aside>'
 
 
 SUMMARY = "Sessions move from an in-memory map to a database table, so they survive a restart. Expiry is checked when a session is read, and the sweeper is removed."
@@ -354,10 +375,10 @@ C3 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/40px 1fr 40px}header,foot
 .ic{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--mut);font-size:13px;position:relative}.ic em{position:absolute;top:-3px;right:-4px;font-style:normal;background:#ffb454;color:#2b1c05;border-radius:99px;font-size:9px;font-weight:700;padding:0 4px}
 .notecard{position:absolute;z-index:4;top:12px;right:88px;width:330px;background:#171c28;border:1px solid #2f3850;border-radius:10px;padding:10px 13px 12px;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:12.5px;line-height:1.6}
 .notecard h3{margin:0 0 5px;font-size:10px;letter-spacing:.09em;color:var(--mut);display:flex;justify-content:space-between}.notecard h3 span:last-child{letter-spacing:0;font-weight:400;font-size:11px}.notecard small{display:block;color:var(--mut);font-size:11px;margin-top:4px}"""
-page("c3-both-sides-put-away", C3, f"""<div class="app"><header><span class="tg l"></span>{LBTN}{TITLE}{BTNS}<span class="tg"></span></header>
+page("c3-both-sides-put-away", C3, f"""<div class="app"><header><span class="tg l"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg"></span></header>
 <div class="thin l"><span class="ic">☰</span><span class="ic">✓</span><span class="ic">▤</span></div>
-<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
-<div class="codewrap">{code("gutter")}{minimap()}<div class="notecard"><h3><span>SUMMARY · FROM CLAUDE-CODE</span><span>hide ▴</span></h3>{SUMMARY}<small>21 files · +1,840 −312 · revision 1</small></div></div></main>
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <div class="thin r"><span class="ic">i</span><span class="ic">✦</span></div>{FOOT}</div>""")
 
 # C4: exploring; the assistant has just written the reading list; the panel holds the file's note and the chat
@@ -368,7 +389,7 @@ def tour():
         o.append(f'<div class="it{" cur" if cur else ""}{" read" if read else ""}"><i class="chk">{"✓" if read else ""}</i><span class="f">{i}. {f}</span><span class="r">{rng}</span></div>')
     o.append('<div class="ask">+ Add the open file</div>')
     return "".join(o)
-BAR4 = '<div class="bar"><b>src / auth / session.rs</b><span class="cmp"><b>main</b><small>▾</small></span><span class="vs">vs</span><span class="cmp off"><b>nothing</b><small>▾</small></span></div>'
+BAR4 = '<div class="bar"><b>src / auth / session.rs</b><span class="cmp"><b>main</b><small>▾</small></span><span class="vs">vs</span><span class="cmp off"><b>None</b><small>▾</small></span></div>'
 CHAT4 = '<div class="msg me">Make me a reading list for how login works.</div><div class="msg ai"><b>Assistant</b>Done. Six files, in the order a login runs. Start with <u>login.rs</u>, where the password is checked and the session is created.</div><div class="did">Reading list written · 6 items</div><div class="msg me">Why is there no cleanup of old sessions?</div><div class="msg ai"><b>Assistant</b>There used to be a sweeper in <u>expiry.rs</u>. It was removed last week. Expired rows are now skipped on read at <u>session.rs:60</u> and never deleted.</div>'
 C4 = CSSR + PCSS + ".app{grid-template:48px 1fr 26px/280px 1fr 320px}header,footer{grid-column:1/4}"
 page("c4-exploring-with-the-assistant", C4, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}<h1>app</h1><span class="hsub">exploring · main</span><span class="grow"></span><button class="btn quiet">Resolve</button><span class="tg on"></span></header>
@@ -380,21 +401,69 @@ page("c4-exploring-with-the-assistant", C4, f"""<div class="app"><header><span c
 C5 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/280px 1fr 320px}header,footer{grid-column:1/4}
 .notecard{position:absolute;z-index:4;top:12px;right:88px;width:330px;background:#171c28;border:1px solid #2f3850;border-radius:10px;padding:10px 13px 12px;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:12.5px;line-height:1.6}
 .notecard h3{margin:0 0 5px;font-size:10px;letter-spacing:.09em;color:var(--mut);display:flex;justify-content:space-between}.notecard h3 span:last-child{letter-spacing:0;font-weight:400;font-size:11px}.notecard small{display:block;color:var(--mut);font-size:11px;margin-top:4px}"""
-page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False)}
-<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
-<div class="codewrap">{code("gutter")}{minimap()}<div class="notecard"><h3><span>SUMMARY · FROM CLAUDE-CODE</span><span>hide ▴</span></h3>{SUMMARY}<small>21 files · +1,840 −312 · revision 1</small></div></div></main>
+page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False)}
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 
 # C6: the comparison control open
-C6 = C5 + """.cmpmenu{top:36px;left:306px;width:340px;z-index:9;padding-bottom:6px}.cmpmenu h4{margin:0;padding:10px 14px 4px;font-size:10.5px;letter-spacing:.09em;color:var(--mut);font-weight:600}
-.cmpmenu .o{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;padding:6px 14px;font-size:12.5px}.cmpmenu .o small{color:var(--mut);font-size:11.5px}.cmpmenu .o i{width:9px;height:9px;border-radius:50%;border:1.5px solid #5b6475}.cmpmenu .o.on i{background:var(--accent);border-color:var(--accent)}.cmpmenu .o.on{background:#1a2238}
-.cmpmenu .hr{border-top:1px solid var(--line);margin:6px 0 0}"""
+C6 = C5 + """.cmpmenu{top:36px;left:306px;width:260px;z-index:9;padding-bottom:6px}.cmpmenu h4{margin:0;padding:10px 14px 4px;font-size:10.5px;letter-spacing:.09em;color:var(--mut);font-weight:600}
+.cmpmenu .o{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;padding:6px 14px;font-size:12.5px}.cmpmenu .o small{color:var(--mut);font-size:11.5px}.cmpmenu .o i{width:9px;height:9px;border-radius:50%;border:1.5px solid #5b6475}.cmpmenu .o.on i{background:var(--accent);border-color:var(--accent)}.cmpmenu .o.on{background:#1a2238}.cmpmenu .o.none span{color:var(--mut)}
+.cmpmenu .srch{margin:4px 12px 6px;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:#11141a;color:#5f687a;font-size:12.5px}"""
 def opt(on, name, sub, key=""):
     return f'<div class="o{" on" if on else ""}"><i></i><span>{name} <small>{sub}</small></span><span>{key}</span></div>'
-page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False)}
-<main style="position:relative">{BAR.replace('<span class="vs">vs</span><span class="cmp">', '<span class="vs">vs</span><span class="cmp open">')}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False)}
+<main style="position:relative">{BAR.replace('<span class="vs">vs</span><span class="cmp">', '<span class="vs">vs</span><span class="cmp open">')}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div>
 <div class="pop cmpmenu" style="--ax:28px"><i class="arrow"></i>
-<h4>COMPARE WITH</h4>{opt(True, "main", "9c1e · this review's base")}{opt(False, "The commit before", "")}{opt(False, "Nothing", "the code as it is", "<kbd>d</kbd>")}{opt(False, "Another branch, tag or commit…", "")}</div></main>
+<h4>COMPARE WITH</h4><div class="srch">Search…</div>{opt(False, "None", "").replace('class="o"', 'class="o none"')}{opt(True, "main", "")}{opt(False, "sessions-to-db", "")}{opt(False, "fix-login-test", "")}{opt(False, "rate-limit-per-token", "")}{opt(False, "release-1.4", "")}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
+# C7: the file filters open
+page("c7-file-filters-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False, flt=True)}
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
+<aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
+# C8: the summary open, from its button in the header
+SUMBODY = """<h2>Move sessions to the database</h2>
+<p>Sessions move from an in-memory map to a database table, so they survive a restart. Expiry is checked when a session is read, and the sweeper is removed.</p>
+<h4>What changed</h4><ul>
+<li><code>SessionStore</code> reads and writes the <code>sessions</code> table. The migration is <code>0042_sessions.sql</code>, with a rollback.</li>
+<li><code>load</code> checks <code>expires_at</code> as it reads. An expired row is treated as missing.</li>
+<li>The sweeper task and <code>expiry.rs</code> are deleted.</li>
+<li>The middleware and the login and logout handlers go through the store as before.</li></ul>
+<h4>Where to look first</h4><ul>
+<li><u>src/auth/session.rs</u>, <code>load</code> and <code>touch</code>: the new queries.</li>
+<li><u>src/auth/middleware.rs:44</u>: the one caller that still held the old map.</li></ul>
+<h4>Not done</h4><ul>
+<li>Expired rows are never deleted. A clean-up job is a follow-up.</li></ul>
+<h4>Checks</h4><ul>
+<li>All tests pass. New: <code>expired_session_is_missing</code>, and the migration up and down.</li></ul>"""
+C8 = C5 + """.app{position:relative}.sumbox{position:absolute;z-index:30;top:56px;right:12px;width:600px;max-height:700px;overflow:hidden;background:#171c28;border:1px solid #39425a;border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,.65),0 2px 8px rgba(0,0,0,.4);display:flex;flex-direction:column}
+.sumbox .sh{display:flex;justify-content:space-between;align-items:center;padding:11px 18px 10px;border-bottom:1px solid var(--line);font-size:10.5px;letter-spacing:.09em;color:var(--mut)}.sumbox .sh span:last-child{letter-spacing:0;font-size:11.5px}
+.sumbox .sb{padding:14px 20px 6px;font-size:13.5px;line-height:1.62;color:#cfd4de}.sumbox h2{margin:0 0 8px;font-size:17px;color:#fff;font-weight:600}.sumbox h4{margin:14px 0 4px;font-size:13.5px;color:#fff;font-weight:600}.sumbox ul{margin:0;padding-left:20px}.sumbox li{margin:2px 0}.sumbox code{font-size:12.5px;background:#11141a;border:1px solid var(--line);border-radius:4px;padding:0 4px;white-space:normal}.sumbox u{color:#9db8f5;text-underline-offset:3px}
+.sumbox .sf{padding:10px 20px 12px;font-size:11.5px;color:var(--mut)}"""
+page("c8-summary-open", C8, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}<span class="grow"></span>{SBTN.replace('btn sum', 'btn sum open')}{BTNS_ONLY}<span class="tg on"></span></header>{side(False)}
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
+<aside class="panel">{chat(CHAT1)}</aside>{FOOT}
+<div class="sumbox"><div class="sh"><span>SUMMARY · FROM CLAUDE-CODE</span><span><kbd>Esc</kbd> close</span></div><div class="sb">{SUMBODY}</div><div class="sf">21 files · +1,840 −312 · revision 1</div></div></div>""")
+# C9: a reading list with sections the agent named, one level deep
+def free_list(hide=False):
+    def it(f, rng="", read=False, cur=False, th=0):
+        if hide and read: return ""
+        return f'<div class="it{" cur" if cur else ""}{" read" if read else ""}"><i class="chk">{"✓" if read else ""}</i><span class="f">{f}</span><span class="r">{rng}</span>{f"<span class=tc>{th}</span>" if th else ""}</div>'
+    return "".join([
+        f'<div class="sec"><span>READING LIST</span><span class="rl">3 of 11 read{EYE_OFF if hide else EYE}</span></div>',
+        '<div class="grp free">START HERE</div>', it("session.rs", "41–97", cur=True, th=1), it("0042_sessions.sql", read=True),
+        '<div class="grp free">AUTH</div>', it("store.rs", "12–58", read=True), it("middleware.rs", "30–71"), it("login.rs", "88–120"), it("logout.rs"), it("expiry.rs"),
+        '<div class="grp free">WEB FRONT END</div>', it("SessionBanner.tsx", "12–40"), it("api/session.ts", read=True),
+        '<div class="grp free fold">▸ SKIM · 2</div>'])
+C9 = C5 + """.grp.free{color:#a9b1c2}.pd{background:#7c8597 !important}"""
+def c9(name, hide):
+    page(name, C9, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header><aside class="left">{free_list(hide)}<div class="filesbox">{files()}</div></aside>
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
+<aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
+c9("c9-free-form-sections", False)
+c9("tmp-c9-hidden", True)
 print("ok")
