@@ -147,6 +147,9 @@ The MVP starts the daemon directly. Bare `rvw` and commands that need the daemon
 detached and wait until it is listening. `rvw serve` runs it in the foreground. Help and version
 run locally even when startup would fail. `rvw stop` shuts down either kind and succeeds if
 nothing is running. SIGINT and SIGTERM also request an orderly shutdown.
+When shutdown starts, the daemon interrupts open viewer event polls and agent
+feedback waits with HTTP 503 so they leave time for writes to finish and SQLite
+to close. On restart, resume a wait from the last cursor you received.
 
 A startup lock serialises concurrent commands. A private Unix socket carries the daemon's
 semantic version, executable hash, listening port and shutdown requests. CLI and
@@ -184,6 +187,28 @@ holds the lock, socket and a random 32-byte agent token stored as hex with mode 
 Browser session hashes and review state live in
 `reviews.sqlite` and immutable snapshot objects under `objects` *(proposed)*.
 The detached daemon writes stderr to `daemon.log`, starting over when it reaches 1 MiB.
+
+**The review store.** The daemon has one SQLite writer. After checking the schema and
+committing any upgrade, it tries write-ahead logging (WAL) on local disk. This makes
+frequent commits such as recording browser activity cheaper. Before switching, the
+daemon tests a WAL commit and checkpoint in a temporary directory beside the store.
+The store keeps its existing journal if this test fails, if SQLite declines the
+switch or if the companion filenames are taken. Both modes use full synchronization.
+Each request still waits for its commit.
+
+**Backing up or moving the store.** Run `rvw stop` first and keep the daemon stopped
+while copying the private data directory. SQLite normally merges the log into
+`reviews.sqlite` and removes `reviews.sqlite-wal` and `reviews.sqlite-shm` when the
+last connection closes. After an interruption the log can hold committed changes
+that are missing from the main file. Keep any companion files together with the
+database under their original names so SQLite can recover on the next start.
+If the new filesystem cannot map the WAL index into shared memory, SQLite needs
+exclusive access to recover the store. If the settings file is invalid, the launcher
+also needs exclusive access to read the last saved port, including changes still
+in the log. It leaves the log in place. The daemon checks the schema and applies
+any upgrade under that lock, then SQLite merges the log into the database and
+switches to a rollback journal. If another reader keeps the lock from being
+acquired, close that reader and start the daemon again.
 
 **Later, with a service manager.** A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
 might be killed when the agent's session ends. So the daemon is a per-user service (a systemd user

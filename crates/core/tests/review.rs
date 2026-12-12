@@ -1486,8 +1486,9 @@ async fn pin_and_cleanup_fail_after_commit_and_retry_on_open() {
 async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store");
-    drop(Clock::default().open(&path).await);
+    Clock::default().open(&path).await.shutdown().await;
     let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.pragma_update(None, "journal_mode", "DELETE").unwrap();
     assert_eq!(
         sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -1495,11 +1496,13 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     );
     for version in [27, 0] {
         sql.pragma_update(None, "user_version", version).unwrap();
+        let before = std::fs::read(&path).unwrap();
         let Err(error) = Store::open(&path, vec![], Settings::default()).await else {
             panic!("accepted schema {version}")
         };
         assert!(matches!(error, Error::Schema { found, supported:3 } if found == version));
         assert!(error.to_string().contains(&format!("version {version}")));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(
             sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
@@ -2165,10 +2168,12 @@ async fn version_without_tables_is_refused() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.pragma_update(None, "user_version", 1).unwrap();
+    let before = std::fs::read(file.path()).unwrap();
     let Err(error) = Store::open(file.path(), vec![], Settings::default()).await else {
         panic!("accepted empty schema")
     };
     assert!(error.to_string().contains("missing table"));
+    assert_eq!(std::fs::read(file.path()).unwrap(), before);
 }
 
 #[tokio::test]
@@ -3052,11 +3057,12 @@ async fn version_one_upgrade_keeps_curated_items_checks_and_keyed_receipts() {
     db.revise("s".into(), Some("r".into()), next(id))
         .await
         .unwrap();
-    drop(db);
+    db.shutdown().await;
     // Version 1 had a fourth, generated priority and no list table.
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
         r#"
+        PRAGMA journal_mode=DELETE;
         DROP TABLE reading_lists;
         ALTER TABLE threads RENAME COLUMN legacy_intent TO intent;
         PRAGMA user_version=1;

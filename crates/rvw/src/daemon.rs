@@ -200,15 +200,20 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
         }
         _ = interrupt.recv() => Ok(None),
         _ = terminate.recv() => Ok(None),
-        result = control::wait_for_stop(&control, build.greeting(address.port()), api, private) => result.map(Some),
+        result = control::wait_for_stop(&control, build.greeting(address.port()), api.clone(), private) => result.map(Some),
     };
     let _ = shutdown.send(());
     // Allow requests to finish, but a stalled HTTP peer cannot block a restart.
-    let drained = timeout(Duration::from_secs(3), server).await;
+    let drained = timeout(Duration::from_secs(3), async {
+        let result = server.await;
+        api.shutdown().await;
+        result
+    })
+    .await;
     fs::remove_file(socket)?;
     match drained {
         Ok(result) => result?,
-        Err(_) => eprintln!("Timed out draining HTTP connections"),
+        Err(_) => eprintln!("Timed out draining HTTP connections and closing the store"),
     }
     if let Some(mut stream) = stopping? {
         eprintln!("Stopping at the request of another rvw command");
