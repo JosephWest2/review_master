@@ -223,6 +223,11 @@ The details below are proposed:
 - The filters narrow the explorer only. The reading list and the file finder are not affected.
 - The filters stay as they are when you open another file or change either picker.
 
+An agent can set the filters while you are looking, as it can set the two pickers: you ask for
+"only the changed files that mention SessionStore", and the panel fills in. This is from the
+owner. It goes through `show` ([mcp-api.md](mcp-api.md#show-and-annotate)), and the panel stays
+yours to change afterwards.
+
 ## Code viewer
 
 When there is a comparison, the default view is the **whole file, with changes inline**: added lines in green, removed

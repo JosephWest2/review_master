@@ -57,6 +57,10 @@ the window.
   opens in its panel and does not move the code. And anything that does move your view goes into
   the jump history, so one key takes you back. A setting turns moves from outside agents into a
   notice to click, for anyone who prefers that.
+- **It can set what you can set.** What the window shows is the owner's to set and an agent's
+  too, while the owner is looking: which snapshot, what it is compared with, and the explorer's
+  [file filters](ui.md#filters). All three go through `show`
+  ([mcp-api.md](mcp-api.md#show-and-annotate)).
 - **It can see where you are.** `get_context` returns the file, the visible lines, the selection
   and the target, so "explain this", said to an agent in another window, means the code your
   pointer is on.
@@ -169,7 +173,7 @@ flowchart LR
 | Tool | Does |
 | --- | --- |
 | `get_context` | Returns where you are: the snapshot and what it is compared with, the review if there is one, the file, the visible lines, the selection, the target (the code under the pointer), the current item's note |
-| `show` | Shows one or more places. One location is opened and highlighted. Several open a location list, with a title, optional groups and a reason for each. Given narration and an order, the list is a tour. |
+| `show` | Shows one or more places. One location is opened and highlighted. Several open a location list, with a title, optional groups and a reason for each. Given narration and an order, the list is a tour. It also sets what the window shows: the snapshot, what it is compared with, and the explorer's file filters. |
 | `annotate` | Leaves notes on ranges of code, as a named set. Also clears a set the same agent made. |
 
 **Read tools.** These never change anything. They are on for the built-in assistant and can be

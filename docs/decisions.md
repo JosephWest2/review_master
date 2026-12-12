@@ -1197,6 +1197,8 @@ owner has open, and `rvw show --at --compare` does the same from the command lin
 - It has four filters: include files matching a regular expression, exclude files matching a
   regular expression, show changed files only, and show files that have a given text inside them.
 - There is no "all" option. All is the default, and you turn filters on.
+- An agent must be able to change all of this while the owner is looking at it: the four filters,
+  and which commit is shown against which ([D29](#d29-a-compact-comparison-control-that-agents-can-set)).
 
 **Form.** A *Filter* button at the top of the explorer, which shows how many filters are on. The
 panel has one field each for Include, Exclude and Contains, a tick for Changed only, and *Clear*
@@ -1210,4 +1212,9 @@ panel has one field each for Include, Exclude and Contains, a tick for Changed o
 - Changed only is greyed out when nothing is being compared.
 - The filters narrow the explorer only, and stay on when the file or the comparison changes.
 - `Shift-e` opens the panel.
+
+**For agents.** `show` takes `files`, with a field for each filter, beside `at` and `compare`
+([mcp-api.md](mcp-api.md#show-and-annotate)). The rule is general: whatever the owner can set
+about what the window shows, an agent can set too. Proposed: the same call later covers the
+other view choices (unified or split, changes only) if that is wanted.
 
