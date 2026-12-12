@@ -53,8 +53,9 @@ describes the layout and the interactions. Visual design comes later.
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
   wrote, or the pull request's description when the review was opened from a pull request
   ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)).
-- **Note bar.** One line above the code carries the note for the open item, with its priority
-  and its place in the list ("HIGH, 1 of 5"). It opens to the whole note.
+- **Note bar.** One line above the code carries the note for the open item, and a control that
+  expands it to the whole note and collapses it again. It carries nothing else: no priority and
+  no "1 of 5".
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
@@ -151,9 +152,15 @@ step into from a repository you are already reading, as well as something you op
 
 ## Reading list
 
-Items grouped by priority, in the order their author gave them. Each row shows the file name, the
-line ranges, whether you have checked it off, and a count of open threads. Selecting a row opens
-the file at the first range. The header of the list says how many items you have read.
+Items grouped into sections, in the order their author gave them. Each row shows the file name,
+the line ranges, whether you have checked it off, and a count of open threads. Selecting a row
+opens the file at the first range. The header of the list says how many items you have read.
+
+The sections are the author's. High, medium and low are the sections an agent uses when it has no
+better idea, and it can as well write "Start here", "Auth" and "Web front end", with lists inside
+a section
+([D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). The shape of this is
+still being worked out with the owner, and what is built today is the three priorities.
 
 The list is curated. An agent writes it, or you add to it yourself, and nothing is put into it
 automatically: a changed file that nobody listed is not in the list. You find such a file in the

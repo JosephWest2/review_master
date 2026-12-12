@@ -374,7 +374,7 @@ C3 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/40px 1fr 40px}header,foot
 .notecard h3{margin:0 0 5px;font-size:10px;letter-spacing:.09em;color:var(--mut);display:flex;justify-content:space-between}.notecard h3 span:last-child{letter-spacing:0;font-weight:400;font-size:11px}.notecard small{display:block;color:var(--mut);font-size:11px;margin-top:4px}"""
 page("c3-both-sides-put-away", C3, f"""<div class="app"><header><span class="tg l"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg"></span></header>
 <div class="thin l"><span class="ic">☰</span><span class="ic">✓</span><span class="ic">▤</span></div>
-<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <div class="thin r"><span class="ic">i</span><span class="ic">✦</span></div>{FOOT}</div>""")
 
@@ -399,7 +399,7 @@ C5 = CSSR + PCSS + """.app{grid-template:48px 1fr 26px/280px 1fr 320px}header,fo
 .notecard{position:absolute;z-index:4;top:12px;right:88px;width:330px;background:#171c28;border:1px solid #2f3850;border-radius:10px;padding:10px 13px 12px;box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:12.5px;line-height:1.6}
 .notecard h3{margin:0 0 5px;font-size:10px;letter-spacing:.09em;color:var(--mut);display:flex;justify-content:space-between}.notecard h3 span:last-child{letter-spacing:0;font-weight:400;font-size:11px}.notecard small{display:block;color:var(--mut);font-size:11px;margin-top:4px}"""
 page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False)}
-<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 
@@ -410,14 +410,14 @@ C6 = C5 + """.cmpmenu{top:36px;left:306px;width:260px;z-index:9;padding-bottom:6
 def opt(on, name, sub, key=""):
     return f'<div class="o{" on" if on else ""}"><i></i><span>{name} <small>{sub}</small></span><span>{key}</span></div>'
 page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False)}
-<main style="position:relative">{BAR.replace('<span class="vs">vs</span><span class="cmp">', '<span class="vs">vs</span><span class="cmp open">')}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<main style="position:relative">{BAR.replace('<span class="vs">vs</span><span class="cmp">', '<span class="vs">vs</span><span class="cmp open">')}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div>
 <div class="pop cmpmenu" style="--ax:28px"><i class="arrow"></i>
 <h4>COMPARE WITH</h4><div class="srch">Search…</div>{opt(False, "None", "").replace('class="o"', 'class="o none"')}{opt(True, "main", "")}{opt(False, "sessions-to-db", "")}{opt(False, "fix-login-test", "")}{opt(False, "rate-limit-per-token", "")}{opt(False, "release-1.4", "")}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 # C7: the file filters open
 page("c7-file-filters-open", C5, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header>{side(False, flt=True)}
-<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 # C8: the summary open, from its button in the header
@@ -440,8 +440,25 @@ C8 = C5 + """.app{position:relative}.sumbox{position:absolute;z-index:30;top:56p
 .sumbox .sb{padding:14px 20px 6px;font-size:13.5px;line-height:1.62;color:#cfd4de}.sumbox h2{margin:0 0 8px;font-size:17px;color:#fff;font-weight:600}.sumbox h4{margin:14px 0 4px;font-size:13.5px;color:#fff;font-weight:600}.sumbox ul{margin:0;padding-left:20px}.sumbox li{margin:2px 0}.sumbox code{font-size:12.5px;background:#11141a;border:1px solid var(--line);border-radius:4px;padding:0 4px;white-space:normal}.sumbox u{color:#9db8f5;text-underline-offset:3px}
 .sumbox .sf{padding:10px 20px 12px;font-size:11.5px;color:var(--mut)}"""
 page("c8-summary-open", C8, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}<span class="grow"></span>{SBTN.replace('btn sum', 'btn sum open')}{BTNS_ONLY}<span class="tg on"></span></header>{side(False)}
-<main>{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}
 <div class="sumbox"><div class="sh"><span>SUMMARY · FROM CLAUDE-CODE</span><span><kbd>Esc</kbd> close</span></div><div class="sb">{SUMBODY}</div><div class="sf">21 files · +1,840 −312 · revision 1</div></div></div>""")
+# C9: a reading list with sections the agent named, and sub-lists
+def free_list():
+    def it(f, rng="", read=False, cur=False, th=0, sub=False):
+        return f'<div class="it{" cur" if cur else ""}{" read" if read else ""}{" insub" if sub else ""}"><i class="chk">{"✓" if read else ""}</i><span class="f">{f}</span><span class="r">{rng}</span>{f"<span class=tc>{th}</span>" if th else ""}</div>'
+    return "".join([
+        '<div class="sec"><span>READING LIST</span><span>3 of 11 read</span></div>',
+        '<div class="grp free">START HERE</div>', it("session.rs", "41–97", cur=True, th=1), it("0042_sessions.sql", read=True),
+        '<div class="grp free">AUTH</div>',
+        '<div class="sub">▾ Callers of the store</div>', it("middleware.rs", "30–71", sub=True), it("login.rs", "88–120", sub=True), it("logout.rs", sub=True),
+        '<div class="sub">▾ Removed</div>', it("expiry.rs", sub=True), it("mod.rs", read=True, sub=True),
+        '<div class="grp free">WEB FRONT END</div>', it("SessionBanner.tsx", "12–40"), it("api/session.ts", read=True),
+        '<div class="grp free fold">▸ SKIM · 2</div>'])
+C9 = C5 + """.grp.free{color:#a9b1c2}.sub{padding:5px 14px 2px 24px;font-size:11.5px;color:#8f98aa}.it.insub{padding-left:35px}.pd{background:#7c8597 !important}"""
+page("c9-free-form-sections", C9, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS_S}<span class="tg on"></span></header><aside class="left">{free_list()}<div class="filesbox">{files()}</div></aside>
+<main>{BAR}<div class="strip"><span class="tx">{NOTE}</span><span class="more">▾ expand</span></div>
+<div class="codewrap">{code("gutter")}{minimap()}</div></main>
+<aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 print("ok")

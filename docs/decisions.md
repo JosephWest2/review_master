@@ -1098,13 +1098,15 @@ the far left of the header, before the launcher button, and the one for the righ
 far right. This is a reference, not yet final. Two parts of it have since been settled by the
 owner:
 
-- **The note** is one line above the code, with the item's priority and place in the list, that
-  opens to the whole note. The owner: stick with that for now.
+- **The note** is one line above the code that expands to the whole note and collapses again.
+  The owner: stick with that for now, and drop the "HIGH, 1 of 5" text from it completely, so it
+  is only the note and the control.
 - **The summary** is not a card over the code, which is what C3 first drew. A *Summary* button
   in the header, beside the response options, shows and hides it. It opens as a box at the top
   right that covers everything there except the header, the assistant included, and is big
   enough to read a real summary without being huge
-  ([mockup C8](mockups/README.md#c8-the-summary-open)). Proposed: it is open the first time a
+  ([mockup C8](mockups/README.md#c8-the-summary-open)). The owner on seeing it: "you nailed
+  it". Proposed: it is open the first time a
   review is opened and stays closed once closed; `i` and the button toggle it, and `Escape`
   closes it.
 
@@ -1262,3 +1264,45 @@ other view choices (unified or split, changes only) if that is wanted.
   hosting service in [roadmap.md](roadmap.md#open-questions).
 - Whether comments already on the pull request are shown.
 - When it is built. The proposal is after the first usable version.
+
+## D32: The sections of a reading list are free-form
+
+**Status.** Direction from the owner, 2026-12-11, who wants to think it through further. The
+shape below is proposed, and nothing is built from it yet. What exists is high, medium and low.
+
+**From the owner.**
+
+- High, medium and low should not be the only way to arrange a reading list. At its core the
+  list is free-form: whoever writes it can make it however it wants.
+- An agent could use high, medium and low, or name its own sections, for example one for auth
+  and one for the web front end.
+- It can make sub-lists within the reading list.
+- There may be defaults.
+
+**Proposed shape.**
+
+- A reading list is an ordered list of sections. A section has a title, items, and optionally
+  sections of its own. Items can also sit at the top with no section.
+- Order is the author's, and is the reading order.
+- The default, when an agent has no better arrangement, is three sections named High, Medium and
+  Low, and the rubric goes on saying what those three mean.
+- A section can start folded, which is how "Low" is shown today.
+- The owner adds an item to any section, or to none.
+
+**What this changes, for the owner to weigh.** Several things are tied to the three priorities
+today and need a new footing or go away:
+
+| Tied to priority today | Proposed |
+| --- | --- |
+| The colour of a section's title and of the dot in the file explorer | The three default names keep their colours. Any other section is neutral, and the dot only says "in the reading list". |
+| The event that tells the owner an item's priority was lowered after they read it | Becomes "moved to another section", which is reported without judging it as lower. |
+| The warning to an agent that it marked too much code high | Applies only when the default sections are used. |
+| The rule that changes under `.review-master/` are high whatever the agent says | Needs another form, for example a section the daemon adds itself. Not solved here. |
+| An item's `priority` field in what agents send | Replaced by where the item sits. `priority: "high"` stays accepted as shorthand for the default section. |
+
+**Not decided.** How deep sub-lists may go (the proposal is one level inside a section), whether
+a section carries a note of its own, and whether priority survives as an optional mark on an
+item beside its section.
+
+[Mockup C9](mockups/README.md#c9-sections-the-agent-named) shows a list arranged this way.
+
