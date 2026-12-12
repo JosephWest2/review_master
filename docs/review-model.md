@@ -113,8 +113,8 @@ The viewer can show any snapshot of the code, compared with any other or with no
 [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons)). A review pins one such
 view, so that the reading list, the check-offs and the response all refer to the same thing.
 
-A revision names a **head** and, almost always, a **base**. The agent may pass any git revision (a branch, a tag,
-`HEAD~20`, a commit id). The daemon resolves both to commit ids when the review is submitted and
+A revision names a **head** and, almost always, a **base**. The agent can name a branch, a tag,
+`HEAD~20` or a commit id. The daemon resolves both to commit ids when the review is submitted and
 uses those ids from then on, so the review does not move if a branch moves.
 
 There are two ways to compare:
@@ -142,8 +142,9 @@ work submits the two ends.
 
 **Work that is not committed** can be submitted too, with `head: "WORKTREE"`. Agents often finish
 with a dirty tree, and many are told not to commit without being asked. The daemon snapshots the
-working tree (tracked changes and untracked files that are not ignored) into a commit object that is
-on no branch. It does not touch the index, the working tree or any branch. Untracked files are
+working tree (tracked changes and untracked files that are not ignored) in a store it owns
+(proposed). It computes the Git tree id in memory. Capturing the files leaves the working
+tree, index, objects and refs untouched. Untracked files are
 included only up to a size and count limit. Anything over the limit is left out and named in a
 warning, which keeps build output out. The limits do not recognise a secret: a small untracked
 file that is not ignored, such as a stray credentials file, is included like any other. So the
@@ -152,8 +153,10 @@ result of the submission lists the untracked files that went in, and the review 
 **Pinning.** The daemon creates a ref for each commit under `refs/review-master/` in the repository.
 Without it, git could delete the commits during garbage collection once a branch is rebased or
 removed. The refs are kept for as long as the review is in your history, and deleted when it is
-removed from it. Those refs, and the snapshot commit
-above, are the only things the daemon writes to a repository.
+removed from it. These refs are the only repository writes. Each revision has its own refs
+for the committed head, effective base and, if different, the requested base (proposed).
+A working tree has no head ref. When compared by merge base, its parent is the checkout's
+`HEAD` (proposed). A snapshot with omitted untracked files cannot satisfy the gate.
 
 ## Items
 
@@ -199,7 +202,9 @@ Only the calling session sees that advice, in the receipt for that call.
 A file item covers the whole file, including a mode change, rename, binary change or empty file. A
 range covers only the changed lines inside it. A single line inside a large addition leaves the
 other lines uncovered. An unchanged file or range is valid context. Coverage creates no items,
-reader warnings or counts.
+reader warnings or counts. The code kind checks removed lines on the base side and added
+lines on the head side. A path with even one uncovered change appears once in the advice
+(proposed). An item that points only to context stays valid.
 
 ### A reading list while exploring
 
@@ -598,6 +603,12 @@ Your work carries forward by content, not by position:
   same text. So a check-off survives a rebase and edits elsewhere in the file, and a context file
   that was rewritten has to be read again. Otherwise the item returns to unread, with a badge
   saying it changed since you read it.
+  The code kind maps head ranges between heads and base ranges between bases (proposed).
+  It pairs replacement lines in order, as split view does. A range that loses an endpoint,
+  or an unavailable file, gets `missing: true` on its target. For a range over replaced
+  lines it compares the selected text and the opposite half of the replacement. For a
+  whole changed file it compares the additions, removals, status and modes. A binary or
+  summarised change uses the two exact file versions.
 - **Options.** A revision inherits the previous choices and whether they came from defaults,
   unless the agent supplies new ones. If policy changes the mode, inherited defaults follow it
   *(proposed)*.

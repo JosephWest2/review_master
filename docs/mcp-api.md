@@ -181,12 +181,12 @@ transaction system" in your Review Master window. The built-in assistant uses th
 | Field | Notes |
 | --- | --- |
 | `repo` | Path to a repository. It is registered automatically on first use. A worktree path works; worktrees share one object database. |
-| `base`, `head` | Any git revision, resolved to commit ids on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
+| `base`, `head` | A branch, tag, commit id or ancestry expression such as `HEAD~2`, resolved on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
 | `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says that choosing it means the revision may land as it is. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
-| `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. |
+| `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. Until a symbol index is connected, supply lines (proposed). |
 | `follows` | Optional. The id of an earlier review that this one follows up on. |
 | `session` | A label for the agent session, shown in the UI so you can tell which conversation asked |
 
@@ -222,6 +222,20 @@ The result includes only the submitted items, in order, with their ids and links
 the effective mode, commits and options. The optional `unlisted_changes` warning names paths
 with changes outside those items. It goes only to the submitting agent. The whole diff is
 available in the viewer regardless of the list.
+
+For `WORKTREE`, `head.commit` is null. The result names the captured tree id and lists
+`head.untracked` and `head.omitted` (proposed). The caller gets `untracked_omitted` for
+files excluded by size or count. For a comparison, `base.requested_commit` is the resolved
+request and `base.commit` is the effective comparison point (proposed). Revision names
+starting with a dash, revision sets and path expressions are refused. A shallow repository
+or missing local object needs a complete local copy. The daemon never fetches.
+
+The code kind accepts a path and optional arrays of inclusive pairs in `lines` and
+`base_lines`. It normalises a leading `./`, either side of a rename and repeated ranges
+before matching reader items. It accepts up to 256 ranges per item (proposed). The
+`range_outside_change` advice identifies context-only ranges. Carried targets that are
+gone have `missing: true`. An anchor uses a single inclusive pair and an optional pair
+of one-based Unicode character columns (proposed).
 
 ### add_items
 

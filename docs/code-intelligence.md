@@ -26,8 +26,8 @@ be:
 - **a working tree**, as the files are on disk right now. The daemon reads the files, identifies
   each by a hash of its contents (the same id git would give it), and follows changes on disk. It
   writes nothing to the repository to do this. The directory does not have to be in a git
-  repository. Ignore files are honoured where they exist, and commits and comparisons are simply
-  not available where there is no repository.
+  repository. Ignore files are honoured where they exist. A plain directory has no commits,
+  but two captures of it can still be compared.
 
 A working tree changes, so it is handled as a series of fixed states. Each state is identified by
 its contents, and everything said about a snapshot (a location, a go-to-definition answer, a
@@ -65,6 +65,38 @@ The daemon opens the repository's object database and reads file contents by id.
 to the working tree or the index, and reads the working tree only for a working-tree snapshot. So
 it does not disturb an agent that is working in the same repository, and it works on a bare
 repository or any worktree.
+
+### Reader limits (proposed)
+
+The reader uses gitoxide for commit and tree decoding, hashing, tree encoding and histogram
+diffs. It uses Git 2.45 or later for revision resolution, merge bases, index and ignore
+rules, raw batch object access and ref transactions. These calls can be killed on timeout,
+including during pack decompression. They run with a clean environment, no pager, optional
+locks, prompts, hooks, filesystem monitor, replacement objects or lazy fetching. Raw object
+reads do not apply filters, external diff programs or text conversion.
+
+Each operation has eight seconds, a 128 MiB aggregate read budget and a limit of 100,000
+entries. A tree or commit object and a tracked file captured from disk each have a 16 MiB
+limit. A manifest has a 32 MiB limit. Untracked files are included up to 1 MiB each and
+1,000 files, subject to the aggregate budget. Over-limit untracked paths are reported.
+Other limit failures stop the operation. Paths must be relative UTF-8 paths of at most
+4,096 bytes without empty, dot, parent, backslash or Git metadata components.
+
+Working trees and plain directories use raw disk bytes, including original line endings.
+A link contributes its link text. Each directory is opened relative to its parent without
+following links. Missing tracked files count as deletions, including in sparse checkouts.
+A submodule contributes the index's commit id. Unmerged index entries are refused. A
+plain directory uses a temporary empty Git index outside it to apply ignore rules.
+The daemon stores working files and snapshot manifests by content id in a separate
+directory behind `SnapshotStore`. Reclaiming unreachable objects is still open.
+
+The explorer compares path, mode and content id first. Exact renames need no file reads.
+For remaining candidates it compares common byte spans at a 50% threshold, up to 1,024
+pairs and 8 MiB of candidates. Beyond that it reports the limit and keeps additions and
+deletions separate. No line diffs are needed to list changed paths. With no comparison
+there is no changed-path list. A pair of identical snapshots gives an empty one.
+
+### Content ids
 
 A commit points to a tree, which maps each path to a blob id. A blob id is a hash of the file's
 contents. Two consequences follow:
@@ -110,6 +142,8 @@ seconds. The UI shows when indexing is still running.
 ## Diff
 
 A diff is computed when a snapshot has a comparison, and only then.
+The reader supplies file status and line rows today. Word marks, whitespace controls and
+automatic collapsing belong to later viewer work.
 
 - **Files.** A tree-to-tree diff with rename detection gives the list of added, removed, modified
   and renamed files.
@@ -492,8 +526,14 @@ behaviour, so that nothing is slow or wrong by surprise.
 | Renames | Detected by similarity, with git's default threshold. Because the agent's own `git diff` may pair files differently, an item may name either path. |
 | Too many candidates for rename detection | Detection is skipped above a limit and the files show as added and removed, with a notice. |
 | Shallow or partial clone, or any commit whose objects are missing locally | The submission is refused with a message naming what is missing. The daemon never fetches. |
-| A diff with no changes | The submission is refused. |
+| A diff with no changes | A review submission with a base is refused. The viewer can still compare the two snapshots. |
 | No merge base, or several | The submission is refused for `merge_base`, with a suggestion to use `direct`. |
+
+The current line comparison limit is 2 MiB or 100,000 lines on either side (proposed).
+Larger versions return metadata and a notice. A NUL byte marks binary content. Invalid
+UTF-8 is replaced for display, and original terminators are kept separately on rows.
+An unpaired snapshot supplies head line numbers only. Split rows refer to the unified
+rows, pairing each block of removals with additions in order (proposed).
 
 ## Measuring it
 
