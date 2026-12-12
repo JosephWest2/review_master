@@ -1,18 +1,25 @@
-# The assistant
+# Agents in the viewer
 
-Review Master is for exploring and judging code, not writing it. The built-in assistant is a guide
-for that, and it works the same whether you are in a review or just looking around a repository: you ask it a question in a chat panel, and it answers by taking you to the code. It can
-open a file at exact lines, highlight ranges, put a list of places in a box for you to click
-through, and explain what you are looking at.
+Review Master is for exploring and judging code, not writing it. Agents help with that by showing
+you things: opening a file at exact lines, highlighting ranges, putting a list of places in a box
+for you to click through, leaving notes on the code, and explaining what you are looking at.
 
-It runs on a model connection that you choose: a coding agent you already use, a key, or a local
-model. It is separate from the coding agents that submit reviews.
+They do it through a small set of tools that the daemon offers over MCP, and **any agent can call
+them**:
 
-> **Under consideration.** Whether Review Master should run a model itself at all is open. The
-> alternative is that questions go to an agent that is already there: the one that submitted the
-> review, or one you attach while exploring. See
-> [D16](decisions.md#d16-who-answers-a-question). This document describes the design as it
-> stands until that is decided.
+- **A session you are already talking to**, in a terminal or another app, started separately from
+  Review Master. You say "in my rvw window, show me the files related to the transaction system",
+  and the list appears in the window you have open, with a line beside each file saying why it
+  matters.
+- **The agent that submitted a review**, showing you what it did.
+- **The built-in assistant**, a chat inside Review Master for the quick question you do not want to
+  leave the window for. It is optional, and it has no tool the others lack.
+
+So the tools are the design, and who calls them is a choice. The first part of this document is
+about the tools. The built-in assistant and how it connects to a model come after.
+
+> How a question asked with `q` is routed between these agents is still being settled. See
+> [D16](decisions.md#d16-who-answers-a-question).
 
 ## What it is for
 
@@ -28,6 +35,64 @@ model. It is separate from the coding agents that submit reviews.
 | "What happens to a request from the moment it arrives?" | Lists the path as an ordered location list, one stop per step. |
 | "Always open files in split view." | Changes the setting and shows what changed, with an undo. |
 | "What calls this, and do any callers ignore the error?" | Finds the callers with the index, reads them, and lists the ones that match. |
+
+## Any agent can drive the viewer
+
+The viewer tools are part of the MCP server that `rvw install` gives every agent client, so there
+is nothing to set up. You start Review Master and your agent separately, and the agent can reach
+the window.
+
+- **Which window.** A call names a repository or a review. It acts on the window showing it that
+  you used most recently. If none is open, it opens one, as a link would.
+- **It acts at once.** The list appears, or the place opens. There is nothing to approve: an agent
+  you are talking to is doing what you said. Two things keep that from being disruptive. A list
+  opens in its panel and does not move the code. And anything that does move your view goes into
+  the jump history, so one key takes you back. A setting turns moves from outside agents into a
+  notice to click, for anyone who prefers that.
+- **It can see where you are.** `get_context` returns the file, the visible lines, the selection
+  and the target, so "explain this", said to an agent in another window, means the code your
+  pointer is on.
+- **Its locations are checked.** An outside agent names paths and lines from its own reading of
+  the code, which may be at a different state from the snapshot in your window. So it sends the
+  text it expects to find, and the daemon checks it, as described under
+  [Every location is checked](#every-location-is-checked).
+- **Everything shown says who showed it.** A list, a tour and an annotation each carry the name of
+  the agent and session they came from.
+
+The tool list stays short. An outside agent gets three viewer tools: `get_context`, `show` and
+`annotate`. The tools that read code at a snapshot (search, definitions, references) are a
+separate set. It is on for the built-in assistant, which has no other way to read, and off by
+default for outside agents, which have their own and pay in context for every tool in their list.
+Turning it on is a setting, and it is worth it for an agent that has no checkout of the commit you
+are looking at.
+
+## Annotations
+
+An annotation is a note an agent leaves on a range of code. It shows as a small marker in the
+margin beside the lines. Resting the pointer on the marker shows the first line of the note.
+Clicking it opens the whole note under the code, in the same kind of blurb a comment uses.
+
+A location list says "look here, and here". An annotation stays on the code and is there when you
+get to it. That suits explanation: "this is where the retry budget is enforced", "this branch only
+runs for accounts made before 2024", "this looks wrong and is deliberate, because of the lock
+order".
+
+- **They come in named sets.** An agent asked to explain the transaction system leaves a set
+  called that. The right panel lists the sets on the open file. A set can be hidden, stepped
+  through like a location list, or cleared. `n` shows and hides all annotations.
+- **The text is Markdown**, rendered like everything else agents write.
+- **They are anchored like comments**: to a snapshot, a path, a line range and the quoted text.
+  When the code moves, an annotation moves with its text. When the text is gone, it is shown as
+  out of date.
+- **They are kept by the daemon**, not written into the repository. A set lasts until it is
+  cleared. Annotations made on a review stay with the review.
+- **They are from an agent to you.** An annotation is not a comment and starts no thread. With the
+  pointer on an annotated range, `c` comments on it and `q` asks a follow-up, with the annotation
+  attached.
+- **An item's note in a review is the same thing**, written when the review is submitted. An agent
+  can add annotations to its own review afterwards, for example in answer to a question.
+- **A list or a tour can leave its reasons behind** as annotations, so the explanation is still
+  there after the list is closed. *(Proposed.)*
 
 ## The location is the shared unit
 
@@ -56,8 +121,8 @@ can click it.
 A model can cite a file that does not exist or lines that are off by twenty. So the assistant does
 not get to write locations freehand:
 
-- **Its read tools return handles.** Every search hit, definition, reference and range of lines it
-  reads comes back with an id. The show tools take those ids. A location built from a handle is
+- **Read tools return handles.** Every search hit, definition, reference and range of lines an
+  agent reads through them comes back with an id. `show` and `annotate` take those ids. A location built from a handle is
   right by construction, because the daemon produced it. A handle names one state of the snapshot.
   When a working tree has changed since, the location is carried forward by its text and shown as
   moved or gone if the text is no longer there.
@@ -72,26 +137,34 @@ to your question, which is why every entry carries the assistant's reason for yo
 
 ## How it works
 
-The assistant is an agent loop, run by the daemon or by a coding agent's client
-([two ways to run it](#two-ways-to-run-it)). Either way it has two groups of tools. The first group reads
-through the same code intelligence the viewer uses. The second group drives the view.
+There are two groups of tools. The viewer tools act on your window. The read tools go through the
+same code intelligence the viewer uses.
 
 ```mermaid
 flowchart LR
-    you["You"] -->|"question, plus where you are"| chat["Chat panel"]
-    chat --> loop["Assistant loop<br/>in the daemon"]
-    loop <-->|"messages, streamed"| provider["Model provider<br/>your key"]
+    you["You"] -->|"ask, in its own chat"| ext["An agent you already use<br/>or the one that submitted a review"]
+    you -->|"ask, in the chat panel or with q"| loop["Built-in assistant<br/>optional"]
+    ext -->|"MCP"| tools["Viewer tools<br/>get_context, show, annotate"]
+    loop --> tools
     loop -->|"read tools"| intel["Code intelligence<br/>index, diff, snapshot"]
-    loop -->|"show tools"| check["Location check"]
-    check --> view["Viewer<br/>navigate, highlight, location list, tour"]
+    tools --> check["Location check"]
+    check --> view["Your window<br/>open, highlight, list, tour, annotations"]
     view --> you
 ```
 
-**Read tools.** These never change anything.
+**Viewer tools.** Offered to every agent.
+
+| Tool | Does |
+| --- | --- |
+| `get_context` | Returns where you are: the snapshot and what it is compared with, the review if there is one, the file, the visible lines, the selection, the target (the code under the pointer), the current item's note |
+| `show` | Shows one or more places. One location is opened and highlighted. Several open a location list, with a title, optional groups and a reason for each. Given narration and an order, the list is a tour. |
+| `annotate` | Leaves notes on ranges of code, as a named set. Also clears a set the same agent made. |
+
+**Read tools.** These never change anything. They are on for the built-in assistant and can be
+turned on for outside agents.
 
 | Tool | Returns |
 | --- | --- |
-| `get_context` | Where you are: the snapshot and what it is compared with, the review if there is one, the file, the visible lines, the selection, the target (the code under the pointer), the current item's note |
 | `list_changes` | The changed files with their priorities, notes and changed symbols. Available when there is a comparison. |
 | `read` | Lines of a file at a snapshot, with line numbers |
 | `outline` | The symbols in a file |
@@ -102,15 +175,9 @@ flowchart LR
 | `related_files` | The files a file imports and the files that import it |
 | `get_threads` | The comment threads on the review |
 
-**Show tools.** These act on your view.
-
-| Tool | Effect |
-| --- | --- |
-| `show_locations` | Opens a location list with a title, optional groups, and a reason per entry |
-| `navigate` | Opens a location in the viewer |
-| `highlight` | Highlights one or more ranges |
-| `start_tour` | Opens a tour |
-| `draft_comment` | Puts a comment draft in a comment blurb at a location, marked as drafted by the assistant. You post it or discard it. |
+**For the built-in assistant only.** `draft_comment` puts a comment draft in a comment blurb at a
+location, marked as drafted by the assistant. You post it or discard it. An outside agent has no
+need of it: it answers in threads with `reply_to_thread`.
 
 The index does the finding and the model does the judging. "Where is this used" is answered by
 `find_references` in milliseconds. The model's part is deciding which results matter and saying why.
@@ -121,7 +188,7 @@ and as exact as the viewer's.
 sequenceDiagram
     participant H as You
     participant U as Review UI
-    participant D as Assistant loop
+    participant D as Built-in assistant
     participant M as Model provider
     participant I as Code intelligence
 
@@ -132,7 +199,7 @@ sequenceDiagram
     D->>I: run both on the snapshot
     I-->>D: 14 matches
     D->>M: results
-    M-->>D: tool call: show_locations (6 entries, with reasons)
+    M-->>D: tool call: show (6 places, with reasons)
     D->>D: check each location against the snapshot
     D-->>U: location list
     U-->>H: the list appears
@@ -140,8 +207,11 @@ sequenceDiagram
     D-->>U: answer text with clickable locations
 ```
 
-Show tools take effect when the tool call arrives, not when the model finishes writing. The list is
-on screen while the explanation is still streaming.
+The diagram shows the built-in assistant. An outside agent is the same from `show` onwards: its
+client makes the call over MCP, the daemon checks the locations, and the list appears.
+
+A viewer tool takes effect when the call arrives, not when the model finishes writing. The list
+is on screen while the explanation is still streaming.
 
 ## Exploring a code base you do not know
 
@@ -185,7 +255,7 @@ question asks for an explanation of the target.
 The answer is written into the blurb. It comes from the same assistant, with the same read and show
 tools, so it can also act: scroll to the place it is talking about, highlight a range, open a
 location list, start a tour. Asking is a request, so the rule under
-[What it may and may not do](#what-it-may-and-may-not-do) is met: it moves your view because you
+[What the built-in assistant may and may not do](#what-the-built-in-assistant-may-and-may-not-do) is met: it moves your view because you
 asked.
 
 Three points keep this from being confused with commenting:
@@ -205,7 +275,7 @@ Asking in place does not change what the assistant may do. It is still read-only
 and whether an agent started from the viewer may change code is a separate question
 ([D14](decisions.md#d14-changing-code-from-inside-review-master)).
 
-## What it may and may not do
+## What the built-in assistant may and may not do
 
 - **It is read-only towards your code.** It cannot change code, the repository, or anything on
   disk, with one exception: your Review Master settings, when you ask. It uses the same two tools
@@ -332,7 +402,7 @@ on, in the working tree. The two are kept apart on purpose:
 | | Guide | Worker |
 | --- | --- | --- |
 | What it is | The built-in assistant | A coding agent's own client (Claude Code, Codex, Antigravity) |
-| Its tools | Review Master's read and show tools only | The agent's own: edit files, run commands |
+| Its tools | Review Master's read and viewer tools only | The agent's own: edit files, run commands |
 | Where it runs | Outside the repository | In the working tree, or a worktree for a branch |
 | What it changes | Nothing | Files on disk |
 | What it needs | Any of the ways to connect | A coding agent's client. A bare API key is not enough. |
@@ -383,17 +453,6 @@ set of permissions, not as something that can only be read-only. Requests carry 
 context the assistant already gets. The daemon can already snapshot a working tree.
 
 See [decisions.md](decisions.md#d14-changing-code-from-inside-review-master).
-
-## The same tools for outside agents
-
-The show tools are not private to the built-in assistant. Exposed over MCP, they let the coding
-agent that made the change drive your viewer from its own session: it can answer "show me what you
-did to the cache" by opening a tour in Review Master instead of pasting code into chat. A submitting
-agent could also attach a tour to a review.
-
-This is planned as a later step. It needs a rule for consent, since an outside agent should not move
-your view uninvited: the proposal is that such requests arrive as an offer in the UI ("Claude Code
-wants to show you 5 locations") which you accept.
 
 ## Other kinds
 

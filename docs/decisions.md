@@ -21,10 +21,11 @@ here. The table gives the state of each.
 | D13 | A diff is a layer | Accepted 2026-12-11 (the selector's form is proposed) |
 | D14 | Changing code from inside Review Master | Under consideration |
 | D15 | Pointing, not a cursor | Working design, from the owner 2026-12-11 (additions proposed) |
-| D16 | Who answers a question | Under consideration |
+| D16 | Who answers a question | Partly settled: both, on one set of tools. Routing of `q` proposed |
 | D17 | Agent-facing guidance assumes capable agents | Accepted 2026-12-11 |
 | D18 | The submission sets the response options | Working design, from the owner 2026-12-11 (additions proposed) |
 | D19 | Mechanism in the core, behaviour in configuration | Working design, from the owner 2026-12-11 (additions proposed) |
+| D20 | The viewer's tools are open to any agent | Working design, from the owner 2026-12-11 (additions proposed) |
 
 ## D1: Application shell
 
@@ -270,7 +271,7 @@ credentials come from?
 **Recommendation.** Offer both, and let the person pick. Neither is used until they do.
 
 The tools are defined once and served by the daemon, so the two options share almost everything:
-the read tools, the handles, the location check and the show tools. They differ only in what runs
+the read tools, the handles, the location check and the viewer tools. They differ only in what runs
 the conversation. Serving the tools over MCP is also the mechanism that would let an outside coding
 agent drive the viewer, so the second option does not add a separate design.
 
@@ -506,8 +507,11 @@ with the cursor itself.
 
 ## D16: Who answers a question
 
-**Status.** Under consideration. Raised by the owner on 2026-12-11. Nothing else in these documents
-has been changed for it yet.
+**Status.** Partly settled. Raised by the owner on 2026-12-11. Later the same day the owner leaned
+towards both: the tools are open to any agent ([D20](#d20-the-viewers-tools-are-open-to-any-agent)),
+and a built-in assistant is kept as an option on the same tools, because quick one-off questions
+about a code base are worth having an answer to without leaving the window. See "Where it
+stands" at the end of this entry. The analysis below is kept as it was written.
 
 **Question.** When you ask a question at a piece of code, who answers: a model that Review Master
 runs itself, or an agent that is already there? And if agents that are already there can answer,
@@ -573,14 +577,21 @@ already describes.
 - **Lock-down.** An agent attached to answer questions about a repository you do not know reads
   untrusted text. Whether a session started for that is locked down as the assistant's client is,
   or runs as a normal agent, is not decided.
-- **Consent to move the view.** A question is a request, so the answering agent may move your
-  view. Anything an agent shows you unasked should still arrive as an offer
-  ([assistant.md](assistant.md#the-same-tools-for-outside-agents)).
+- **Moving the view.** Settled by [D20](#d20-the-viewers-tools-are-open-to-any-agent): an agent's
+  call acts at once, and the jump history takes you back.
 - **A tree that has moved on.** The submitting agent may have changed its working tree since the
   revision you are reading. Its answers have to be about the snapshot under review, so a question
   carries the snapshot, and an answer's locations are checked against it like any others.
 - **The roadmap.** Under B, `q` belongs in M2 with comments, and M5 loses the provider interface.
   Under A it stays in M5.
+
+**Where it stands (2026-12-11).** Neither A nor B alone. The viewer's tools are offered to every
+agent, so the infrastructure is the same whoever answers, and the built-in assistant is one
+caller of it. What is left to settle is only where `q` goes. *(Proposed.)* To the built-in
+assistant when one is connected, since it answers in seconds and that is what `q` is for. In a
+review, the question blurb also offers the agent that submitted it, for questions about why. With
+no built-in assistant connected, `q` goes to the submitting agent, or to a session that has
+attached to the window. The measurements in spike 3 still apply to that last path.
 
 ## D17: Agent-facing guidance assumes capable agents
 
@@ -743,3 +754,54 @@ agree on it for anything to work, it is contract.
 **Left open.** Whether guidance should be composed from named parts that can be switched on and
 off, or is simply text to edit. It starts as text. Further examples of behaviour that should move
 out of the core are expected to come from use.
+
+## D20: The viewer's tools are open to any agent
+
+**Status.** Raised by the owner on 2026-12-11 and adopted as the working design. The parts added
+while writing it down are marked as proposed.
+
+**Question.** The built-in assistant was designed first, with the tools that drive the viewer as
+its private equipment, and "outside agents may use them too" as a later step. Is that the right
+way round?
+
+**Decision.** No. The tools are the design. Any agent can call them, including one that was
+started separately from Review Master and that you are talking to somewhere else. A built-in
+assistant, if there is one, is another caller with the same tools.
+
+The owner's example: with Review Master open, you tell your Claude session "in my rvw window,
+point me to the files related to the transaction system". It opens those files in the window that
+is already open, and posts the list there with a comment on each saying why it is relevant.
+
+**Why.** The agent you are already working with has the context and is already paid for. Making
+the viewer something it can use means help with reading code needs no model inside Review Master
+and no key. And the infrastructure is built once: whether or not there is a built-in agent, it is
+the same tools.
+
+**Annotations.** Also from the owner. An agent can leave notes on sections of code. Each shows as
+a marker beside the lines, and resting on it or clicking it opens a block of text explaining that
+section. See [assistant.md](assistant.md#annotations).
+
+**What was added in writing it down (proposed).**
+
+| Addition | Why |
+| --- | --- |
+| **Three tools:** `get_context`, `show`, `annotate`. Opening a place, a list and a tour are one tool. | Every tool in an agent's list costs context in every session. |
+| **Reading code at a snapshot is a separate set of tools**, off by default for outside agents. | A coding agent has its own way to read code. The built-in assistant does not, so it has them on. |
+| **A call acts at once.** No offer to accept. A setting turns moves into a notice for those who want it. | An agent you asked is doing what you said. A list does not move the code, and a move is undone with one key. This replaces the earlier idea of an offer you accept. |
+| **The call acts on the window you used last** for that repository, and opens one if there is none. | "My rvw window" should need no window id. |
+| **Locations from outside agents are checked against quoted text.** | The agent's copy of the code may not be the snapshot in the window. |
+| **Annotations come in named sets**, are anchored by quoted text like comments, are kept by the daemon and not written to the repository, and are labelled with the agent that made them. | So they can be hidden, stepped through and cleared, and survive the code moving. |
+| **An item's note in a review is an annotation** made at submission. | One concept in place of two. |
+| **The viewer tools are in M2**, before the built-in assistant. | They need no model inside Review Master. |
+
+**Costs.**
+
+- An agent with the token can see what you have open and can move your view. That is accepted:
+  such an agent already runs as you.
+- Annotations are one more thing on the code, beside threads, notes and change marks. They are
+  hidden with one key, and a set is cleared in one action.
+- Text from an agent appears in your window unasked, if an agent chooses to send it. It is labelled
+  with its source and rendered as restricted Markdown.
+
+**Not settled.** How long annotation sets are kept outside a review. Whether you can write
+annotations yourself, as notes to yourself or for the next agent.

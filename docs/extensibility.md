@@ -359,7 +359,9 @@ list:
 | `submit` | Takes a kind, a payload and a mode. The payload is validated against the kind's schema. |
 
 `get_guidelines` takes a kind and returns its payload schema and its guidance. `wait_for_feedback`,
-`get_review`, `reply_to_thread`, `withdraw_review` and `list_reviews` work for every kind.
+`get_review`, `reply_to_thread`, `withdraw_review` and `list_reviews` work for every kind. So do the
+viewer tools, `get_context`, `show` and `annotate`: a place is an anchor of whatever kind is on
+screen, so an agent can point at a paragraph of a plan as it can at lines of code.
 
 ## What the code milestones must respect
 

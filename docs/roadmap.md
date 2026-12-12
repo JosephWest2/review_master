@@ -122,6 +122,9 @@ tool.
 - Background indexing of the whole snapshot.
 - Search in the file, search in all files, and the symbols list.
 - Targets in rendered Markdown, so comments can be made on a rendered document.
+- The viewer tools over MCP: `get_context`, `show` and `annotate`, with location lists, tours and
+  annotations in the UI. No model runs inside Review Master for this, so asking an agent you
+  already use to show you around works a milestone before the built-in assistant exists.
 - The location list, filled by where-used and search in all files.
 - The *at* and *compared with* selectors.
 - The comment blurb on `c`. Threads with anchors, intents and claims. `wait_for_feedback`,
@@ -135,7 +138,9 @@ tool.
 - The settings page.
 
 **Done when** the owner leaves comments on a non-blocking review and an agent picks them up and
-replies without the owner pasting anything into chat.
+replies without the owner pasting anything into chat. And when the owner, talking to an agent in
+another window, asks for the files related to some part of a code base and gets a commented list
+in the Review Master window that is already open.
 
 **Then decide the shell** ([D1](decisions.md#d1-application-shell)), with the real client measured
 in each candidate.
@@ -170,7 +175,7 @@ answer.
 - Running through a coding agent's client, for each agent that passes the checks in
   [D10](decisions.md#d10-assistant-runtime): terms, lock-down and cost. The credential made for
   one started session.
-- The assistant loop, its read tools with handles, its show tools, and the location check.
+- The built-in assistant's loop, on the viewer tools from M2, plus the read tools with handles.
 - Asking in place with `q`, the chat panel, view context, highlights and tours.
 - A set of test questions with known answers on a real review, to measure the correctness of
   locations and the time to the first visible action for each model.
@@ -190,8 +195,6 @@ reading it in an editor.
 - Moved-block detection, suggested changes in comments.
 - Packaging in the shell chosen after M2, if one was chosen.
 - Callbacks for orchestrators.
-- Show tools over MCP, so an outside agent can offer locations and tours, with the rule for
-  consent.
 
 ### M7: plugins
 

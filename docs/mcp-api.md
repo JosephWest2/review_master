@@ -6,8 +6,9 @@ document lists the tools and shows how feedback reaches an agent. Names and fiel
 ## Design rules
 
 - **Few tools, short descriptions.** Every tool description costs the agent context in every
-  session. The code review loop needs nine tools, and two more change settings. Rarely used
-  operations are CLI commands instead.
+  session. The code review loop needs nine tools, two more change settings, and three let an
+  agent work with your open window. Rarely used operations are CLI commands instead, and the
+  tools for reading code at a snapshot are a set that is off unless turned on.
 - **Results are compact.** A tool returns ids, counts and warnings, not file contents. Agents
   already have the code.
 - **Every call that creates something takes an idempotency key** (`key`). Repeating a call after a
@@ -100,9 +101,17 @@ Planned with other kinds of review, and described in
 [extensibility.md](extensibility.md#what-agents-call): `ask_question`, `record_decision`,
 `list_kinds` and a generic `submit`.
 
-Planned later: `show_locations` and `start_tour`, which let a coding agent show you places in the
-viewer with the same tools the built-in assistant uses. See
-[assistant.md](assistant.md#the-same-tools-for-outside-agents).
+Three tools let any agent work with the window you have open, whether or not there is a review:
+
+| Tool | Purpose |
+| --- | --- |
+| `get_context` | Returns what you are looking at: the file, the visible lines, the selection, the code under the pointer |
+| `show` | Opens a place, or a list of places with a reason for each, or a tour, in your window |
+| `annotate` | Leaves notes on ranges of code, shown as markers beside the lines |
+
+They are how an agent you are talking to elsewhere can answer "show me the files related to the
+transaction system" in your Review Master window. The built-in assistant uses the same three. See
+[assistant.md](assistant.md#any-agent-can-drive-the-viewer).
 
 ### submit_review
 

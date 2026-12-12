@@ -19,9 +19,9 @@ by hand. Review Master leaves that out and spends the budget on speed.
 It works out of the box. There is no language to configure and no compiler or language server to
 install: you can review Java on a machine with no JDK.
 
-Two things sit beside the code review loop. A built-in assistant, on a model connection
-you choose, answers questions by taking you to the code: it opens files at exact lines and lists places
-for you to click through. And code is only the first kind of review: the same loop is designed to
+Two things sit beside the code review loop. Agents can work with the viewer: one you are already
+talking to, or an optional built-in assistant, answers questions by taking you to the code. It
+opens files at exact lines, lists places for you to click through, and leaves notes on the code. And code is only the first kind of review: the same loop is designed to
 carry questions, decisions and, through plugins, things like images and 3D models.
 
 ## Status
@@ -42,7 +42,7 @@ Start with the overview. It takes about ten minutes and links to everything else
 | [docs/ui.md](docs/ui.md) | Layout, the code viewer, pointing and keys, search, commenting |
 | [docs/zero-setup.md](docs/zero-setup.md) | What "works out of the box" means, and the default that removes each piece of setup |
 | [docs/configuration.md](docs/configuration.md) | Settings: one registry, changed by asking an agent, through the CLI or MCP, or on a small settings page |
-| [docs/assistant.md](docs/assistant.md) | The built-in AI guide: chat that navigates, location lists, tours, providers |
+| [docs/assistant.md](docs/assistant.md) | Agents in the viewer: the tools any agent can call, location lists, tours, annotations, and the built-in assistant |
 | [docs/voice.md](docs/voice.md) | Dictating comments and questions, and how speech providers are chosen |
 | [docs/extensibility.md](docs/extensibility.md) | Kinds of review beyond code: questions, decisions, plugins |
 | [docs/decisions.md](docs/decisions.md) | Each architecture decision: options, recommendation, what would change it |

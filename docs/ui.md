@@ -51,7 +51,8 @@ describes the layout and the interactions. Visual design comes later.
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer.
-- **Right panel.** The current item's note and the threads in this file. It collapses. The
+- **Right panel.** The current item's note, the threads in this file, and any sets of annotations
+  on it. It collapses. The
   [symbols list](#finding-things) and the assistant's chat open here when asked for.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
   find-references, a search in all files, or the assistant.
@@ -159,6 +160,9 @@ In the gutter and margins:
 - A bar in the priority colour beside the ranges the agent pointed at, with the note pinned above
   the first range.
 - Markers for threads.
+- Markers for annotations: notes an agent left on a range of code. Resting the pointer on one
+  shows its first line, and clicking opens it under the code. See
+  [assistant.md](assistant.md#annotations).
 - A scrollbar overview showing where the changes, the agent's ranges and the threads are in the
   file.
 
@@ -348,8 +352,10 @@ Outside a review there is no agent waiting for comments. What `c` should do ther
 
 ## Assistant
 
-The assistant answers questions about the code and takes you to it. It is described in
-[assistant.md](assistant.md). There are two ways in, and they are one conversation.
+Agents answer questions about the code and take you to it. Any agent can: one you are talking to
+in another window can open files, lists and annotations in this one
+([assistant.md](assistant.md#any-agent-can-drive-the-viewer)). The built-in assistant is the one
+you reach from inside the viewer. There are two ways in, and they are one conversation.
 
 ### Asking in place
 
@@ -358,7 +364,7 @@ and press `Enter` (`Shift-Enter` starts a new line). It goes to the assistant at
 the function around it, and the selection if there is one. The answer appears in the blurb as it
 is written.
 
-- **It can act on your view.** The assistant has its full set of read and show tools, so an answer
+- **It can act on your view.** The assistant has its full set of read and viewer tools, so an answer
   can scroll to a place, highlight a range, open a location list or start a tour, as well as
   explain in words. A question is a request, so it may move your view. Every move goes into the
   jump history, and one key takes you back.
@@ -447,6 +453,7 @@ the command palette lists every action with its current key.
 | Changes only / whole file | `z` |
 | Markdown: rendered / source | `m` |
 | Show the explorer and reveal the current file | `e` |
+| Show or hide annotations | `n` |
 | Scroll | The wheel, `PageUp` `PageDown`, `Home` `End`, and the arrow keys (which move the target instead once a jump has set one) |
 | Select text | Drag, or double-click a word |
 | Copy the selection | `Ctrl-c` |

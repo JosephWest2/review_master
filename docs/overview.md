@@ -70,7 +70,7 @@ flowchart TB
         core["Review core<br/>reviews, items, threads, responses, event log"]
         git["Git snapshot layer<br/>object reads, tree and blob diff"]
         intel["Code intelligence<br/>tree-sitter parse, highlight, symbol index"]
-        asst["Assistant loop<br/>read tools, show tools"]
+        asst["Built-in assistant, optional<br/>same viewer tools as any agent"]
         store[("SQLite<br/>review state")]
         cache[("Cache keyed by blob id<br/>tokens, symbols, diffs")]
         api --> core
@@ -88,7 +88,7 @@ flowchart TB
         list["Reading list and file explorer"]
         viewer["Code viewer"]
         threads["Comments and check-offs"]
-        chat["Assistant chat and location list"]
+        chat["Location lists, annotations and chat"]
     end
 
     repo[("Git repositories on disk<br/>read through the object database")]
@@ -135,12 +135,12 @@ the agent attaches, and a live language server.
 editor's machinery: no parsing, no diffing, no typing. It draws rows the daemon computed. Because the client only speaks a documented
 protocol, it can be replaced (for example by a native one) without touching the daemon.
 
-**6. A location is the shared unit, for you and for the AI.** A location is a file and a line range
+**6. A location is the shared unit, for you and for agents.** A location is a file and a line range
 at a snapshot. Reading-list items, comment anchors, definition results, search hits and everything
-the built-in assistant says about code are all locations, shown through the same clickable lists.
-The assistant has the viewer's own navigation as its tools, so asking it "show me where this is
-used" produces the same panel that find-references does, with its judgement added. See
-[assistant.md](assistant.md).
+an agent says about code are all locations, shown through the same clickable lists. Agents reach
+the viewer through a few tools that any of them can call: one you are talking to in another
+window can open a commented list of files in this one, or leave notes on the code. A built-in
+assistant is an option that uses the same tools. See [assistant.md](assistant.md).
 
 **7. The review loop does not know what a diff is.** Submitting, reading in priority order, marking,
 commenting and answering are implemented once, in a core that is the same for every kind of review.
@@ -294,8 +294,6 @@ milestone keeps a benchmark for the ones it touches.
 - Under consideration, not a requirement: asking an agent for a change from inside Review Master
   and reading the result as a diff. See
   [assistant.md](assistant.md#under-consideration-asking-an-agent-to-change-code).
-- Letting an outside coding agent drive the viewer, with your consent. See
-  [assistant.md](assistant.md#the-same-tools-for-outside-agents).
 
 ## Security
 
@@ -335,6 +333,9 @@ to contain a hostile one. That limit is stated where it matters, in
   ([assistant.md](assistant.md#through-a-coding-agents-client)). Code is sent to a
   provider only when you use the assistant. It cannot post comments. It drafts them, marked as its
   own.
+- **The viewer tools.** Any agent holding the agents' token can see what you have open and show
+  things in your window. That is the point of them, and such an agent already runs as you. What
+  it shows is text from an agent, rendered as restricted Markdown like the rest.
 - **Settings.** An agent can change any setting, including review policy and the rubric, and the change
   applies at once. This is deliberate. Every change is shown in the UI with who made it and an undo,
   and a review records the rules it was submitted under. Keys can be set but never read back.
@@ -370,6 +371,9 @@ to contain a hostile one. That limit is stated where it matters, in
 | No text cursor: point at code and press `c` to comment or `q` to ask the assistant, which answers at once and can move the view | [ui.md](ui.md#pointing-not-a-cursor), [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d15-pointing-not-a-cursor) |
 | Search in the file, search in all files, find a file by name, and a symbols list for the file | [ui.md](ui.md#finding-things) |
 | The answers a review offers are set by the submission, not fixed as accept or reject. Items are checked off as read, not judged | [review-model.md](review-model.md#responding), [decisions.md](decisions.md#d18-the-submission-sets-the-response-options) |
+| Any agent, including one started separately, can work with your open window: open files, post a list of places with commentary | [assistant.md](assistant.md#any-agent-can-drive-the-viewer), [decisions.md](decisions.md#d20-the-viewers-tools-are-open-to-any-agent) |
+| Annotations: notes an agent leaves on sections of code, opened from a marker beside the lines | [assistant.md](assistant.md#annotations) |
+| A built-in agent as an option, for quick questions, on the same tools | [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d16-who-answers-a-question) |
 | A Markdown parser and a rendered display of Markdown, built in | [code-intelligence.md](code-intelligence.md#markdown), [ui.md](ui.md#markdown) |
 | Built like a shell: fixed mechanisms, with option sets and the guidance given to agents configurable by the person using it | [configuration.md](configuration.md#what-agents-are-told-is-configuration-too), [decisions.md](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration) |
 | Guidance and interfaces for agents that stay right as agents get better: goals and reasons, not rules written out of fear | [mcp-api.md](mcp-api.md#written-for-capable-agents), [decisions.md](decisions.md#d17-agent-facing-guidance-assumes-capable-agents) |
