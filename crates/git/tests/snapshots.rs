@@ -680,6 +680,41 @@ async fn policy_notice_follows_the_comparison_even_when_files_leave_the_director
     assert!(snapshot.revision.items.is_empty());
 }
 
+#[test]
+fn policy_notice_uses_the_fingerprint_of_omitted_worktree_content() {
+    let r = Repo::new();
+    let policy = ".review-master/guidance.md";
+    fs::create_dir(r.path.join(".review-master")).unwrap();
+    let original = vec![b'a'; (16 << 20) + 1];
+    r.file(policy, &original);
+    let base = r.commit();
+    r.file(policy, "temporary guidance");
+    r.commit();
+
+    // Restoring the original bytes does not put them in the snapshot store.
+    // The fingerprint still identifies the same content as the comparison base.
+    r.file(policy, &original);
+    let request = json!({"head":"WORKTREE","base":base});
+    assert!(matches!(
+        r.prepare(request.clone(), 1),
+        Err(core::Error::Invalid(message)) if message.contains("no changes between snapshots")
+    ));
+
+    r.file("other", "change");
+    let restored = r.prepare(request.clone(), 1).unwrap();
+    let (head, _) = r.code().snapshots(r.scope(), &restored).unwrap();
+    assert!(head.files()[policy].unavailable());
+    assert_eq!(restored.payload["stats"]["files"], 1);
+    assert!(restored.payload["policy_notice"].is_null());
+
+    let mut changed = original;
+    changed[0] = b'b';
+    r.file(policy, changed);
+    let edited = r.prepare(request, 2).unwrap();
+    assert_eq!(edited.payload["stats"]["files"], 2);
+    assert_eq!(edited.payload["policy_notice"], json!({"paths":[policy]}));
+}
+
 #[tokio::test]
 #[ignore = "manual code review budget measurement"]
 async fn submit_twenty_files() {
