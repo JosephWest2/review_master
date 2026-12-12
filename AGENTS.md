@@ -24,5 +24,9 @@ is no code yet. Start with `docs/overview.md`.
   schemas) assumes capable, trustworthy agents. State the goal and the reason, and leave the
   method to the agent. Add a rule only for a problem seen repeatedly, and prefer removing rules
   to adding them. See D17 in `docs/decisions.md`.
+- Describe behaviour the way an application has it, not the way a legal document words it. "The
+  assistant is off until you set up a connection" is the style. Consent dialogs, confirmations
+  on settings and lists of things the program promises not to do are not. Settings are changed
+  freely by the person and by agents, with no confirmation step (D12).
 - Performance budgets in `docs/overview.md` are requirements. A change that affects one needs a
   measurement.
