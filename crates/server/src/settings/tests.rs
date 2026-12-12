@@ -54,9 +54,15 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
     call(Action::Undo, json!({"id":earlier["id"]}))
         .await
         .unwrap();
-    let lock = manager.writer.lock().await;
-    assert!(matches!(lock.cleanup, Cleanup::Scheduled));
-    assert!(manager.cleanup_detached_key(lock).await.is_err());
+    // The watcher may already have attempted cleanup by the time undo returns.
+    // Wait for its failed attempt instead of racing it for the scheduled state.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(manager.writer.lock().await.cleanup, Cleanup::Retry) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     call(
         Action::Change,
         json!({"changes":[{"key":"viewer.default_layout","value":"split"}]}),
