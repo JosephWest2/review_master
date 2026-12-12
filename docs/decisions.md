@@ -886,6 +886,7 @@ cases, as they did before.
 | Addition | Why |
 | --- | --- |
 | **A comment made with no review belongs to the repository.** It is an ordinary thread, and agents find it in the repository's open threads. | `c` did nothing outside a review, which was the clearest sign of two systems. Notes you make while reading code are worth as much to the next agent as notes on a diff. |
+| **A thread, and its events, can be stored with no review**, under the repository. On the working tree it records the path, the quoted text and the file's content id, and writes nothing to the repository. | The stored model hung every thread off a review. This is the one change to it. The review record itself is not split or renamed. |
 | **A repository open in the viewer shows the reviews waiting on it**, where the reading list would be. | The queue was the only way into a review. |
 | **Opening a review from a repository stays in the same window**, and a file in both stays open at the same place. Leaving the review puts the repository back. | A review is the repository at a particular comparison, with a list and a request added. It should feel like that. |
 

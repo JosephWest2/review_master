@@ -363,8 +363,8 @@ feedback, as you go or held until you respond, as
 [review-model.md](review-model.md#feedback-as-you-go) describes. It is not answered on the spot.
 For an answer now, ask the assistant with `q`.
 
-With no review open, `c` works the same way. The comment belongs to the repository, and the next
-agent that works there picks it up
+With no review open, `c` works the same way. The comment belongs to the repository, it goes out
+at once, and the next agent that works there picks it up
 ([review-model.md](review-model.md#comments-with-no-review), proposed).
 
 Outside a review there is no agent waiting for comments. What `c` should do there is an

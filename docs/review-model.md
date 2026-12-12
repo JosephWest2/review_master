@@ -472,6 +472,14 @@ No agent submitted anything, so it is for whichever agent next works in that rep
 finds it where it finds comments left on a non-blocking review: in the repository's open threads.
 It claims the thread, replies, and marks it addressed, as it would on a review.
 
+- **It goes out at once.** There is no response to hold it for.
+- **On the working tree, it records what it was made on**: the path, the lines, the quoted text and
+  the content id of the file as it was. The file may change afterwards, and the thread follows its
+  text as any thread does. Nothing is written to the repository for it: no ref and no snapshot
+  commit.
+- **In the stored model**, a thread and its events can belong to a repository with no review. The
+  diagram above shows threads under a review only, and gains that one optional relation.
+
 ## Revisions
 
 When the agent pushes fixes, it submits a new revision of the same review: a new head, and a new
