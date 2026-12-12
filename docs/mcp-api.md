@@ -121,7 +121,7 @@ MCP settings operations use the same caller as review operations. The authentica
 CLI may omit the session for `config` and `guidance show`. Its changes then record
 `command_line` as the actor. A paired
 browser can post the settings operations to `/owner/<name>` with the usual session and
-origin checks. Its public session number identifies the change. The client event stream
+origin checks. Its public session number identifies the change. The settings-only stream
 long polls `POST /owner/settings_events` with `{"after":0}` or the last delivered change
 id. It receives `settings.changed` entries from the durable log, including id, time,
 author and changes. It also carries `settings.warning` events for repository settings
@@ -892,11 +892,29 @@ header. Requests under `/owner/` also require `X-Rvw-Browser`.
 `POST /pair` exchanges a single-use ticket in the body for `{"session":"…"}`.
 The client uses same-origin fetch with cookies omitted and redirects disabled.
 
+The review client long polls `/owner/events` once per window. Start with an empty
+object and send back the returned `version` and `after` on subsequent requests. A new
+version signals a state change. Reload `/owner/inbox` (its `queue`, `history` and
+`repositories`) and the revision on screen. On reconnect do the same. Private actions
+such as checks and holds also wake readers. Agent feedback cursors stay separate.
+
+The same reply includes `events` from the settings log. An omitted `after` starts at the
+current position, including policy comparisons still in progress. Pass `after: 0` to read
+from the beginning. Keep the returned position across reconnects so changes with their
+actor and policy warnings appear in order. Use `/owner/undo_settings` with the change
+`id` to undo it. The client uses this combined poll in place of the settings-only one.
+
+`/owner/opened`, `/owner/close_review` and `/owner/undo_response` each take `review_id`
+and return `received: true`. Opening clears the new activity indicator. Closing moves a
+review to history. Undo cancels the held response during the undo window.
+
 `/owner/get_review` returns the revision and its private checks. `/owner/get_reading_list`
 takes `repo` and returns `list` and `checks`. The owner views keep the code location under
 `target` alongside each item's optional `section`. `/owner/add_items` accepts the same flat
 items and destination as `add_items`, records human authorship and returns the added core
-items.
+items. `/owner/remove_own_item` takes the same destination, an `item` id and an optional
+retry `key`. It removes an owner addition and returns `received: true`. Both operations
+work on a repository list or the current revision of a review.
 
 `/owner/check_item` takes the destination (`repo` or both `review_id` and `revision`), the id
 in `item`, a boolean `read` and the complete `target` object from the row the reader saw.
@@ -912,7 +930,9 @@ Let the reader decide again after seeing the new list.
 
 `/owner/comment` takes `review_id`, `revision`, `intent`, `body` and an optional code
 `anchor`, and returns `thread_id`. `/owner/respond` takes `review_id`, `revision`, the
-`option` id and an optional `note`. A receipt acknowledges the held answer. Delivery
+`option` id and an optional `note`. The client also sends the complete option it showed
+in `displayed`. When supplied, the store checks it against the offered choice in the
+same transaction, including its go-ahead flag. A receipt acknowledges the held answer. Delivery
 still waits for the undo window.
 
 When a window is connected, a browser visiting a review or item link gets a public

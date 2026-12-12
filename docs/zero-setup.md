@@ -135,7 +135,9 @@ browser without a session, or without a running window, loads the usual web clie
 Opening a link grants no access.
 
 The window accepts only the daemon origin. HTTP and HTTPS links to other origins open
-in the system browser. It denies other schemes, permissions, downloads and new windows.
+in the system browser. The main frame at the daemon origin can write sanitized content
+to the clipboard for selection copy. The window denies clipboard reads, other permission
+requests, other schemes, downloads and new windows.
 The client runs sandboxed with context isolation, no Node integration and no exposed
 desktop APIs.
 

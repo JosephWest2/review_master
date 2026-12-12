@@ -19,10 +19,11 @@ export async function pair() {
   location.replace(/^rv_[0-9a-f]+$/.test(review) ? `/r/${review}` : "/");
 }
 
-export async function owner(action, input) {
+export async function owner(action, input, signal) {
   const session = localStorage.getItem(storageKey);
   if (!session) throw Error("Run rvw open --browser to pair this browser.");
   const response = await fetch(`/owner/${encodeURIComponent(action)}`, {
+    signal,
     method: "POST",
     mode: "same-origin",
     credentials: "omit",

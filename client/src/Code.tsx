@@ -1,0 +1,176 @@
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { Markdown } from "./Markdown";
+import type { Place } from "./navigation";
+import { renderCode } from "./viewer/render";
+import { type Page, type Query, Rows } from "./viewer/rows";
+import type { Viewer } from "./viewer/target";
+
+const cache = new Map<string, Rows>();
+export function openRows(input: Query) {
+  const key = JSON.stringify(input);
+  let rows = cache.get(key);
+  if (rows) cache.delete(key);
+  else {
+    rows = new Rows(input);
+    rows.ready.catch(() => {
+      if (cache.get(key) === rows) cache.delete(key);
+    });
+  }
+  cache.set(key, rows);
+  if (cache.size > 5) cache.delete(cache.keys().next().value ?? "");
+  return rows;
+}
+
+export function markdown(path?: string) {
+  return /\.(md|markdown|mdown|mkd)$/i.test(path ?? "");
+}
+
+async function documentText(input: Query, page: Page) {
+  const side = page.after ? "head" : "base";
+  if (((page.after ?? page.before)?.size as number) > 1048576)
+    throw Error("Markdown exceeds 1 MiB. Switch to Source to read it.");
+  const source = openRows({ ...input, changes_only: false, layout: "unified" });
+  const { total } = await source.ready;
+  await source.ensure(0, total);
+  const text = [];
+  for (let i = 0; i < total; i++) {
+    const cell = source.data.get(i)?.[side];
+    if (cell) text.push(cell.text, cell.ending);
+  }
+  return text.join("");
+}
+export function Code(props: {
+  place: Place;
+  input: Query | undefined;
+  wrap: boolean;
+  rendered?: boolean;
+  viewer: (viewer?: Viewer) => void;
+  report: (status: string) => void;
+  mode: (rendered: boolean) => void;
+  fail: (error: unknown) => void;
+  ready: () => void;
+}) {
+  let host!: HTMLDivElement, marks!: HTMLDivElement;
+  const [message, setMessage] = createSignal("");
+  const [banner, setBanner] = createSignal("");
+  const [doc, setDoc] = createSignal<string>();
+  const [line, setLine] = createSignal<number>();
+  const [visible, setVisible] = createSignal(false);
+  createEffect(() => {
+    const input = props.input,
+      place = props.place,
+      wrap = props.wrap,
+      rendered = props.rendered;
+    let current = true,
+      viewer: Viewer | undefined;
+    onCleanup(() => {
+      current = false;
+      viewer?.destroy();
+      props.viewer();
+    });
+    setDoc(undefined);
+    setVisible(false);
+    setBanner("");
+    props.report("");
+    if (!input || place.target?.missing) {
+      setMessage(
+        place.target?.missing
+          ? `Missing file or range in this revision · ${place.target.path}. Choose an earlier revision to inspect the original.`
+          : "Select a file to start reading.",
+      );
+      return;
+    }
+    setMessage("Opening…");
+    const file = openRows(input);
+    async function show(page: Page) {
+      if (!current || !input) return;
+      const language = page.head.language ?? page.base.language ?? "Text";
+      const info = page.notices.map((n) =>
+        typeof n === "string" ? n : JSON.stringify(n),
+      );
+      if (page.head.limit || page.base.limit)
+        info.push(`Plain text · ${page.head.limit ?? page.base.limit}`);
+      if (page.comparison && !page.status)
+        info.push("Unchanged in this comparison");
+      if (page.previous) info.push(`Renamed from ${page.previous}`);
+      if (page.before && page.after && page.before.mode !== page.after.mode)
+        info.push(
+          `Mode ${page.before.mode.toString(8)} → ${page.after.mode.toString(8)}`,
+        );
+      setBanner(info.join(" · "));
+      const asDocument =
+        markdown(page.path) &&
+        (rendered ?? (!page.comparison || page.status === "Added"));
+      props.mode(asDocument);
+      props.ready();
+      if (!page.total && !asDocument) {
+        setMessage(
+          page.notices.length
+            ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
+            : input.changes_only
+              ? "No changes to show. Choose Whole file for context."
+              : "Empty file",
+        );
+        return;
+      }
+      if (asDocument) {
+        const text = await documentText(input, page);
+        if (!current) return;
+        setLine(place.position?.line ?? place.target?.lines?.[0]?.[0]);
+        setDoc(text);
+        setMessage(text ? "" : "Empty file");
+        props.report("Markdown");
+        return;
+      }
+      let start = page.offset;
+      const pos = place.position;
+      if (pos && page[pos.side].lines >= pos.line) {
+        start = (await file.locate(pos.side, pos.line)) ?? start;
+        await file.ensure(start, start + 1);
+      }
+      if (!current) return;
+      setMessage("");
+      setVisible(true);
+      viewer = renderCode(host, marks, file, page, {
+        wrap,
+        start,
+        position: pos,
+        fail: props.fail,
+        report: (line, side) =>
+          props.report(`${language} · ${side} line ${line}`),
+      });
+      props.viewer(viewer);
+    }
+    file.ready.then(show).catch((error) => {
+      if (current) {
+        setMessage(String(error));
+        props.ready();
+      }
+    });
+  });
+  return (
+    <>
+      <Show when={banner()}>
+        <div class="banner">{banner()}</div>
+      </Show>
+      <Show when={message()}>
+        <div class="empty" role="status">
+          {message()}
+        </div>
+      </Show>
+      <Show when={doc()}>
+        {(text) => <Markdown document text={text()} line={line()} />}
+      </Show>
+      <div class="canvas" hidden={!visible()}>
+        <div
+          class="code"
+          role="listbox"
+          aria-label="Source"
+          tabindex="0"
+          ref={host}
+        />
+        <div class="marks" ref={marks} aria-hidden="true" />
+      </div>
+    </>
+  );
+}

@@ -357,7 +357,8 @@ new revision has one.
 
 You see reviews in two lists.
 
-- The **queue** holds what is waiting for you: every pending review, with blocking ones first.
+- The **queue** holds every pending review. The store groups blocking ones first. The
+  [launcher](ui.md) combines them in newest-first order and has a blocking filter.
 - The **history** holds everything else, newest first: reviews you responded to, reviews you
   closed, and reviews an agent withdrew. An entry shows what it was, who sent it, the option you
   chose and when. Opening one shows the review as you left it, with its code, reading list,
@@ -602,7 +603,9 @@ Your work carries forward by content, not by position:
   [your additions](#who-chooses-the-list) *(proposed)*. If an addition arrives during revision preparation,
   the store repeats the list merge against the latest list using the already prepared subject.
   An inherited item whose target has gone stays on the list marked as no longer present.
-  It loses its check-off and never blocks a revision. A historical snapshot object
+  It loses its check-off. The agent can still submit the new revision. Required reading
+  still applies when answering it, so you can check the missing item after inspecting
+  what disappeared, or remove it if it was your addition. A historical snapshot object
   that fails its hash check is treated like a missing object. The new subject must
   still validate.
   Items that keep their ids keep their authors. The earlier revision keeps its list as it was.

@@ -1,0 +1,149 @@
+// Keep browser pairing and request policy in the same module used by handoff.js.
+import { owner } from "../public/session.js";
+
+export class OwnerError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+export async function request<T>(
+  action: string,
+  input: object = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await owner(action, input, signal);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new OwnerError(
+      response.status === 401
+        ? "Run rvw open --browser to pair this browser."
+        : (body?.error?.message ??
+            `Cannot complete ${action} (${response.status})`),
+      response.status,
+    );
+  }
+  return response.json();
+}
+export type Interval = [number, number];
+export type Side = "head" | "base";
+export interface Target {
+  path: string;
+  lines?: Interval[];
+  base_lines?: Interval[];
+  symbol?: string;
+  missing?: boolean;
+}
+export interface Item {
+  id: string;
+  section?: string;
+  added_by?: { by: "agent" | "human"; session?: string };
+  note: string;
+  target: Target;
+}
+export interface Choice {
+  id: string;
+  label: string;
+  detail?: string;
+  go_ahead: boolean;
+}
+export interface Answer {
+  revision: number;
+  option: Choice;
+  note: string | null;
+  answered_at: number;
+}
+export interface Entry {
+  review: {
+    id: string;
+    scope: string;
+    title: string;
+    agent: string;
+    session: string;
+    mode: "blocking" | "non_blocking";
+    status: "pending" | "closed" | "withdrawn" | "responded";
+    latest_revision: number;
+    response: Answer | null;
+    items: { read: number; unread: number };
+    updated: number;
+  };
+  held: { response: Answer; due: number | null } | null;
+  new_activity: boolean;
+  hold_comments: boolean;
+}
+export interface Inbox {
+  queue: Entry[];
+  history: Entry[];
+  repositories: string[];
+}
+interface Snapshot {
+  requested: string;
+  commit: string | null;
+  tree: string | null;
+  untracked?: string[];
+  omitted_count?: number;
+}
+export type Rubric = string | Record<string, string>;
+export interface Revision {
+  revision: number;
+  title: string;
+  summary: string;
+  notes: string;
+  items: Item[];
+  changed: string[];
+  options: Choice[];
+  repository_options?: boolean;
+  rules: {
+    policy?: { require_read: boolean };
+    rubric?: Rubric;
+    repository_rubric?: Rubric | null;
+    [key: string]: unknown;
+  };
+  warnings: unknown[];
+  payload: {
+    head: Snapshot;
+    base: Snapshot | null;
+    stats: { files: number; added?: number; removed?: number } | null;
+    policy_notice?: { paths: string[] } | null;
+  };
+}
+export type Checks = Record<string, { at: number; carried: boolean }>;
+export interface View {
+  entry: Entry;
+  revision: Revision;
+  checks: Checks;
+  response: Answer | null;
+  threads: unknown[];
+  pin_pending: boolean;
+}
+export type Destination = { review_id: string; revision: number };
+export type Comparison = Destination & { base_revision?: number | null };
+export type ListDestination = Destination | { repo: string };
+export function checked(checks: Checks, item: Item) {
+  return Object.hasOwn(checks, item.id);
+}
+export function checkItem(
+  destination: ListDestination,
+  item: Item,
+  read: boolean,
+) {
+  return request("check_item", {
+    ...destination,
+    item: item.id,
+    target: item.target,
+    read,
+  });
+}
+export function removeItem(destination: ListDestination, item: Item) {
+  return request("remove_own_item", {
+    ...destination,
+    item: item.id,
+    key: crypto.randomUUID(),
+  });
+}
+export function basename(path: string) {
+  return path.split("/").at(-1) || path;
+}

@@ -1,0 +1,552 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+// A real paired Chromium page, the packaged binary and an isolated repository.
+// The desktop test owns the disposable home and tears down the daemon.
+export async function exerciseClient(page, rvw, root, env) {
+  const repo = join(root, "fruit");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  mkdirSync(join(repo, ".review-master"));
+  const run = (binary, args, input) =>
+    execFileSync(binary, args, {
+      cwd: repo,
+      env: { ...env, RVW_SESSION: "reader-test" },
+      encoding: "utf8",
+      input,
+      timeout: 15000,
+    }).trim();
+  const git = (...args) =>
+    run("git", [
+      "-c",
+      "user.name=Example",
+      "-c",
+      "user.email=example@example.invalid",
+      "-c",
+      "core.autocrlf=false",
+      ...args,
+    ]);
+  const agent = (name, input) =>
+    JSON.parse(run(rvw, [name, "--input", "-", "--json"], JSON.stringify(input)));
+  const put = (name, value) => writeFileSync(join(repo, name), value);
+  const commit = () => {
+    git("add", ".");
+    git("commit", "-qm", "Inventory");
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main");
+  put(
+    ".review-master/config.toml",
+    'review.require_read=true\nreview.rubric={tour="Trace the **quantity**.",stock="Check the limit."}\n',
+  );
+  put("src/plan.rs", 'fn pick() { count("🍐", 100); }\n');
+  const context = "no change\n".repeat(14);
+  put("extra", `Before\n${context}Before\n`);
+  put("keep", "Keep\n");
+  const oldSide = Array.from({ length: 1200 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  const newSide =
+    "Added first\n" +
+    oldSide
+      .replace("Original line 400\n", "New content on line 400\n")
+      .replace("Original line 1200\n", "");
+  put("src/compare.txt", oldSide);
+  const base = commit();
+  git("switch", "-qc", "change");
+  put("src/plan.rs", 'fn pick() { count("🍐", 200); }\n');
+  const extra = `After\n${context}After\n`;
+  put("extra", extra);
+  put("src/compare.txt", newSide);
+  put(".review-master/rubric.md", "Check quantities");
+  const rows = Array.from({ length: 1200 }, (_, i) => `\tLine ${i + 1} · 🍐 日本語 e\u0301`);
+  rows[1] = `a very long line ${rows[1].repeat(20)}`;
+  const text = rows
+    .map((row, i) => row + (i === rows.length - 1 ? "" : i % 2 ? "\r\n" : "\n"))
+    .join("");
+  put("src/rows.txt", text);
+  put("guide.md", "# Fruit\n\n**Pears**\n");
+  const head = commit();
+  const items = [
+    {
+      path: "src/plan.rs",
+      id: "pick",
+      section: "Δ → fruit",
+      note: "Check **quantity**.\n\n- Review counts.",
+    },
+    {
+      path: "src/rows.txt",
+      id: "rows",
+      section: "Read second",
+      lines: [
+        [2, 4],
+        [1190, 1191],
+      ],
+    },
+    { path: "guide.md", id: "guide" },
+  ];
+  const submission = {
+    repo,
+    base,
+    head,
+    title: "The harvest",
+    mode: "blocking",
+    summary: `**Check** [link](https://example.invalid/) <img src=x>
+
+| Fruit | Count |
+| --- | ---: |
+| Pear | 5 |
+| Apple | 8 |
+| Fig | 3 |
+
+Count all three.`,
+    items,
+    options: [
+      { id: "yes", label: "Request changes", go_ahead: true },
+      { id: "no", label: "Publish", go_ahead: false },
+    ],
+  };
+  const receipt = agent("submit", submission);
+  const review_id = receipt.review_id;
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.text().includes("Content Security Policy")) errors.push(m.text());
+  });
+  const find = (s) => page.locator(s);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const press = (key) => page.keyboard.press(key);
+  const active = async (row) => find(`.code[aria-activedescendant="row-${row}"]`).waitFor();
+  const read = () => agent("status", { review_id }).review;
+  // Read exactly the blob passed to the clipboard, without touching an OS
+  // clipboard or normalizing CRLF on the host.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        async write([item]) {
+          window.copied = await (await item.getType("text/plain")).text();
+        },
+      },
+    });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(receipt.url);
+  await find(".code:focus").waitFor();
+  await button("Rubric and policy").click();
+  await find("dialog").filter({ hasText: "require_read" }).waitFor();
+  await find("dialog .markdown strong").filter({ hasText: "quantity" }).first().waitFor();
+  const advice = find("dialog .markdown").filter({ hasText: "Check the limit." });
+  await advice.waitFor();
+  assert.equal(await advice.count(), 1);
+  assert.equal(await find("dialog").getByText("tour", { exact: true }).count(), 1);
+  await press("Escape");
+  await find('.file.current[data-path="src/plan.rs"]').waitFor();
+  assert.deepEqual(await find(".items h3").allTextContents(), ["Δ → fruit", "Read second"]);
+  assert.deepEqual(await find(".itemLink .cut:first-child").allTextContents(), [
+    "plan.rs",
+    "rows.txt",
+    "guide.md",
+  ]);
+  await button("Expand").click();
+  await find(".expanded li").waitFor();
+  await button("Collapse").click();
+  await button("Summary").click();
+  await find(".summary strong")
+    .getByText("Check", { exact: true })
+    .or(find(".summary strong").filter({ hasText: "Check" }))
+    .first()
+    .waitFor();
+  assert.equal(await find(".summary img,.summary a").count(), 0);
+  assert.match(await find(".summary").textContent(), /example.invalid/);
+  const table = find(".summary table");
+  const bounds = await table.locator("tr").evaluateAll((rows) =>
+    rows.map((row) => {
+      const { top, bottom } = row.getBoundingClientRect();
+      return { top, bottom };
+    }),
+  );
+  assert.equal(bounds.length, 4);
+  for (const [i, row] of bounds.entries()) {
+    assert.ok(row.bottom > row.top && (!i || row.top >= bounds[i - 1].bottom));
+  }
+  const after = await find(".summary").getByText("Count all three.").boundingBox();
+  assert.ok(after.y >= bounds.at(-1).bottom);
+  for (const selector of [".summary .option", ".answers button"]) {
+    const choices = await find(selector).allTextContents();
+    assert.match(choices[0], /Request changes.*Allows gate/);
+    assert.match(choices[1], /Publish.*No go-ahead/);
+  }
+  await press("Escape");
+  await find(".answers button").first().click();
+  assert.equal(await button("Send response").isDisabled(), true);
+  await press("Escape");
+  await find(".row .head .word").filter({ hasText: "200" }).waitFor();
+  await press("s");
+  await find(".split .base .word").filter({ hasText: "100" }).waitFor();
+  async function copied(value) {
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await press("Control+c");
+    await page.waitForFunction((expected) => window.copied === expected, value);
+  }
+  await find(".split .base .word").filter({ hasText: "100" }).dblclick();
+  await copied("100");
+  await press("y");
+  await find(".code.wrap.split .head .word").dblclick();
+  await copied("200");
+  await press("y");
+  await find(".code.split:not(.wrap) .word").first().waitFor();
+  await press("s");
+  await find(".code:focus:not(.split) .row").first().waitFor();
+  // Change the target in the gap between pressing X and committing the
+  // check. The old target cannot mark its replacement read or advance.
+  let stale;
+  await page.route(
+    "**/owner/check_item",
+    async (route) => {
+      stale = route.request().postDataJSON();
+      agent("amend", {
+        review_id,
+        revision: 1,
+        items: [{ ...items[0], path: "keep" }, ...items.slice(1)],
+      });
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const rejected = page.waitForResponse((r) => r.url().endsWith("/check_item"), { timeout: 15000 });
+  await press("x");
+  assert.equal((await rejected).status(), 409);
+  assert.deepEqual(stale, {
+    review_id,
+    revision: 1,
+    item: "pick",
+    target: { path: "src/plan.rs" },
+    read: true,
+  });
+  await find('[data-item="pick"]').filter({ hasText: "keep" }).waitFor();
+  assert.equal(await find(".item.current").count(), 0);
+  assert.equal(await find(".items input:checked").count(), 0);
+  agent("amend", { review_id, revision: 1, items });
+  await find('[data-item="pick"].current').waitFor();
+  await press("x");
+  await find('[data-item="rows"].current').waitFor();
+  await find(".progress").filter({ hasText: "1 of 3" }).waitFor();
+  await button("Hide read items").click();
+  assert.deepEqual(await find(".items h3").allTextContents(), ["Read second"]);
+  await button("Show read items").click();
+  await find('[data-item="pick"] input:checked').waitFor();
+  await page.goto(receipt.items[1].url);
+  await active(1);
+  const code = find(".code");
+  // The second range is far outside the first file_rows response. Click
+  // the actual amber pixel, independent of scale and viewport height.
+  const mark = await find(".marks canvas").evaluate((canvas) => {
+    const { width, height } = canvas;
+    const ctx = canvas.getContext("2d");
+    const x = width - 5;
+    for (let y = Math.floor(height * 0.9); y < height; y++) {
+      const [red, green, blue] = ctx.getImageData(x, y, 1, 1).data;
+      if (red > green && green > blue) return { x, y };
+    }
+  });
+  assert.ok(mark);
+  await find(".marks").click({ position: mark });
+  await active(1189);
+  await code.focus();
+  await press("Home");
+  await active(0);
+  await press("y");
+  await find(".code.wrap #row-1").waitFor();
+  assert.ok(
+    await find("#row-1").evaluate((el) => el.offsetHeight > el.previousElementSibling.offsetHeight),
+  );
+  await code.focus();
+  await press("Home");
+  // Hit shaped glyphs in two distinct visual lines of one wrapped row.
+  const offsets = [rows[1].indexOf("🍐"), rows[1].lastIndexOf("日本語")];
+  const [from, to] = await find("#row-1 code").evaluate(
+    (node, offsets) =>
+      offsets.map((offset) => {
+        const r = document.createRange();
+        r.setStart(node.firstChild, offset);
+        r.collapse(true);
+        const box = r.getBoundingClientRect();
+        return [box.left, box.top + box.height / 2];
+      }),
+    offsets,
+  );
+  assert.ok(to[1] > from[1]);
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move(...to);
+  await page.mouse.up();
+  await copied(rows[1].slice(...offsets));
+  await press("Home");
+  await press("Shift+End");
+  await active(1199);
+  assert.equal(await find("#row-0").count(), 0);
+  assert.match(await code.ariaSnapshot(), /head line 1200, added.*Line 1200/);
+  assert.equal(await find("#row-1199").getAttribute("aria-posinset"), "1200");
+  assert.equal(await find("#row-1199").getAttribute("aria-setsize"), "1200");
+  await copied(text);
+  await press("ArrowUp");
+  await active(1198);
+  const currentScroll = await code.evaluate((el) => el.scrollTop);
+  agent("amend", { review_id, revision: 1, title: "Fresh harvest" });
+  await find(".top h1").filter({ hasText: "Fresh harvest" }).waitFor();
+  assert.ok(currentScroll > 0);
+  assert.equal(await code.evaluate((el) => el.scrollTop), currentScroll);
+  await find(".code:focus").waitFor();
+  await press("x");
+  await find(".document h1").waitFor();
+  await press("m");
+  await find(".code .source").filter({ hasText: "Fruit" }).waitFor();
+  await press("x");
+  await find(".progress").filter({ hasText: "3 of 3" }).waitFor();
+  await press("Shift+e");
+  const include = page.getByLabel("Include");
+  await include.fill("[");
+  await find(".filters [role=alert]").waitFor();
+  await include.fill("extra|keep");
+  await page.getByLabel("Exclude").fill("keep");
+  await page.getByLabel("Changed only").check();
+  await find(".files .hint").filter({ hasText: "1 of" }).waitFor();
+  await find('.file[data-path="extra"]').click();
+  await find(".head .source").filter({ hasText: "After" }).first().waitFor();
+  await press("z");
+  await button("Whole file").waitFor();
+  await find(".code:focus .head .source").first().click();
+  await press("Control+a");
+  await copied(extra);
+  await press("z");
+  await button("Changes only").waitFor();
+  assert.equal(await find(".item").count(), 3);
+  await button("Clear").click();
+  await find('.file[data-path="keep"]').waitFor();
+  await button("Filter").click();
+  await button("Add item").click();
+  await page.getByLabel("Section", { exact: true }).fill("Mine");
+  await find("dialog button[type=submit]").click();
+  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await press("x");
+  await find(".progress").filter({ hasText: "4 of 4" }).waitFor();
+  await press("r");
+  await press("1");
+  const note = find("dialog textarea");
+  await note.fill("Ready to land.");
+  const before = await code.evaluate((el) => el.scrollTop);
+  agent("amend", { review_id, revision: 1, title: "Autumn harvest" });
+  await find(".top h1").filter({ hasText: "Autumn harvest" }).waitFor();
+  assert.equal(await note.evaluate((el) => el === document.activeElement), true);
+  assert.equal(await code.evaluate((el) => el.scrollTop), before);
+  await button("Send response").click();
+  await find(".top .hold button").click();
+  await find(".answers button").first().waitFor();
+  assert.equal(read().status, "pending");
+  // Drop a live poll with a settings change in flight, verify the cursor
+  // and the actor survive reconnection, and undo it from the notice.
+  let interrupted, resumed;
+  await page.route(
+    "**/owner/events",
+    async (route) => {
+      const body = route.request().postDataJSON();
+      if (interrupted === undefined) {
+        interrupted = body;
+        run(rvw, ["config", "set", "review.undo_ms=0"]);
+        await route.abort();
+      } else {
+        resumed = body;
+        await route.continue();
+      }
+    },
+    { times: 2 },
+  );
+  agent("amend", { review_id, revision: 1, summary: "Another pass" });
+  await find(".messages").filter({ hasText: "Reconnecting" }).waitFor();
+  const setting = find(".messages > div").filter({ hasText: /reader-test.*review.undo_ms/ });
+  await setting.waitFor();
+  assert.equal(typeof interrupted.after, "number");
+  assert.deepEqual(resumed, interrupted);
+  await press("r");
+  await press("1");
+  await note.fill("Ready.");
+  await button("Send response").click();
+  await find(".top .response").waitFor();
+  assert.equal(read().response.note, "Ready.");
+  assert.equal(read().response.option.go_ahead, true);
+  await setting.getByText("Undo", { exact: true }).click();
+  await find(".messages > div")
+    .filter({ hasText: /browser:.*review.undo_ms/ })
+    .waitFor();
+  await button("Launcher").click();
+  await find(".resolved").click();
+  await find(".entry button").first().click();
+  await find(".top .response").waitFor();
+  unlinkSync(join(repo, "extra"));
+  const revision = commit();
+  agent("revise", { review_id, head: revision, base: null, notes: "No extras" });
+  await find(".top .link").filter({ hasText: "newer revision 2" }).click();
+  const missing = find(".item").filter({ hasText: "Missing" });
+  await missing.locator(".itemLink").click();
+  await find(".empty").filter({ hasText: "Missing file or range" }).waitFor();
+  assert.equal(await find(".row").count(), 0);
+  for (const id of ["pick", "rows", "guide"]) {
+    const checkbox = find(`[data-item="${id}"] input`);
+    if (!(await checkbox.isChecked())) {
+      await checkbox.click();
+      await find(`[data-item="${id}"] input:checked`).waitFor();
+    }
+  }
+  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await find(".answers button").first().click();
+  assert.equal(await button("Send response").isDisabled(), true);
+  await press("Escape");
+  assert.equal(
+    await page.evaluate(async (review_id) => {
+      const { owner } = await import("/session.js");
+      return (await owner("respond", { review_id, revision: 2, option: "yes" })).status;
+    }, review_id),
+    409,
+  );
+  await press("x");
+  await find(".progress").filter({ hasText: "4 of 4" }).waitFor();
+  await missing.locator("input").click();
+  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await find('[data-item="pick"] .itemLink').click();
+  await button("Remove extra").click();
+  await find(".progress").filter({ hasText: "of 3" }).waitFor();
+  await page.getByLabel("Compare with").selectOption("1");
+  await find('.file[data-path="extra"][data-status=Deleted]').waitFor();
+  await page.getByLabel("Compare with").selectOption("none");
+  await find('.file[data-path="extra"]').waitFor({ state: "detached" });
+  assert.equal(await find(".segment").count(), 0);
+  await page.setViewportSize({ width: 560, height: 550 });
+  await find("aside").waitFor({ state: "hidden" });
+  await page.reload();
+  await find(".code:focus").waitFor();
+  await find("aside").waitFor({ state: "hidden" });
+  await button("Toggle left panel").click();
+  await find("aside").waitFor();
+  await press("Escape");
+  await find("aside").waitFor({ state: "hidden" });
+  await press("[");
+  await find('[data-item="rows"] .itemLink').click();
+  await find("aside").waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await button("Launcher").click();
+  await page.getByLabel("Blocking filter").selectOption("non_blocking");
+  assert.equal(await find(".entry").count(), 0);
+  await page.getByLabel("Blocking filter").selectOption("blocking");
+  await page.getByLabel("Sort reviews").selectOption("Title");
+  await find(".repos button").filter({ hasText: "fruit" }).click();
+  const search = page.getByRole("searchbox");
+  await search.fill("not a review");
+  assert.equal(await find(".entry").count(), 0);
+  await search.fill("autumn");
+  await button("Close review Autumn harvest").click();
+  await find(".resolved").filter({ hasText: "1" }).waitFor();
+  const empty = agent("submit", {
+    repo,
+    head: revision,
+    mode: "non_blocking",
+    title: "Plain snapshot",
+  });
+  await page.goto(empty.url);
+  await find(".code .row").first().waitFor();
+  assert.equal(await find(".item,.badge,.segment").count(), 0);
+  const comparison = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Fast keyboard selections",
+    mode: "non_blocking",
+    items: [{ id: "jump", path: "src/compare.txt", base_lines: [[400, 400]] }],
+  });
+  // The middle deletion precedes its replacement. Jump from the deletion to
+  // an unloaded addition or vice versa, then copy before the anchor arrives.
+  for (const [split, keys, expected] of [
+    [false, ["Home", "Shift+End"], newSide],
+    [false, ["ArrowDown", "End", "Shift+Home"], oldSide],
+    [false, ["Home", "ArrowDown", "Home", "Shift+ArrowDown", "Shift+End"], newSide],
+    [false, ["Home", "Control+a"], newSide],
+    [true, ["Home", "ArrowLeft", "ArrowDown", "Home", "Control+a"], oldSide],
+    [true, ["Home", "ArrowRight", "ArrowDown", "Home", "Control+a"], newSide],
+  ]) {
+    await page.goto(comparison.url);
+    await find(".code:focus .active .base.range").waitFor();
+    if (split) {
+      await press("s");
+      await find(".code:focus.split .range").first().waitFor();
+    }
+    const pending = Promise.withResolvers();
+    const match = "**/owner/file_rows";
+    const pause = async (route) => {
+      const { offset } = route.request().postDataJSON();
+      if (offset === 0 || offset > 1000) await pending.promise;
+      await route.continue();
+    };
+    await page.route(match, pause);
+    try {
+      for (const key of keys) await press(key);
+      assert.equal(await find("#row-0").count(), 0);
+      await press("Control+c");
+    } finally {
+      pending.resolve();
+    }
+    await page.waitForFunction(() => typeof window.copied === "string");
+    assert.equal(await page.evaluate(() => window.copied), expected, keys.join(" "));
+    await page.unroute(match, pause);
+  }
+  // A has already been opened so reopening it won't generate an opened
+  // event to rescue a stale reply. Let the stream update B and the launcher
+  // before the original get_review for A reaches the client.
+  const entry = (title) => find(".entry button").filter({ hasText: title }).first();
+  for (const change of ["amend", "revise"]) {
+    await button("Launcher").click();
+    await entry("Plain snapshot").click();
+    await find(".top h1").filter({ hasText: "Plain snapshot" }).waitFor();
+    await button("Launcher").click();
+    const match = "**/owner/get_review";
+    const pause = async (route) => {
+      const { review_id, revision: requested } = route.request().postDataJSON();
+      if (review_id !== comparison.review_id || requested !== undefined) return route.continue();
+      const response = await route.fetch();
+      assert.ok(response.ok());
+      if (change === "amend") {
+        agent("amend", { review_id, revision: 1, title: "Amended selections" });
+        await entry("Amended selections").waitFor();
+      } else {
+        agent("revise", { review_id, head: revision, notes: "Check again" });
+        await entry("Amended selections").filter({ hasText: "Revision 2" }).waitFor();
+      }
+      await route.fulfill({ response });
+    };
+    await page.route(match, pause);
+    await entry(change === "amend" ? "Fast keyboard selections" : "Amended selections").click();
+    await find(".top h1").filter({ hasText: "Amended selections" }).waitFor();
+    await page.unroute(match, pause);
+  }
+  const picker = page.getByLabel("Revision", { exact: true });
+  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  assert.equal(await picker.inputValue(), "1");
+  assert.equal(await picker.locator("option").count(), 2);
+  await press("r");
+  await find("dialog .warning").filter({ hasText: "newer revision" }).waitFor();
+  await press("Escape");
+  // A policy warning and a blocking submission arrive while another
+  // review is on screen. Neither one can take over the open review.
+  git("switch", "-q", "main");
+  put(".review-master/config.toml", "review.require_read=true\nunknown.key=2\n");
+  commit();
+  git("switch", "-q", "change");
+  agent("submit", { repo, head: revision, mode: "blocking", title: "Waiting for review" });
+  await find(".messages").filter({ hasText: "Blocking review · Waiting for review" }).waitFor();
+  await find(".messages").filter({ hasText: "Policy warning" }).waitFor();
+  assert.equal(await find(".top h1").textContent(), "Amended selections");
+  if (process.env.RVW_MEASURE_CLIENT) {
+    const { measure } = await import("./measure.mjs");
+    await measure(page, { repo, git, put, agent, run });
+  }
+  assert.deepEqual(errors, []);
+}

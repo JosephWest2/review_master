@@ -384,6 +384,7 @@ impl Store {
         read: bool,
     ) -> Result<()> {
         self.run(move |db| {
+            db.changed.set(true);
             require_item(&db.reading_list(&scope)?.items, &item, expected.as_ref())?;
             let mut checks = db.list_checks(&scope)?;
             if read {
