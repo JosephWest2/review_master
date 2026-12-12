@@ -17,12 +17,35 @@ for behaviour. Start with `docs/overview.md`.
   document.
 - Behaviour comes with tests, and the checks named in the issue pass before a pull request is
   opened. Measurements that an issue asks for go in the pull request as numbers.
-- Layout: a Cargo workspace under `crates/`, and the web client under `client/` (TypeScript,
-  SolidJS, Vite). The scaffold issue records the exact commands to build, test and lint here.
 - Nothing may need a compiler, a language server or another toolchain at run time. See
   `docs/zero-setup.md`.
 - Keep machine names, user names and home directory paths out of commits, issues and pull
   requests.
+
+## Development
+
+Run these commands at the repository root on Linux or macOS. Use GNU Make, stable Rust with
+rustfmt and Clippy, and Node 22.12+ with npm (the client package manager). Each command installs
+the locked client dependencies when needed and builds the client before Cargo embeds it.
+
+| Command | Result |
+| --- | --- |
+| `make build` | Builds the release workspace. Copy just `target/release/rvw` to run it. |
+| `make test` | Runs all workspace tests, including a CLI smoke test with a temporary home and empty PATH. |
+| `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints and TypeScript types. Warnings fail the checks. |
+| `make notices` | Generates `THIRD-PARTY-NOTICES.txt` for host Rust dependencies and production npm packages. |
+
+CI runs the same build, test and lint commands. Keep both lockfiles in version control.
+For a foreground run, start `target/release/rvw serve` first and open `http://127.0.0.1:4810/`.
+Even `rvw help` starts the daemon in the background. If port 4810 is busy, the smoke test checks
+the conflict and skips launching a daemon locally. CI requires the port to be free.
+
+The Cargo workspace is rooted here. `crates/rvw` owns command dispatch, per-user files and
+daemon startup. `crates/server` owns the loopback HTTP service and embeds `client/dist`.
+`crates/review-core` is for the review model and store, `crates/git` for repository reads and
+snapshots, and `crates/intelligence` for parsing and navigation. The TypeScript and SolidJS
+client starts at `client/src/index.tsx`. For client-only work, `npm --prefix client run dev`
+starts Vite after the first build.
 
 ## The design
 

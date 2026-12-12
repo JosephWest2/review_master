@@ -42,7 +42,20 @@ by hand.
 
 ### The daemon's lifecycle
 
-A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
+The MVP starts the daemon directly. `rvw serve` runs it in the foreground. Other commands,
+including help and version, start it detached if needed and wait until it is listening. A startup
+lock serialises concurrent commands. A private Unix socket carries the daemon's version and
+restart requests. A newer command replaces an older daemon using semantic version precedence.
+A command leaves an equal or newer daemon running. An explicit `rvw serve` reports that it is
+already running in that case.
+
+The fixed address is `http://127.0.0.1:4810`. The client is at `/` and `GET /health` returns
+`ok`. If something else holds that port, the command reports the conflict and keeps the address
+unchanged. The first run creates a private `review-master` directory in the user's local data
+directory (XDG data home on Linux, Application Support on macOS). It holds the lock, socket
+and a randomly generated 32-byte agent token in a file called `token` with mode `0600`.
+
+**Later, with a service manager.** A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
 might be killed when the agent's session ends. So the daemon is a per-user service (a systemd user
 unit, a launchd agent) with socket activation: the system starts it on the first connection, in the
 user's own environment. If no service manager is available, the shim starts it detached, under a
