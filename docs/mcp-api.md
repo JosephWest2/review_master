@@ -426,8 +426,11 @@ short, and each comes with its reason
   it was given on, because that is what the owner read.
 - Feedback may arrive before the response. Starting on it at once is fine. A revision is the way to
   send fixes, as soon as there is something worth re-reading.
-- A revision keeps the owner's check-offs and threads, and a withdrawn review loses them. So fixes go in
-  a revision, and withdrawing is for work that is being abandoned.
+- A revision keeps the owner's check-offs and threads. A withdrawn review goes to the owner's
+  history with them, and a new review starts without them. So fixes go in a revision, and
+  withdrawing is for work that is being abandoned or replaced.
+- A review leaves the owner's queue when they respond. Nothing further is needed from the agent to
+  finish it.
 
 How the agent orders its work, when it revises and what it puts in a note are its own judgement.
 
@@ -457,7 +460,7 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | `rvw serve` | Runs the daemon in the foreground. Normally it is started on demand. |
 | `rvw mcp` | Runs the stdio MCP shim |
 | `rvw <path>` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
-| `rvw` | With no arguments, opens the UI on the inbox |
+| `rvw` | With no arguments, opens the UI on the queue |
 | `rvw open <review>` | Opens a review |
 | `rvw <path> --at <revision> --compare <revision>` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |

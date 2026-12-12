@@ -100,7 +100,7 @@ A non-blocking review, end to end.
 - `rvw .` and `rvw <path>`: any directory, in a git repository or not, with no review and no
   agent. Exploring is available from the first milestone, since it is the viewer without a
   comparison.
-- The web client: inbox, reading list with priorities and notes, the code viewer in the default
+- The web client: queue and history, reading list with priorities and notes, the code viewer in the default
   view, the file explorer with reveal. A desktop notification when a review arrives.
 - The settings registry exists from the first commit, with `rvw config`, `find_settings` and
   `change_settings`, and with the change notice and its undo, since the notice is what stands in
@@ -220,7 +220,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
 | **Language list.** Which languages are first class in the first release? The list is Rust, TypeScript and JavaScript, Python, Go, C and C++, Java, C# and PHP. The owner added C# and PHP on 2026-12-11. Are any others wanted? | Spike 1 |
-| **Retention.** How long are closed reviews, their pinned commits and the cache kept? | M3 |
+| **Retention.** A history entry keeps its pinned commits for as long as it exists, and by default nothing is removed ([D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)). Is a default age limit wanted? | M3 |
 | **Assistant history.** Are conversations kept with the review, and for how long? | M5 |
 | **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M5 |
 | **A hosting service.** Should a review be able to mirror its threads to a pull request, and should approvals be exportable for hosted CI? | After M6 |

@@ -129,7 +129,8 @@ warning, so that build output or a stray secrets file does not end up in a git o
 
 **Pinning.** The daemon creates a ref for each commit under `refs/review-master/` in the repository.
 Without it, git could delete the commits during garbage collection once a branch is rebased or
-removed. The refs are deleted when the review is archived. Those refs, and the snapshot commit
+removed. The refs are kept for as long as the review is in your history, and deleted when it is
+removed from it. Those refs, and the snapshot commit
 above, are the only things the daemon writes to a repository.
 
 ## Items
@@ -267,8 +268,8 @@ option, the note and the threads together.
 *(Proposed, the rest of this section.)*
 
 **One thing can be said about an option: that it lets the work go ahead.** The daemon needs to
-know that much, for `rvw gate` and for closing a review once its work is merged. It gives an option
-no other meaning. What *Rethink* leads to is between you and the agent.
+know that much, so that an agent and `rvw gate` can tell whether the answer lets the work proceed.
+It gives an option no other meaning. What *Rethink* leads to is between you and the agent.
 
 **Defaults and examples.** The daemon keeps named option sets, and gives them to agents as
 starting points. An agent can use a set by name, change it, or send options of its own. An agent
@@ -287,9 +288,43 @@ can be chosen.
 If the agent submits another revision afterwards, the response no longer applies and the review is
 pending again.
 
+### Queue and history
+
+*(From the owner, 2026-12-11. The details are proposed.)*
+
+You see reviews in two lists.
+
+- The **queue** holds what is waiting for you: every pending review, with blocking ones first.
+- The **history** holds everything else, newest first: reviews you responded to, reviews you
+  closed, and reviews an agent withdrew. An entry shows what it was, who sent it, the option you
+  chose and when. Opening one shows the review as you left it, with its code, reading list,
+  threads and response.
+
+**Responding is what takes a review out of the queue.** There is no separate step to mark it done.
+Choosing *Seen* on a non-blocking review, or *Approve* on a blocking one, moves it to the history.
+
+**A review can come back.** If the agent submits a revision, the review is pending again and
+returns to the queue, marked as a revision of something you have already answered.
+
+**Later activity does not bring it back.** If an agent replies on a thread of a review that is in
+the history, the entry is marked as having something new, and the history shows a count. The queue
+is only for what needs an answer from you.
+
+**Both lists follow what you and the agent did in Review Master, and nothing else.** A review does
+not move because a branch was merged, rebased or deleted. See
+[D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git).
+
+**History is kept.** An entry keeps everything stored with the review: its description, reading
+list, notes, threads with the text they quote, your response and the event log. Its pinned commits
+are kept for as long as the entry is, so the code still opens. Data the daemon computed from the
+code (parsed files, highlighting, the index) can be dropped at any time and is rebuilt when you
+open the entry. You can remove an entry, and a setting can remove entries older than an age you
+choose. By default nothing is removed.
+
 ### Status
 
-Every review, of every kind, has one of four statuses. What you answered is recorded with the
+Every review, of every kind, has one of four statuses. `pending` is the queue. The other three are
+the history, where the status is a label on the entry. What you answered is recorded with the
 response, as the option you chose.
 
 ```mermaid
@@ -300,7 +335,7 @@ stateDiagram-v2
     pending --> withdrawn: agent withdraws
     responded --> withdrawn: agent withdraws
     pending --> closed: you close it
-    responded --> closed: you close it, or the work is merged
+    responded --> closed: you close it
     withdrawn --> [*]
     closed --> [*]
 ```
@@ -314,7 +349,7 @@ stateDiagram-v2
 | `responded` or `pending` | The agent submits a revision | `pending` | `revision.added` |
 | `pending` or `responded` | The agent withdraws | `withdrawn` | `review.withdrawn` |
 | `pending` | You close it without responding | `closed` | `review.closed` |
-| `responded` | You close it, or the daemon finds the head of a go-ahead response merged into the default branch | `closed` | `review.closed` |
+| `responded` | You close it | `closed` | `review.closed` |
 | any open status | You switch the mode | unchanged | `review.mode_changed` |
 
 **The undo window.** When you give a response, it is not part of the review's state yet. It is held
@@ -328,8 +363,25 @@ as a follow-up review.
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
 options, such as *Seen*, and you can also close it without responding.
 
-Closed and withdrawn reviews are **archived** after a retention period: their pinned refs are
-removed and their cached data becomes eligible for eviction.
+**Withdrawn and closed both end a review.** No revision can be added to an ended review, so it
+cannot return to the queue, and an agent waiting on it is told. They differ in who ended it and in
+what happens to your response.
+
+| | Who | What it is for | Your response, if you gave one |
+| --- | --- | --- | --- |
+| `withdrawn` | The agent | Taking a request back: the work was abandoned or replaced | Kept in the history. It no longer lets work go ahead |
+| `closed` | You | Taking a pending review out of the queue without answering it, or saying you are finished with one you answered | Stands |
+
+In the two lists the difference is only the label. It matters to agents, and to `rvw gate`.
+
+*(Proposed.)* **No status changes because of something that happened in git.** An earlier draft
+closed a review when the daemon found its head merged into the default branch. That is removed. A
+squash or a rebase gives the merged work new commit ids, a question or a plan has no commits, and
+uncommitted work is on no branch, so the rule would have worked for some reviews and not others.
+With a queue and a history it also changed nothing you would see. Two things stay that are not this
+problem. A response belongs to one revision, because that revision is what you read. And
+`rvw gate` compares a commit with what Review Master recorded when someone runs it. It reads the
+record and does not change it.
 
 ### Feedback as you go
 

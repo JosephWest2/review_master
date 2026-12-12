@@ -57,10 +57,14 @@ describes the layout and the interactions. Visual design comes later.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
   find-references, a search in all files, or the assistant.
 
-Above all reviews sits the **inbox**: everything waiting for you, across repositories and agents,
-with blocking requests first. Each entry shows its kind (a code review, a question), who asked and
-from which session. When a blocking review or a question arrives, the daemon sends a desktop
-notification, so that it does not depend on a tab being open.
+Above all reviews sit two lists, across repositories and agents. The **queue** is everything
+waiting for you, with blocking requests first. Each entry shows its kind (a code review, a
+question), who asked and from which session. The **history** is everything you have dealt with,
+newest first, with the option you chose. You can search it, and opening an entry shows the review
+as you left it. Responding moves a review from the queue to the history, and a revision from the
+agent brings it back ([review-model.md](review-model.md#queue-and-history)). When a blocking review
+or a question arrives, the daemon sends a desktop notification, so that it does not depend on a tab
+being open.
 
 ### One viewer, with or without a diff
 

@@ -13,7 +13,7 @@ is decided now because it is cheap to build in from the start and expensive to a
 Every review, whatever it is about, follows the same loop:
 
 1. An agent submits something and says whether it will wait.
-2. It appears in your inbox.
+2. It appears in your queue.
 3. You look at it, in a view suited to what it is.
 4. You respond: comments anchored to parts of it, and one of the answers the review offers.
 5. The response flows back to the agent as events.
@@ -30,7 +30,7 @@ can offer and everything agents are told are data that a person can change, with
 ```mermaid
 flowchart TB
     subgraph core["Review core: the same for every kind"]
-        inbox["Inbox and queue"]
+        inbox["Queue and history"]
         loop["Modes, check-offs, threads, options, responses"]
         events["Event log and delivery to agents"]
         store["Storage and attachments"]
@@ -75,7 +75,7 @@ The table rows are the interface the core calls a kind through. In full, a kind 
 - the default options, for a submission that names none;
 - carry-forward of items, check-offs and threads to a new revision;
 - a text summary for any anchor, so that an agent can read a comment's position without the view;
-- clean-up when a review is archived (for code: removing pinned refs);
+- clean-up when a review is removed from the history (for code: removing pinned refs);
 - its renderer, its agent guidance, and its tools for the built-in assistant.
 
 The renderer has one duty towards the core besides drawing: it reports the **target**, which is
@@ -152,11 +152,11 @@ erDiagram
     }
 ```
 
-**Scope** is what a review belongs to, which the inbox groups by and policy is looked up for. It is
+**Scope** is what a review belongs to, which the queue and the history group by and policy is looked up for. It is
 usually a repository, and every submission names one, a question included.
 
-**Status** is the core's and has four values for every kind: `pending` (waiting for you),
-`responded`, `withdrawn` and `closed`. What you answered is the **option** you chose, from
+**Status** is the core's and has four values for every kind: `pending` (waiting for you, in the
+queue), and `responded`, `withdrawn` and `closed` (in the history). What you answered is the **option** you chose, from
 the set the submission offered. The core does not know what an option means, except whether it
 lets the work go ahead. Accept and reject are one set of options, not a built-in. The full
 table of transitions is in [review-model.md](review-model.md#status).
@@ -186,7 +186,7 @@ code review, and can wait on both at once.
 **`code`** is the subject of the other documents.
 
 **`question`** is the simplest kind and the second to be built, straight after blocking code reviews. In a long agent session, a question
-asked in chat scrolls away and is lost. Posted as a review, it sits in the inbox until you answer
+asked in chat scrolls away and is lost. Posted as a review, it sits in the queue until you answer
 it, and the agent can wait on it or carry on.
 
 ```json
@@ -211,8 +211,8 @@ stated. So a question needs nothing from the core that a code review does not al
 The optional `context` links a question to a place in a code review, so the question can be shown
 beside the code it is about.
 
-A question in the inbox is only useful if you know it is there. The daemon sends a desktop
-notification when a blocking review or question arrives, and the inbox shows a count.
+A question in the queue is only useful if you know it is there. The daemon sends a desktop
+notification when a blocking review or question arrives, and the queue shows a count.
 
 Building this kind early is a first test of the core: if adding it requires changes to the core, the
 core has assumed too much about code. It is a weak test, because a question has no items, anchors or
@@ -284,7 +284,7 @@ guidance = "guidance.md"
 key = "default_timeout_minutes"
 type = "integer"
 default = 30
-description = "How long a playtest request stays at the top of the inbox."
+description = "How long a playtest request stays at the top of the queue."
 ```
 
 A kind's guidance follows the same rule as the built-in guidance: goals and reasons for a capable
@@ -316,7 +316,7 @@ frame stepping, a level map. A renderer plugin adds a web bundle to a manifest.
   plugin must also give each anchor a **text summary**, and may give a **snapshot image**. The agent
   receives the summary, the snapshot and the comment.
 
-The core still supplies the inbox, modes, threads, responses and delivery. A renderer plugin writes
+The core still supplies the queue and history, modes, threads, responses and delivery. A renderer plugin writes
 only the view.
 
 This is one of the reasons the UI is a web client. A sandboxed frame is a well-understood way to run
@@ -372,7 +372,7 @@ kind:
    documents that the kind validates.
 2. The core calls the kind through the interface listed above. `code` is its first
    implementation, not a special case. Pinning commits, diffing and hunk coverage live in the kind.
-3. In the client, the inbox, the header, the thread list and the response controls belong to the
+3. In the client, the queue and history, the header, the thread list and the response controls belong to the
    shell. The code viewer is mounted as the renderer for one kind.
 4. Events carry the kind and an anchor made of a summary and opaque data. Nothing in delivery
    assumes lines and paths.

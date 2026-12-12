@@ -26,6 +26,7 @@ here. The table gives the state of each.
 | D18 | The submission sets the response options | Working design, from the owner 2026-12-11 (additions proposed) |
 | D19 | Mechanism in the core, behaviour in configuration | Working design, from the owner 2026-12-11 (additions proposed) |
 | D20 | The viewer's tools are open to any agent | Working design, from the owner 2026-12-11 (additions proposed) |
+| D21 | A queue and a history, and status that does not follow git | Queue and history from the owner 2026-12-11. The rest proposed |
 
 ## D1: Application shell
 
@@ -695,7 +696,7 @@ asks for: the agent knows what it is asking and decides what to offer.
 | Addition | Why |
 | --- | --- |
 | **Defaults.** No options sent means *Approve* and *Request changes* for a blocking review, and *Seen* for a non-blocking one. | Nothing to think about in the common cases, and no required field. |
-| **A go-ahead flag on an option.** | `rvw gate` and closing a review on merge need to know which answer lets the work proceed. It is the only meaning the daemon gives an option. |
+| **A go-ahead flag on an option.** | An agent and `rvw gate` need to know which answer lets the work proceed. It is the only meaning the daemon gives an option. |
 | **No gate inside the UI.** Every option is available from the start. Unread items, unlisted items and open must-fix threads are shown beside the options. A repository can require everything read before a go-ahead. | The owner's point that marking every file is not the natural way to review. "Nothing is hidden" stays as something you can see, not something you must click through. |
 | **Check-offs are not events.** The agent sees how far you have read as counts, and is not woken by them. | A check-off is not something an agent acts on. |
 | **`r` opens the options**, and a number picks one. | The key that marked an item "needs changes" is free. |
@@ -820,3 +821,36 @@ section. See [assistant.md](assistant.md#annotations).
 
 **Not settled.** How long annotation sets are kept outside a review. Whether you can write
 annotations yourself, as notes to yourself or for the next agent.
+
+## D21: A queue and a history, and status that does not follow git
+
+**Status.** The queue and the history are from the owner, 2026-12-11, and are the working design.
+Removing merge detection is proposed. The owner raised the concern and did not decide it.
+
+**Question.** A review had four statuses and one inbox. Two things were unclear. A review you had
+answered stayed in the inbox until it was closed, by you or by the daemon finding its work merged.
+And the owner was uneasy about status depending on the state of the git repository.
+
+**Decision.** You see two lists. The **queue** is what is waiting for you. The **history** is
+everything you have dealt with, and you can go back to any of it. Responding moves a review from
+one to the other. See [review-model.md](review-model.md#queue-and-history).
+
+**What was added in writing it down (proposed).**
+
+| Addition | Why |
+| --- | --- |
+| **The four statuses stay as stored.** `pending` is the queue. `responded`, `withdrawn` and `closed` are the history, shown as a label. | The owner saw no harm in keeping withdrawn and closed apart, and no need for the two to look different. The difference is real for an agent: a withdrawn review's go-ahead stops counting, and a closed one's stands. |
+| **No status changes because of git.** Closing a review when its head is found merged is removed. | It worked for some reviews and not others: a squash or rebase changes commit ids, a question has no commits, and uncommitted work is on no branch. With a history, it also changed nothing you see. |
+| **An agent has nothing to do to finish a review.** No tool for an agent to close one. | A review leaves the queue when you respond, so nothing is left waiting for someone to tidy up. `withdraw_review` stays, for taking a pending request out of the queue. |
+| **A revision brings a review back to the queue.** A reply on a thread does not. It marks the history entry. | The queue is for what needs an answer. |
+| **A history entry keeps its pinned commits**, and nothing is removed by default. | A history you can go back to has to be able to open the code. This replaces archiving after a retention period. |
+
+**Costs.**
+
+- Pinned commits of abandoned work stay in the repository until you remove the entry or set an age
+  limit. Git cannot collect them while they are pinned.
+- A reply on an answered review is easier to miss than something in the queue.
+
+**Not settled.** Whether status should follow git at all is the owner's to decide: the proposal is
+that it does not. Whether a reply that asks you something should return a review to the queue.
+Whether a default age limit on history is wanted.
