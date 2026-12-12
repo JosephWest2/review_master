@@ -620,7 +620,7 @@ export function renderCode(
     rail.draw();
   }
   size();
-  host.scrollTop = heights.top(active) + (options.position?.offset ?? 0);
+  host.scrollTop = heights.top(options.start) + (options.position?.offset ?? 0);
   host.scrollLeft = options.position?.left ?? 0;
   draw();
   let width = host.clientWidth;
