@@ -1,10 +1,19 @@
-# MCP interface
+# Agent interface: MCP and the command line
 
-Agents do everything through MCP: submit a review, wait for feedback, reply, submit fixes. This
-document lists the tools and shows how feedback reaches an agent. Names and fields are proposals.
+Agents work with Review Master through two interfaces of equal standing: MCP tools and the `rvw`
+command. Both reach the same operations in the daemon: submit a review, wait for feedback, reply,
+submit fixes, show something in the viewer. An agent uses whichever suits it, or both. Nothing
+here should be read as saying MCP is the only way in.
+
+This document lists the operations, mostly under their MCP tool names, and shows how feedback
+reaches an agent. Each tool is also a command, listed under
+[The command line](#the-command-line). Names and fields are proposals.
 
 ## Design rules
 
+- **Two interfaces, one set of operations.** Everything an agent can do exists as an MCP tool and
+  as an `rvw` command, with the same fields and the same result. Neither is a fallback for the
+  other. An agent with a shell can do all of it without MCP.
 - **Few tools, short descriptions.** Every tool description costs the agent context in every
   session. The code review loop needs nine tools, two more change settings, and three let an
   agent work with your open window. Rarely used operations are CLI commands instead, and the
@@ -424,8 +433,23 @@ How the agent orders its work, when it revises and what it puts in a note are it
 
 ## The command line
 
-Every tool has a CLI form for scripts, hooks and agents without MCP. The command people will type
-most is the shortest one: `rvw .` in a project directory.
+The command line is a first-class interface for agents, not a fallback for those without MCP.
+Every tool has a command with the same fields, and there are reasons an agent may prefer it:
+
+- **It costs no context until it is used.** MCP tools sit in an agent's tool list in every
+  session. A command is known by one line and described by `rvw help` when needed.
+- **It works wherever there is a shell**, in any agent client, in scripts and in git hooks.
+- **A long wait can run in the background.** `rvw wait` blocks as long as it needs to, outside
+  the time limits clients put on tool calls.
+- **It composes.** Output is JSON with `--json`, input can be a file or standard input, and exit
+  codes mean something.
+
+The same guidance reaches an agent either way. `rvw help` and each command's `--help` say what
+the tool descriptions say, and `rvw guidance show` prints the rest. A command identifies its
+session as an MCP call does, from the environment or with `--session`, so thread claims and
+presence work the same.
+
+The command people will type most is the shortest one: `rvw .` in a project directory.
 
 | Command | Does |
 | --- | --- |
@@ -437,8 +461,12 @@ most is the shortest one: `rvw .` in a project directory.
 | `rvw open <review>` | Opens a review |
 | `rvw <path> --at <revision> --compare <revision>` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
+| `rvw guidelines` | Prints the rubric, the option sets and the review policy for a repository |
+| `rvw amend`, `rvw revise`, `rvw reply`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
 | `rvw wait <review>` | Blocks until there is feedback; `--response` waits for the response |
 | `rvw status <review>` | Prints the current state as JSON |
+| `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
+| `rvw guidance show` | Prints everything an agent is told |
 | `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
 | `rvw gate <commit>` | Exits 0 only if the commit's tree is the head of a revision whose response lets the work go ahead. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
@@ -449,7 +477,7 @@ The command is `rvw`. `rvm` was considered and rejected because it is Ruby Versi
 ## The UI's API
 
 The web client uses an HTTP API on the same daemon, backed by the same core operations as the MCP
-tools, and one event stream for live updates. It adds the read paths that agents do not need: file
+tools and the commands, and one event stream for live updates. It adds the read paths that agents do not need: file
 rows and tokens for the viewer, tree listings for the explorer, and navigation queries. It is
 authenticated by the browser session, not by the agents' token. That API is specified when the
 client is built.

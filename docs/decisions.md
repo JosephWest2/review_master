@@ -612,7 +612,7 @@ make the tool useless. Guidance written from fear of what an agent might do wron
 problem itself. The cost of the opposite error is small: a capable agent that was given a goal and
 a reason and still makes a mistake is corrected by the review, which is what this tool is.
 
-**What it covers.** The MCP tool descriptions and schemas, `get_guidelines` and the default rubric,
+**What it covers.** The MCP tool descriptions and schemas, the CLI's help text, `get_guidelines` and the default rubric,
 error and warning messages, the prompt given to a coding agent's client when Review Master starts
 one, the guidance a plugin kind ships, this repository's own `AGENTS.md`, and anything Review
 Master writes into a repository's agent instructions.

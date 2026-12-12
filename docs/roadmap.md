@@ -90,6 +90,7 @@ A non-blocking review, end to end.
 
 - The daemon as an on-demand per-user service. `rvw install`, including browser pairing.
 - Automatic repository registration, `get_guidelines`, `submit_review`, `get_review`, storage.
+  Each operation as an MCP tool and as a command from the start, so neither interface lags.
 - Submitting uncommitted work with `head: "WORKTREE"`.
 - The snapshot as the unit everything is built on, with the comparison optional from the first
   commit. Tree and blob diff, the row model, hunk coverage and unlisted items, the degraded cases.

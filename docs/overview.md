@@ -14,7 +14,7 @@ links to the document with the detail.
 
 ## In brief
 
-- An agent submits two commits and a prioritised reading list over MCP. You read the change in a
+- An agent submits two commits and a prioritised reading list, over MCP or with the `rvw` command. You read the change in a
   fast, read-only viewer, comment, and choose one of the answers the agent offered. The agent
   receives your comments and your answer as they happen.
 - One Rust daemon does all the work: it reads git objects directly, diffs, parses with built-in
@@ -54,7 +54,7 @@ correctness. The fifth applies to everything agents read:
 ## Recommended architecture
 
 One Rust process, the daemon, owns all the data and does all the heavy work. Agents talk to it over
-MCP. The review UI is a thin client that draws what the daemon has already computed.
+MCP or through the `rvw` command, which are equal ways in. The review UI is a thin client that draws what the daemon has already computed.
 
 ```mermaid
 flowchart TB
@@ -93,8 +93,8 @@ flowchart TB
 
     repo[("Git repositories on disk<br/>read through the object database")]
 
-    a1 -->|"MCP"| api
-    a2 -->|"MCP"| api
+    a1 -->|"MCP or CLI"| api
+    a2 -->|"MCP or CLI"| api
     a3 -->|"MCP or HTTP"| api
     client <-->|"HTTP and event stream"| api
     git --> repo
@@ -121,7 +121,7 @@ left out still appears, marked *unlisted*, and is counted with what you have not
 between you and the agents. See [review-model.md](review-model.md).
 
 **3. Feedback is an append-only event log with a cursor.** Each comment and response is
-appended as a numbered event. An agent calls one MCP tool that waits until there is something past
+appended as a numbered event. An agent makes one call that waits until there is something past
 its cursor, so it hears about your decisions while you are still reviewing. Stored state is the
 source of truth and events are only notifications, so an agent that missed events can always read
 the current state. See [mcp-api.md](mcp-api.md).
@@ -212,7 +212,7 @@ recommendation, and the reasoning is in [decisions.md](decisions.md) under the s
 | [D1](decisions.md#d1-application-shell) | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | A Rust daemon that serves a web client. Open it in a browser tab or an app-mode window first. Decide on a desktop shell at the end of milestone 2, with measurements. |
 | [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | Leaning custom, fed by rows the daemon computes. A spike builds both, and CodeMirror wins a tie. |
 | [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are optional extras. The first spike measures whether the parser-based tier is good enough. |
-| [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for your response over MCP, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
+| [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for your response, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
 | [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A tool call that waits for events. The wait length and the cheapest mechanism per client are settled by a spike. |
 | [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | You pick, in one click, from what is available: a coding agent you already use (run through its own client, on your subscription), the API key in your environment, a local model, or a pasted key. Nothing is used until you pick. The coding-agent option depends on each agent's terms. |
 
@@ -268,7 +268,8 @@ milestone keeps a benchmark for the ones it touches.
 
 - Exploring any repository, at any commit or as it is on disk, by itself or compared with another
   commit, in one viewer, with no agent or review needed.
-- Code reviews between two commits, submitted over MCP, including changes that are already merged.
+- Code reviews between two commits, submitted over MCP or the command line, including changes that
+  are already merged.
 - A prioritised reading list with per-item notes, and a shared rubric for the priorities.
 - A diff viewer that shows the whole file with changes inline, with split view as a toggle.
 - A file explorer that reveals the open file.
@@ -376,6 +377,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | Switches you add yourself for how the built-in agent answers, each option with its own prompt (for example simple or detailed explanations) | [assistant.md](assistant.md#selectors-your-own-switches-for-how-it-answers) |
 | A built-in agent as an option, for quick questions, on the same tools | [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d16-who-answers-a-question) |
 | A Markdown parser and a rendered display of Markdown, built in | [code-intelligence.md](code-intelligence.md#markdown), [ui.md](ui.md#markdown) |
+| The command line as a first-class interface for agents, equal to MCP | [mcp-api.md](mcp-api.md#the-command-line) |
 | Built like a shell: fixed mechanisms, with option sets and the guidance given to agents configurable by the person using it | [configuration.md](configuration.md#what-agents-are-told-is-configuration-too), [decisions.md](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration) |
 | Guidance and interfaces for agents that stay right as agents get better: goals and reasons, not rules written out of fear | [mcp-api.md](mcp-api.md#written-for-capable-agents), [decisions.md](decisions.md#d17-agent-facing-guidance-assumes-capable-agents) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |

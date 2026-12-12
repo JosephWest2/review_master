@@ -31,7 +31,7 @@ setting cannot exist in one of those and be missing from another.
 flowchart TB
     subgraph ways["Ways to change a setting"]
         direction LR
-        w1["A coding agent<br/>over MCP"]
+        w1["A coding agent<br/>over MCP or the CLI"]
         w2["The CLI<br/>rvw config"]
         w3["The built-in assistant<br/>in the chat panel"]
         w4["The settings page"]
@@ -235,6 +235,7 @@ built-in default:
 | --- | --- |
 | The server's instructions | Given to the client when the MCP server connects. A short account of what Review Master is for and when to use it. |
 | Each tool's description | In the agent's tool list |
+| The CLI's help | `rvw help` and each command's `--help`, which say what the tool descriptions say |
 | The guidelines | Returned by `get_guidelines`: the rubric, the suggested note length, the option sets, and how the loop is meant to go |
 | The wording of warnings | In tool results |
 

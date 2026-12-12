@@ -2,7 +2,7 @@
 
 A fast, local-first tool for a human to review what coding agents did, and to explore code.
 
-An agent finishes a large change (say 20 files and a few thousand lines). Over MCP it submits the two
+An agent finishes a large change (say 20 files and a few thousand lines). Over MCP or the command line it submits the two
 commits to compare, plus a reading list: which files and lines matter most, and a short note on each.
 You open the link, read the change in a diff viewer that has syntax highlighting and go-to-definition
 with no checkout or build, check things off, and leave comments. The agent receives your decisions
@@ -37,7 +37,7 @@ Start with the overview. It takes about ten minutes and links to everything else
 | --- | --- |
 | [docs/overview.md](docs/overview.md) | The recommended architecture, the open decisions, performance budgets |
 | [docs/review-model.md](docs/review-model.md) | Reviews, priorities and their rubric, blocking and non-blocking modes, comments, revisions |
-| [docs/mcp-api.md](docs/mcp-api.md) | The MCP tools agents use, with example payloads, and how feedback reaches them |
+| [docs/mcp-api.md](docs/mcp-api.md) | The agent interface: MCP tools and the equivalent `rvw` commands, with example payloads, and how feedback reaches agents |
 | [docs/code-intelligence.md](docs/code-intelligence.md) | Reading git without a checkout, diffing, highlighting, go-to-definition in tiers |
 | [docs/ui.md](docs/ui.md) | Layout, the code viewer, pointing and keys, search, commenting |
 | [docs/zero-setup.md](docs/zero-setup.md) | What "works out of the box" means, and the default that removes each piece of setup |
@@ -52,11 +52,11 @@ Start with the overview. It takes about ten minutes and links to everything else
 
 ```mermaid
 flowchart LR
-    agent["Coding agent"] -->|"MCP: submit two commits + reading list"| daemon["Review Master daemon (Rust)"]
+    agent["Coding agent"] -->|"MCP or CLI: submit two commits + reading list"| daemon["Review Master daemon (Rust)"]
     daemon -->|"reads objects, never checks out"| repo[("Git repository")]
     daemon <-->|"HTTP + live events"| ui["Review UI"]
     human["You"] -->|"read, check off, comment"| ui
-    daemon -->|"MCP: decisions and comments, as they happen"| agent
+    daemon -->|"MCP or CLI: decisions and comments, as they happen"| agent
 ```
 
 ## Licence

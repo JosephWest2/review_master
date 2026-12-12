@@ -173,7 +173,7 @@ daemon compares the items against the real diff:
 ## Priorities and the rubric
 
 Priorities only help if you and the agents mean the same thing by them. The rubric is the shared
-definition. Agents can fetch it over MCP, and the UI shows it next to the reading list.
+definition. Agents can fetch it, and the UI shows it next to the reading list.
 
 ### Default rubric
 

@@ -340,8 +340,8 @@ For `code`, the git object database plays this role and no attachment is needed.
 
 ## What agents call
 
-Built-in kinds get their own MCP tool, because a tool with named, typed fields is easier for an
-agent to call correctly:
+Built-in kinds get their own MCP tool, and a command to match, because named, typed fields are
+easier for an agent to call correctly:
 
 | Tool | Kind |
 | --- | --- |

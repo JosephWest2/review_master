@@ -4,8 +4,8 @@ Review Master is for exploring and judging code, not writing it. Agents help wit
 you things: opening a file at exact lines, highlighting ranges, putting a list of places in a box
 for you to click through, leaving notes on the code, and explaining what you are looking at.
 
-They do it through a small set of tools that the daemon offers over MCP, and **any agent can call
-them**:
+They do it through a small set of tools that the daemon offers over MCP and as `rvw` commands, and
+**any agent can call them**:
 
 - **A session you are already talking to**, in a terminal or another app, started separately from
   Review Master. You say "in my rvw window, show me the files related to the transaction system",
@@ -38,8 +38,9 @@ about the tools. The built-in assistant and how it connects to a model come afte
 
 ## Any agent can drive the viewer
 
-The viewer tools are part of the MCP server that `rvw install` gives every agent client, so there
-is nothing to set up. You start Review Master and your agent separately, and the agent can reach
+The viewer tools are part of the MCP server that `rvw install` gives every agent client, and they
+are also commands (`rvw context`, `rvw show`, `rvw annotate`) for an agent that works through a
+shell. Either way there is nothing to set up. You start Review Master and your agent separately, and the agent can reach
 the window.
 
 - **Which window.** A call names a repository or a review. It acts on the window showing it that
@@ -144,7 +145,7 @@ same code intelligence the viewer uses.
 flowchart LR
     you["You"] -->|"ask, in its own chat"| ext["An agent you already use<br/>or the one that submitted a review"]
     you -->|"ask, in the chat panel or with q"| loop["Built-in assistant<br/>optional"]
-    ext -->|"MCP"| tools["Viewer tools<br/>get_context, show, annotate"]
+    ext -->|"MCP or CLI"| tools["Viewer tools<br/>get_context, show, annotate"]
     loop --> tools
     loop -->|"read tools"| intel["Code intelligence<br/>index, diff, snapshot"]
     tools --> check["Location check"]
@@ -208,7 +209,7 @@ sequenceDiagram
 ```
 
 The diagram shows the built-in assistant. An outside agent is the same from `show` onwards: its
-client makes the call over MCP, the daemon checks the locations, and the list appears.
+client makes the call, the daemon checks the locations, and the list appears.
 
 A viewer tool takes effect when the call arrives, not when the model finishes writing. The list
 is on screen while the explanation is still streaming.
