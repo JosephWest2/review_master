@@ -14,7 +14,7 @@ links to the document with the detail.
 
 ## In brief
 
-- An agent submits two commits and a prioritised reading list, over MCP or with the `rvw` command. You read the change in a
+- An agent submits two commits and a curated reading list over MCP or with `rvw`. You read the change in a
   fast, read-only viewer, comment, and choose one of the answers the agent offered. The agent
   receives your comments and your answer as they happen.
 - One Rust daemon does all the work: it reads git objects directly, diffs, parses with built-in
@@ -114,8 +114,9 @@ go-to-definition work with no checkout and no build. Comparing a snapshot with a
 diff. Comparing it with nothing is just as valid, so exploring a code base and reviewing a change
 are the same viewer. See [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons).
 
-**2. You and agents choose the reading list.** An agent lists files and line ranges at high,
-medium or low priority, each with a short note. You or any agent can add to the list. The file
+**2. You and agents choose the reading list.** An agent arranges files and line ranges in
+[sections it names](decisions.md#d32-the-sections-of-a-reading-list-are-free-form), with a short
+note on each item. You or any agent can add to the list. The file
 explorer marks all changes, including those outside the list. You can also ask for a reading
 list while exploring a repository. See [review-model.md](review-model.md).
 
@@ -141,7 +142,7 @@ the viewer through a few tools that any of them can call: one you are talking to
 window can open a commented list of files in this one, or leave notes on the code. The built-in
 assistant uses the same tools. See [assistant.md](assistant.md).
 
-**7. The review loop does not know what a diff is.** Submitting, reading in priority order, marking,
+**7. The review loop does not know what a diff is.** Submitting, reading in order, marking,
 commenting and answering are implemented once, in a core that is the same for every kind of review.
 Code is the first kind. Questions come next, and later kinds can be added as plugins. See
 [extensibility.md](extensibility.md).
@@ -188,7 +189,7 @@ add states that mean nothing.
 
 **What a review adds to the viewer** is the submitted comparison, a reading list for each
 revision and the options to answer with. While exploring, a repository can have its own
-reading list with the same priorities, notes and check-offs.
+reading list with the same sections, notes and check-offs.
 
 **Where the two were not yet joined**, and what is proposed
 ([D22](decisions.md#d22-exploring-and-reviewing-are-one-system)):
@@ -331,7 +332,7 @@ goes ahead of it.
   commit, in one viewer, with no agent or review needed.
 - Code reviews between two commits, submitted over MCP or the command line, including changes that
   are already merged.
-- A prioritised reading list with per-item notes, and a shared rubric for the priorities.
+- A curated reading list with free-form sections, per-item notes and a configurable rubric.
 - A diff viewer that shows the whole file with changes inline, with split view as a toggle.
 - A file explorer that reveals the open file.
 - Syntax highlighting and go-to-definition with no checkout and no build.
@@ -436,7 +437,7 @@ views. Its defaults are conservative.
 | Requirement | Where |
 | --- | --- |
 | Submit the two commits being compared, over MCP, including merged changes and uncommitted work | [mcp-api.md](mcp-api.md#submit_review), [review-model.md](review-model.md#what-is-compared) |
-| High, medium and low priority on files and lines, with rules for each | [review-model.md](review-model.md#priorities-and-the-rubric) |
+| Author-defined sections for files and line ranges | [ui.md](ui.md#reading-list) |
 | A concise note per file | [review-model.md](review-model.md#items) |
 | Links that open the file in a unified diff, split view as a toggle | [ui.md](ui.md#code-viewer), [mcp-api.md](mcp-api.md#links) |
 | Reveal the file in the explorer | [ui.md](ui.md#file-explorer) |

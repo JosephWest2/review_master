@@ -30,11 +30,15 @@ here. The table gives the state of each.
 | D22 | Exploring and reviewing are one system | Proposed. The question is the owner's, 2026-12-11 |
 | D23 | Changes from the outside review of 2026-12-11 | Proposed |
 | D24 | Solid code, a plain header and a curated reading list | From the owner 2026-12-11. Two placements still open |
-| D25 | One list of everything, and plain comment and question boxes | From the owner 2026-12-11. The launcher is the working reference. Dropping intents from the model is proposed |
+| D25 | One list of everything, and plain comment and question boxes | Plain comments accepted 2026-12-12. The launcher is the working reference |
 | D26 | A right panel that can be put away | From the owner 2026-12-11. What goes where is still open |
 | D27 | Questions are answered where they are asked | From the owner 2026-12-11. The second key is proposed |
 | D28 | Model, effort and selectors are set in the assistant panel | From the owner 2026-12-11. Setting names proposed |
 | D29 | A compact comparison control that agents can set | From the owner 2026-12-11. Two separate pickers |
+| D30 | Four file filters in the explorer | From the owner 2026-12-11. Details proposed |
+| D31 | A pull request can be reviewed, and its description is the summary | From the owner 2026-12-11. Planned after the MVP |
+| D32 | The sections of a reading list are free-form | Accepted 2026-12-12 for the MVP |
+| D33 | An item the owner added is the owner's | Proposed 2026-12-12 |
 
 ## D1: Application shell
 
@@ -572,8 +576,7 @@ are. Removing it removes the step between seeing something and acting on it.
   was that a cursor is meaningless here, so this one is the first thing to cut if it is not
   wanted.
 - `b` returns to the current item, and `p` opens the command palette.
-- Keys inside a blurb: `Enter` sends a question, `Ctrl-Enter` posts a comment, and `Tab` then a
-  letter picks a comment's intent.
+- Inside a blurb, `Enter` sends a question and `Ctrl-Enter` posts a comment.
 - An empty question means "explain this".
 - Questions asked in place are private to the reader, and can be turned into a comment draft.
 
@@ -658,8 +661,8 @@ already describes.
   so after a long session, and it tends to defend its work. For "is this right?" a second agent,
   attached as a reader, is the better answerer. That is still B.
 - **A question must not start work.** An agent asked "why this way?" may reply by rewriting the
-  code. The question intent says that an answer is wanted and a change is not. Whether that is
-  enough is seen in use, and a rule is added only if it is not
+  code. The agent has the words of the question to go on. Add guidance only if this keeps
+  happening
   ([D17](#d17-agent-facing-guidance-assumes-capable-agents)).
 
 **Not yet worked out for B.**
@@ -978,7 +981,7 @@ cases, as they did before.
 | **A repository open in the viewer shows the reviews waiting on it**, where the reading list would be. | The queue was the only way into a review. |
 | **Opening a review from a repository stays in the same window**, and a file in both stays open at the same place. Leaving the review puts the repository back. | A review is the repository at a particular comparison, with a list and a request added. It should feel like that. |
 
-**Reading lists.** Both uses have priorities and check-offs. A review keeps a list for each
+**Reading lists.** Both uses have author-defined sections and check-offs. A review keeps a list for each
 revision. Exploring has one current list per repository ([D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list)).
 
 **Costs.**
@@ -1073,8 +1076,8 @@ the curated design.
 ## D25: One list of everything, and plain comment and question boxes
 
 **Status.** From the owner, 2026-12-11, in feedback on round 2 of the
-[mockups](mockups/README.md). Which of two ways to move between reviews is still open. Dropping
-intents from the stored model is proposed and waits for the owner.
+[mockups](mockups/README.md). On 2026-12-12 the owner confirmed that interpreting a
+comment belongs to the model. The launcher remains the reference for moving between reviews.
 
 **Decided.**
 
@@ -1092,13 +1095,14 @@ intents from the stored model is proposed and waits for the owner.
 is responded to, withdrawn or closed. Resolving an item yourself is closing it. The queue is the
 list above the fold. Nothing in the stored statuses changes.
 
-**Proposed, waiting for the owner.**
+**Comments (accepted 2026-12-12).** People and agents write what they mean in the comment.
+The model reads those words and decides how to handle them. Review Master asks neither party
+to classify the text, including in prompts, tool descriptions and schemas. New comments carry
+no intent field. Old threads remain readable. Thread state, such as resolved or reopened, still
+records what happened to the discussion.
 
-- The four intents (must fix, suggestion, question, note) leave the model as well as the box. A
-  comment is words for the agent, and the agent reads them. Nothing counts must-fix threads any
-  more, since [D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list) removed the counter.
-- `q` asks the built-in assistant and is answered in place, as [ui.md](ui.md#asking-in-place)
-  already says. A question for the submitting agent is a comment.
+A question for the submitting agent is a comment. `q` asks the built-in assistant and is
+answered [in place](ui.md#asking-in-place).
 
 **Still open.**
 
@@ -1300,55 +1304,29 @@ other view choices (unified or split, changes only) if that is wanted.
 
 ## D32: The sections of a reading list are free-form
 
-**Status.** From the owner, 2026-12-11. The shape is decided. What happens to the things tied
-to the three priorities is proposed and awaits the owner. Nothing is built from this yet: what
-exists is high, medium and low.
+**Decision (the owner, 2026-12-12).** Free-form sections are part of the MVP. The model
+and agent interfaces support them before the web client is built. The author names the
+sections and sets the reading order. The program has no built-in section names.
 
-**From the owner.**
+**Why.** An agent explaining a change may want to walk through authentication and then the
+web front end. Another list might follow a request from its entry point to storage. The author
+knows which order makes the code easiest to read.
 
-- High, medium and low should not be the only way to arrange a reading list. At its core the
-  list is free-form: whoever writes it can make it however it wants.
-- An agent could use high, medium and low, or name its own sections, for example one for auth
-  and one for the web front end.
-- There may be defaults.
-- One level only. A reading list has sections, and a section holds items. There are no lists
-  inside a section ("you can't have a sub-list within a sub-list"): the owner does not want a
-  hierarchy.
-- A section can be called anything: high, medium and low, or "Notes", or an author's name.
-- Every item has a checkbox, whatever section it is in, because you check things off as you
-  read.
-- An eye button shows or hides the items you have checked off.
+**Shape.** There is one level. A section holds items. Each item has a checkbox and sits a
+little indented under the title. The list header shows progress, for example "3 of 11 read".
+An eye button hides checked items, including sections left empty by the filter, and shows them
+again. The total stays visible. This works for a review and for a list made while exploring.
 
-**Shape.**
+**Applying the decision (proposed for the MVP).**
 
-- A reading list is an ordered list of sections. A section has a title and items. Items are
-  indented a little under their section's title.
-- Order is the author's, and is the reading order.
-- The eye sits in the list's header beside "3 of 11 read". With checked-off items hidden, a
-  section with nothing left is hidden too, and the count in the header stays.
-
-**Proposed.**
-
-- Items can also sit at the top with no section.
-- The default, when an agent has no better arrangement, is three sections named High, Medium and
-  Low, and the rubric goes on saying what those three mean.
-- A section can start folded, which is how "Low" is shown today.
-- The owner adds an item to any section, or to none.
-- The eye's setting is remembered.
-
-**What this changes, for the owner to weigh.** Several things are tied to the three priorities
-today and need a new footing or go away:
-
-| Tied to priority today | Proposed |
-| --- | --- |
-| The colour of a section's title and of the dot in the file explorer | The three default names keep their colours. Any other section is neutral, and the dot only says "in the reading list". |
-| The event that tells the owner an item's priority was lowered after they read it | Becomes "moved to another section", which is reported without judging it as lower. |
-| The warning to an agent that it marked too much code high | Applies only when the default sections are used. |
-| The rule that changes under `.review-master/` are high whatever the agent says | Needs another form, for example a section the daemon adds itself. Not solved here. |
-| An item's `priority` field in what agents send | Replaced by where the item sits. `priority: "high"` stays accepted as shorthand for the default section. |
-
-**Not decided.** Whether a section carries a note of its own, and whether priority survives as
-an optional mark on an item beside its section.
+- An author can also leave items ungrouped. An empty list stays empty. A reader can add an
+  item to a section or leave it ungrouped. The note belongs to the item.
+- A name carries no special rank, colour or policy. The explorer dot means the file is on
+  the list. A move between sections is a move, and keeps a check-off on unchanged content.
+- The rubric can offer advice. It imposes no categories, quota or priority field. Old
+  priorities remain readable as ordinary section titles for compatibility.
+- Changes under `.review-master/` get a separate policy notice. The daemon leaves the
+  author's list and section names alone, including when the file was left off the list.
 
 [Mockup C9](mockups/README.md#c9-sections-the-agent-named) shows a list arranged this way.
 

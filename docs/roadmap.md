@@ -151,8 +151,8 @@ A non-blocking review, end to end.
   agent. Exploring is available from the first milestone, since it is the viewer without a
   comparison.
 - Curated reading lists on reviews and repositories. The reader and agents can add items.
-- The web client: queue and history, reading list with priorities and notes, the code viewer in the default
-  view, the file explorer with reveal. A desktop notification when a review arrives.
+- The web client: queue and history, reading list with author-defined sections and notes,
+  the code viewer in the default view, the file explorer with reveal. A desktop notification when a review arrives.
 - The settings registry exists from the first commit, with `rvw config`, `find_settings` and
   `change_settings`, and with the change notice and its undo, since the notice is what stands in
   for a confirmation. Nothing reads a tunable constant from anywhere else. The server's
@@ -179,9 +179,8 @@ tool.
   already use to show you around works a milestone before the built-in assistant exists.
 - The location list, filled by where-used and search in all files.
 - The *at* and *compared with* selectors.
-- The comment blurb on `c`. Threads with anchors, intents and claims. `wait_for_feedback`,
+- The comment blurb on `c`. Plain comments in threads with anchors and claims. `wait_for_feedback`,
   `reply_to_thread`, `list_reviews`.
-  Agent presence in the header.
 - Changes-only and split views, the file finder, the command palette.
 - The remaining view commands: the whitespace, fold and wrap toggles, go to a line, and the
   signature shown when the pointer rests on a name.
@@ -277,8 +276,7 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M5 |
 | **A hosting service.** Reading a pull request into a review is wanted ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)). Should a review be able to mirror its threads to a pull request, and should approvals be exportable for hosted CI? | After M6 |
 | **Several reviewers.** The model assumes one human. Is that permanent? | M7 |
-| **Sections of a reading list.** Sections are free-form ([D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form)), but the stored model still has fixed priorities. Is the web client built on named sections from the start, with the model changed first, or on priorities and reworked after the MVP? What happens to the things tied to priority, and does priority survive as an optional mark? | The web client |
-| **Comment intents.** Comment and question boxes are plain ([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)). Do intents leave the stored model as well? Is an exploration ever resolved? | Commenting |
+| **Exploring.** Is an exploration ever resolved? ([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)) | Exploring |
 | **The owner's items.** An item the owner added stays until the owner removes it ([D33](decisions.md#d33-an-item-the-owner-added-is-the-owners)), which is built and still proposed. May an agent rewrite the note on one? | The web client |
 | **Details of the file filters.** Are the four filters combined with AND, is a path matched from the root, is Contains plain text, and what is its scope? ([D30](decisions.md#d30-four-file-filters-in-the-explorer)) | Exploring |
 | **Details of the pickers.** Does search in a picker also find tags and commit ids, does the first picker's menu have None, and how is uncommitted work named in a list of branches? ([D29](decisions.md#d29-a-compact-comparison-control-that-agents-can-set)) | Exploring |

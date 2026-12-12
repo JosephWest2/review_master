@@ -77,14 +77,15 @@ over the whole window, with reviews (open, then resolved) beside repositories. T
 reference, chosen from the [mockups](mockups/README.md) over a rail and over sidebar tabs. The rest of this section follows the owner's feedback on them
 ([D24](decisions.md#d24-solid-code-a-plain-header-and-a-curated-reading-list)).
 
-Above all reviews sit two lists, across repositories and agents. The **queue** is everything
-waiting for you, with blocking requests first. Each entry shows its kind (a code review, a
-question), who asked and from which session. The **history** is everything you have dealt with,
-newest first, with the option you chose. You can search it, and opening an entry shows the review
-as you left it. Responding moves a review from the queue to the history, and a revision from the
-agent brings it back ([review-model.md](review-model.md#queue-and-history)). When a blocking review
-or a question arrives, the daemon sends a desktop notification, so that it does not depend on a tab
-being open.
+The launcher shows one list of reviews across repositories and agents, newest first by
+default. You can filter by repository and blocking status, change the order, and search
+previous reviews. Each entry shows who asked and from which session. Pending reviews are the
+queue. Answered, closed and withdrawn reviews are folded under **Resolved** at the bottom.
+Unfold them to see what you chose and reopen a review as you left it. You can resolve a
+review yourself by closing it. A new revision returns the review to the queue. See
+[D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes) and
+[queue and history](review-model.md#queue-and-history). A blocking review or a question
+triggers a desktop notification.
 
 ### One viewer, with or without a diff
 
@@ -144,8 +145,8 @@ the comparison is optional.
 
 **With no review open**, the layout is the same with less in it. The header shows the repository
 and the two selectors, and no options. The left panel shows the file explorer. Where a review's
-reading list would be, it shows the reviews waiting on this repository, if there are any. The right
-panel shows the annotations and threads on the open file.
+reading list would be, it shows the reviews waiting on this repository, if there are any. The marks
+strip shows comments and annotations on the open file.
 
 **Opening a review from there does not leave the window.** The reading list and the options
 appear, the comparison changes to the review's, and a file that is in both stays open at the same
@@ -158,27 +159,24 @@ Items grouped into sections, in the order their author gave them. Each row shows
 the line ranges, whether you have checked it off, and a count of open threads. Selecting a row
 opens the file at the first range. The header of the list says how many items you have read.
 
-The sections are the author's. High, medium and low are the sections an agent uses when it has no
-better idea, and it can as well write "Start here", "Auth" and "Web front end". There is one
-level: sections hold items, and nothing nests inside a section
-([D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). What is built today is
-the three priorities.
+The author names and orders the sections. A list might start with "Follow the request"
+and end with "Tests". There are no prescribed sections. Items sit a little indented under
+their section title, one level deep. An item can also stand on its own.
+See [D32](decisions.md#d32-the-sections-of-a-reading-list-are-free-form).
 
-Every item has a checkbox, in every section, and sits a little indented under its section's
-title. An eye button in the list's header hides the items
-you have checked off, and shows them again.
+Every item has a checkbox. The eye button in the list header hides the items you have
+checked off and shows them again. A section with no items left in view disappears until
+there is something to show. The progress count always covers the whole list.
 
 The list is curated. An agent writes it, or you add to it yourself, and nothing is put into it
 automatically: a changed file that nobody listed is not in the list. You find such a file in the
-[file explorer](#file-explorer), which marks every changed file and shows a dot in the priority
-colour on the ones that are in the list. A repository with no review can have a reading list too,
-written by an agent when you ask for one.
+[file explorer](#file-explorer), which marks every changed file and shows a dot on files in the list.
+A repository with no review can have a reading list too, written by an agent when you ask for one.
 
 `x` checks the current item off and moves to the next. A check-off means you have read the item.
 It says nothing about what you thought of it: that goes in a comment.
 
-The rubric is one click away from the list, so you can see what the agent was told high, medium and
-low mean.
+The rubric is one click away from the list so you can see the guidance the agent received.
 
 ## Responding
 
@@ -197,8 +195,8 @@ what is in the commit and nothing else. For a working tree it is read from the f
 leaving out what the ignore files leave out.
 
 - The tree shows every file in the snapshot, changed or not. When there is a comparison, changed
-  files carry a status letter (added, modified, deleted), and the ones in the reading list a dot
-  in their priority colour. Directories show a count of changed files beneath them.
+  files carry a status letter (added, modified, deleted), and files in the reading list carry a dot.
+  Directories show a count of changed files beneath them.
 - **Opening any file reveals it in the tree**: the tree expands to the file and scrolls it into
   view, whether you got there from the reading list, a link, or go-to-definition.
 - The tree shows everything until you narrow it. See [Filters](#filters).
@@ -271,11 +269,10 @@ The choices are remembered as your defaults.
 In the gutter and margins:
 
 - Line numbers for head, and for base on removed lines.
-- A bar in the priority colour beside the ranges the agent pointed at, with the note pinned above
-  the first range.
+- A bar beside the ranges the agent pointed at. The note appears in the note bar above the code.
 - Markers for threads.
 - Markers for annotations: notes an agent left on a range of code. Resting the pointer on one
-  shows its first line, and clicking opens it under the code. See
+  shows its first line, and clicking opens it over the code. See
   [assistant.md](assistant.md#annotations).
 - A scrollbar overview showing where the changes, the agent's ranges and the threads are in the
   file.
@@ -443,7 +440,7 @@ replaced, and earlier lists can be recalled.
 
 An editor component would bring editing, a text cursor, input methods and incremental parsing, none
 of which is needed here. What is needed (tokens computed elsewhere, removed lines that are real
-navigable text, comment and question blurbs between lines, switching between unified and split
+navigable text, floating comment and question boxes, switching between unified and split
 without re-layout) cuts against how an editor models a document. The proposal is a small
 virtualized renderer over the daemon's rows. The risks are the things an editor core gives for
 free: text selection and copy across rows that are not in the DOM, find-in-file, wrapped lines, and
@@ -457,8 +454,9 @@ Commenting has to be as cheap as thinking the thought.
 
 - Point at a line and press `c`. A comment blurb opens over the code beside the line, ready to
   type or dictate into. With text selected, the selection is the anchor. Otherwise the line is.
-- The box is a comment box and nothing else. It has no intent to pick and no way to turn into
-  a question: `c` is a comment for the agent, and `q` is a question for the assistant
+- Write the comment in your own words. The model interprets it. There is no intent picker,
+  classification prompt or required category. `c` is a comment for the agent and `q` is a
+  question for the assistant
   ([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
 - `Enter` starts a new line and `Ctrl-Enter` posts. `Escape` closes the blurb and keeps the
   draft.
