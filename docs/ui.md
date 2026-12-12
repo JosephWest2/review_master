@@ -767,6 +767,17 @@ jump history cover what the motions were wanted for.
   not measured. The exceptions (wrapped lines and peek panels)
   are measured, kept in an index of offsets, and measured again when the width, the font or their
   content changes.
+- While scrolling, the viewer looks up to 384 display rows beyond the mounted window in
+  the direction of travel. After more than two screens in the same direction it
+  looks 768 rows ahead. Reversing direction, pausing for over 100 ms between row
+  movements or jumping more than a screen resets that distance. Opening a file
+  and large jumps use a shorter 192-row forward lookahead.
+  Each movement reads ahead by at most one page at the nearest gap. This adds no
+  rows to the DOM, but the cache can retain unused pages at both ends of a trip.
+  At 180 pixels per frame and 60 Hz, 768 unwrapped rows give about 1.4 seconds
+  of lead. A jump outside the cache, faster scrolling, longer or repeated stalls
+  or pages shortened by the [byte limit](viewer-api.md#file_rows) can still leave
+  a gap until the rows arrive.
 - The target is found from the pointer by arithmetic on those offsets and on the row's tokens. It
   is not looked up in the DOM and it needs no request. Rows with tabs, wide characters or
   combining marks are measured, since arithmetic on a fixed width is wrong for them.
@@ -792,4 +803,9 @@ the union of main-thread event dispatch, style, layout, pre-paint and paint span
 scrolls. It records blank samples and animation frame intervals separately. A 60 Hz
 display has nominal 16.67 ms intervals even with little processing. The trace excludes GPU
 work. Timing is diagnostic and depends on the machine. CI runs the behavioural tests
-without a wall-clock threshold.
+without a wall-clock threshold. The browser test holds a page for 30 scroll movements
+of 180 pixels, then tests a 72-movement hold after sustained scrolling. It waits for
+the intervening pages to render before starting the second run. A test clock advances
+by one 60 Hz interval per movement (500 and 1,200 ms for the two holds). The test checks
+the text of every visible row and the mounted row count on each step. It also jumps
+into the file and holds a preceding page while scrolling back through uncached rows.
