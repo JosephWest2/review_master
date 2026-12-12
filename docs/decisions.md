@@ -32,6 +32,7 @@ here. The table gives the state of each.
 | D24 | Solid code, a plain header and a curated reading list | From the owner 2026-12-11. Two placements still open |
 | D25 | One list of everything, and plain comment and question boxes | From the owner 2026-12-11. The launcher is the working reference. Dropping intents from the model is proposed |
 | D26 | A right panel that can be put away | From the owner 2026-12-11. What goes where is still open |
+| D27 | Questions are answered where they are asked | From the owner 2026-12-11. The second key is proposed |
 
 ## D1: Application shell
 
@@ -1100,4 +1101,32 @@ yet final.
 written by the submitting agent ([mcp-api.md](mcp-api.md)). The assistant needs an operation that
 writes or adds to a reading list, which is the same operation issue #17 adds for agents and for
 the reader.
+
+## D27: Questions are answered where they are asked
+
+**Status.** From the owner, 2026-12-11. The choice of `Shift-q` for the second key is proposed.
+
+**The question.** A question about a place in the code could be answered in a box at that place,
+or it could pass the place to the chat and be answered there.
+
+**Decided.** Both are supported, and in place is the default.
+
+- `q` opens a question box at the target, and the answer appears in that box. Each question keeps
+  its own answer, several can be open at once, and the answer is read beside the code it is about.
+- A second key asks about the target in the chat: it opens the right panel with the place
+  attached. Proposed key: `Shift-q`.
+- `a` opens the chat with no question about a particular place, as before.
+
+**Why in place is the default.** Reading an answer in the panel means looking back and forth
+between the panel and the line, and it needs the panel open. Several questions in one chat run
+together. The cost of answering in place is finding the answer again after moving on, which the
+marker beside the line, the mark in the strip and a notice when the answer arrives take care of.
+
+**One thing underneath.** A question in a box and a message in the chat are the same thing: a
+conversation with the assistant that may have a place attached. A box can be continued in the
+chat, and the chat's history includes what was asked in boxes.
+
+**This replaces** the proposal in [D16](#d16-who-answers-a-question) that a question box could
+also be sent to the submitting agent. A box never changes what it is
+([D25](#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
 
