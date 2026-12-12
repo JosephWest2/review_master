@@ -3,6 +3,52 @@
 Pictures for choosing a direction, not a specification. Where a mockup and [ui.md](../ui.md)
 disagree, ui.md is right.
 
+## Round 4: a right panel that can be put away
+
+The owner asked for the right panel back, as something that collapses
+([D26](../decisions.md#d26-a-right-panel-that-can-be-put-away)). Three things need a home: a chat
+with the assistant, which can also write a reading list; the note for the open file; and the
+summary of the whole review. Each screen puts them somewhere different.
+
+| Screen | Summary of the review | Note for the open file | Assistant |
+| --- | --- | --- | --- |
+| C1 | Top of the panel | In the panel | In the panel |
+| C2 | Drops from the title, with what each answer does | Under the open item in the reading list | The whole panel |
+| C3 | A card over the code, which can be hidden | One line above the code | Panel put away |
+| C4 (exploring) | None: there is no review | In the panel | In the panel |
+
+### C1. Everything in the panel
+
+With the list rail from round 3. Four columns leave the code the least room.
+
+![C1](c1-panel-with-everything.png)
+
+[Open the page](c1-panel-with-everything.html)
+
+### C2. The panel is the assistant
+
+No rail. The title is a button, shown open.
+
+![C2](c2-chat-panel-summary-on-title.png)
+
+[Open the page](c2-chat-panel-summary-on-title.html)
+
+### C3. Both sides put away
+
+The buttons at each end of the header bring the panels back.
+
+![C3](c3-both-sides-put-away.png)
+
+[Open the page](c3-both-sides-put-away.html)
+
+### C4. Exploring, with the assistant
+
+The assistant has just written the reading list.
+
+![C4](c4-exploring-with-the-assistant.png)
+
+[Open the page](c4-exploring-with-the-assistant.html)
+
 ## Round 3: one list or a launcher, and plain boxes
 
 After round 2 the owner dropped the sidebar tabs and asked to see two ways of moving between
@@ -165,6 +211,7 @@ Each round is generated from one script so that its screens share their content:
 python3 docs/mockups/generate.py docs/mockups   # round 1
 python3 docs/mockups/round2.py docs/mockups     # round 2
 python3 docs/mockups/round3.py docs/mockups     # round 3
+python3 docs/mockups/round4.py docs/mockups     # round 4
 ```
 
 The pages are 1440 by 900 and do not resize.

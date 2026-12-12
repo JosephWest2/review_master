@@ -53,9 +53,11 @@ describes the layout and the interactions. Visual design comes later.
   opens over the code. See [Over the code, never between the lines](#over-the-code-never-between-the-lines).
 - **Marks strip.** At the right edge, the whole file zoomed out, with a coloured mark where each
   annotation, comment and question is. Clicking a mark goes to it.
-- **No right panel.** The current item's note is shown with the item. The
-  [symbols list](#finding-things) and the assistant's chat open on the right when asked for, and
-  close again.
+- **Right panel.** It can be put away, and so can the left panel. It is where you talk to the
+  assistant, including asking it to write a reading list. The note for the open file and the
+  summary of the whole review need a place too, in the panel or elsewhere
+  ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). It holds no list of the threads
+  or annotations in a file. The [symbols list](#finding-things) opens here when asked for.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
   find-references, a search in all files, or the assistant.
 
