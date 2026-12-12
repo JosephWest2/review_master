@@ -397,8 +397,10 @@ An identifier can use up to 512 bytes. The index stops at an estimated 1 GiB per
 Two recent comparisons can stay in memory. Idle entries expire after about a minute.
 A partial index marks its answers incomplete and keeps package and import candidates in
 lists where missing files might change a jump. Source files identified by their path
-count as skipped even when the snapshot could not capture them or the 1 MiB limit
-prevents reading them. An unseen overload in another file can change the answer.
+count as skipped if capture or reader limits prevent access or they exceed 1 MiB.
+Files identified as source by their path or a readable first line also count as
+skipped if they contain NUL bytes or invalid UTF-8. An unseen overload in another
+file can change the answer.
 
 On Linux with glibc, the daemon sets a 1 MiB heap trim threshold at startup. This
 keeps large index allocations from raising the threshold and leaving free pages
@@ -486,7 +488,7 @@ still need larger measurements.
 | Go | Same-directory packages and direct imports under the root `go.mod` module or matching directories |
 | C and C++ | Direct quoted includes relative to the source. Header declarations are valid targets. |
 | Java | Same package, class imports and package wildcards |
-| C# | Declared namespaces, including file-scoped declarations, aliases, global and static using directives and partial types |
+| C# | Global and declared namespaces across directories, including file-scoped declarations, aliases, global and static using directives and partial types |
 | PHP | Declared namespaces, explicit class uses and aliases, and literal relative includes |
 
 Unresolved paths, build-specific search paths, generated symbols, complex re-exports and

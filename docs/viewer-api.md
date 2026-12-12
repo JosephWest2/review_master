@@ -150,8 +150,9 @@ revision, comparison, side, path, source line and scroll position.
   are still empty. Refresh with the links action below, replacing provisional
   answers. A key press can request just one definition while waiting.
 - `incomplete` means the list may omit candidates. This is true while pending
-  and can remain true if a reader or parser limit was hit. Stop refreshing when
-  pending clears. Unparsed files have no links.
+  and can remain true if a reader or parser limit was hit or a source file
+  contains NUL bytes or invalid UTF-8. Stop refreshing when pending clears.
+  Unparsed files have no links.
 - `next` is null unless the reply reached 4 MiB or the 40 ms work slice for one
   side. Continue in the background with the links action and that identifier
   offset. Restart at zero if the index was rebuilt. Do not wait for continuation

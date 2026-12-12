@@ -28,9 +28,9 @@ fn package(a: &File, b: &File) -> bool {
         && namespace == &b.symbols.package
         && match a.symbols.grammar {
             Go => !namespace.is_empty() && directory(&a.path) == directory(&b.path),
-            CSharp | Java | Php => {
-                !namespace.is_empty() || directory(&a.path) == directory(&b.path)
-            }
+            // C#'s global namespace spans directories just like a named one.
+            CSharp => true,
+            Java | Php => !namespace.is_empty() || directory(&a.path) == directory(&b.path),
             _ => false,
         }
 }

@@ -42,21 +42,21 @@ pub struct Stats {
 type Parsed = Option<Arc<Symbols>>;
 fn parse(
     path: &str,
-    bytes: &[u8],
+    bytes: Option<&[u8]>,
     cached: &HashMap<(String, Grammar), Weak<Symbols>>,
     id: &str,
 ) -> Result<Parsed, ()> {
-    if bytes.contains(&0) {
-        return Ok(None);
-    }
-    let Ok(src) = std::str::from_utf8(bytes) else {
-        return Ok(None);
-    };
-    let Some(grammar) =
-        Grammar::detect(path, src.lines().next().unwrap_or("")).filter(|g| g.navigable())
-    else {
+    // A path or a readable first line can identify source even when the
+    // reader omitted the blob or the rest of it isn't usable text.
+    let first_line = bytes
+        .and_then(|b| b.split(|&c| c == b'\n').next())
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .unwrap_or("");
+    let Some(grammar) = Grammar::detect(path, first_line).filter(|g| g.navigable()) else {
         return Ok(None);
     };
+    let bytes = bytes.filter(|b| !b.contains(&0)).ok_or(())?;
+    let src = std::str::from_utf8(bytes).map_err(|_| ())?;
 
     // A .h file is shared by C and C++. Prefer the C++ grammar when
     // the source contains C++ declarations that C would recover as errors.
@@ -153,7 +153,7 @@ impl Blobs {
                 if cancel() {
                     return Ok(None);
                 }
-                parse(path, data[i].as_deref().ok_or(())?, cache, id)
+                parse(path, data[i].as_deref(), cache, id)
             };
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
