@@ -271,4 +271,3 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M5 |
 | **A hosting service.** Should a review be able to mirror its threads to a pull request, and should approvals be exportable for hosted CI? | After M6 |
 | **Several reviewers.** The model assumes one human. Is that permanent? | M7 |
-| **Licence.** The repository is intended to be public. Which licence? | Before publishing |

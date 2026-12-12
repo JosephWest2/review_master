@@ -5,7 +5,8 @@ is no code yet. Start with `docs/overview.md`.
 
 - Technology choices are proposals until `docs/decisions.md` marks them accepted. Do not scaffold
   code for a proposed choice unless the task asks for a spike.
-- This repository is not published. Do not add a remote or push until the owner says so.
+- This repository is public, at `github.com/JosephWest2/review_master`, under the Apache License 2.0.
+  Work is planned and tracked in its GitHub issues.
 - Diagrams are Mermaid blocks inside the markdown. Use only `flowchart`, `sequenceDiagram`,
   `stateDiagram-v2` and `erDiagram`, and check every block renders before committing:
   `scripts/check-diagrams`.

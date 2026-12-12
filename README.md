@@ -61,4 +61,6 @@ flowchart LR
 
 ## Licence
 
-Not chosen yet.
+Copyright 2026 The Review Master Authors.
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
