@@ -35,8 +35,8 @@ export interface FileInfo {
   path: string;
   previous: string | null;
   status: FileStatus;
-  before: { size: number; mode: number } | null;
-  after: { size: number; mode: number } | null;
+  before: { id: string; size: number; mode: number } | null;
+  after: { id: string; size: number; mode: number } | null;
 }
 export interface Page extends FileInfo {
   comparison: boolean;

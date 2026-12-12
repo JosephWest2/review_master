@@ -131,26 +131,23 @@ export function Code(props: {
         droppedRange && page.head.lines
           ? { side: "head", line: 1 }
           : place.position;
-      if (pos && !page.base.lines && page.head.lines) {
-        // A split row may still have a head cell. A pure deletion only
-        // supplies a nearby scroll position, never a source cell.
+      if (pos && page.head.lines && pos.baseId !== page.before?.id) {
+        // Base coordinates belong to one blob. Only carry an active cell
+        // across to the head if it was on the same display row.
         const active = pos.active;
-        if (active?.side === "base" && active.headLine)
+        if (active?.side === "base")
           pos = {
             ...pos,
-            active: {
-              ...active,
-              side: "head",
-              line: active.headLine,
-              column: 1,
-            },
+            active: active.headLine
+              ? { ...active, side: "head", line: active.headLine, column: 1 }
+              : undefined,
           };
         if (pos.side === "base")
           pos = {
             ...pos,
             side: "head",
             line: pos.headAnchor ?? pos.line,
-            offset: 0,
+            offset: pos.headOffset ?? 0,
           };
       }
       if (pos && page[pos.side].lines) {

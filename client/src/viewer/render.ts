@@ -97,24 +97,44 @@ export function renderCode(
   function position() {
     const current = visible(active) ? rows.data.get(active) : undefined;
     const selected = current?.[side];
-    const first = heights.row(host.scrollTop);
-    // After a jump the page above the active row may still be in flight.
-    const row = selected && !rows.data.has(first) ? active : first;
+    const top = host.scrollTop;
+    const bottom = top + host.clientHeight;
+    // A page above the visible rows may still be in flight.
+    let row = heights.row(top);
+    while (row < total && heights.top(row) < bottom && !rows.data.has(row))
+      row++;
+    if (row >= total || heights.top(row) >= bottom) return;
     const data = rows.data.get(row);
     const cell = data?.head ?? data?.base;
+    // A deletion may disappear with the base. Keep the first visible head
+    // line at its measured offset, even when nothing is targeted.
+    let headAnchor = data?.head_anchor;
+    let headOffset: number | undefined;
+    if (headAnchor !== undefined) {
+      for (let i = row + 1; i < total && heights.top(i) < bottom; i++) {
+        const head = rows.data.get(i)?.head;
+        if (head) {
+          headAnchor = head.line;
+          headOffset = top - heights.top(i);
+          break;
+        }
+      }
+    }
     if (cell)
       return {
         line: cell.line,
         side: data?.head ? ("head" as const) : ("base" as const),
-        headAnchor: data?.head_anchor,
-        offset: host.scrollTop - heights.top(row),
+        baseId: page.before?.id,
+        headAnchor,
+        headOffset,
+        offset: top - heights.top(row),
         left: host.scrollLeft,
         active: selected
           ? {
               side,
               line: selected.line,
               column,
-              offset: host.scrollTop - heights.top(active),
+              offset: top - heights.top(active),
               headLine: current?.head?.line,
             }
           : undefined,

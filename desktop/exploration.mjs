@@ -173,6 +173,18 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   // Its first visible deletion has no corresponding row in the new base.
   await row("selection-offset.txt").click();
   await source("stable 1").waitFor();
+  const compare = async (ref) => {
+    await button("Compare with").click();
+    await picker.fill(ref);
+    await picker.press("Enter");
+    await page
+      .locator(".banner")
+      .filter({ hasText: "Unchanged in this comparison" })
+      .waitFor({
+        state: ref === "HEAD" ? "visible" : "hidden",
+      });
+    await page.locator(".code .source").first().waitFor();
+  };
   for (const layout of ["Unified", "Split"]) {
     await button(layout).click();
     const pane = page.locator(layout === "Split" ? ".code.split" : ".code:not(.split)");
@@ -183,18 +195,39 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
     const offset = await position(current);
     assert.ok(offset > 0);
     for (const ref of ["HEAD", "HEAD~1"]) {
-      await button("Compare with").click();
-      await picker.fill(ref);
-      await picker.press("Enter");
-      await page
-        .locator(".banner")
-        .filter({ hasText: "Unchanged in this comparison" })
-        .waitFor({
-          state: ref === "HEAD" ? "visible" : "hidden",
-        });
-      await pane.locator(".source").first().waitFor();
+      await compare(ref);
       assert.match(await activeLine(), /stable 304/);
       assert.ok(Math.abs((await position(current)) - offset) <= 1, `${layout} switched to ${ref}`);
+    }
+    // Scroll back to the deletion without targeting anything in the viewport.
+    const scroll = await pane.evaluate((node) => node.scrollTop);
+    await jump("head", 410);
+    await pane.evaluate((node, top) => {
+      node.scrollTop = top;
+    }, scroll);
+    await pane.locator(".row.active").waitFor({ state: "detached" });
+    const firstHead = source(/^stable 301$/);
+    const before = await position(firstHead);
+    assert.ok(before > 0);
+    await compare("HEAD");
+    assert.ok(Math.abs((await position(firstHead)) - before) <= 1, layout);
+    await compare("HEAD~1");
+    if (layout === "Split") {
+      // The left cell at head line 410 is base line 760 in this comparison only.
+      await jump("head", 410);
+      await press("ArrowLeft");
+      const active = pane.locator(".row.active");
+      // Reflow with the same base keeps the left cell as the target.
+      await press("y");
+      await page.locator(".code.wrap .row.active").waitFor();
+      assert.equal(await active.getAttribute("data-active"), "base");
+      await press("y");
+      await page.locator(".code:not(.wrap) .row.active").waitFor();
+      const top = await position(active);
+      await compare("HEAD");
+      assert.match(await activeLine(), /stable 410/);
+      assert.equal(await active.getAttribute("data-active"), "head");
+      assert.ok(Math.abs((await position(active)) - top) <= 1);
     }
   }
   await button("Unified").click();

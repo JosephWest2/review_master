@@ -145,6 +145,11 @@ same place, and the explorer, highlighting, navigation, search, the assistant an
 they were. Press `d` to hide the comparison and again to restore it. Without a previous
 comparison, exploration compares with `HEAD`.
 
+When the base file changes or the comparison is hidden, the viewer keeps the active line
+in place using the head side of its row. If that row has no head line or the target is
+off screen, the first visible head line stays in place. If the whole view shows deletions,
+the viewer uses the next head line, or the last one at the end of the file.
+
 In a review, *Saved working tree* is the snapshot taken at submission. Choose *Working tree*
 to follow edits on disk. Choosing an earlier revision in *Compare with* or pressing
 *Previous revision* changes only the base to that revision’s saved head. The selection
