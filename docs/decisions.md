@@ -33,6 +33,7 @@ here. The table gives the state of each.
 | D25 | One list of everything, and plain comment and question boxes | From the owner 2026-12-11. The launcher is the working reference. Dropping intents from the model is proposed |
 | D26 | A right panel that can be put away | From the owner 2026-12-11. What goes where is still open |
 | D27 | Questions are answered where they are asked | From the owner 2026-12-11. The second key is proposed |
+| D28 | Model, effort and selectors are set in the assistant panel | From the owner 2026-12-11. Setting names proposed |
 
 ## D1: Application shell
 
@@ -1129,4 +1130,26 @@ chat, and the chat's history includes what was asked in boxes.
 **This replaces** the proposal in [D16](#d16-who-answers-a-question) that a question box could
 also be sent to the submitting agent. A box never changes what it is
 ([D25](#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
+
+## D28: Model, effort and selectors are set in the assistant panel
+
+**Status.** From the owner, 2026-12-11. The names of the settings are proposed.
+
+**Decided.**
+
+- The assistant panel has a place to pick the model and the effort, and to change any selectors
+  you have set up (a verbosity choice, for example). It is beside the message box.
+- A question box is never configured when you open it. Pressing `q` and then choosing a model
+  would be a nuisance.
+- What a question box uses is one of two things, chosen by a setting:
+  - **the same as the panel**, which is the default and the simplest; or
+  - **defaults of its own**, for someone who wants quick questions on a faster model or a shorter
+    style than the chat.
+
+**Proposed names.** `assistant.inline` is `"panel"` or `"own"`. With `"own"`, the question boxes
+read `assistant.inline_defaults` (model, effort, selector choices). Like every setting, both can
+be changed by an agent or from the command line ([D13](#d13-settings-are-open-to-agents)).
+
+**Limits.** Effort only applies where the connection has such a setting. A wrapped client that
+does not let the model be chosen per request shows what it is using and offers no picker.
 

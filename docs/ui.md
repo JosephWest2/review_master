@@ -456,10 +456,13 @@ chat instead of in a box
 - It opens with your current context attached: the file, the visible lines, the selection, the
   target.
 - Questions asked in place appear in it too, each with a link back to where it was asked.
-- If you have added any [selectors](assistant.md#selectors-your-own-switches-for-how-it-answers),
-  they sit above the message box and in question blurbs: small controls of your own making, such
-  as *Simple* or *Detailed*, each adding its text to what the assistant is asked. There are none
-  until you add one.
+- The model and the effort are chosen by the message box. So are any
+  [selectors](assistant.md#selectors-your-own-switches-for-how-it-answers) you have added: small
+  controls of your own making, such as *Simple* or *Detailed*, each adding its text to what the
+  assistant is asked. There are none until you add one.
+- A question box has none of these controls. It uses what the panel is set to, or defaults of its
+  own if you have chosen that
+  ([D28](decisions.md#d28-model-effort-and-selectors-are-set-in-the-assistant-panel)).
 - Its answers do things in the viewer. A list of related files arrives as a location list. "Take me
   to" opens the place and highlights it. A walkthrough arrives as a tour, with the narration for each
   stop shown beside the code.
