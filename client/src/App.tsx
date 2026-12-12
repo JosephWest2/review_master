@@ -28,6 +28,12 @@ import { type Command, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
 import { Explorer, type ExplorerActions } from "./Explorer";
 import { type Notice, stream } from "./events";
+import { capture, type Exploration, loadView, type Workspace } from "./explore";
+import { Finder } from "./Finder";
+import { locationLists } from "./locations";
+import { searchTools } from "./Search";
+import { Selectors } from "./Selectors";
+import "./explore.css";
 import { Icon } from "./Icon";
 import { Launcher } from "./Launcher";
 import { Markdown } from "./Markdown";
@@ -38,14 +44,22 @@ import { AddItem, Reading } from "./Reading";
 import { type FileInfo, query } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
-type Panel = "policy" | "add" | "respond" | "commands" | "line";
+type Panel = "finder" | "policy" | "add" | "respond" | "commands" | "line";
 interface Message {
   text: string;
   action?: string;
   run?: () => void;
 }
 export function App() {
-  const [view, setView] = createSignal<View>();
+  const [view, setView] = createSignal<Workspace>();
+  const [shot, setShot] = createSignal<Exploration>();
+  const [returnTo, setReturnTo] = createSignal<Place>();
+  const [pending, setPending] = createSignal<string>();
+  const [watchError, setWatchError] = createSignal("");
+  const reviewing = () => (view()?.entry ? (view() as View) : undefined);
+  const waiting = () => inbox().queue.filter((e) => e.review.scope === scope());
+  const payload = () => shot()?.revision.payload ?? rev()?.payload;
+  const git = () => shot()?.git ?? true;
   const [place, setPlace] = createSignal<Place>();
   const [source, setSource] = createSignal<FileInfo>();
   const [viewer, setViewer] = createSignal<Viewer>();
@@ -54,7 +68,9 @@ export function App() {
     history: [],
     repositories: [],
   });
-  const [launcher, setLauncher] = createSignal(!link().review_id);
+  const [launcher, setLauncher] = createSignal(
+    !link().review_id && !link().exploration_id,
+  );
   const narrow = window.matchMedia("(max-width: 57rem)");
   const [sidebar, setSidebar] = createSignal(!narrow.matches);
   const resize = () => setSidebar(!narrow.matches);
@@ -79,7 +95,7 @@ export function App() {
   const [ready, setReady] = createSignal(false);
   const [previousBase, setPreviousBase] = createSignal<string>();
   let explorer: ExplorerActions | undefined;
-  let compare!: HTMLSelectElement;
+  let compare: (() => void) | undefined;
   let navigation = 0,
     refreshId = 0,
     initialized = false,
@@ -99,30 +115,26 @@ export function App() {
   );
   const compared = createMemo(() =>
     place()?.base_revision === undefined
-      ? !!rev()?.payload.base
+      ? !!payload()?.base
       : place()?.base_revision !== null,
   );
-  const destination = () => ({
-    review_id: review()?.id ?? "",
-    revision: rev()?.revision ?? 0,
-  });
+  const destination = () =>
+    review()
+      ? { review_id: review()?.id ?? "", revision: num() }
+      : { repo: scope(), exploration_id: snapshot().exploration_id };
   const snapshot = createMemo<Comparison>(
     () => ({
-      review_id: place()?.review_id ?? "",
-      revision: place()?.revision ?? 0,
+      review_id: place()?.review_id,
+      revision: place()?.revision,
       base_revision: place()?.base_revision,
+      exploration_id: place()?.exploration_id,
     }),
-    { review_id: "", revision: 0 },
-    {
-      equals: (a, b) =>
-        a?.review_id === b.review_id &&
-        a?.revision === b.revision &&
-        a?.base_revision === b.base_revision,
-    },
+    {},
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
   // Only reload the tree when its query or the list's file membership
   // changes. In particular a check, title edit or note leaves it intact.
-  const scope = createMemo(() => entry()?.review.scope ?? "");
+  const scope = createMemo(() => review()?.scope ?? shot()?.repo ?? "");
   const membership = createMemo(() =>
     JSON.stringify(items().map((i) => [i.id, i.target.path])),
   );
@@ -144,7 +156,8 @@ export function App() {
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
   const editable = () =>
-    active() && rev()?.revision === review()?.latest_revision;
+    (!!view() && !review()) ||
+    (active() && rev()?.revision === review()?.latest_revision);
   const canAnswer = () => active() && !view()?.response;
   const policyWarning = () =>
     !!(rev()?.payload.policy_notice || rev()?.warnings.length);
@@ -158,7 +171,7 @@ export function App() {
     snapshot,
     viewer,
     source,
-    active,
+    () => active() || (!!view() && !review()),
     refresh,
     fail,
   );
@@ -200,12 +213,7 @@ export function App() {
     const shown = place();
     const [next, updated] = await Promise.all([
       request<Inbox>("inbox"),
-      shown
-        ? request<View>("get_review", {
-            review_id: shown.review_id,
-            revision: shown.revision,
-          })
-        : undefined,
+      shown ? loadView(shown) : undefined,
     ]);
     if (refreshId !== id) return latestRefresh;
     if (initialized)
@@ -230,6 +238,7 @@ export function App() {
     setInbox(next);
     if (
       updated &&
+      shown?.exploration_id === place()?.exploration_id &&
       shown?.review_id === place()?.review_id &&
       shown?.revision === place()?.revision
     ) {
@@ -237,10 +246,11 @@ export function App() {
       const options = rev()?.options;
       if (
         options &&
-        JSON.stringify(options) === JSON.stringify(updated.revision.options)
+        JSON.stringify(options) ===
+          JSON.stringify(updated.view.revision.options)
       )
-        updated.revision.options = options;
-      setView(updated);
+        updated.view.revision.options = options;
+      setView(updated.view);
       if (old && !current())
         notify("The list changed. Select an item again to check it off.");
     }
@@ -272,6 +282,7 @@ export function App() {
       );
   }
   function move(next: Place, replace = false, focus = true) {
+    navigation++;
     if (!replace) {
       save();
       dismissSidebar();
@@ -303,77 +314,127 @@ export function App() {
       setPlace({ ...here, position });
     });
   }
-  function comparison(value?: number | null) {
-    const here = place();
-    if (!here) return;
-    move({ ...here, base_revision: value, position: viewer()?.position() });
+  function comparison(base_revision?: number | null) {
+    const { review_id, revision } = snapshot();
+    const submitted = { review_id, revision, base_revision };
+    // Only Submitted resets both sides. Copy an earlier head as the base
+    // of the current exploration without resolving its head again.
+    if (shot() && base_revision !== undefined)
+      choose(
+        base_revision === null ? { compare: null } : { restore: submitted },
+      );
+    else changeSnapshot(submitted);
   }
   async function open(route: Partial<Place>, replace = false, restore = false) {
     const id = ++navigation;
-    if (!route.review_id) {
+    if (!route.review_id && !route.exploration_id) {
       setLauncher(true);
       return;
     }
     try {
       let observed = refreshId;
-      let data = await request<View>("get_review", {
-        review_id: route.review_id,
-        revision: route.revision,
-      });
+      let { view: data, shot: exploration } = await loadView(route);
       if (navigation !== id) return;
-      let initial: string | undefined;
-      if (review()?.id !== route.review_id) {
+      let layoutSetting: string | undefined;
+      const repo = data.entry?.review.scope ?? exploration?.repo;
+      if (exploration?.git === false) layoutSetting = "unified";
+      else if (repo && (review()?.id !== route.review_id || repo !== scope())) {
         try {
           const { settings } = await request<{ settings: { value: string }[] }>(
             "get_setting",
-            { setting: "viewer.default_layout", repo: data.entry.review.scope },
+            { setting: "viewer.default_layout", repo },
           );
-          initial = settings[0].value;
+          layoutSetting = settings[0].value;
         } catch (error) {
           fail(error);
-          initial = "unified";
+          layoutSetting = "unified";
         }
         if (navigation !== id) return;
       }
-      // A refresh during either request read the previously open review.
-      // Re-read the chosen revision before publishing a possibly stale view.
+      const snapshot: Comparison = {
+        review_id: route.review_id,
+        revision: route.review_id ? data.revision.revision : undefined,
+        base_revision: route.base_revision,
+        exploration_id: route.exploration_id,
+      };
+      const here = place();
+      const enteringReview =
+        !restore &&
+        route.review_id &&
+        !review() &&
+        here &&
+        scope() === data.entry?.review.scope;
+      let keepFile: Place | undefined;
+      if (enteringReview && !route.target && here.target) {
+        const target = { path: here.target.path };
+        try {
+          await openRows(
+            query(snapshot, target, { layout: "unified", changes_only: false }),
+          ).ready;
+          keepFile = {
+            ...snapshot,
+            target,
+            position: viewer()?.position() ?? here.position,
+          };
+        } catch {
+          /* A file unique to the working tree has no review location. */
+        }
+        if (navigation !== id) return;
+      }
+      // An event received during any of those requests refreshed the old view.
+      // Keep the selected revision and include any newer notices and list edits.
       while (observed !== refreshId) {
         observed = refreshId;
-        data = await request<View>("get_review", {
-          review_id: route.review_id,
-          revision: data.revision.revision,
-        });
+        ({ view: data, shot: exploration } = await loadView(snapshot));
         if (navigation !== id) return;
       }
       const revision = data.revision;
-      const snapshot = {
-        review_id: route.review_id,
-        revision: revision.revision,
-        base_revision: route.base_revision,
-      };
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
         : revision.items[0];
-      const next: Place = route.target
-        ? ({ ...snapshot, ...route } as Place)
-        : target
-          ? itemPlace(snapshot, target)
-          : snapshot;
+      const initial =
+        route.target ?? (!route.review_id ? exploration?.target : undefined);
+      const next: Place =
+        keepFile ??
+        (initial
+          ? {
+              ...snapshot,
+              target: initial,
+              item: route.item,
+              position: route.position,
+            }
+          : target
+            ? itemPlace(snapshot, target)
+            : snapshot);
+      if (enteringReview)
+        setReturnTo({
+          ...here,
+          position: viewer()?.position() ?? here.position,
+        });
+      else if (!route.review_id || scope() !== data.entry?.review.scope)
+        setReturnTo();
       if (route.item && !target)
         notify("This item is no longer on the reading list.");
       if (!restore && !replace) save();
       if (!restore) remember(next, replace);
       dismissSidebar();
       setPreviousBase(undefined);
-      focusNext = true;
+      focusNext =
+        !place() ||
+        !replace ||
+        restore ||
+        document.activeElement?.classList.contains("code") === true;
       batch(() => {
-        if (initial) {
-          setSplit(initial === "split");
-          setChanges(initial === "changes_only");
+        if (layoutSetting) {
+          setSplit(layoutSetting === "split");
+          setChanges(layoutSetting === "changes_only");
         }
+        setShot(exploration);
+        setPending();
+        setWatchError("");
         setView(data);
+        setRendered(initial?.lines || initial?.base_lines ? false : undefined);
         setExpanded(false);
-        setRendered(undefined);
         setReady(false);
         setPlace(next);
         setLastItem(next.item);
@@ -382,7 +443,8 @@ export function App() {
         closePanel();
       });
       document.title = `${revision.title} · Review Master`;
-      request("opened", { review_id: route.review_id }).catch(fail);
+      if (route.review_id && !route.exploration_id)
+        request("opened", { review_id: route.review_id }).catch(fail);
       if (revision.revision > 1) {
         request<View>("get_review", {
           ...snapshot,
@@ -395,10 +457,151 @@ export function App() {
           .catch(fail);
       }
     } catch (error) {
-      fail(error);
-      setLauncher(true);
+      if (navigation === id) {
+        fail(error);
+        if (!view()) setLauncher(true);
+      }
     }
   }
+  async function explore(repo: string) {
+    const id = ++navigation;
+    try {
+      const result = await capture({ repo });
+      if (navigation === id) await open(result);
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function changeSnapshot(next: Comparison, replace = false) {
+    const here = place();
+    if (!here) return;
+    open(
+      {
+        ...next,
+        item: here.item,
+        target: here.target,
+        position: viewer()?.position() ?? here.position,
+      },
+      replace,
+    );
+  }
+  let lastComparison: Comparison | undefined;
+  let lastScope: string | undefined;
+  async function choose(selection: {
+    at?: string;
+    compare?: string | null;
+    restore?: Comparison;
+  }) {
+    const from = snapshot(),
+      id = ++navigation;
+    try {
+      const result = await capture({ from, ...selection });
+      if (id !== navigation || snapshot() !== from) return;
+      lastScope = scope();
+      if (selection.compare === null && compared()) lastComparison = from;
+      else lastComparison = undefined;
+      changeSnapshot({
+        review_id: from.review_id,
+        revision: from.revision,
+        exploration_id: result.exploration_id,
+        base_revision: selection.at
+          ? (from.base_revision ?? undefined)
+          : selection.restore?.base_revision,
+      });
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function toggleComparison() {
+    if (compared()) {
+      lastScope = scope();
+      lastComparison = snapshot();
+      comparison(null);
+    } else if (
+      lastComparison &&
+      lastScope === scope() &&
+      lastComparison.review_id === snapshot().review_id &&
+      lastComparison.revision === snapshot().revision
+    ) {
+      if (shot() || lastComparison.exploration_id)
+        choose({ restore: lastComparison });
+      else changeSnapshot(lastComparison);
+    } else if (review() && !shot() && rev()?.payload.base) comparison();
+    else if (review() && !shot() && num() > 1) comparison(num() - 1);
+    else choose({ compare: "HEAD" });
+  }
+  createEffect(() => {
+    const from = snapshot();
+    const current = shot();
+    const watching = path();
+    if (
+      !current ||
+      ![current.revision.payload.head, current.revision.payload.base].some(
+        (s) => s?.live,
+      )
+    )
+      return;
+    let stopped = false,
+      running = false;
+    const timer = setInterval(async () => {
+      if (
+        running ||
+        document.hidden ||
+        pending() ||
+        comments.visible() ||
+        launcher() ||
+        panel()
+      )
+        return;
+      running = true;
+      try {
+        const id = navigation;
+        const result = await capture({ from, refresh: true, watching });
+        if (stopped || id !== navigation) return;
+        if (result.unchanged) {
+          setWatchError("");
+          return;
+        }
+        setWatchError("");
+        if (result.changed || comments.visible())
+          setPending(result.exploration_id);
+        else
+          changeSnapshot(
+            { ...from, exploration_id: result.exploration_id },
+            true,
+          );
+      } catch (e) {
+        if (!stopped) setWatchError(String(e));
+      } finally {
+        running = false;
+      }
+    }, 2500);
+    onCleanup(() => {
+      stopped = true;
+      clearInterval(timer);
+    });
+  });
+  const locations = locationLists((at, location) => {
+    setChanges(false);
+    if (JSON.stringify(at) !== JSON.stringify(snapshot()))
+      open({ ...at, target: location.target });
+    else {
+      move({ ...at, target: location.target });
+      setRendered(false);
+    }
+  });
+  const search = searchTools(
+    snapshot,
+    path,
+    viewer,
+    compared,
+    locations,
+    () => {
+      setRendered(false);
+      setChanges(false);
+    },
+    fail,
+  );
   function switchTo(n: number) {
     const item = place()?.item;
     open({ review_id: review()?.id, revision: n, item });
@@ -472,6 +675,8 @@ export function App() {
     const compareOn = compared();
     return [
       ...comments.commands(),
+      ...search.commands(),
+      { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
       ...(viewer()?.commands() ?? []),
       {
         name: "Reviews and repositories",
@@ -483,8 +688,17 @@ export function App() {
         key: "[",
         run: () => setSidebar(!sidebar()),
       },
-      { name: "Review summary", key: "i", run: () => setSummary(!summary()) },
-      { name: "Rubric and policy", run: () => modal("policy") },
+      {
+        name: "Review summary",
+        enabled: !!review(),
+        key: "i",
+        run: () => setSummary(!summary()),
+      },
+      {
+        name: "Rubric and policy",
+        enabled: !!review(),
+        run: () => modal("policy"),
+      },
       { name: "Respond", key: "r", run: () => answer(), enabled: canAnswer() },
       { name: "Add item", run: () => modal("add"), enabled: editable() },
       { name: "Next item", key: "j", run: () => step(1) },
@@ -511,17 +725,31 @@ export function App() {
       {
         name: "Toggle comparison",
         key: "d",
-        run: () =>
-          comparison(
-            compareOn
-              ? null
-              : rev()?.payload.base
-                ? undefined
-                : (rev()?.revision ?? 1) - 1,
-          ),
-        enabled: !!rev()?.payload.base || (rev()?.revision ?? 0) > 1,
+        run: toggleComparison,
+        enabled: git(),
       },
-      { name: "Compare with", key: "Shift-d", run: () => compare.focus() },
+      {
+        name: "Choose snapshot",
+        enabled: git(),
+        run: () =>
+          document
+            .querySelector<HTMLButtonElement>('.selector[aria-label="At"]')
+            ?.click(),
+      },
+      {
+        name: "Return to repository",
+        enabled: !!returnTo(),
+        run: () => {
+          const route = returnTo();
+          if (route) open(route);
+        },
+      },
+      {
+        name: "Compare with",
+        key: "Shift-d",
+        run: () => compare?.(),
+        enabled: git(),
+      },
       {
         name: "Toggle split",
         key: "s",
@@ -587,6 +815,7 @@ export function App() {
       modal("commands");
       return;
     }
+    if (!launcher() && !comments.visible() && search.key(e)) return;
     if (e.key === "Escape") {
       if (comments.visible()) {
         comments.close();
@@ -625,14 +854,12 @@ export function App() {
   const num = () => rev()?.revision ?? 1;
   const latest = () => review()?.latest_revision ?? 1;
   const stale = () => num() !== latest();
-  const compareValue = () =>
+  const base = () =>
     place()?.base_revision === undefined
-      ? rev()?.payload.base
-        ? "submitted"
-        : "none"
-      : String(place()?.base_revision ?? "none");
-  const label = (name?: string) =>
-    name?.match(/^[a-f0-9]{40,}$/) ? name.slice(0, 8) : name;
+      ? payload()?.base?.requested
+      : place()?.base_revision
+        ? `Revision ${place()?.base_revision}`
+        : undefined;
   return (
     <div class="app">
       <Show when={view()}>
@@ -662,7 +889,18 @@ export function App() {
               <Show when={review()?.mode === "blocking"}>
                 <span class="badge">Blocking</span>
               </Show>
-              <Show when={stale()}>
+              <Show when={returnTo()}>
+                {(here) => (
+                  <button
+                    class="link"
+                    type="button"
+                    onClick={() => open(here())}
+                  >
+                    Back to repository
+                  </button>
+                )}
+              </Show>
+              <Show when={review() && stale()}>
                 <button
                   type="button"
                   class="link"
@@ -672,48 +910,57 @@ export function App() {
                 </button>
               </Show>
               <div class="spacer" />
-              <button
-                type="button"
-                class="btn"
-                aria-expanded={summary()}
-                onClick={() => setSummary(!summary())}
-              >
-                Summary
-              </button>
-              <Show when={entry()?.held}>
-                <Hold
-                  entry={data().entry}
-                  undo={() => undo(data().entry.review.id)}
-                />
-              </Show>
-              <Show
-                when={canAnswer() && !entry()?.held}
-                fallback={
-                  <Show when={!entry()?.held}>
-                    <span class="response cut">
-                      <Show when={data().response} fallback={review()?.status}>
-                        {(answer) => (
-                          <>
-                            {answer().option.label}{" "}
-                            <Gate option={answer().option} />
-                          </>
-                        )}
-                      </Show>{" "}
-                      · r{num()}
-                    </span>
-                  </Show>
-                }
-              >
-                <div class="answers">
-                  <AnswerButtons view={data()} choose={answer} />
-                </div>
-                <button
-                  type="button"
-                  class="btn compact"
-                  onClick={() => answer()}
-                >
-                  Respond
-                </button>
+              <Show when={reviewing()}>
+                {(reviewData) => (
+                  <>
+                    <button
+                      type="button"
+                      class="btn"
+                      aria-expanded={summary()}
+                      onClick={() => setSummary(!summary())}
+                    >
+                      Summary
+                    </button>
+                    <Show when={entry()?.held}>
+                      <Hold
+                        entry={reviewData().entry}
+                        undo={() => undo(reviewData().entry.review.id)}
+                      />
+                    </Show>
+                    <Show
+                      when={canAnswer() && !entry()?.held}
+                      fallback={
+                        <Show when={!entry()?.held}>
+                          <span class="response cut">
+                            <Show
+                              when={data().response}
+                              fallback={review()?.status}
+                            >
+                              {(answer) => (
+                                <>
+                                  {answer().option.label}{" "}
+                                  <Gate option={answer().option} />
+                                </>
+                              )}
+                            </Show>{" "}
+                            · r{num()}
+                          </span>
+                        </Show>
+                      }
+                    >
+                      <div class="answers">
+                        <AnswerButtons view={reviewData()} choose={answer} />
+                      </div>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        onClick={() => answer()}
+                      >
+                        Respond
+                      </button>
+                    </Show>
+                  </>
+                )}
               </Show>
             </header>
             <div class="workspace" inert={launcher()}>
@@ -726,22 +973,57 @@ export function App() {
                 />
               </Show>
               <aside hidden={!sidebar()}>
-                <Reading
-                  items={items()}
-                  checks={data().checks}
-                  changed={data().revision.changed}
-                  threads={data().threads}
-                  selected={current()?.id}
-                  editable={editable()}
-                  hidden={hidden()}
-                  toggle={() => setHidden(!hidden())}
-                  open={go}
-                  check={check}
-                  remove={remove}
-                  add={() => modal("add")}
-                  rubric={() => modal("policy")}
-                  warning={policyWarning()}
-                />
+                <Show when={!review() && waiting().length}>
+                  <section class="waiting">
+                    <div class="cap">
+                      <span>Waiting reviews</span>
+                    </div>
+                    <For each={waiting()}>
+                      {({ review: r }) => (
+                        <button
+                          type="button"
+                          onClick={() => open({ review_id: r.id })}
+                        >
+                          <span class="cut">{r.title}</span>
+                          {r.mode === "blocking" && (
+                            <span class="badge">Blocking</span>
+                          )}
+                        </button>
+                      )}
+                    </For>
+                  </section>
+                </Show>
+                <Show
+                  when={review() || items().length || shot()?.list_title}
+                  fallback={
+                    <button
+                      class="startList"
+                      type="button"
+                      onClick={() => modal("add")}
+                    >
+                      + Add to reading list
+                    </button>
+                  }
+                >
+                  <Reading
+                    title={!review() ? shot()?.list_title : undefined}
+                    repository={!review()}
+                    items={items()}
+                    checks={data().checks}
+                    changed={data().revision.changed}
+                    threads={data().threads}
+                    selected={current()?.id}
+                    editable={editable()}
+                    hidden={hidden()}
+                    toggle={() => setHidden(!hidden())}
+                    open={go}
+                    check={check}
+                    remove={remove}
+                    add={() => modal("add")}
+                    rubric={() => modal("policy")}
+                    warning={policyWarning()}
+                  />
+                </Show>
                 <Show when={policyWarning()}>
                   <button
                     type="button"
@@ -781,76 +1063,60 @@ export function App() {
                   >
                     {path()?.split("/").join(" / ") ?? "Files"}
                   </button>
-                  <select
-                    aria-label="Revision"
-                    title={rev()?.payload.head.commit ?? ""}
-                    value={num()}
-                    onChange={(e) => switchTo(Number(e.currentTarget.value))}
-                  >
-                    <For
-                      each={Array.from(
-                        { length: latest() },
-                        (_, i) => latest() - i,
-                      )}
+                  <Show when={review()}>
+                    <select
+                      aria-label="Revision"
+                      value={num()}
+                      onChange={(e) => switchTo(Number(e.currentTarget.value))}
                     >
-                      {(n) => (
-                        <option value={n} selected={n === num()}>
-                          r{n}
-                          {n === num()
-                            ? ` · ${label(rev()?.payload.head.requested)}`
-                            : ""}
-                        </option>
-                      )}
-                    </For>
-                  </select>
-                  vs
-                  <select
-                    aria-label="Compare with"
-                    ref={compare}
-                    classList={{ none: !compared() }}
-                    value={compareValue()}
-                    onChange={(e) => {
-                      const value = e.currentTarget.value;
-                      comparison(
-                        value === "none"
-                          ? null
-                          : value === "submitted"
-                            ? undefined
-                            : Number(value),
-                      );
-                    }}
-                  >
-                    <option class="none" value="none">
-                      None
-                    </option>
-                    <Show when={rev()?.payload.base}>
-                      {(base) => (
-                        <option
-                          value="submitted"
-                          selected={compareValue() === "submitted"}
-                        >
-                          {label(base().requested)}
-                        </option>
-                      )}
+                      <For
+                        each={Array.from(
+                          { length: latest() },
+                          (_, i) => latest() - i,
+                        )}
+                      >
+                        {(n) => (
+                          <option value={n} selected={n === num()}>
+                            r{n}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                    <Show when={num() > 1}>
+                      <button
+                        type="button"
+                        onClick={() => comparison(num() - 1)}
+                      >
+                        Previous revision
+                      </button>
                     </Show>
-                    <For
-                      each={Array.from(
-                        { length: num() - 1 },
-                        (_, i) => num() - i - 1,
-                      )}
+                  </Show>
+                  <Selectors
+                    snapshot={snapshot()}
+                    payload={payload() as View["revision"]["payload"]}
+                    git={git()}
+                    base={base()}
+                    choose={choose}
+                    revision={comparison}
+                    focus={() => viewer()?.focus()}
+                    bind={(fn) => {
+                      compare = fn;
+                    }}
+                  />
+                  <Show
+                    when={
+                      review() &&
+                      (shot() || place()?.base_revision !== undefined)
+                    }
+                  >
+                    <button
+                      type="button"
+                      class="link"
+                      onClick={() => comparison()}
                     >
-                      {(n) => (
-                        <option
-                          value={n}
-                          selected={compareValue() === String(n)}
-                        >
-                          {n === num() - 1
-                            ? "Previous revision"
-                            : `Revision ${n}`}
-                        </option>
-                      )}
-                    </For>
-                  </select>
+                      Submitted
+                    </button>
+                  </Show>
                   <div class="spacer" />
                   <Show when={markdown(path())}>
                     <button type="button" onClick={toggleDocument}>
@@ -914,6 +1180,27 @@ export function App() {
                     </button>
                   </div>
                 </Show>
+                <Show when={watchError()}>
+                  <div class="banner">{watchError()}</div>
+                </Show>
+                <Show when={pending()}>
+                  <div class="banner">
+                    Changed on disk{" "}
+                    <button
+                      type="button"
+                      class="link"
+                      onClick={() =>
+                        changeSnapshot(
+                          { ...snapshot(), exploration_id: pending() },
+                          true,
+                        )
+                      }
+                    >
+                      Reload
+                    </button>
+                  </div>
+                </Show>
+                <search.Bar />
                 <Code
                   place={place() as Place}
                   input={input()}
@@ -941,9 +1228,13 @@ export function App() {
                     setPainted(snapshot());
                   }}
                 />
+                <search.Panel />
               </main>
               <Show when={summary()}>
-                <Summary view={data()} close={() => setSummary(false)} />
+                <Summary
+                  view={data() as View}
+                  close={() => setSummary(false)}
+                />
               </Show>
             </div>
             <footer inert={launcher()}>
@@ -951,6 +1242,9 @@ export function App() {
                 <kbd>?</kbd> Commands
               </button>
               <comments.Controls />
+              <button type="button" onClick={() => search.start("all")}>
+                Search
+              </button>
               <button type="button" onClick={() => step(1)}>
                 <kbd>j</kbd> Next
               </button>
@@ -968,17 +1262,17 @@ export function App() {
                 <kbd>e</kbd> Explorer
               </button>
               <span class="cut">
-                {status()} · Revision {num()}
+                {status()} {review() ? ` · Revision ${num()}` : ""}
               </span>
             </footer>
             <comments.Popup />
             <Switch>
               <Match when={panel() === "policy"}>
-                <Policy view={data()} close={closePanel} />
+                <Policy view={data() as View} close={closePanel} />
               </Match>
               <Match when={panel() === "respond"}>
                 <Respond
-                  view={data()}
+                  view={data() as View}
                   option={choice()}
                   close={closePanel}
                   sent={() => {
@@ -986,6 +1280,9 @@ export function App() {
                     refresh().catch(fail);
                   }}
                 />
+              </Match>
+              <Match when={panel() === "finder"}>
+                <Finder snapshot={snapshot()} open={file} close={closePanel} />
               </Match>
               <Match when={panel() === "commands"}>
                 <Palette commands={commands()} close={closePanel} />
@@ -1067,7 +1364,8 @@ export function App() {
       <Show when={launcher()}>
         <Launcher
           inbox={inbox()}
-          active={review()?.id}
+          active={review()?.id ?? shot()?.repo}
+          explore={explore}
           close={() => setLauncher(false)}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}

@@ -1,7 +1,9 @@
-//! Only the store supplies a scope and manifests. No filename from the
-//! browser ever becomes a filesystem path or Git argument.
+//! Viewer reads resolve a saved review or exploration. Only explicit exploration
+//! actions capture new snapshots from paths or revision names.
+mod exploration;
 mod markdown;
 mod rows;
+mod search;
 mod tree;
 
 use crate::Api;
@@ -12,6 +14,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 pub(super) struct Viewer {
+    searches: Arc<tokio::sync::Semaphore>,
     capacity: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
 }
@@ -19,6 +22,7 @@ pub(super) struct Viewer {
 impl Default for Viewer {
     fn default() -> Self {
         Self {
+            searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             cache: Default::default(),
         }
@@ -64,15 +68,7 @@ impl Api {
         let fields = input
             .as_object_mut()
             .ok_or_else(|| invalid("Expected a JSON object"))?;
-        let id = crate::dispatch::review(&fields.remove("review_id").unwrap_or_default())?;
-        let number: u32 = decode(fields.remove("revision").unwrap_or_default())?;
-        let (scope, mut revision) = self.store.subject(id, number).await?;
-        if let Some(base) = fields.remove("base_revision") {
-            revision.payload["base"] = match decode::<Option<u32>>(base)? {
-                None => Value::Null,
-                Some(n) => self.store.subject(id, n).await?.1.payload["head"].take(),
-            };
-        }
+        let (scope, revision) = self.viewer_subject(fields).await?;
         let tree = name == "file_tree";
         let code = self.code.clone();
         let viewer = self.viewer.clone();

@@ -90,6 +90,16 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn with_rows<T>(
+        &self,
+        reader: &Reader,
+        revision: &Revision,
+        path: &str,
+        f: impl FnOnce(&[Row]) -> Result<T>,
+    ) -> Result<T> {
+        f(&self.file(reader, revision, path)?.data.rows)
+    }
+
     fn file(&self, reader: &Reader, revision: &Revision, path: &str) -> Result<Arc<File>> {
         let key = FileKey {
             head: revision.payload["head"]["manifest"]
@@ -275,14 +285,25 @@ impl Cache {
         });
         let mut rows = Vec::new();
         let mut bytes = 0;
+        // A page can begin (and end) inside a run of deletions.
+        let mut last_head = layout[..offset]
+            .iter()
+            .rev()
+            .find_map(|r| r.right?.head)
+            .unwrap_or(0);
         for r in layout.iter().skip(offset).take(limit) {
             if bytes >= 256 * 1024 {
                 break;
             }
             let (a, b) = selected(r);
+            if let Some(line) = r.right.and_then(|v| v.head) {
+                last_head = line;
+            }
             bytes += r.left.map_or(0, |v| v.text.len()) + r.right.map_or(0, |v| v.text.len());
             rows.push(DisplayRow {
                 changed: changed(r),
+                head_anchor: (r.right.is_none() && head.lines > 0)
+                    .then_some((last_head + 1).min(head.lines)),
                 base: r.left.map(|v| base.cell(v, v.base.unwrap(), a)),
                 head: r.right.map(|v| head.cell(v, v.head.unwrap(), b)),
             });
@@ -416,6 +437,8 @@ struct Cell<'a> {
 #[derive(Serialize)]
 struct DisplayRow<'a> {
     changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head_anchor: Option<usize>,
     base: Option<Cell<'a>>,
     head: Option<Cell<'a>>,
 }

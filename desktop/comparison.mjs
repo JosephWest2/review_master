@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export async function reviewComparison(page, repo, agent, path) {
+  const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
+  write("first snapshot");
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    title: "Compare snapshots",
+    items: [{ path }],
+  });
+  for (const text of ["second snapshot", "third snapshot"]) {
+    write(text);
+    agent("revise", { review_id, head: "WORKTREE", notes: text });
+  }
+  write("live edit");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
+  const pick = async (side, name) => {
+    await button(side).click();
+    await page.locator(".picker button").filter({ hasText: name }).first().click();
+  };
+  const compare = (name) => pick("Compare with", name);
+  await page.goto(url);
+  await source("third snapshot").waitFor();
+  await pick("At", "Working tree");
+  await source("live edit").waitFor();
+  await compare("Revision 1");
+  await source("first snapshot").waitFor();
+  assert.ok(await source("live edit").isVisible(), await page.locator(".code").textContent());
+  assert.equal(await source("third snapshot").count(), 0);
+  assert.equal((await button("At").textContent()).trim(), "Working tree");
+  await button("Previous revision").click();
+  await source("second snapshot").waitFor();
+  assert.ok(await source("live edit").isVisible());
+  await page.keyboard.press("d");
+  await source("second snapshot").waitFor({ state: "hidden" });
+  await page.keyboard.press("d");
+  await source("second snapshot").waitFor();
+  assert.ok(await source("live edit").isVisible());
+  assert.equal((await button("Compare with").textContent()).trim(), "Revision 2");
+  write("later edit");
+  await button("Reload").click({ timeout: 12000 });
+  await source("later edit").waitFor();
+  assert.ok(await source("second snapshot").isVisible());
+  for (const text of ["second snapshot", "later edit"]) {
+    await source(text).hover();
+    await page.keyboard.press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(text);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  }
+  const threads = agent("wait", { reviews: [review_id] })
+    .events.filter((e) => e.type === "thread.created")
+    .map((e) => [e.thread.revision, e.thread.original.quote]);
+  assert.deepEqual(threads, [
+    [2, "second snapshot"],
+    [3, "later edit"],
+  ]);
+  await page.locator(".items input").click();
+  await page.locator(".progress").filter({ hasText: "1 of 1" }).waitFor();
+  await pick("At", "main");
+  await source("new value").waitFor();
+  assert.ok(await source("second snapshot").isVisible());
+  assert.equal((await button("Compare with").textContent()).trim(), "Revision 2");
+  await compare("Revision 1");
+  await source("first snapshot").waitFor();
+  assert.ok(await source("new value").isVisible());
+  await compare("Working tree");
+  await source("later edit").waitFor();
+  assert.ok(await source("new value").isVisible());
+  await page.keyboard.press("d");
+  await source("later edit").waitFor({ state: "hidden" });
+  await button("Submitted").click();
+  await source("third snapshot").waitFor();
+  assert.equal((await button("At").textContent()).trim(), "Saved working tree");
+  assert.equal(await page.getByLabel("Revision", { exact: true }).inputValue(), "3");
+  assert.ok(await page.locator(".items input").isChecked());
+  await page.keyboard.press("d");
+  await source("later edit").waitFor();
+  assert.ok(await source("third snapshot").isVisible());
+  agent("withdraw", { review_id });
+}

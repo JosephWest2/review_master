@@ -4,14 +4,56 @@ Use `owner(name, input)` from `/session.js` and read the JSON response. All call
 POSTs to `/owner/{name}`, with the existing exact origin and paired session checks.
 No GET serves code. Errors use the usual `{error:{code,message}}` envelope.
 
-Both code calls take `review_id` and a positive `revision` from the review on screen.
+Tree, row and search requests share a snapshot selector. Use `exploration_id` for an
+exploration. A review takes `review_id` and a positive `revision`. Add `exploration_id` to
+these when looking at a custom comparison in the same repository.
 The default comparison is that revision's submitted base, if any. To compare with
 a previous revision instead, set `base_revision` to its number. Set it to null for
 the head alone. A path is an exact UTF-8 key in these saved snapshots, never a path
 to read from disk. Keep spaces, newlines, backslashes and Unicode as received.
 Do not URL-decode paths or normalize Unicode. Symlinks are listed but cannot be
-opened or traversed. The daemon accepts no browser-supplied repository, manifest,
-object id or Git expression.
+opened or traversed. Reads use daemon-owned manifests and never capture a new snapshot.
+
+## Opening and updating an exploration
+
+- The explicit `explore` action takes an absolute `path` (directory or file) or `repo`,
+  optional one-based `line`, and optional `at` and `compare` revision names. The result
+  contains `exploration_id`. No review, response, Git ref or commit is created.
+- To change selectors pass `from` containing the current snapshot selector. Omitted sides
+  stay fixed. Use `compare: null` for no comparison or `restore` with a previous selector
+  to restore its base. To keep a custom head and compare it with an earlier submission,
+  use the review selector with `base_revision` as `restore`. Keep that number alongside
+  the returned `exploration_id` in the review selector while the base matches. Comments
+  on that side target the earlier revision's head directly, without `exploration_id`.
+  `refs` takes a selector and returns branch and tag names.
+- With `refresh: true`, only live working-tree sides are recaptured. The response has
+  `unchanged: true` or a new id and `changed` indicating whether the file named by
+  `watching` changed on either side. Submitted working trees stay frozen.
+- `get_exploration` takes `exploration_id` and returns `repo`, `git`, the initial `target`,
+  `revision` with the selected sides and repository items, `list_title`, `checks` and
+  `threads`. Only reviews have response options and status. Use `inbox` for waiting reviews.
+- `comment` accepts the same selector, anchor and body as in a review. Repository comments
+  go out immediately. In a custom comparison include the review id and revision to attach
+  the comment to the submission. To add a reading item while exploring, pass `repo` and
+  `exploration_id` to `add_items` so the daemon checks the saved file.
+
+## search
+
+Send a selector and `text` (1–4096 bytes). Optional flags are `case_sensitive`, `word`
+(Unicode word boundaries) and `regex` (Rust regular expressions). With `path`, results
+cover every occurrence in file order, including base-only rows. Without it, results
+cover one hit per matching line on the head. Optional `directory` is a relative directory
+and `changed_only` limits results to changed files. `files_only` streams matching paths
+for Contains. Snapshot searches skip binary, unreadable text, non-regular and oversized
+entries. Files present only on the base are absent from these results.
+
+Read newline-delimited JSON. Each `hits` batch holds objects with `path`, `side`, one-based
+`line` and zero-based Unicode scalar offsets `start` and `end` (exclusive). Across files,
+each object includes a short `preview`. For `files_only` each hit is instead a path string.
+The final record contains `done: true`, `limited` and the number `skipped`. The limits are
+100,000 occurrences within a file and 10,000 matching lines across files. Path-only
+results have no hit cap. Cancel by aborting the request. A failure during streaming,
+including the 30-second search deadline, ends the stream with an `error` string.
 
 ## file_tree
 
@@ -66,7 +108,10 @@ means replacement characters and no parsing. Empty text has zero rows.
 A row has `base` and `head`, each null or a cell, and `changed` (boolean).
 In unified layout draw head when present, otherwise base. Unchanged context has
 both numbers in a comparison. In split layout draw both cells, leaving nulls
-blank. A cell has `line`, `text`, `ending` (LF, CRLF or empty), `selected` and
+blank. A row with only a base cell includes `head_anchor` if the head has any lines.
+It is the head line following the deletion, or the last line for a deletion at the
+end of the file. It keeps the viewer in place when the comparison is hidden.
+A cell has `line`, `text`, `ending` (LF, CRLF or empty), `selected` and
 `tokens`. Each token is `[first,last,class]`, ordered and disjoint. Columns are
 one-based inclusive Unicode scalar positions in text, including tabs as one
 character. In JavaScript use scalar iteration, not UTF-16 indexing. Classes are

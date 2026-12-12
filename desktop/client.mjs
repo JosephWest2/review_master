@@ -241,7 +241,7 @@ Count all three.`,
   const code = find(".code");
   // The second range is far outside the first file_rows response. Click
   // the actual amber pixel, independent of scale and viewport height.
-  const mark = await find(".marks canvas").evaluate((canvas) => {
+  const mark = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
     const { width, height } = canvas;
     const ctx = canvas.getContext("2d");
     const x = width - 5;
@@ -416,9 +416,10 @@ Count all three.`,
   await find('[data-item="pick"] .itemLink').click();
   await button("Remove extra").click();
   await find(".progress").filter({ hasText: "of 3" }).waitFor();
-  await page.getByLabel("Compare with").selectOption("1");
+  await button("Previous revision").click();
   await find('.file[data-path="extra"][data-status=Deleted]').waitFor();
-  await page.getByLabel("Compare with").selectOption("none");
+  await button("Compare with").click();
+  await page.locator(".picker button.none").click();
   await find('.file[data-path="extra"]').waitFor({ state: "detached" });
   assert.equal(await find(".segment").count(), 0);
   await page.setViewportSize({ width: 560, height: 550 });

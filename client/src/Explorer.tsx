@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
 import { Icon } from "./Icon";
+import { search } from "./searchStream";
 import type { FileInfo } from "./viewer/rows";
 
 interface File extends FileInfo {
@@ -69,6 +70,7 @@ export function Explorer(props: {
   const [expanded, setExpanded] = createSignal(true);
   const [panel, setPanel] = createSignal(false);
   const [include, setInclude] = createSignal("");
+  const [contains, setContains] = createSignal("");
   const [exclude, setExclude] = createSignal("");
   const [changed, setChanged] = createSignal(false);
   const [errors, setErrors] = createSignal<Record<string, string>>({});
@@ -176,6 +178,7 @@ export function Explorer(props: {
     };
     // Membership is independent of check-offs and notes.
     const membership = props.membership;
+    const needle = contains();
     const stop = new AbortController();
     const { signal } = stop;
     async function read() {
@@ -183,6 +186,52 @@ export function Explorer(props: {
       const rootNode = branch("", 0);
       rootNode.name = basename(scope);
       let offset: number | null = 0;
+      const files = new Map<string, File>();
+      const matches = new Set<string>();
+      let scanning = !!needle,
+        paging = true,
+        started = false,
+        shown = 0;
+      const publish = () => {
+        if (!started || signal.aborted) return;
+        setRoot(rootNode);
+        setLoaded(shown);
+        setMore(scanning || paging);
+      };
+      function add(file: File) {
+        append(rootNode, file);
+        shown++;
+      }
+      if (needle)
+        search<string>(
+          {
+            ...snapshot,
+            text: needle,
+            files_only: true,
+            changed_only: filters.changed_only,
+          },
+          signal,
+          (paths) => {
+            for (const name of paths) {
+              matches.add(name);
+              const file = files.get(name);
+              if (file) add(file);
+            }
+            publish();
+          },
+        )
+          .then((warning) => {
+            scanning = false;
+            publish();
+            if (warning && !signal.aborted) setFailure(warning);
+          })
+          .catch((error) => {
+            if (!signal.aborted) {
+              scanning = false;
+              publish();
+              setFailure(String(error));
+            }
+          });
       while (offset !== null && !signal.aborted) {
         let page: Page;
         try {
@@ -211,10 +260,11 @@ export function Explorer(props: {
           setCursor(0);
           tree.scrollTop = 0;
           setStart(0);
-          const active = Object.values(filters).filter(Boolean).length;
+          const active =
+            Object.values(filters).filter(Boolean).length + Number(!!needle);
           setErrors(invalid);
           setCount(active);
-          setFailure("");
+          started = true;
           if (!active) setTotal(page.total);
           const omitted = page.omitted.head.count + page.omitted.base.count;
           setWarning(
@@ -223,20 +273,35 @@ export function Explorer(props: {
               .join(" · "),
           );
         }
-        for (const file of page.files) append(rootNode, file);
-        setRoot(rootNode);
-        setLoaded(page.total);
-        setMore(page.next !== null);
-        if (!offset && page.files.length) props.first(page.files[0].path);
+        paging = page.next !== null;
+        if (needle) {
+          for (const file of page.files) {
+            files.set(file.path, file);
+            if (matches.has(file.path)) add(file);
+          }
+          publish();
+        } else {
+          for (const file of page.files) append(rootNode, file);
+          setRoot(rootNode);
+          setLoaded(page.total);
+          setMore(paging);
+        }
+        if (!offset) {
+          const initial = page.files.find(
+            (file) => file.after && file.after.mode !== 0o120000,
+          );
+          if (initial) props.first(initial.path);
+        }
         offset = page.next;
       }
     }
+    setFailure("");
     const delay = setTimeout(
       () =>
         read().catch((e) => {
           if (!signal.aborted) setFailure(String(e));
         }),
-      filters.include || filters.exclude ? 150 : 0,
+      filters.include || filters.exclude || needle ? 100 : 0,
     );
     onCleanup(() => {
       clearTimeout(delay);
@@ -337,6 +402,13 @@ export function Explorer(props: {
         <Show when={errors().exclude}>
           <small role="alert">{errors().exclude}</small>
         </Show>
+        <label>
+          Contains
+          <input
+            value={contains()}
+            onInput={(e) => setContains(e.currentTarget.value)}
+          />
+        </label>
         <div>
           <label>
             <input
@@ -350,6 +422,7 @@ export function Explorer(props: {
           <button
             type="button"
             onClick={() => {
+              setContains("");
               setInclude("");
               setExclude("");
               setChanged(false);

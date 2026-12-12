@@ -1,0 +1,457 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
+import type { Comparison, Interval } from "./api";
+import type { Command } from "./commands";
+import type { LocationList, Locations } from "./locations";
+import { type Hit, search } from "./searchStream";
+import type { Viewer } from "./viewer/target";
+
+function LocationPanel(props: { locations: Locations; close: () => void }) {
+  const { locations: l } = props;
+  let scroller!: HTMLDivElement;
+  const [offset, setOffset] = createSignal(0);
+  const first = () => Math.max(0, offset() - 4);
+  const rows = () => l.list()?.locations ?? [];
+  const visible = createMemo(() => rows().slice(first(), first() + 48));
+  createEffect(() => {
+    const index = l.index();
+    if (!scroller) return;
+    if (index < 0) scroller.scrollTop = 0;
+    else if (
+      index * 28 < scroller.scrollTop ||
+      (index + 1) * 28 > scroller.scrollTop + scroller.clientHeight
+    )
+      scroller.scrollTop = Math.max(0, index * 28 - scroller.clientHeight / 2);
+  });
+  return (
+    <section class="locations" aria-label="Location list">
+      <div class="locationHeader">
+        <strong class="cut">{l.list()?.title}</strong>
+        <span>
+          {l.index() >= 0 ? `${l.index() + 1} / ` : ""}
+          {rows().length}
+        </span>
+        <small>{l.list()?.status}</small>
+        <div class="spacer" />
+        <Show when={l.earlier().length}>
+          <select
+            aria-label="Earlier lists"
+            value=""
+            onChange={(e) => {
+              if (e.currentTarget.value)
+                l.show(l.earlier()[Number(e.currentTarget.value)]);
+              e.currentTarget.value = "";
+            }}
+          >
+            <option value="">Earlier lists</option>
+            <For each={l.earlier()}>
+              {(item, i) => <option value={i()}>{item.title}</option>}
+            </For>
+          </select>
+        </Show>
+        <button
+          type="button"
+          aria-label="Previous location"
+          onClick={() => l.step(-1)}
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          aria-label="Next location"
+          onClick={() => l.step(1)}
+        >
+          ↓ <kbd>F8</kbd>
+        </button>
+        <button
+          type="button"
+          aria-label="Close locations"
+          onClick={props.close}
+        >
+          ×
+        </button>
+      </div>
+      <div
+        class="results"
+        ref={scroller}
+        onScroll={() => setOffset(Math.floor(scroller.scrollTop / 28))}
+      >
+        <div style={{ height: `${rows().length * 28}px` }}>
+          <For each={visible()}>
+            {(hit, i) => {
+              const index = () => first() + i();
+              const range = hit.target.lines?.[0] ?? hit.target.base_lines?.[0];
+              const group = () => hit.group ?? hit.target.path;
+              const showGroup = () =>
+                !i() ||
+                group() !==
+                  (rows()[index() - 1]?.group ??
+                    rows()[index() - 1]?.target.path);
+              return (
+                <button
+                  type="button"
+                  title={[hit.target.path, hit.preview, hit.reason]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  classList={{ chosen: index() === l.index() }}
+                  style={{ top: `${index() * 28}px` }}
+                  onClick={() => l.select(index())}
+                >
+                  <span class="cut">{showGroup() ? group() : ""}</span>
+                  <small>
+                    {range
+                      ? range[0] === range[1]
+                        ? range[0]
+                        : range.join("–")
+                      : ""}
+                  </small>
+                  <code class="cut">{hit.preview}</code>
+                  <span class="cut">{hit.reason}</span>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+type Mode = "file" | "all";
+export function searchTools(
+  snapshot: () => Comparison,
+  path: () => string | undefined,
+  viewer: () => Viewer | undefined,
+  compared: () => boolean,
+  locations: Locations,
+  source: () => void,
+  fail: (e: unknown) => void,
+) {
+  const [mode, setMode] = createSignal<Mode>();
+  const [text, setText] = createSignal("");
+  const [directory, setDirectory] = createSignal("");
+  const [changed, setChanged] = createSignal(false);
+  const [sensitive, setSensitive] = createSignal(false);
+  const [word, setWord] = createSignal(false);
+  const [regex, setRegex] = createSignal(false);
+  const [hits, setHits] = createSignal<Hit[]>([]);
+  const [index, setIndex] = createSignal(-1);
+  const [status, setStatus] = createSignal("");
+  let field: HTMLInputElement | undefined;
+  let version = 0;
+  let results: LocationList | undefined;
+  let pendingStep = 0;
+  function start(next: Mode) {
+    if (next === "file") source();
+    setMode(next);
+    queueMicrotask(() => {
+      field?.focus();
+      field?.select();
+    });
+  }
+  function close() {
+    setMode();
+    viewer()?.focus();
+  }
+  function dismiss() {
+    locations.show();
+    if (mode() === "all") close();
+  }
+  function stepLocation(delta: number) {
+    if (results && results === locations.list() && !results.locations.length)
+      pendingStep = delta;
+    else locations.step(delta);
+  }
+  async function step(delta: number) {
+    if (mode() === "all") {
+      if (results && results === locations.list()) stepLocation(delta);
+      return;
+    }
+    const v = viewer(),
+      n = hits().length;
+    if (!v || !n) return;
+    const i = ((index() < 0 && delta < 0 ? 0 : index()) + delta + n) % n;
+    setIndex(i);
+    const hit = hits()[i];
+    const row = await v.rows.locate(hit.side, hit.line);
+    if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
+    const keep = document.activeElement === field;
+    v.jump(row, hit.side);
+    if (keep) field?.focus();
+  }
+  createEffect(() => {
+    const local = mode() === "file";
+    viewer()?.matches(local ? hits() : [], local ? hits()[index()] : undefined);
+  });
+  createEffect(() => {
+    const kind = mode(),
+      value = text();
+    version++;
+    setHits([]);
+    setIndex(-1);
+    setStatus("");
+    pendingStep = 0;
+    results = undefined;
+    if (!kind || !value) return;
+    const local = kind === "file";
+    const at = snapshot();
+    const input = {
+      ...at,
+      text: value,
+      case_sensitive: sensitive(),
+      word: word(),
+      regex: regex(),
+      path: local ? path() : undefined,
+      directory: local ? "" : directory(),
+      changed_only: !local && compared() && changed(),
+    };
+    if (local && !input.path) return;
+    const stop = new AbortController();
+    const id = version;
+    setStatus("Searching…");
+    // Replace the old hits immediately. Only the request waits for typing to pause.
+    let list: LocationList = {
+      title: `Search · ${value}`,
+      snapshot: at,
+      locations: [],
+      status: "Searching…",
+    };
+    if (!local) {
+      results = list;
+      untrack(() => locations.show(list));
+    }
+    const timer = setTimeout(
+      async () => {
+        const found: Hit[] = [];
+        const update = (next: LocationList) => {
+          if (locations.list() !== list) return;
+          list = next;
+          results = next;
+          locations.update(list);
+          if (pendingStep && list.locations.length) {
+            const delta = pendingStep;
+            pendingStep = 0;
+            locations.step(delta);
+          }
+        };
+        try {
+          const message = await search<Hit>(input, stop.signal, (batch) => {
+            if (id !== version) return;
+            if (local) {
+              found.push(...batch);
+              return;
+            }
+            const entries = batch.map((hit) => ({
+              target: {
+                path: hit.path,
+                lines: [[hit.line, hit.line] as Interval],
+              },
+              preview: hit.preview,
+            }));
+            update({ ...list, locations: list.locations.concat(entries) });
+          });
+          if (id !== version) return;
+          if (local) setHits(found);
+          else
+            update({
+              ...list,
+              status: message || (!list.locations.length ? "No matches" : ""),
+            });
+          setStatus(local ? message : "");
+        } catch (e) {
+          if (!stop.signal.aborted) {
+            setStatus(String(e));
+            if (!local) update({ ...list, status: "Search stopped" });
+          }
+        }
+      },
+      local ? 0 : 25,
+    );
+    onCleanup(() => {
+      clearTimeout(timer);
+      stop.abort();
+      if (local || list !== locations.list()) return;
+      if (!text()) locations.show();
+      else if (list.status === "Searching…")
+        locations.update(
+          list.locations.length
+            ? { ...list, status: "Search stopped" }
+            : undefined,
+        );
+    });
+  });
+  function key(e: KeyboardEvent) {
+    if (e.key === "F8" && locations.list()) {
+      e.preventDefault();
+      stepLocation(e.shiftKey ? -1 : 1);
+      return true;
+    }
+    if (e.key === "Escape" && mode()) {
+      e.preventDefault();
+      close();
+      return true;
+    }
+    if (
+      e.key === "Enter" &&
+      mode() &&
+      (e.target === field ||
+        (mode() === "file" &&
+          e.target instanceof HTMLElement &&
+          e.target.closest(".code")))
+    ) {
+      e.preventDefault();
+      step(e.shiftKey ? -1 : 1).catch(fail);
+      return true;
+    }
+    return false;
+  }
+  const commands = (): Command[] => [
+    {
+      name: "Search in the file",
+      key: "Ctrl-f",
+      enabled: !!path(),
+      run: () => start("file"),
+    },
+    {
+      name: "Search in all files",
+      key: "Ctrl-Shift-f",
+      run: () => start("all"),
+    },
+    {
+      name: "Next location",
+      key: "F8",
+      enabled: !!locations.list(),
+      run: () => locations.step(1),
+    },
+    {
+      name: "Previous location",
+      key: "Shift-F8",
+      enabled: !!locations.list(),
+      run: () => locations.step(-1),
+    },
+    {
+      name: "Recall last location list",
+      enabled: !!locations.earlier().length,
+      run: () => {
+        close();
+        locations.show(locations.earlier()[0]);
+      },
+    },
+  ];
+  const Bar = () => (
+    <Show when={mode()}>
+      <div class="findBar">
+        <button
+          type="button"
+          aria-pressed={mode() === "file"}
+          disabled={!path()}
+          onClick={() => start("file")}
+        >
+          File
+        </button>
+        <button
+          type="button"
+          aria-pressed={mode() === "all"}
+          onClick={() => start("all")}
+        >
+          All files
+        </button>
+        <input
+          ref={field}
+          aria-label={
+            mode() === "file" ? "Search in the file" : "Search in all files"
+          }
+          placeholder="Find…"
+          value={text()}
+          onInput={(e) => setText(e.currentTarget.value)}
+        />
+        <button
+          type="button"
+          aria-label="Match case"
+          title="Match case"
+          aria-pressed={sensitive()}
+          onClick={() => setSensitive(!sensitive())}
+        >
+          Aa
+        </button>
+        <button
+          type="button"
+          aria-label="Whole word"
+          title="Whole word"
+          aria-pressed={word()}
+          onClick={() => setWord(!word())}
+        >
+          ab
+        </button>
+        <button
+          type="button"
+          aria-label="Regular expression"
+          title="Regular expression"
+          aria-pressed={regex()}
+          onClick={() => setRegex(!regex())}
+        >
+          .*
+        </button>
+        <Show
+          when={mode() === "all"}
+          fallback={
+            <>
+              <span>
+                {index() + 1} / {hits().length}
+              </span>
+              <button
+                type="button"
+                aria-label="Previous match"
+                onClick={() => step(-1).catch(fail)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                aria-label="Next match"
+                onClick={() => step(1).catch(fail)}
+              >
+                ↓
+              </button>
+            </>
+          }
+        >
+          <input
+            aria-label="Directory"
+            placeholder="Directory"
+            value={directory()}
+            onInput={(e) => setDirectory(e.currentTarget.value)}
+          />
+          <label>
+            <input
+              type="checkbox"
+              disabled={!compared()}
+              checked={compared() && changed()}
+              onChange={(e) => setChanged(e.currentTarget.checked)}
+            />{" "}
+            Changed files
+          </label>
+        </Show>
+        <small class="cut" title={status()}>
+          {status()}
+        </small>
+        <button type="button" aria-label="Close search" onClick={close}>
+          ×
+        </button>
+      </div>
+    </Show>
+  );
+  const Panel = () => (
+    <Show when={locations.list()}>
+      <LocationPanel locations={locations} close={dismiss} />
+    </Show>
+  );
+  return { commands, start, Bar, Panel, key };
+}

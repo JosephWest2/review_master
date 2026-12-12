@@ -411,6 +411,7 @@ fn missing_objects_shallow_unrelated_and_empty_diffs() {
             .to_string()
             .contains("shallow")
     );
+    assert_eq!(r.reader.capture("HEAD").unwrap()["commit"], head);
     fs::remove_file(r.path.join(".git/shallow")).unwrap();
     let blob = r.git(&["rev-parse", "HEAD:b"]);
     fs::remove_file(

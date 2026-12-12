@@ -91,9 +91,9 @@ permission also show a desktop notification. The viewer never asks for that perm
 ### The review client
 
 The same client runs at the paired browser origin and inside the desktop window.
-`l` opens the launcher. The repositories column filters reviews. Directory exploration,
-branch and tag navigation and content search come with the exploration tools. The review
-pickers show saved revisions, the submitted comparison, earlier revisions and **None**.
+`l` opens the launcher. The repositories column filters reviews. Use `rvw .` to explore a
+repository or a plain directory. In a review, *Revision* chooses the submission to read.
+*At* and *Compare with* change the code shown alongside it.
 Changing a comparison leaves the review and its reading requirements intact. When a newer
 revision arrives you can open it from the header or continue where you are. A live update
 leaves a response you are typing, code focus and scroll position alone.
@@ -134,14 +134,26 @@ COMPARE WITH
 - *None* at the top of the second picker's menu, which shows the code as it is with no diff. It
   is in a different colour from the branch names, in the menu and in the picker, so that it is
   not taken for a branch called "None";
-- the branch names, and nothing else. There are no descriptions, no commit ids and no groups.
+- *Working tree* and the local branch names. In a review, *Compare with* also offers earlier
+  revisions.
 
-Anything that is not a branch is reached by typing: the search also finds tags and commit ids
-(proposed). An agent can set either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
+Type to find a tag or enter a commit id or expression such as `HEAD~1`. An agent can set
+either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
 
 Changing either one changes what the diff layer shows and nothing else. The file stays open at the
 same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
-they were. One key turns the comparison off and on, for a quick look at the code without the diff.
+they were. Press `d` to hide the comparison and again to restore it. Without a previous
+comparison, exploration compares with `HEAD`.
+
+When the base file changes or the comparison is hidden, the viewer keeps the active line
+in place using the head side of its row. If that row has no head line or the target is
+off screen, the first visible head line stays in place. If the whole view shows deletions,
+the viewer uses the next head line, or the last one at the end of the file.
+
+In a review, *Saved working tree* is the snapshot taken at submission. Choose *Working tree*
+to follow edits on disk. Choosing an earlier revision in *Compare with* or pressing
+*Previous revision* changes only the base to that revision’s saved head. The selection
+in *At* stays in place. *Submitted* restores both sides of the selected submission.
 
 Opening a directory with no review, `rvw .`, starts with the working tree and no comparison.
 It is meant to be as habitual as opening an editor in a directory. A directory that is not in a git
@@ -157,16 +169,15 @@ An agent can set both, in the window you have open, through `show`
 ([mcp-api.md](mcp-api.md#show-and-annotate)). What is fixed is that there is one viewer and that
 the comparison is optional.
 
-*(Proposed, the rest of this section.)*
-
 **With no review open**, the layout is the same with less in it. The header shows the repository
 and the two selectors, and no options. The left panel shows the file explorer. Where a review's
-reading list would be, it shows the reviews waiting on this repository, if there are any. The marks
+reading list would be, it shows the reviews waiting on this repository and any repository
+reading list. You can start that list by adding an item. The marks
 strip shows comments and annotations on the open file.
 
 **Opening a review from there does not leave the window.** The reading list and the options
 appear, the comparison changes to the review's, and a file that is in both stays open at the same
-place. Leaving the review puts the repository back as you had it. So a review is something you
+place. *Back to repository* restores your file, position, focus and comparison. So a review is something you
 step into from a repository you are already reading, as well as something you open from the queue.
 
 ## Reading list
@@ -263,6 +274,7 @@ The details below are proposed:
 - Contains is the daemon's [search in all files](#finding-things) with a different result: it
   narrows the tree, where the search lists the matching lines. It looks in the snapshot you are
   looking at, so a deleted file never matches, and the tree fills in as files are found.
+  It finds literal text without regard to case, independently of the search bar options.
 - With no comparison, Changed only is greyed out.
 - The filters narrow the explorer only. The reading list and the file finder are not affected.
 - The filters stay as they are when you open another file or change either picker.
@@ -457,7 +469,13 @@ only tools for it, and each opens with one key.
 Search in the file is the viewer's own and not the browser's, because the viewer draws only the
 rows on screen and the browser's search would miss the rest. Search in all files runs in the daemon
 over the snapshot, so it finds what is in the commit you are looking at, whether or not that commit
-is checked out. It is the same search the assistant uses.
+is checked out. By default both searches ignore case. Regular expressions match within
+a line. In the open file, each occurrence counts, including those on removed lines.
+Across files, each matching line in the selected snapshot appears once. Editing the query
+replaces the results immediately. Pressing `Enter` or `F8` before the first matches arrive
+steps into the new results when they appear. Changing or closing the query cancels that
+pending jump. A directory limits results to the subtree at that relative path. The status shows
+skipped files and result limits. The file finder looks through the whole selected snapshot.
 
 **The symbols list** is every function, type and method in the open file, in file order and nested
 as the code is. It is hidden until you ask for it, and then it stays open in the right panel as
@@ -483,7 +501,8 @@ entry from anywhere (`F8` and `Shift-F8`), so you can walk a list while your att
 code.
 
 Where-used, search in all files and the assistant all fill this one panel. A list stays until it is
-replaced, and earlier lists can be recalled.
+replaced. *Earlier lists* recalls up to eight previous lists in this window. The command
+palette can also reopen the last one. Each entry opens the snapshot it came from.
 
 ### Why a custom viewer
 

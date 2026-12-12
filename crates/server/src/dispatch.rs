@@ -206,7 +206,7 @@ impl Api {
         result
     }
 
-    async fn scope(&self, path: &str, action: Action) -> Result<String> {
+    pub(crate) async fn scope(&self, path: &str, action: Action) -> Result<String> {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(invalid("Send an absolute repository path to the daemon"));
@@ -307,6 +307,9 @@ impl Api {
         let db = &self.store;
         let key = decode(v["key"].clone())?;
         let scope = match v["repo"].as_str() {
+            Some(path) if op.action == List && v["open_threads"] == true => {
+                self.scope(path, GetList).await?
+            }
             Some(path) => self.scope(path, op.action).await?,
             None => String::new(),
         };
@@ -539,6 +542,29 @@ impl Api {
                 .settings_operation(op, format!("browser:{}", browser.id()), v)
                 .await;
         }
+        if action == "comment" && v.get("exploration_id").is_some() {
+            return self.exploration_comment(v).await;
+        }
+        if action == "explore" {
+            return self.explore(v).await;
+        }
+        if action == "get_exploration" {
+            return self
+                .get_exploration(&decode::<String>(v["exploration_id"].take())?)
+                .await;
+        }
+        if action == "refs" {
+            let (repo, _) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
+            let code = self.code.clone();
+            return tokio::task::spawn_blocking(move || {
+                let reader = code
+                    .reader(&repo)
+                    .map_err(|_| invalid("Cannot open repository"))?;
+                Ok(json!(reader.refs()?))
+            })
+            .await
+            .map_err(|_| Error::Panic)?;
+        }
         if action == "inbox" {
             let (queue, history) = self.store.inbox().await?;
             return Ok(
@@ -586,6 +612,26 @@ impl Api {
             };
             if action == "add_items" {
                 unpack_items(&mut v)?;
+                if let Some(value) = v.get("exploration_id") {
+                    let shot = self.exploration(&decode::<String>(value.clone())?).await?;
+                    if !matches!(&target, Target::Scope {scope,..} if *scope==shot.repo) {
+                        return Err(invalid("Choose this repository's reading list"));
+                    }
+                    let revision = core::Revision {
+                        payload: shot.payload,
+                        ..Default::default()
+                    };
+                    let items = self
+                        .store
+                        .add_exploration_items(
+                            decode(v["key"].take())?,
+                            shot.repo,
+                            decode(v["items"].take())?,
+                            revision,
+                        )
+                        .await?;
+                    return Ok(json!({"items":items}));
+                }
                 let added = self
                     .store
                     .add_own_items(decode(v["key"].take())?, target, decode(v["items"].take())?)
@@ -645,9 +691,21 @@ impl Api {
             return Ok(json!({"received":true}));
         }
         if action == "get_review" {
-            return Ok(json!(
-                self.store.view(id, decode(v["revision"].take())?).await?
-            ));
+            let mut view = self.store.view(id, decode(v["revision"].take())?).await?;
+            if let Some(value) = v.get("exploration_id") {
+                let shot = self.exploration(&decode::<String>(value.clone())?).await?;
+                if shot.repo != view.entry.review.scope {
+                    return Err(invalid("Choose this review's repository"));
+                }
+                let to = core::Revision {
+                    payload: shot.payload,
+                    ..Default::default()
+                };
+                view.threads = self
+                    .mapped_threads(&shot.repo, &to, view.threads, Some(&view.revision))
+                    .await?;
+            }
+            return Ok(json!(view));
         }
         let revision = decode(v["revision"].take())?;
         match action {

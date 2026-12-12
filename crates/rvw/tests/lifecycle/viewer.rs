@@ -179,6 +179,10 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
     assert_eq!(first["head"]["words"], first["base"]["words"]);
     assert_eq!(row("unified", 1)["base"], first["base"]);
     assert_eq!(row("unified", 3)["head"], first["head"]);
+    // Each one-row page inside the deletion points to the same head line.
+    assert_eq!(row("unified", 1)["head_anchor"], 2);
+    assert_eq!(row("unified", 2)["head_anchor"], 2);
+    assert!(first.get("head_anchor").is_none());
     assert_eq!(row("unified", 2)["base"]["words"], json!([[12, 12]]));
     assert_eq!(row("unified", 4)["head"]["words"], json!([[12, 13]]));
     for (layout, offset) in [("split", 0), ("unified", 5), ("split", 3)] {
@@ -322,4 +326,110 @@ fn first_screen() {
         "5,000 lines, 80 rows, cold {cold:?}, cached median {:?}",
         warm[5]
     );
+}
+
+#[test]
+fn exploration_reads_are_immutable_and_comments_follow_their_quotes() {
+    let h = Home::repo();
+    let root = h.root.path().join("repo");
+    let file = root.join("new.txt");
+    fs::write(&file, "alpha\n梨 slice\nbeta\n").unwrap();
+    h.rvw(&["list"]);
+    let opened = h.owner("explore", json!({"path":file,"line":2,"compare":"HEAD"}));
+    let id = &opened["exploration_id"];
+    let shot = json!({"exploration_id":id});
+    let get = || h.owner("get_exploration", shot.clone());
+    let first = get();
+    assert_eq!(first["target"], json!({"path":"new.txt","lines":[[2,2]]}));
+    assert!(first.get("entry").is_none());
+    assert!(
+        first["revision"]["payload"]["head"]
+            .get("manifest")
+            .is_none()
+    );
+    assert_eq!(h.owner("inbox", json!({}))["queue"], json!([]));
+    assert!(!root.join(".git/refs/review-master").exists());
+    fs::write(&file, "prefix\nalpha\n梨 slice\nbeta\n").unwrap();
+    let count = || fs::read_dir(h.data().join("explorations")).unwrap().count();
+    let n = count();
+    assert_eq!(get(), first);
+    let page = h.owner("file_rows", json!({"exploration_id":id,"path":"new.txt"}));
+    assert_eq!(page["rows"][1]["head"]["text"], "梨 slice");
+    assert_eq!(count(), n);
+    h.owner("comment",json!({"exploration_id":id,"anchor":{"path":"new.txt","side":"head","lines":[2,2],"columns":[1,1]},"body":"Fruit"}));
+    let listed = h.rvw(&["list", "--open-threads"]);
+    let thread = &listed["threads"][0];
+    assert!(thread["review"].is_null());
+    assert_eq!(thread["original"]["quote"], "梨");
+    assert_eq!(
+        thread["original"]["data"]["content_id"],
+        page["after"]["id"]
+    );
+    let updated = h.owner(
+        "explore",
+        json!({"from":shot,"refresh":true,"watching":"new.txt"}),
+    );
+    assert_eq!(updated["changed"], true);
+    let read = |v: &Value| {
+        h.owner(
+            "get_exploration",
+            json!({"exploration_id":v["exploration_id"]}),
+        )
+    };
+    assert_eq!(
+        read(&updated)["threads"][0]["anchor"]["data"]["lines"],
+        json!([3, 3])
+    );
+    assert_eq!(
+        get()["threads"][0]["anchor"]["data"]["lines"],
+        json!([2, 2])
+    );
+    fs::write(file, "replacement\n").unwrap();
+    let final_shot = h.owner("explore", json!({"repo":root}));
+    assert_eq!(read(&final_shot)["threads"][0]["outdated"], true);
+    assert_eq!(h.rvw(&["list"])["reviews"], json!([]));
+    h.owner_status("file_tree", json!({"repo":root,"at":"WORKTREE"}), 400);
+    h.owner_status("get_exploration", json!({"exploration_id":"missing"}), 400);
+}
+
+#[test]
+fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
+    let h = Home::repo();
+    h.rvw(&["list"]);
+    let dir = h.root.path().join("plain");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("file"), "plain").unwrap();
+    let result = h.owner("explore", json!({"repo":dir}));
+    let id = &result["exploration_id"];
+    h.owner_status("explore", json!({"repo":dir,"compare":"HEAD"}), 400);
+    h.owner("comment",json!({"exploration_id":id,"anchor":{"path":"file","side":"head","lines":[1,1]},"body":"Check me"}));
+    h.owner(
+        "add_items",
+        json!({"repo":dir,"exploration_id":id,"items":[{"path":"file","id":"first"}]}),
+    );
+    let view = h.owner("get_exploration", json!({"exploration_id":id}));
+    assert_eq!(view["git"], false);
+    let item = &view["revision"]["items"][0];
+    assert_eq!(item["added_by"]["by"], "human");
+    h.owner(
+        "check_item",
+        json!({"repo":dir,"item":"first","target":item["target"],"read":true}),
+    );
+    let dir = dir.to_str().unwrap();
+    let list = h.rvw(&["list", "--repo", dir, "--open-threads"]);
+    assert_eq!(list["threads"][0]["original"]["quote"], "plain");
+    h.rvw(&[
+        "reading-list",
+        "set",
+        "--repo",
+        dir,
+        "--title",
+        "Tour",
+        "--items",
+        "[]",
+    ]);
+    let view = h.owner("get_exploration", json!({"exploration_id":id}));
+    assert_eq!(view["revision"]["items"][0], *item);
+    assert!(view["checks"]["first"].is_object());
+    assert_eq!(view["list_title"], "Tour");
 }

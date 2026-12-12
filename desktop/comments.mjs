@@ -294,8 +294,7 @@ export async function browserComments(page, { agent, review, path, common, remov
   assert.equal(events.at(-1).thread.anchor.data, null);
   assert.equal(events.at(-1).thread.comments[0].body, "Whole review");
   assert.ok(events.every((e) => !("intent" in e.thread)));
-  // Leave the queue and the saved wrap preference ready for the next review.
-  agent("withdraw", { review_id: review.review_id });
+  // Restore the saved wrap preference before exploring the repository.
   if (await code.evaluate((el) => el.classList.contains("wrap"))) {
     await code.focus();
     await press("y");

@@ -119,7 +119,9 @@ export function Blurb(props: {
               <Show when={t().intent}>
                 Original label · {t().intent?.replaceAll("_", " ")}
               </Show>
-              <Show when={t().outdated}>Outdated · r{t().revision}</Show>
+              <Show when={t().outdated}>
+                Outdated{t().revision ? ` · r${t().revision}` : ""}
+              </Show>
               <div class="spacer" />
               <Show when={published() && props.active}>
                 <Show when={t().state !== "resolved"}>

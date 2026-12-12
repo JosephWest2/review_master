@@ -1,5 +1,6 @@
 import type { Side } from "../api";
 import type { Position } from "../navigation";
+import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
@@ -16,6 +17,7 @@ interface Options {
   wrap: boolean;
   start: number;
   position?: Position;
+  active?: number;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
 }
@@ -49,9 +51,14 @@ export function renderCode(
     parseFloat(getComputedStyle(host).lineHeight),
     wrap,
   );
-  let active = options.start,
-    side: Side = options.position?.side ?? (page.after ? "head" : "base"),
-    column = 1;
+  const restored =
+    options.active !== undefined ? options.position?.active : undefined;
+  let active = options.active ?? options.start,
+    side: Side =
+      restored?.side ??
+      options.position?.side ??
+      (page.after ? "head" : "base"),
+    column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: { x: number; y: number } | undefined;
   let fetching = false,
@@ -61,6 +68,7 @@ export function renderCode(
   let nameTarget = false;
   let origin: typeof pointer;
   const rail = strip(marks, page, jump);
+  const find = findLayer(marks, rows, lines);
   const markers = markerLayer(
     marks,
     rows,
@@ -87,15 +95,49 @@ export function renderCode(
     host.focus({ preventScroll: true });
   }
   function position() {
-    const row = heights.row(host.scrollTop);
+    const current = visible(active) ? rows.data.get(active) : undefined;
+    const selected = current?.[side];
+    const top = host.scrollTop;
+    const bottom = top + host.clientHeight;
+    // A page above the visible rows may still be in flight.
+    let row = heights.row(top);
+    while (row < total && heights.top(row) < bottom && !rows.data.has(row))
+      row++;
+    if (row >= total || heights.top(row) >= bottom) return;
     const data = rows.data.get(row);
     const cell = data?.head ?? data?.base;
+    // A deletion may disappear with the base. Keep the first visible head
+    // line at its measured offset, even when nothing is targeted.
+    let headAnchor = data?.head_anchor;
+    let headOffset: number | undefined;
+    if (headAnchor !== undefined) {
+      for (let i = row + 1; i < total && heights.top(i) < bottom; i++) {
+        const head = rows.data.get(i)?.head;
+        if (head) {
+          headAnchor = head.line;
+          headOffset = top - heights.top(i);
+          break;
+        }
+      }
+    }
     if (cell)
       return {
         line: cell.line,
         side: data?.head ? ("head" as const) : ("base" as const),
-        offset: host.scrollTop - heights.top(row),
+        baseId: page.before?.id,
+        headAnchor,
+        headOffset,
+        offset: top - heights.top(row),
         left: host.scrollLeft,
+        active: selected
+          ? {
+              side,
+              line: selected.line,
+              column,
+              offset: top - heights.top(active),
+              headLine: current?.head?.line,
+            }
+          : undefined,
       };
   }
   function selectionAt(row: number) {
@@ -232,6 +274,7 @@ export function renderCode(
     if (dirty) {
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
       if (selection) shade(rows, lines, selection);
+      find.paint();
     }
     rail.move(top, bottom);
     if (pinned && !visible(active)) pinned = false;
@@ -606,7 +649,11 @@ export function renderCode(
     rail.draw();
   }
   size();
-  host.scrollTop = heights.top(active) + (options.position?.offset ?? 0);
+  // A different base can insert or remove an entire hunk above the
+  // visible target, even when both views show a comparison.
+  host.scrollTop = restored
+    ? heights.top(active) + restored.offset
+    : heights.top(options.start) + (options.position?.offset ?? 0);
   host.scrollLeft = options.position?.left ?? 0;
   draw();
   let width = host.clientWidth;
@@ -634,6 +681,7 @@ export function renderCode(
     rect,
     commands,
     markers: markers.update,
+    matches: find.show,
     jump,
     focus,
     target,
@@ -641,6 +689,7 @@ export function renderCode(
     position,
     change,
     destroy() {
+      find.clear();
       controller.abort();
       observer.disconnect();
       cancelAnimationFrame(frame);

@@ -30,7 +30,7 @@ impl Store {
     pub async fn repositories(&self) -> Result<Vec<String>> {
         self.run(|db| {
             let mut q = db.sql.prepare(
-                "SELECT scope FROM reviews UNION SELECT scope FROM reading_lists ORDER BY scope",
+                "SELECT name AS scope FROM scopes UNION SELECT scope FROM reviews UNION SELECT scope FROM reading_lists ORDER BY scope",
             )?;
             Ok(q.query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?)

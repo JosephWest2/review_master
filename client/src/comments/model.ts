@@ -1,9 +1,4 @@
-import {
-  type Interval,
-  type ListDestination,
-  request,
-  type Side,
-} from "../api";
+import { type Comparison, type Interval, request, type Side } from "../api";
 import { selectedRange, type Viewer } from "../viewer/target";
 
 export type Anchor = {
@@ -26,7 +21,7 @@ interface Location {
 }
 export interface Thread {
   id: string;
-  revision: number;
+  revision: number | null;
   state: "open" | "resolved" | "addressed" | "declined";
   claimed_by: string | null;
   addressed_in: number | null;
@@ -63,11 +58,7 @@ export function commentTarget(viewer: Viewer, selection = viewer.selected()) {
   return { anchor, row };
 }
 
-export function post(
-  destination: ListDestination,
-  anchor: Anchor,
-  body: string,
-) {
+export function post(destination: Comparison, anchor: Anchor, body: string) {
   return request<{ thread_id: string }>("comment", {
     ...destination,
     anchor,

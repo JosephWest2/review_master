@@ -5,6 +5,16 @@ export interface Position {
   line: number;
   offset?: number;
   left?: number;
+  baseId?: string;
+  headAnchor?: number;
+  headOffset?: number;
+  active?: {
+    side: Side;
+    line: number;
+    column: number;
+    offset: number;
+    headLine?: number;
+  };
 }
 export interface Place extends Comparison {
   item?: string;
@@ -17,6 +27,8 @@ export function itemPlace(snapshot: Comparison, item: Item): Place {
 }
 
 export function link(): Partial<Place> {
+  const exploration_id = /^#explore=([a-f0-9]{64})$/.exec(location.hash)?.[1];
+  if (exploration_id) return { exploration_id };
   const match = /^\/r\/(rv_[a-f0-9]+)(?:\/([a-zA-Z0-9_-]+))?$/.exec(
     location.pathname,
   );
@@ -24,7 +36,9 @@ export function link(): Partial<Place> {
 }
 
 export function remember(place: Place, replace = false) {
-  const url = `/r/${place.review_id}${place.item ? `/${place.item}` : ""}`;
+  const url = !place.review_id
+    ? `/#explore=${place.exploration_id}`
+    : `/r/${place.review_id}${place.item ? `/${place.item}` : ""}`;
   if (replace) history.replaceState(place, "", url);
   else history.pushState(place, "", url);
 }

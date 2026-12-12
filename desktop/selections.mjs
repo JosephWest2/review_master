@@ -8,11 +8,16 @@ const common = rows.with(2, "changed 3");
 const large = (side) =>
   Array.from({ length: 2000 }, (_, i) => `${i >= 100 && i < 1100 ? side : "row"} ${i + 1}`);
 
+// Keep the labels document first when the same repository opens in the explorer.
 export function selectionFiles(side) {
+  const offset = Array.from({ length: 1000 }, (_, i) => `stable ${i + 1}`);
+  if (side === "base")
+    offset.splice(300, 0, ...Array.from({ length: 350 }, (_, i) => `removed ${i + 1}`));
   return {
-    "changes.txt": large(side),
-    "deletions.txt": side === "base" ? extra : common,
-    "additions.txt": side === "head" ? extra : common,
+    "selection-changes.txt": large(side),
+    "selection-deletions.txt": side === "base" ? extra : common,
+    "selection-additions.txt": side === "head" ? extra : common,
+    "selection-offset.txt": offset,
   };
 }
 
@@ -54,14 +59,14 @@ export async function browserSelections(page, { agent, review }) {
       }
 
       // Neither copy nor a visit to the last page should be necessary.
-      await open("changes.txt");
+      await open("selection-changes.txt");
       await press("z");
       await code.locator("#row-0").filter({ hasText: "row 98" }).waitFor();
       await jump(side, layout === "unified" && side === "base" ? 101 : 99);
       await press("Control+a");
       await check("collapsed", side, [98, 1103], large(side).slice(97, 1103).join("\n"));
 
-      await open(side === "base" ? "deletions.txt" : "additions.txt");
+      await open(side === "base" ? "selection-deletions.txt" : "selection-additions.txt");
       const source = code.locator(".source").filter({ hasText: bidi });
       for (const [word, column] of [
         ["עולם", 12],

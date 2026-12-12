@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { Markdown } from "./Markdown";
-import type { Place } from "./navigation";
+import type { Place, Position } from "./navigation";
 import { renderCode } from "./viewer/render";
 import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
@@ -83,7 +83,8 @@ export function Code(props: {
       return;
     }
     setMessage("Opening…");
-    const file = openRows(input);
+    let file = openRows(input);
+    let droppedRange = false;
     async function show(page: Page) {
       if (!current || !input) return;
       const language = page.head.language ?? page.base.language ?? "Text";
@@ -126,10 +127,43 @@ export function Code(props: {
         return;
       }
       let start = page.offset;
-      const pos = place.position;
-      if (pos && page[pos.side].lines >= pos.line) {
-        start = (await file.locate(pos.side, pos.line)) ?? start;
+      let pos: Position | undefined =
+        droppedRange && page.head.lines
+          ? { side: "head", line: 1 }
+          : place.position;
+      if (pos && page.head.lines && pos.baseId !== page.before?.id) {
+        // Base coordinates belong to one blob. Only carry an active cell
+        // across to the head if it was on the same display row.
+        const active = pos.active;
+        if (active?.side === "base")
+          pos = {
+            ...pos,
+            active: active.headLine
+              ? { ...active, side: "head", line: active.headLine, column: 1 }
+              : undefined,
+          };
+        if (pos.side === "base")
+          pos = {
+            ...pos,
+            side: "head",
+            line: pos.headAnchor ?? pos.line,
+            offset: pos.headOffset ?? 0,
+          };
+      }
+      if (pos && page[pos.side].lines) {
+        start =
+          (await file.locate(
+            pos.side,
+            Math.min(pos.line, page[pos.side].lines),
+          )) ?? start;
         await file.ensure(start, start + 1);
+      }
+      const active = pos?.active;
+      let row: number | undefined;
+      if (active && active.line <= page[active.side].lines) {
+        row = await file.locate(active.side, active.line);
+        if (row !== undefined && !file.data.has(row))
+          await file.ensure(row, row + 1);
       }
       if (!current) return;
       setMessage("");
@@ -138,18 +172,41 @@ export function Code(props: {
         wrap,
         start,
         position: pos,
+        active: row,
         fail: props.fail,
         report: (line, side) =>
           props.report(`${language} · ${side} line ${line}`),
       });
       props.viewer(viewer);
     }
-    file.ready.then(show).catch((error) => {
-      if (current) {
-        setMessage(String(error));
-        props.ready();
-      }
-    });
+    file.ready
+      .catch((error) => {
+        if (
+          current &&
+          input.exploration_id &&
+          (input.lines || input.base_lines) &&
+          error.message === "Range is outside the file"
+        ) {
+          props.fail(
+            "This range is no longer in the file. Showing the whole file.",
+          );
+          droppedRange = true;
+          file = openRows({
+            ...input,
+            lines: undefined,
+            base_lines: undefined,
+          });
+          return file.ready;
+        }
+        throw error;
+      })
+      .then(show)
+      .catch((error) => {
+        if (current) {
+          setMessage(String(error));
+          props.ready();
+        }
+      });
   });
   return (
     <>
