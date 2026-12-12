@@ -317,14 +317,14 @@ PCSS = """
 .msg.ai b{display:block;font-size:11px;color:#4fd6be;margin-bottom:2px}.msg u{color:#82aaff;text-underline-offset:2px}
 .did{align-self:flex-start;font-size:11px;border:1px solid #2c7d72;color:#4fd6be;border-radius:99px;padding:1px 10px}
 .sugg2{display:flex;flex-wrap:wrap;gap:6px}.sugg2 span{font-size:11.5px;border:1px solid var(--line);border-radius:99px;padding:2px 10px;color:#a9b1c2}
-.ctl{display:flex;align-items:center;gap:6px;padding:0 12px 11px;font-size:11px;color:#a9b1c2;flex:none}.ctl .pick{border:1px solid var(--line);border-radius:6px;padding:1px 7px;background:#11141a}.ctl .sep{flex:1}.ctl .sel2{border:1px solid var(--line);border-radius:99px;padding:1px 9px;color:var(--mut)}.ctl .sel2.on{background:#12302c;border-color:#2c7d72;color:#4fd6be}
+.ctl{display:flex;align-items:center;gap:6px;padding:0 12px 11px;font-size:11px;color:#a9b1c2;flex:none}.ctl .pick{border:1px solid var(--line);border-radius:6px;padding:1px 7px;background:#11141a}.ctl .sep{flex:1}.ctl .lab{color:var(--mut);margin-right:3px}
 .inp{margin:10px 12px 8px;border:1px solid #39425a;border-radius:10px;background:#11141a;padding:9px 11px;color:#5f687a;font-size:12.5px;display:flex;flex:none}.inp span:last-child{margin-left:auto}
 .tg{width:22px;height:16px;border:1.5px solid #5b6475;border-radius:4px;position:relative;flex:none}.tg:after{content:"";position:absolute;right:0;top:0;bottom:0;width:7px;background:#5b6475}.tg.l:after{left:0;right:auto}.tg.on{border-color:var(--accent)}.tg.on:after{background:var(--accent)}
 .lbtn{display:flex;align-items:center;gap:8px;padding:5px 10px;border:1px solid #39425a;border-radius:8px;background:var(--panel2)}.lbtn em{font-style:normal;background:#ffb454;color:#2b1c05;border-radius:99px;font-size:10.5px;font-weight:700;padding:0 6px}.lbtn small{color:var(--mut);font-size:10px}
 """
 LBTN = '<span class="lbtn"><span class="logo">rvw</span><em>5</em><small>▾</small></span>'
 def chat(msgs, hint="Ask about this review…"):
-    return f'<div class="chat"><div class="ph"><span>ASSISTANT</span><span><kbd>a</kbd></span></div><div class="msgs">{msgs}</div><div class="inp"><span>{hint}</span><span><kbd>Ctrl</kbd><kbd>Space</kbd></span></div><div class="ctl"><span class="pick">Opus 5.5 ▾</span><span class="pick">High ▾</span><span class="sep"></span><span class="sel2 on">Simple</span><span class="sel2">Detailed</span></div></div>'
+    return f'<div class="chat"><div class="ph"><span>ASSISTANT</span><span><kbd>a</kbd></span></div><div class="msgs">{msgs}</div><div class="inp"><span>{hint}</span><span><kbd>Ctrl</kbd><kbd>Space</kbd></span></div><div class="ctl"><span class="pick">Opus 5.5 ▾</span><span class="pick">High ▾</span><span class="sep"></span><span class="pick"><span class="lab">Explanation</span> Simple ▾</span></div></div>'
 CHAT1 = '<div class="msg me">Is anything else still using the old map?</div><div class="msg ai"><b>Assistant</b>Two places: <u>middleware.rs:44</u> and a test helper in <u>tests/common.rs:12</u>. The first is in the reading list. The second is not.</div><div class="sugg2"><span>Add tests/common.rs to the reading list</span></div>'
 
 # C1: everything in the panel (summary, note, chat), with the rail
