@@ -249,24 +249,23 @@ export function Summary(props: { view: View; close: () => void }) {
 }
 function Advice(props: { title: string; rubric?: Rubric | null }) {
   // A rubric file contains Markdown. Settings give each piece of advice a name.
-  const entries = (): [string, string][] => {
+  const advice = (): Record<string, string> => {
     const value = props.rubric;
-    return typeof value === "string"
-      ? [["", value]]
-      : Object.entries(value ?? {});
+    return typeof value === "string" ? { "": value } : (value ?? {});
   };
+  const names = () => Object.keys(advice());
   return (
-    <Show when={entries().length}>
+    <Show when={names().length}>
       <h3>{props.title}</h3>
-      <For each={entries()}>
-        {([name, text]) => (
+      <For each={names()}>
+        {(name) => (
           <>
             <Show when={name}>
               <h4>
                 <bdi>{name}</bdi>
               </h4>
             </Show>
-            <Markdown text={text} />
+            <Markdown text={advice()[name] ?? ""} />
           </>
         )}
       </For>
