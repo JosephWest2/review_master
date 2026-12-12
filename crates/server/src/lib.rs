@@ -1,6 +1,7 @@
 //! Loopback HTTP service and embedded web client.
 
 mod api;
+mod desktop;
 mod dispatch;
 pub mod operations;
 pub mod settings;
@@ -134,9 +135,11 @@ pub async fn serve(
         .fallback(get(asset))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let headers = request.headers();
-            // A private file opens this public page as a top-level navigation.
+            // Public landing pages only. A cross-site review link needs a user click.
             let landing = request.method() == axum::http::Method::GET
-                && request.uri().path() == "/pair"
+                && (request.uri().path() == "/pair"
+                    || (desktop::review_link(request.uri().path())
+                        && headers.get("sec-fetch-user").is_some_and(|v| v == "?1")))
                 && headers
                     .get("sec-fetch-mode")
                     .is_some_and(|v| v == "navigate")

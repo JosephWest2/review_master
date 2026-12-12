@@ -1749,6 +1749,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "percent-encoding",
  "rusqlite",
  "rustix",
  "rvw-server",

@@ -50,3 +50,8 @@ for (const [path, pkg] of Object.entries(packages)) {
     notice(join("client", path), path.split("node_modules/").at(-1), pkg.version, pkg.license);
   }
 }
+
+const { devDependencies } = JSON.parse(read("desktop/package.json"));
+console.log(`\n=== Electron ${devDependencies.electron} (MIT, desktop only) ===\n`);
+console.log(read("scripts/licenses/electron"));
+console.log("\nThe desktop bundle also carries Chromium and Node.js notices in LICENSES.chromium.html.");
