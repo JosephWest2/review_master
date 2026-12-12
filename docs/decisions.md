@@ -1148,7 +1148,7 @@ also be sent to the submitting agent. A box never changes what it is
 
 **Proposed names.** `assistant.inline` is `"panel"` or `"own"`. With `"own"`, the question boxes
 read `assistant.inline_defaults` (model, effort, selector choices). Like every setting, both can
-be changed by an agent or from the command line ([D13](#d13-settings-are-open-to-agents)).
+be changed by an agent or from the command line ([D12](#d12-settings)).
 
 **Limits.** Effort only applies where the connection has such a setting. A wrapped client that
 does not let the model be chosen per request shows what it is using and offers no picker.
