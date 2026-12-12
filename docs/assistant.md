@@ -47,7 +47,11 @@ shell. Either way there is nothing to set up. You start Review Master and your a
 the window.
 
 - **Which window.** A call names a repository or a review. It acts on the window showing it that
-  you used most recently. If none is open, it opens one, as a link would.
+  you used most recently. If none is open, it opens one, as a link would. *(Proposed.)*
+  `get_context` also returns a handle for the window it described and what that window was
+  showing. A `show` or `annotate` that passes the handle acts on that window, even if you have
+  since used another. If the window has moved to a different snapshot, the places are checked
+  against what it shows now. Without a handle, the most recent window is used, as before.
 - **It acts at once.** The list appears, or the place opens. There is nothing to approve: an agent
   you are talking to is doing what you said. Two things keep that from being disruptive. A list
   opens in its panel and does not move the code. And anything that does move your view goes into
@@ -134,8 +138,10 @@ not get to write locations freehand:
   moved or gone if the text is no longer there.
 - **Anything else needs a quote.** When the assistant wants to point at a place it did not get from
   a tool, it must give the text it expects to find there. The daemon looks for that text at the
-  stated lines. If it is there, the location is good. If it is found nearby, the location is
-  corrected. If it is not found, the location is shown as *unverified* and is not a link.
+  stated lines. If it is there, the location is good. If it is found once nearby, the location is
+  corrected. If it is not found, or is found in several places, the location is shown as
+  *unverified* and is not a link. A short quote that occurs many times proves nothing, so a longer
+  one is worth sending.
 
 A location with neither a handle nor a quote is treated as unverified. The check proves that a
 location points at the text the assistant meant. It cannot prove that the text is the right answer
@@ -171,6 +177,7 @@ turned on for outside agents.
 
 | Tool | Returns |
 | --- | --- |
+| `list_files` | The files and directories at a snapshot, under a path or matching a pattern. Where an assistant starts in a repository it has never seen. |
 | `list_changes` | The changed files with their priorities, notes and changed symbols. Available when there is a comparison. |
 | `read` | Lines of a file at a snapshot, with line numbers |
 | `outline` | The symbols in a file |
@@ -424,10 +431,12 @@ What differs:
   - it reaches the daemon with a credential made for that one session, which opens the
     assistant's tools and nothing else.
 
-  A client that cannot be restricted in all of these ways is not offered. At the time of
-  writing the three clients differ in how much of this their options allow: one has no option
-  to turn its built-in tools off, and the mode of another that skips user configuration does
-  not use the subscription login. This list is the main risk to the option.
+  A client that cannot be restricted in all of these ways is not offered. The three clients
+  differ in how much of this their options allow, and what was found for each installed version
+  is recorded in [D10](decisions.md#d10-assistant-runtime). That an option exists does not show
+  that the client is isolated, so each client and version is tested before it is offered: which
+  tools it really has, what it loaded, how it signed in, and what it wrote to disk. This list is
+  the main risk to the option.
 
 It is more machinery than the job needs. It is offered because many people would sooner use the
 subscription they already pay for than set up an API key, and for most questions it is good enough.

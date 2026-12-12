@@ -383,6 +383,54 @@ items are carried onto the new head. `addresses` moves the listed threads to *ad
 them to this revision. The response has the same shape as `submit_review` and lists which check-offs
 carried over.
 
+### show and annotate
+
+*(Proposed shapes.)* To show a list of places in the window the owner has open:
+
+```json
+{
+  "repo": "/home/me/dev/app",
+  "view": "vw_3kd1",
+  "title": "The transaction system",
+  "locations": [
+    {
+      "path": "src/ledger/transaction.rs", "lines": [18, 64],
+      "quote": "pub struct Transaction {",
+      "reason": "The record itself, and the states it moves through."
+    },
+    {
+      "path": "src/ledger/commit.rs", "lines": [40, 112],
+      "quote": "fn commit(",
+      "reason": "Where a transaction is applied. The retry budget is enforced here."
+    }
+  ]
+}
+```
+
+`view` is the handle `get_context` returned, and is optional. One location with no title opens
+that place. Adding `narration` to each location and `"tour": true` makes the list a tour. The
+result says, for each location, whether it was found as given, corrected, or left unverified.
+
+To leave notes on code, and to clear them:
+
+```json
+{
+  "repo": "/home/me/dev/app",
+  "set": "Transaction system",
+  "notes": [
+    {
+      "path": "src/ledger/commit.rs", "lines": [71, 79],
+      "quote": "if attempts > budget {",
+      "body": "The retry budget. It is per transaction, not per account."
+    }
+  ]
+}
+```
+
+```json
+{ "repo": "/home/me/dev/app", "set": "Transaction system", "clear": true }
+```
+
 ## How feedback reaches the agent
 
 There are three ways. All read the same event log.

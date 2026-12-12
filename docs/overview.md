@@ -315,6 +315,13 @@ milestone keeps a benchmark for the ones it touches.
 | Setup between installing and seeing a first review | one command, `rvw install`, and no configuration |
 | Client JavaScript, compressed | under 200 KB |
 
+What these numbers leave out, so that a measurement means something: the client budget is for
+what loads at first and does not count code fetched only when needed, such as the diagram
+renderer. Idle memory does not count a speech model that has been loaded. Whether the name index
+of a large repository can stay ready inside the idle budget is not known, and spike 1 measures
+it. Background indexing is limited in how much processor it takes, and a request from the viewer
+goes ahead of it.
+
 ## Scope
 
 **In scope**

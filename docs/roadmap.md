@@ -36,7 +36,14 @@ and PHP. The PHP sample includes both a Composer project with namespaces and old
 uses `require`.
 Sample about 200 identifiers per language from changed lines, including names that come from
 libraries. Compare each answer with a language server's answer for the same position. Run it once
-with and once without the cheap type hints, to see what they are worth.
+with and once without the cheap type hints, to see what they are worth. Two or three languages go
+first, to settle the method and the cache format, and the rest of the list follows. The first
+200 identifiers find the kinds of failure. The sample is then widened until it can support the
+bar, which counts wrong jumps over jumps made
+([code-intelligence.md](code-intelligence.md#measuring-it)). Go to implementation and find
+references are measured as well. Three cases are included on purpose: the same file contents in
+two packages, a change to a project file only, and an index left in the repository whose import
+alias has since changed.
 
 **Pass.** The bar in [code-intelligence.md](code-intelligence.md#measuring-it), and the indexing
 budgets in [overview.md](overview.md#performance-budgets).
@@ -51,11 +58,18 @@ index or reusable build state on disk, and how long each indexer takes on a buil
 **Question.** Can a web client meet the open, scroll and cold-link budgets, and which viewer
 approach does it best?
 
-**Method.** A static page fed by rows and tokens exported from spike 1. Build the custom renderer,
+**Method.** A static page fed by rows and tokens exported from spike 1, and a minimal daemon
+serving the same rows over HTTP, because a static page cannot show the cost of a cold link, of
+encoding the rows, or of resolving a file's names while the index is being built. The end-to-end
+path is measured cold and warm, with indexing, a search and a second window running at once, and
+the results record the hardware, the repository's size, the size of what was sent, memory after
+indexing, and percentiles. Build the custom renderer,
 and the same view in CodeMirror 6 as one read-only document with removed lines interleaved. Both
 must have: the target under the pointer (found through wrapped lines, tabs, text that is not
 ASCII, split view and removed lines, and kept correct while scrolling), a blurb that opens under any line, selection and copy
-across off-screen rows, search in the file, wrapped lines, unified and split view. Measure time to
+across off-screen rows, search in the file, wrapped lines, unified and split view. The target is
+also tested on text with combining characters and text that runs right to left, with an answer
+streaming in above it, and through a resize. Measure time to
 paint, time to paint from a cold page load, frame times while scrolling, and frame times while
 moving the pointer across code, on files of 500, 5,000 and 20,000 lines, in Chromium, Firefox and
 WebKitGTK, and in Safari on macOS. Try each with a screen reader and with the keyboard alone, and note what is missing
@@ -76,8 +90,31 @@ extension where the client supports it. Measure the time from a question being p
 waiting agent's answer arriving, and check which clients can resume an ended session from
 outside ([D16](decisions.md#d16-who-answers-a-question)).
 
-**Decides.** The wait length per client and transport, the default mechanism for long waits, and the
-wording of the tool descriptions. [D6](decisions.md#d6-feedback-delivery).
+Also measure what a tool list costs in each client, since some load a tool's description only when
+it is needed. And for each coding agent's client that the assistant might run through, with a
+harmless test server and a made-up configuration: which tools it really has, what it loaded, how
+it signed in, what it wrote to disk, and how long it took to start
+([D10](decisions.md#d10-assistant-runtime)).
+
+**Decides.** The wait length per client, transport and version, the default mechanism for long
+waits, and the wording of the tool descriptions. [D6](decisions.md#d6-feedback-delivery). Which
+clients qualify for the assistant.
+
+### Spike 4: the review lifecycle on paper
+
+*(Added after an outside review on 2026-12-11.)*
+
+**Question.** Does the review model give exactly one outcome in every case, before a schema is
+fixed around it?
+
+**Method.** A small program that models the lifecycle and nothing else: two agents and two
+windows, a revision arriving inside the undo window, an undo, a withdrawal and a close, two
+reviews of one tree, a wait across several reviews, a lost response, and a restart. It is run
+against the cases written out in
+[review-model.md](review-model.md#two-revisions-step-by-step) and
+[mcp-api.md](mcp-api.md#wait_for_feedback).
+
+**Decides.** The stored model in [review-model.md](review-model.md#vocabulary), before M1.
 
 ## Milestones
 
@@ -91,6 +128,9 @@ A non-blocking review, end to end.
 - The daemon as an on-demand per-user service. `rvw install`, including browser pairing.
 - Automatic repository registration, `get_guidelines`, `submit_review`, `get_review`, storage.
   Each operation as an MCP tool and as a command from the start, so neither interface lags.
+- Responding with the review's options, *Seen* by default, so that a review can leave the queue
+  ([review-model.md](review-model.md#queue-and-history)). Blocking reviews, waiting and the gate
+  come in M3.
 - Submitting uncommitted work with `head: "WORKTREE"`.
 - The snapshot as the unit everything is built on, with the comparison optional from the first
   commit. Tree and blob diff, the row model, coverage by changed line and unlisted items, the degraded cases.
@@ -220,7 +260,9 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Where `q` goes.** The built-in assistant is a requirement ([D16](decisions.md#d16-who-answers-a-question)). Should a question blurb in a review also offer the agent that submitted the change? | M5 |
 | **Plain click.** Should a plain click on a name go to its definition, as a link does, or only `Ctrl`-click and `g`? ([D15](decisions.md#d15-pointing-not-a-cursor)) | M2 |
 | **Without a pointer.** Is a target set by a jump and moved with the arrow keys enough for keyboard-only use, or is it a cursor coming back by another door? Screen-reader use is unsolved and needs its own design. ([D15](decisions.md#d15-pointing-not-a-cursor)) | Spike 2 |
-| **Pinning commits.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. | M1 |
+| **Pinning commits, and where uncommitted snapshots are kept.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. The outside review of 2026-12-11 recommends the daemon's own store for snapshots of uncommitted work at least: such a snapshot can hold an untracked secrets file, history now keeps it with no time limit ([D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)), and `git push --mirror` sends every ref, these included. What a snapshot does with symbolic links, sparse checkouts, file modes, staged against unstaged changes and line-ending conversion is not defined either. | M1 |
+| **The size of the first milestone.** The outside review found M1 and spike 1 too broad, and suggests one thin review from end to end first, with language breadth, uncommitted snapshots, automatic use of a found index and packaging staged behind what the spikes measure. The first-class language list for the release would not change. Is M1 to be cut down? | Before M1 |
+| **Claude Code's terms and the lock-down.** Running the assistant through Claude Code removes provider keys from the client's environment. The terms, as the outside review read them, say a product must not restrict the client's ways of signing in. Whether the two can both hold decides whether that connection is offered ([D10](decisions.md#d10-assistant-runtime)). | M5 |
 | **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
 | **Language list.** Which languages are first class in the first release? The list is Rust, TypeScript and JavaScript, Python, Go, C and C++, Java, C# and PHP. The owner added C# and PHP on 2026-12-11. Are any others wanted? | Spike 1 |
 | **Retention.** A history entry keeps its pinned commits for as long as it exists, and by default nothing is removed ([D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)). Is a default age limit wanted? | M3 |

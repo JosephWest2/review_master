@@ -158,8 +158,10 @@ A setting's value comes from the first of these that has one:
 3. **Your setting for everything.**
 4. **The repository's own file**, `.review-master/config.toml`, for the settings a project may set
    for everyone who reviews it. It is read from the default branch, never from a change under
-   review. It may set review policy and view defaults only: the rubric, which paths need a
-   blocking review, a suggested layout. It cannot set anything that runs a tool, names a
+   review. It may set review policy and view defaults: the rubric, which paths need a
+   blocking review, a suggested layout. It may also carry guidance and option sets, which reach
+   agents only in the way described under
+   [What agents are told](#what-agents-are-told-is-configuration-too). It cannot set anything that runs a tool, names a
    provider or an address, or changes keys, because a repository you opened to look at is
    untrusted and so is its settings file. See
    [review-model.md](review-model.md#changing-the-rules).
@@ -249,7 +251,21 @@ your config directory, so they are comfortable to edit, and `rvw guidance show` 
 what an agent is told, for you or for one repository, so there is never a question about it.
 
 A repository can carry its own guidance and option sets under `.review-master/`, read from the
-default branch like its rubric.
+default branch like its rubric. *(Proposed, after an outside review on 2026-12-11.)* They reach an
+agent in one place only:
+
+- **`get_guidelines` returns a repository's guidance in a part of its result marked as coming from
+  the repository.** It is never put into the server's instructions, a tool description or the
+  CLI's help. Those are given to a client when it connects, before any repository is known, and
+  one session may work in several repositories. So they come from your own settings and from
+  nowhere else. Text from a repository is something an agent weighs, as it would a README. It is
+  not an instruction from Review Master.
+- **A repository's option sets are offered beside yours**, under the repository's name. Its choice
+  of default set applies only where you have not made one, as with any setting in that layer. Its
+  sets are checked as a submission's options are.
+
+This changes where a repository's text is delivered. It does not limit what you or an agent may
+set.
 
 Two notes on how this behaves:
 

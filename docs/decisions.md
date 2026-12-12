@@ -28,6 +28,7 @@ here. The table gives the state of each.
 | D20 | The viewer's tools are open to any agent | Working design, from the owner 2026-12-11 (additions proposed) |
 | D21 | A queue and a history, and status that does not follow git | Queue and history from the owner 2026-12-11. The rest proposed |
 | D22 | Exploring and reviewing are one system | Proposed. The question is the owner's, 2026-12-11 |
+| D23 | Changes from the outside review of 2026-12-11 | Proposed |
 
 ## D1: Application shell
 
@@ -196,10 +197,14 @@ waits is the one mechanism every client supports, and for the agent it behaves l
 the moment something happens.
 
 **What it costs.** While a human takes hours, an agent that loops on the wait takes a model turn
-each time the wait runs out. The cost depends on the wait length, which depends on the client and
-the transport: at the time of writing Claude Code limits each request to an HTTP MCP server to 60
-seconds and does not limit stdio, which is one reason stdio is the default transport.
-[mcp-api.md](mcp-api.md#what-waiting-costs) lists what keeps the cost down.
+each time the wait runs out. The cost depends on the wait length, which depends on the client, the
+transport and the version, and the sources do not agree. As reported by an outside review on
+2026-12-11, and not checked again here: Claude Code's documentation gives 60 seconds for an HTTP
+server to begin its response, and an idle limit of 30 minutes for stdio and five minutes for
+network transports. Codex CLI 0.177.3 sets 300 seconds in its source, while its published guide
+says 60. So the wait length is not a number in these documents. Spike 3 measures it for each
+client, transport and version, and the daemon keeps the results as a table. Stdio stays the
+default transport. [mcp-api.md](mcp-api.md#what-waiting-costs) lists what keeps the cost down.
 
 **Alternatives to measure.** A background `rvw wait` command that exits when there is feedback, for
 clients with background tasks. The tasks extension in newer MCP revisions, where clients support it.
@@ -252,7 +257,7 @@ versioned. Both wait until the first declarative kind exists.
 
 | Option | For | Against |
 | --- | --- | --- |
-| **gitoxide (`gix`)** | Pure Rust, fast, safe to use from many threads. Tree diff with rename tracking and blob diff are built in. | Some features are still incomplete, so a fallback is needed. |
+| **gitoxide (`gix`)** | Pure Rust, fast, and usable from many threads through its thread-safe form of a repository (the ordinary handle is not shared between threads). Tree diff with rename tracking and blob diff are built in. | Some features are still incomplete, so a fallback is needed. |
 | **libgit2 (`git2`)** | Complete and well known. | A C dependency. Its repository handle is awkward to share across threads. |
 | **The `git` binary** | Always correct, always complete. | A process per operation is too slow for per-file reads. |
 
@@ -268,12 +273,13 @@ it does not cover, and each gets a defined behaviour:
 | --- | --- |
 | A repository using the reftable ref format | Fall back to the `git` binary for ref resolution |
 | A partial clone, where objects are fetched on demand | Refuse with a message if an object is missing. The daemon never fetches, because a fetch runs external programs. |
-| A SHA-256 repository | Refuse with a clear message until support exists |
+| A SHA-256 repository | Test before deciding. Recent versions have a `sha256` feature, as reported by an outside review on 2026-12-11. Refuse with a clear message if it does not hold up. |
 
 **The fallback is hardened.** The `git` binary can run programs named in a repository's
 configuration (hooks, filters, pagers, external diff tools). When the daemon calls it, it does so
 with those turned off: no hooks, no filters, no external diff or text conversion, no pager, no
-prompts, and system and global configuration ignored where they could name a program.
+prompts, no fetching of objects that are missing, and system and global configuration ignored
+where they could name a program.
 
 ## D10: Assistant runtime
 
@@ -317,6 +323,26 @@ whether the named agent commands are installed, and whether a local model server
   configuration loaded, an empty directory, no provider keys in its environment, no stray
   session file, and a credential of its own.
 - **Cost.** The added time to the first visible action and the tokens per request, measured.
+
+**What was found, 2026-12-11.** An outside review looked at the three clients installed on the
+owner's machine and at each vendor's published pages. The versions, and that the options named
+exist, were checked again here from each client's `--help`. What the pages say is as that review
+reported it and was not read again here. None of it shows that a client is isolated: that takes
+the test in [spike 3](roadmap.md#spike-3-mcp-client-behaviour).
+
+| Client | Options that exist | What is missing or unclear | Terms, as reported |
+| --- | --- | --- | --- |
+| Claude Code 2.1.346 | `--tools ""`, `--strict-mcp-config`, `--mcp-config`, `--no-session-persistence`, `--safe-mode`, `--restricted`, `--disable-slash-commands` | `--bare` does not use the subscription login. Safe mode may keep behaviour set by an administrator. With MCP tools present, one built-in tool for ending the conversation remains. | A product may offer it if the client is unmodified, its ways of signing in are not restricted, each person uses their own credentials and is billed directly, commercial terms are agreed, and the branding rules are kept. Running the official program is treated differently from standing between a person and their subscription. |
+| Codex CLI 0.177.3 | `codex exec` with `--json`, `--ephemeral`, `--skip-git-repo-check`, `--ignore-user-config`, `--ignore-rules` | No single option turns off every built-in tool. The shell tool and web search can be turned off by settings, and a read-only sandbox still runs commands. The options above do not show that global instructions and skills are left out. | OpenAI documents embedding Codex in another product through its app server, which is worth weighing against `exec` for a conversation that continues. |
+| Antigravity (`agy`) 1.5.26 | `-p`, `--settings`, `--agent`, `--disable-slash-commands`, `--sandbox`, structured output, and custom agents with a list of allowed tools | No documented option leaves out all of the user's configuration. Headless mode can run actions without asking. | Google's FAQ allows the unmodified client through its supported interfaces, a headless command line and another product's interface included. It forbids using it as a plain route to the model and pooling people's entitlements. |
+
+Two points bear on billing. With `ANTHROPIC_API_KEY` in its environment, `claude -p` uses that key
+and bills the API. Signed in with a plan, it draws on the plan's limits. Removing the one variable
+does not by itself make sure the plan is what gets used.
+
+**Open, and the owner's to decide.** The lock-down removes provider keys from the client's
+environment. Claude Code's terms, as reported, say its ways of signing in must not be restricted.
+Whether those two can both hold is not settled, and it decides whether that connection is offered.
 
 **What would change it.** If no agent's client passes the three checks, the second option is
 dropped and the choice is a key or a local model. If the second option turns out to be fast enough
@@ -923,3 +949,47 @@ defines the history as reviews you dealt with, and this would widen it. It goes 
 [D20](#d20-the-viewers-tools-are-open-to-any-agent) left open, of how long annotation sets are kept
 outside a review. Also whether you can start a review yourself from what you are looking at, for
 example to ask an agent to look at a range of commits.
+
+## D23: Changes from the outside review of 2026-12-11
+
+**Status.** Proposed. None of this has been put to the owner yet.
+
+**What happened.** At the owner's request a GPT-6.3 Astra agent, at high reasoning effort, read
+the whole design at commit `64005f5`. Its judgement was to go ahead with the spikes and to revise
+the review model before a schema is fixed. It sent seven findings it called must fix, eleven it
+called should fix, nine minor ones, and a table of facts about other tools. Each finding was
+checked against the documents before anything was changed, and all seven of the first group held.
+
+**What changed, and where.**
+
+| Finding | Change |
+| --- | --- |
+| A go-ahead did not say what it allowed. *Go on* could have let a merge through, and an old review of a tree could pass the gate while a new blocking one waited. | A go-ahead means the revision answered may land. The gate looks at every code review of the tree. [D4](#d4-enforcing-a-blocking-review), [review-model.md](review-model.md#responding) |
+| A revision arriving inside the undo window had no defined outcome. | A response is for one named revision, a held response is stored, and each case has one outcome. [review-model.md](review-model.md#status) |
+| Items hung off the review, so an earlier revision could not be reopened as it was. Threads with no review could not be stored. | Each revision keeps its own list, check-offs, options and rules. Threads and events can belong to a repository. [review-model.md](review-model.md#vocabulary) |
+| A waiting agent could miss the end of a review, and one position across several reviews could lose events. | The default wait wakes on anything that changes whether to wait. The cursor is opaque and holds a position per review. [mcp-api.md](mcp-api.md#wait_for_feedback) |
+| One listed line covered a whole block of changes, and a context item's check-off always carried over. | Coverage is by changed line, changes with no lines count, and a check-off carries only when what it pointed at is the same. [review-model.md](review-model.md#nothing-is-hidden) |
+| A repository's file could supply text that reached agents as instructions. | A repository's guidance is returned by `get_guidelines` only, marked as the repository's. [configuration.md](configuration.md#what-agents-are-told-is-configuration-too) |
+| The accuracy bar could be passed by rarely jumping, and 200 identifiers could not support it. | Errors are counted over jumps, the sample is widened, and several answers mean a list. [code-intelligence.md](code-intelligence.md#measuring-it) |
+| The cache key, and trust in an index found in the repository. | The language is part of the key. A found index's answer is used for a jump only where the parser does not disagree. [code-intelligence.md](code-intelligence.md#using-what-is-already-there) |
+| The pointer rules left cases open. | Rules for scrolling, focus and rows that change height. [ui.md](ui.md#pointing-not-a-cursor) |
+| Results lacked fields a caller needs, and the two interfaces were said to be equal when they were not. | Fuller results, rules for keys and callers, a table of which operations are where, examples of `show` and `annotate`. [mcp-api.md](mcp-api.md#which-operations-are-where) |
+| The spikes left out some of the hardest budgets. | An end-to-end path in spike 2, a client test in spike 3, and a fourth spike that models the lifecycle. [roadmap.md](roadmap.md#spikes) |
+
+**Left to the owner**, and written into the [open questions](roadmap.md#open-questions) without
+being decided:
+
+- Where snapshots of uncommitted work are kept. The review recommends a store the daemon owns.
+- Whether the first milestone is cut down.
+- Whether Claude Code's terms allow the lock-down, which decides whether that connection is
+  offered ([D10](#d10-assistant-runtime)).
+
+**Not taken up.** The security section now says what has to be specified before the daemon serves
+code, and does not yet specify it. The review also asked for rules on what a snapshot of
+uncommitted work does with symbolic links, sparse checkouts and line-ending conversion. Those are
+listed with the open question and not designed.
+
+**What was and was not checked.** The versions of the three clients and the existence of the
+options named were checked here. The vendors' pages on terms, time limits and billing were read by
+the reviewer and are recorded as reported. The reviewer ran no model and used no one's
+credentials, so nothing about isolation or billing was tested.

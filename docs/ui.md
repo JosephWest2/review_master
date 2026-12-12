@@ -238,6 +238,11 @@ Four more rules cover the cases those leave open:
 
 - **Scrolling changes what is under the pointer**, so the target is recomputed as the code moves
   and not only when the pointer does. A jump is the exception, by rule 3.
+- **A jump's place stops being the target** when the pointer moves, when you select text, or when
+  you scroll it out of view. After that the target is the code under the pointer again.
+  *(Proposed.)*
+- **When the pointer leaves the window, or the window loses focus**, the last code target is kept,
+  by rule 5, and keys do nothing until the window has focus again. *(Proposed.)*
 - **Every target has a side.** In the unified view a removed line is on the base side and every
   other line is on the head side. In split view the left column is the base side and the right
   column the head side, for unchanged lines too. A comment has one side: a selection that spans
@@ -250,7 +255,10 @@ Four more rules cover the cases those leave open:
   reading (a reply arriving in a thread, a blurb opening, an answer growing, a setting that changes
   the layout), the row under the pointer stays where it is on screen. Replies that arrive while you
   are reading come in folded to one line. If an answer moves your view away from the blurb it is
-  written in, it carries on in the chat panel, and the blurb keeps a link to it.
+  written in, it carries on in the chat panel, and the blurb keeps a link to it. The same holds
+  when rows change height after they were measured: the window is resized, the font changes, a
+  reply streams in, an image loads. The rows are measured again and the row under the pointer is
+  held in place while they are. *(Proposed.)*
 
 Keys act on the target:
 
@@ -540,7 +548,8 @@ jump history cover what the motions were wanted for.
 - The daemon sends rows and tokens. The client does no diffing and no parsing.
 - The viewer draws only the rows on screen. Code rows share one height, so positions are computed,
   not measured. The exceptions (wrapped lines, inline threads, blurbs, pinned notes, peek panels)
-  are measured once and kept in an index of offsets.
+  are measured, kept in an index of offsets, and measured again when the width, the font or their
+  content changes.
 - The target is found from the pointer by arithmetic on those offsets and on the row's tokens. It
   is not looked up in the DOM and it needs no request. Rows with tabs, wide characters or
   combining marks are measured, since arithmetic on a fixed width is wrong for them.

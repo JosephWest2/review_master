@@ -74,13 +74,17 @@ contents. Two consequences follow:
 - **Anything derived from one blob alone can be cached under its id.** Tokens, symbols and scopes
   for a file version are computed once. Base and head usually share almost all of their blobs, and
   so do successive revisions of a review, so most lookups find the work already done. The cache key
-  is the blob id plus the versions of the grammar and the queries, so an upgrade recomputes. The
+  is the blob id, the language the file was taken to be, and the versions of the grammar and the
+  queries. The language is part of the key because the same bytes at two paths can be two
+  languages, and one blob can appear at several paths in a snapshot. An upgrade recomputes. The
   cache has a size limit and evicts what was used least recently, sparing blobs that open reviews
   refer to.
 - **What depends on other files is computed per snapshot.** Resolving an import depends on where
   the file sits and on project files such as `Cargo.toml`, `tsconfig.json` or `go.mod` at that
-  commit. That resolution is a thin layer over the per-blob data, kept per snapshot, and it is cheap
-  because it reads only the cached records.
+  commit. That resolution is a thin layer over the per-blob data, kept per snapshot and per path,
+  and it is cheap because it reads only the cached records. A diff is kept under both file
+  versions and the options it was made with. Answers worked out while the background index is
+  still filling are marked as provisional and worked out again when it finishes.
 
 ```mermaid
 flowchart LR
@@ -185,11 +189,11 @@ of it is done when you press the key. See [what is computed when](#what-is-compu
 flowchart TB
     click1["You invoke go-to-definition on a name"] --> q1{"Precise index or language server<br/>covers this file?"}
     q1 -->|"yes"| p1["Use it<br/>result marked precise"]
-    q1 -->|"no"| s1{"Bound in an enclosing scope<br/>in this file?"}
-    s1 -->|"yes"| r1["Jump<br/>marked scoped"]
-    s1 -->|"no"| m1{"Used as a member, like x.name,<br/>with a receiver of unknown type?"}
+    q1 -->|"no"| m1{"Used as a member, like x.name,<br/>with a receiver of unknown type?"}
     m1 -->|"yes"| s5
-    m1 -->|"no"| s2{"Defined at the top level<br/>of this file?"}
+    m1 -->|"no"| s1{"Bound in an enclosing scope<br/>in this file?"}
+    s1 -->|"yes"| r1["Jump<br/>marked scoped"]
+    s1 -->|"no"| s2{"Defined at the top level<br/>of this file?"}
     s2 -->|"yes"| r1
     s2 -->|"no"| s3{"Defined in the same package<br/>or module?"}
     s3 -->|"yes"| r2["Jump to the definition"]
@@ -275,9 +279,16 @@ may be incomplete.
 
 **Member access is the exception.** In `x.get()`, the name `get` belongs to whatever type `x` has,
 and the parser does not know that type. A function called `get` in the same file or package is not
-evidence. So a name used as a member skips steps 2 to 4 and goes to the ranked list, unless the
+evidence, and neither is a local variable of that name. So a name used as a member skips steps 1
+to 4 and goes to the ranked list, unless the
 receiver is `self` or `this` inside a type, or a type hint identifies the receiver's type. Without
 this rule, `x.get()` on a library type would jump confidently to an unrelated `get`.
+
+**More than one answer means a list.** *(Proposed.)* Steps 1 to 4 jump only when the code gives
+exactly one answer. Where it gives several, the result is a list, as in step 5: overloads of one
+name, a name shadowed in a way the syntax does not settle, an alias, a type declared in parts
+across files (C#'s partial types), a definition that exists under more than one build condition
+(`#ifdef`, `cfg`), and a name re-exported from more than one place.
 
 Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
 constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of
@@ -330,7 +341,9 @@ documentation and inferred types. Where it does not, tier 0 answers.
 
 An index is only as good as the tree it was built from. On attach, the daemon samples occurrences
 from the index and checks them against the blobs at that commit. An index built from a different or
-dirty tree fails the check and is refused. An index covers one commit, so the base side of a diff
+dirty tree fails the check and is refused. A sample catches the wrong tree and can miss a change in
+one place, so each file is also checked in full the first time it is served: every place the index
+names in it has to hold the name the index says. A file that fails falls back to tier 0. An index covers one commit, so the base side of a diff
 uses tier 0 unless a second index is attached for it.
 
 Attaching is a CLI command (`rvw index attach`), not an MCP tool, because it is rare and would
@@ -351,6 +364,14 @@ the index recorded, and so does the file the answer points into. Where either do
 tier 0 answers. So a stale index helps where it is still right and is ignored where it is not.
 Answers from a found index are labelled as coming from an index in the repository, which is a
 different label from one that you or your agent attached.
+
+*(Proposed, after an outside review on 2026-12-11.)* Checking both ends is not proof. An attached
+index says which commit it was built from. A found one does not, and a change somewhere else can
+alter what a name resolves to while both files stay the same: an import alias in a project file,
+for example. So a found index's answer is used for a jump only where tier 0 does not reach a
+different answer through an import. Where the two differ, both are listed. Some index files also
+leave out the text they were built from, and can only be checked by the names at the places they
+record.
 
 A `tags` file, where there is one, is one more source of name matches. It records names and not
 meaning, so its answers are lists, like any other lookup by name.
@@ -490,11 +511,25 @@ Proposed bar for a first-class language:
 
 | Measure | Bar |
 | --- | --- |
-| A jump (steps 1 to 4) that lands on the wrong definition | under 1% of all sampled identifiers |
+| A jump (steps 1 to 4) that lands on the wrong definition | under 1% of the jumps made |
+| Identifiers where it jumps at all | reported, with no bar. It is there so that a low error rate cannot be had by rarely jumping |
 | For names defined in the repository: the correct definition is where it jumped, or first in the list | at least 85% |
 | For names defined in the repository: the correct definition is jumped to or in the first five | at least 95% |
 | For names defined outside the repository: reported as outside, or a list clearly marked as best matches | at least 90% |
 | Lookup time with a warm index | under 50 ms at the 95th percentile |
+
+*(Proposed, after an outside review on 2026-12-11.)* Three things make the bar something that can
+fail:
+
+- **The error rate is counted over jumps**, not over every identifier sampled. Counted over all
+  identifiers, a resolver would pass by refusing to jump.
+- **The sample has to be large enough for the claim.** No wrong jump in 200 shows only that the
+  rate is probably under 1.5%. Showing under 1% takes at least 300 jumps with none wrong, and more
+  when some are. So the first 200 identifiers per language, from hard and typical repositories,
+  are for finding the kinds of failure, and the sample is widened before a language is called
+  first class. Where a language server's answer is itself in doubt, a person decides.
+- **Go to implementation and find references are measured too.** They have no bar yet. One is set
+  from what the spike finds.
 
 A language that misses the bar is not listed as first class. It still gets tier 0, and its results
 are labelled as best matches more often. The UI does not push the optional tiers. The most it does is the
