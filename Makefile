@@ -4,6 +4,7 @@ build: client
 	cargo build --locked --workspace --release
 
 test: client
+	node --test client/tests/*.test.js
 	cargo test --locked --workspace
 
 lint: client

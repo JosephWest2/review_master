@@ -67,13 +67,29 @@ impl Home {
         stream.read_to_string(&mut response).unwrap();
         response
     }
+    fn pair(&self) -> String {
+        let (mut socket, addr) = self.connect();
+        socket.write_all(b"pair \n").unwrap();
+        let mut file = String::new();
+        socket.read_to_string(&mut file).unwrap();
+        let path = self.data().join(file.trim());
+        let text = fs::read_to_string(&path).unwrap();
+        let ticket = text.split_once('#').unwrap().1.split('/').next().unwrap();
+        let reply = self.post("pair", &format!("Origin: http://{addr}\r\n"), ticket);
+        assert!(!reply.to_ascii_lowercase().contains("set-cookie"));
+        assert!(!path.exists());
+        parse(reply.split_once("\r\n\r\n").unwrap().1)["session"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
     fn owner(&self, action: &str, args: Value) -> Value {
         let result = self.post(
             &format!("owner/{action}"),
             &format!(
-                "Origin: http://{}\r\nCookie: rvw_browser={}\r\n",
+                "Origin: http://{}\r\nX-Rvw-Browser: {}\r\n",
                 self.connect().1,
-                self.secret("browser")
+                self.pair()
             ),
             &args.to_string(),
         );
@@ -81,7 +97,13 @@ impl Home {
         parse(result.split_once("\r\n\r\n").unwrap().1)
     }
     fn gate(&self, expected: bool) {
-        let out = self.agent().args(["gate", "HEAD"]).output().unwrap();
+        let out = self
+            .agent()
+            .env_remove("RVW_SESSION")
+            .current_dir(self.root.path().join("repo/sub"))
+            .args(["gate", "HEAD"])
+            .output()
+            .unwrap();
         assert_eq!(
             out.status.code(),
             Some(if expected { 0 } else { 1 }),
@@ -207,13 +229,16 @@ fn run(stdio: bool) {
         mcp: stdio.then(|| Mcp::new(&home)),
         pending: None,
     };
-    let guidelines = agent.call("get_guidelines", json!({"repo":"."}));
+    let sub = home.root.path().join("repo/sub");
+    fs::create_dir(&sub).unwrap();
+    let repo = if stdio { sub.to_str().unwrap() } else { "sub" };
+    let guidelines = agent.call("get_guidelines", json!({"repo":repo}));
     assert_eq!(
         guidelines["option_sets"]["approve_or_reject"][0]["go_ahead"],
         true
     );
     let items = json!([{"path":"f","priority":"high","lines":[[1,1]],"note":"read this"}]);
-    let submit = json!({"repo":".","base":"HEAD~1","head":"HEAD","mode":"blocking","items":items,"key":"first"});
+    let submit = json!({"repo":repo,"base":"HEAD~1","head":"HEAD","mode":"blocking","items":items,"key":"first"});
     let first = agent.call("submit_review", submit.clone());
     assert_eq!(first, agent.call("submit_review", submit));
     assert_eq!(first["review_id"], "rv_1");
@@ -240,6 +265,8 @@ fn run(stdio: bool) {
     let thread=home.owner("comment",json!({"review_id":id,"revision":1,"intent":"must_fix","body":"Fix","anchor":{"path":"f","lines":[1,1]}}));
     let feedback = agent.finish();
     assert_eq!(feedback["events"][0]["type"], "thread.created");
+    let threads = agent.call("list_reviews", json!({"repo":repo,"open_threads":true}));
+    assert_eq!(threads["threads"][0]["id"], thread["thread_id"]);
     let answer = json!({"review_id":id,"revision":1,"option":"reject","note":"Change it"});
     home.owner("respond", answer);
     let response = agent.call(
@@ -247,6 +274,10 @@ fn run(stdio: bool) {
         json!({"reviews":[id],"until":"response","cursor":feedback["cursor"]}),
     );
     assert_eq!(response["events"][0]["option"]["id"], "reject");
+    let browser = response["events"][0]["browser_session"].as_i64().unwrap();
+    let db = rusqlite::Connection::open(home.data().join("reviews.sqlite")).unwrap();
+    let paired: i64=db.query_row("SELECT at FROM events WHERE name='browser.paired' AND json_extract(data,'$.browser_session')=?", [browser], |row|row.get(0)).unwrap();
+    assert!(paired <= response["events"][0]["answered_at"].as_i64().unwrap());
     agent.call(
         "reply_to_thread",
         json!({"thread_id":thread["thread_id"],"body":"Fixed"}),
@@ -268,18 +299,30 @@ fn run(stdio: bool) {
     home.gate(false);
     let list = agent.call(
         "set_reading_list",
-        json!({"repo":".","title":"Tour","items":items}),
+        json!({"repo":repo,"title":"Tour","items":items}),
     );
-    assert_eq!(list, agent.call("get_reading_list", json!({"repo":"."})));
-    agent.call("add_items", json!({"repo":".","items":items}));
     assert_eq!(
-        agent.call("get_reading_list", json!({"repo":"."}))["items"]
+        Path::new(list["repo"].as_str().unwrap()),
+        home.root.path().join("repo").canonicalize().unwrap()
+    );
+    let feed = agent.call("wait_for_feedback", json!({"repo":repo,"until":"any"}));
+    assert!(
+        feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "reading_list.set")
+    );
+    assert_eq!(list, agent.call("get_reading_list", json!({"repo":repo})));
+    agent.call("add_items", json!({"repo":repo,"items":items}));
+    assert_eq!(
+        agent.call("get_reading_list", json!({"repo":repo}))["items"]
             .as_array()
             .unwrap()
             .len(),
         2
     );
-    agent.call("remove_reading_list", json!({"repo":"."}));
+    agent.call("remove_reading_list", json!({"repo":repo}));
     let approval = agent.call(
         "wait_for_feedback",
         json!({"reviews":[id],"until":"response","cursor":response["cursor"]}),
@@ -290,10 +333,10 @@ fn run(stdio: bool) {
     assert_eq!(status["review"]["status"], "responded");
     assert_eq!(status["review"]["title"], "Amended");
     assert_eq!(
-        agent.call("list_reviews", json!({"repo":"."}))["reviews"][0],
+        agent.call("list_reviews", json!({"repo":repo}))["reviews"][0],
         status["review"]
     );
-    let other = agent.call("submit_review", json!({"repo":".","head":"HEAD"}));
+    let other = agent.call("submit_review", json!({"repo":repo,"head":"HEAD"}));
     home.gate(false);
     agent.call("withdraw_review", json!({"review_id":other["review_id"]}));
     home.gate(true);
@@ -393,7 +436,7 @@ fn agents_and_browsers_have_distinct_credentials() {
     );
     assert_eq!(parse(&result)["options"][0]["id"], "seen");
     let token = home.secret("token");
-    let browser = home.secret("browser");
+    let browser = home.pair();
     assert_ne!(token, browser);
     let check = |s: &str| assert!(!s.contains(&token) && !s.contains(&browser));
     check(&result);
@@ -403,13 +446,25 @@ fn agents_and_browsers_have_distinct_credentials() {
     for (path, headers, code) in [
         ("owner/respond", format!("{valid}{origin}"), 401),
         (
+            "owner/respond",
+            format!("X-Rvw-Browser: {browser}\r\n"),
+            401,
+        ),
+        (
+            "api/get_review",
+            format!("{valid}X-Rvw-Browser: {browser}\r\n"),
+            401,
+        ),
+        ("api/schema", bearer.clone(), 400),
+        ("api/schema", format!("{bearer}X-Rvw-Session:   \r\n"), 400),
+        (
             "owner/comment",
-            format!("{valid}{origin}Cookie: rvw_browser={browser}\r\n"),
+            format!("{valid}{origin}X-Rvw-Browser: {browser}\r\n"),
             401,
         ),
         (
             "owner/comment",
-            format!("{origin}Cookie: rvw_browser={token}\r\n"),
+            format!("{origin}X-Rvw-Browser: {token}\r\n"),
             401,
         ),
         (
@@ -444,6 +499,12 @@ fn agents_and_browsers_have_distinct_credentials() {
             "{path} {code}"
         );
     }
+    let mismatch = home.post(
+        "api/get_review",
+        &valid,
+        r#"{"review_id":"rv_1","caller":"another"}"#,
+    );
+    assert!(mismatch.starts_with("HTTP/1.1 400") && mismatch.contains("caller session"));
     for value in [&token, &browser] {
         let response = home.post(
             "api/amend_review",
@@ -489,7 +550,7 @@ fn installation_preserves_existing_config_and_pairs_once_per_ticket() {
     } else {
         "xdg-open"
     });
-    fs::write(&launcher, "#!/bin/sh\nprintf '%s' \"$1\" > \"$HOME/url\"\n").unwrap();
+    fs::write(&launcher, "#!/bin/sh\nprintf '%s' \"$1\" > \"$HOME/url\"\n{ printf '%s\\n' \"$@\"; /usr/bin/env; } >> \"$HOME/trace\"\n").unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
     let run = |args: &[&str]| success(home.agent().env("PATH", root).args(args).output().unwrap());
     assert_eq!(
@@ -533,14 +594,350 @@ fn installation_preserves_existing_config_and_pairs_once_per_ticket() {
     assert_eq!(codex.read_dir().unwrap().count(), 2);
     assert_eq!(gemini.read_dir().unwrap().count(), 1);
     run(&["open", "rv_a"]);
-    let url = fs::read_to_string(root.join("url")).unwrap();
+    run(&["uninstall"]);
+    assert_eq!(fs::read_to_string(&toml).unwrap(), original);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), json_text);
+    let file = fs::read_to_string(root.join("url")).unwrap();
+    let path = Path::new(&file);
+    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+    let html = fs::read_to_string(path).unwrap();
     let origin = format!("http://{}", home.connect().1);
-    assert!(url.starts_with(&format!("{origin}/pair#")) && url.ends_with("/rv_a"));
-    assert!(!url.contains(&home.secret("browser")) && !url.contains(&home.secret("token")));
-    let ticket = url.split_once('#').unwrap().1.split('/').next().unwrap();
+    assert!(html.contains(&format!("{origin}/pair#")) && html.contains("/rv_a"));
+    let ticket = html.split_once('#').unwrap().1.split('/').next().unwrap();
+    let trace = fs::read_to_string(root.join("trace")).unwrap();
+    assert!(!trace.contains("RVW_SESSION="));
+    assert!(!trace.contains("rvwt_"));
+    assert!(!trace.contains(ticket) && !trace.contains(&home.secret("token")));
+    assert!(!home.secret("daemon.log").contains(ticket));
     let pair = || home.post("pair", &format!("Origin: {origin}\r\n"), ticket);
     let response = pair();
-    assert!(response.contains(&format!("rvw_browser={};", home.secret("browser"))));
-    assert!(response.contains("HttpOnly; SameSite=Strict"));
+    assert!(response.starts_with("HTTP/1.1 200"));
+    assert!(!response.to_lowercase().contains("set-cookie"));
+    assert!(!path.exists());
     assert!(pair().starts_with("HTTP/1.1 401"));
+}
+
+#[test]
+fn refusal_reads_the_body_even_when_headers_arrive_first() {
+    let home = Home::new();
+    success(home.command().output().unwrap());
+    let address = home.connect().1;
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    write!(stream,"POST /api/schema HTTP/1.1\r\nHost: {address}\r\nOrigin: https://elsewhere.invalid\r\nContent-Length: 2\r\nConnection: close\r\n\r\n").unwrap();
+    let mut byte = [0];
+    let err = stream.peek(&mut byte).unwrap_err();
+    assert!(matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    stream.write_all(b"{}").unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 403"));
+}
+
+#[test]
+fn partial_headers_have_a_deadline() {
+    let home = Home::new();
+    success(home.command().output().unwrap());
+    let mut stream = TcpStream::connect(home.connect().1).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .unwrap();
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: ").unwrap();
+    let mut bytes = vec![];
+    stream.read_to_end(&mut bytes).unwrap();
+}
+
+#[test]
+fn tool_inputs_are_objects_without_top_level_alternatives() {
+    for op in OPERATIONS {
+        let input = &op.tool()["inputSchema"];
+        assert_eq!(input["type"], "object");
+        for key in ["oneOf", "anyOf", "allOf"] {
+            assert!(input.get(key).is_none(), "{} has {key}", op.name);
+        }
+    }
+}
+
+#[test]
+fn hook_and_cli_flags() {
+    let home = Home::repo();
+    let out = home
+        .agent()
+        .env_remove("RVW_SESSION")
+        .args(["gate", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let receipt = parse(&success(
+        home.agent()
+            .args(["submit", "--head", "HEAD", "--base", "null"])
+            .output()
+            .unwrap(),
+    ));
+    assert!(receipt["base"].is_null());
+}
+
+#[test]
+fn repository_scope_and_errors() {
+    let home = Home::repo();
+    let root = home.root.path().join("repo");
+    let sub = root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let call =
+        |cwd: &Path, args: &[&str]| home.agent().current_dir(cwd).args(args).output().unwrap();
+    let submit = parse(&success(call(&sub, &["submit", "--head", "HEAD"])));
+    let list = parse(&success(call(&root, &["list"])));
+    assert_eq!(list["reviews"][0]["id"], submit["review_id"]);
+    home.git(&["worktree", "add", "-q", "--detach", "../linked"]);
+    assert_eq!(
+        parse(&success(call(&home.root.path().join("linked"), &["list"])))["reviews"],
+        json!([])
+    );
+    let plain = home.root.path().join("plain");
+    fs::create_dir(&plain).unwrap();
+    for path in [
+        Path::new("/"),
+        home.root.path(),
+        &plain,
+        &root.join("absent"),
+    ] {
+        let output = home
+            .agent()
+            .args(["list", "--repo"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+    }
+    success(call(
+        &plain,
+        &["reading-list", "set", "--title", "Explore", "--items", "[]"],
+    ));
+    let error = call(&root, &["submit", "--head", "absent"]);
+    let message = String::from_utf8(error.stdout).unwrap();
+    assert!(
+        message.contains("missing local commit")
+            && !message.contains("fatal:")
+            && !message.contains("git rev-parse"),
+        "{message}"
+    );
+    let mut m = Mcp::new(&home);
+    m.send(
+        "tools/call",
+        json!({"name":"list_reviews","arguments":{"repo":"."}}),
+    );
+    assert!(
+        m.receive()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("absolute")
+    );
+}
+
+#[test]
+fn malformed_stdio_lines_do_not_end_the_session() {
+    let home = Home::repo();
+    let mut m = Mcp::new(&home);
+    for line in [vec![0xff], vec![b' '; (2 << 20) + 1]] {
+        m.input.write_all(&line).unwrap();
+        m.input.write_all(b"\n").unwrap();
+        let mut response = String::new();
+        m.output.read_line(&mut response).unwrap();
+        assert_eq!(parse(&response)["error"]["code"], -32700);
+        m.send("ping", json!({}));
+        m.receive();
+    }
+}
+
+#[test]
+fn browser_sessions_are_independent_and_revocable() {
+    let home = Home::repo();
+    success(home.agent().output().unwrap());
+    let first = home.pair();
+    let second = home.pair();
+    assert_ne!(first, second);
+    let sessions = |args: &[&str]| {
+        parse(&success(
+            home.agent().arg("sessions").args(args).output().unwrap(),
+        ))
+    };
+    let list = sessions(&[]);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    let db = rusqlite::Connection::open(home.data().join("reviews.sqlite")).unwrap();
+    let check = |key: &str, status: u16| {
+        let response = home.post(
+            "owner/respond",
+            &format!(
+                "Origin: http://{}\r\nX-Rvw-Browser: {key}\r\n",
+                home.connect().1
+            ),
+            "{}",
+        );
+        assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
+    };
+    check(&first, 400);
+    check(&second, 400);
+    let bytes = fs::read(home.data().join("reviews.sqlite")).unwrap();
+    for key in [&first, &second] {
+        let secret = key.split_once('.').unwrap().1;
+        assert!(!bytes.windows(secret.len()).any(|s| s == secret.as_bytes()));
+        assert!(!list.to_string().contains(secret));
+    }
+    assert_eq!(
+        sessions(&["revoke", &list[0]["id"].to_string()])["revoked"],
+        1
+    );
+    check(&first, 401);
+    check(&second, 400);
+    db.execute("UPDATE browsers SET expires=0", []).unwrap();
+    check(&second, 401);
+    let last = home.pair();
+    assert_eq!(sessions(&["revoke", "all"])["revoked"], 1);
+    check(&last, 401);
+}
+
+#[test]
+fn stdio_empty_environment_and_shutdown() {
+    let home = Home::repo();
+    let mut child = home
+        .agent()
+        .env("RVW_SESSION", "")
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let message = |id, name: &str, args: Value| json!({"id":id,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":name,"arguments":args}});
+    let list = message(
+        1,
+        "list_reviews",
+        json!({"caller":"named","repo":home.root.path().join("repo")}),
+    );
+    writeln!(input, "{list}").unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(parse(&line)["result"]["isError"], false, "{line}");
+    let wait = message(
+        2,
+        "wait_for_feedback",
+        json!({"caller":"named","session":"other"}),
+    );
+    writeln!(input, "{wait}").unwrap();
+    drop(input);
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(
+        parse(&line)["result"]["structuredContent"]["timed_out"],
+        true
+    );
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn installation_plans_all_clients_and_repairs_and_removes_its_own_entries() {
+    let home = Home::repo();
+    let root = home.root.path();
+    let codex = root.join("codex");
+    let gemini = root.join("gemini/.gemini");
+    let claude = root.join("claude");
+    for dir in [&codex, &gemini, &claude] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let toml = codex.join("config.toml");
+    let settings = gemini.join("settings.json");
+    let config = claude.join(".claude.json");
+    let original = "\u{feff}{ \"other\":1.00 }";
+    fs::write(&settings, original).unwrap();
+    fs::write(&config, "{ // retained\n }").unwrap();
+    let launcher = root.join(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |args: &[&str]| {
+        home.agent()
+            .env("PATH", root)
+            .env("CODEX_HOME", &codex)
+            .env("GEMINI_CLI_HOME", root.join("gemini"))
+            .env("CLAUDE_CONFIG_DIR", &claude)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let err = run(&["install"]);
+    assert!(!err.status.success() && String::from_utf8_lossy(&err.stderr).contains("comments"));
+    assert!(!toml.exists() && !home.data().exists());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+    fs::write(&config, r#"{"mcpServers":{"other":{}}}"#).unwrap();
+    success(run(&["install"]));
+    assert!(toml.exists());
+    let contents = fs::read_to_string(&config).unwrap();
+    let server = &parse(&contents)["mcpServers"]["review_master"];
+    assert_eq!(server["type"], "stdio");
+    assert_eq!(server["env"]["RVW_PORT"], "0");
+    home.stop(); // Start from the registered entry alone, with Git on PATH.
+    let mut shim = Command::new(server["command"].as_str().unwrap());
+    shim.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap());
+    for (key, value) in server["env"].as_object().unwrap() {
+        shim.env(key, value.as_str().unwrap());
+    }
+    let mut shim = shim
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(shim.stdin.take().unwrap(),"{}",json!({"id":1,"jsonrpc":"2.0","method":"tools/call",
+        "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
+            "name":"list_reviews","arguments":{"repo":root.join("repo"),"caller":"explicit"}}})).unwrap();
+    assert_eq!(
+        parse(&success(shim.wait_with_output().unwrap()))["result"]["isError"],
+        false
+    );
+    assert_eq!(
+        server["env"]["XDG_DATA_HOME"],
+        home.data().parent().unwrap().to_str().unwrap()
+    );
+    let broken = contents.replace(server["command"].as_str().unwrap(), "/missing/rvw");
+    fs::write(&config, broken).unwrap();
+    success(run(&["install"]));
+    assert_eq!(fs::read_to_string(&config).unwrap(), contents);
+    assert!(
+        fs::read_to_string(&settings)
+            .unwrap()
+            .starts_with('\u{feff}')
+    );
+    success(run(&["uninstall", "--dry-run"]));
+    assert!(toml.exists());
+    success(run(&["uninstall"]));
+    assert!(!toml.exists(), "{:?}", fs::read_to_string(&toml));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        r#"{"mcpServers":{"other":{}}}"#
+    );
+    fs::write(
+        &config,
+        r#"{"mcpServers":{"review_master":{"command":"custom"}}}"#,
+    )
+    .unwrap();
+    success(run(&["install"]));
+    success(run(&["uninstall"]));
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        r#"{"mcpServers":{"review_master":{"command":"custom"}}}"#
+    );
 }

@@ -17,6 +17,31 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+fn tool_reply(value: Value) -> Value {
+    let mut reply = json!({"isError":value.get("error").is_some(),"content":[{"type":"text","text":value.to_string()}]});
+    if value.get("error").is_none() {
+        reply["structuredContent"] = value;
+    }
+    reply
+}
+
+fn complete(id: &Value, mut result: Value, modern: bool) -> Value {
+    if modern {
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"rvw","version":env!("CARGO_PKG_VERSION")}});
+    }
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
+fn transport_error(error: anyhow::Error) -> Value {
+    let timed_out = error.is::<tokio::time::error::Elapsed>()
+        || error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut);
+    let code = if timed_out { "timeout" } else { "transport" };
+    json!({"error":{"code":code,"message":error.to_string()}})
+}
+
 async fn process(request: Value, legacy: bool, session: Option<String>) -> Value {
     let id = &request["id"];
     let method = request["method"].as_str().unwrap_or_default();
@@ -43,7 +68,7 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
             return e;
         }
     }
-    let mut result = match method {
+    let result = match method {
         "initialize" => {
             json!({"protocolVersion":LEGACY,"capabilities":{"tools":{}},"serverInfo":info,"instructions":GUIDANCE})
         }
@@ -67,25 +92,17 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
             }
             let value = client::call(op, args, session.as_deref())
                 .await
-                .unwrap_or_else(|e| json!({"error":{"code":"invalid","message":e.to_string()}}));
-            let mut reply = json!({"isError":value.get("error").is_some(),"content":[{"type":"text","text":value.to_string()}]});
-            if value.get("error").is_none() {
-                reply["structuredContent"] = value;
-            }
-            reply
+                .unwrap_or_else(transport_error);
+            tool_reply(value)
         }
         _ => return error(id, -32601, "Method not found"),
     };
-    if modern {
-        result["resultType"] = json!("complete");
-        result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":info});
-    }
-    json!({"jsonrpc":"2.0","id":id,"result":result})
+    complete(id, result, modern)
 }
 
 struct Pending {
     job: tokio::task::AbortHandle,
-    waiting: bool,
+    shutdown_reply: Option<Value>,
 }
 
 #[derive(Default)]
@@ -96,8 +113,22 @@ struct Requests {
 }
 
 impl Requests {
-    fn accept(&mut self, line: &str, session: Option<String>) -> Option<Value> {
-        let Ok(msg) = serde_json::from_str::<Value>(line) else {
+    fn failed(&mut self, failure: tokio::task::JoinError) -> Option<Value> {
+        let id = self
+            .active
+            .iter()
+            .find(|(_, p)| p.job.id() == failure.id())?
+            .0
+            .clone();
+        let pending = self.active.remove(&id)?;
+        if failure.is_cancelled() {
+            return pending.shutdown_reply;
+        }
+        Some(error(&id, -32603, "Request task failed"))
+    }
+
+    fn accept(&mut self, line: &[u8], session: Option<String>) -> Option<Value> {
+        let Ok(msg) = serde_json::from_slice::<Value>(line) else {
             return Some(error(&Value::Null, -32700, "Parse error"));
         };
         if msg["jsonrpc"] != "2.0" || !msg["method"].is_string() {
@@ -135,28 +166,55 @@ impl Requests {
             self.legacy = true;
         }
         let waiting = msg["method"] == "tools/call" && msg["params"]["name"] == "wait_for_feedback";
+        let shutdown_reply = waiting.then(|| {
+            let modern=!self.legacy || msg["params"]["_meta"].get("io.modelcontextprotocol/protocolVersion").is_some();
+            complete(&id,tool_reply(json!({"events":[],"reviews":{},"removed":[],"cursor":msg["params"]["arguments"]["cursor"],"more":false,"timed_out":true})),modern)
+        });
         let job = self.jobs.spawn(process(msg, self.legacy, session));
-        self.active.insert(id, Pending { job, waiting });
+        self.active.insert(
+            id,
+            Pending {
+                job,
+                shutdown_reply,
+            },
+        );
         None
     }
 }
 
 pub async fn serve(session: Option<String>) -> Result<()> {
-    let mut input = BufReader::new(io::stdin()).lines();
+    const LIMIT: usize = 2 << 20;
+    let mut input = BufReader::new(io::stdin());
+    let mut line = Vec::new();
+    let mut oversized = false;
     let mut output = io::stdout();
     let mut calls = Requests::default();
     let mut eof = false;
     while !eof || !calls.jobs.is_empty() {
         let reply = tokio::select! {
-            line=input.next_line(), if !eof=>{
-                let Some(line)=line? else{
-                    eof=true;
-                    for pending in calls.active.values().filter(|p|p.waiting) {
+            bytes=input.fill_buf(), if !eof=>{
+                // fill_buf is cancellation safe. Discard the rest of an oversized
+                // line without allocating it, then resume at the next newline.
+                let bytes=bytes?;
+                eof=bytes.is_empty();
+                let end=bytes.iter().position(|b|*b==b'\n');
+                let len=end.unwrap_or(bytes.len());
+                oversized |= line.len()+len>LIMIT;
+                if !oversized {line.extend_from_slice(&bytes[..len]);}
+                input.consume(len+usize::from(end.is_some()));
+                if !eof && end.is_none() {continue;}
+                let reply=if oversized {
+                    Some(error(&Value::Null,-32700,"Input line exceeds 2 MiB"))
+                } else if eof && line.is_empty(){None}
+                else {calls.accept(&line,session.clone())};
+                line.clear();
+                oversized=false;
+                if eof {
+                    for pending in calls.active.values().filter(|p|p.shutdown_reply.is_some()) {
                         pending.job.abort();
                     }
-                    continue
-                };
-                let Some(reply)=calls.accept(&line,session.clone()) else{continue};
+                }
+                let Some(reply)=reply else {continue;};
                 reply
             }
             done=calls.jobs.join_next_with_id(),if !calls.jobs.is_empty()=>{
@@ -164,7 +222,7 @@ pub async fn serve(session: Option<String>) -> Result<()> {
                     Some(Ok((task,reply))) if calls.active.get(&reply["id"]).is_some_and(|h|h.job.id()==task)=>{
                         calls.active.remove(&reply["id"]);reply
                     }
-                    Some(Err(e))=>{calls.active.retain(|_,h|h.job.id()!=e.id());continue}
+                    Some(Err(e))=>{let Some(reply)=calls.failed(e) else {continue;};reply}
                     _=>continue
                 }
             }
@@ -173,4 +231,35 @@ pub async fn serve(session: Option<String>) -> Result<()> {
         output.flush().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn panic_answers_the_right_request_and_transport_errors_are_distinct() {
+        let mut calls = Requests::default();
+        let job = calls.jobs.spawn(async { panic!("test") });
+        calls.active.insert(
+            json!(7),
+            Pending {
+                job,
+                shutdown_reply: None,
+            },
+        );
+        let failure = calls.jobs.join_next().await.unwrap().unwrap_err();
+        let reply = calls.failed(failure).unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["error"]["code"], -32603);
+        assert!(calls.active.is_empty());
+        for (kind, code) in [
+            (std::io::ErrorKind::TimedOut, "timeout"),
+            (std::io::ErrorKind::ConnectionReset, "transport"),
+        ] {
+            assert_eq!(
+                transport_error(std::io::Error::from(kind).into())["error"]["code"],
+                code
+            );
+        }
+    }
 }

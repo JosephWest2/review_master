@@ -1,157 +1,434 @@
-//! Only add an absent entry. Never rewrite the user's config from parsed
-//! values, follow links, inspect auth files or replace an existing server.
+//! Plan byte-range edits to user settings. The receipt records only our
+//! generated entry and which containers we created, never unrelated settings.
 use crate::{control, daemon, data};
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::{json, value::RawValue};
+use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::Path,
-    process::{Command, Stdio},
+    path::{Path, PathBuf},
+    process::Stdio,
 };
 use tempfile::NamedTempFile;
 
 const NAME: &str = "review_master";
+type Object<'a> = BTreeMap<String, &'a RawValue>;
 
-fn codex(text: &str, exe: &str) -> Result<Option<String>> {
-    let parse = |s| {
-        toml_edit::Document::parse(s)
-            .map_err(|_| anyhow::anyhow!("Cannot safely extend this TOML file"))
-    };
-    let doc = parse(text)?;
-    if doc.get("mcp_servers").and_then(|t| t.get(NAME)).is_some() {
-        return Ok(None);
+struct Edit<'a> {
+    server: &'a Value,
+    receipt: &'a mut Value,
+    remove: bool,
+}
+
+impl Edit<'_> {
+    // Keep custom commands and client-specific options intact. A prior
+    // registration may have moved, including one from the original installer.
+    fn managed(&self, entry: &Value) -> bool {
+        let Some(command) = entry["command"].as_str() else {
+            return false;
+        };
+        let mut prior = self.receipt["server"].clone();
+        if prior.is_object() {
+            if prior["command"] != command {
+                if self.remove || !Path::new(command).is_absolute() || Path::new(command).is_file()
+                {
+                    return false;
+                }
+                prior["command"] = json!(command);
+            }
+            return prior == *entry;
+        }
+        !self.remove
+            && Path::new(command).is_absolute()
+            && Path::new(command).file_name().is_some_and(|n| n == "rvw")
+            && !Path::new(command).is_file()
+            && *entry == json!({"command":command,"args":["mcp"]})
     }
-    let command = toml_edit::Value::from(exe);
-    let next = if let Some(table) = doc.get("mcp_servers").and_then(|t| t.as_inline_table()) {
-        let start = table.span().context("Missing inline table span")?.start + 1;
+
+    fn codex(&mut self, text: &str) -> Result<Option<String>> {
+        let doc = toml_edit::Document::parse(text)
+            .map_err(|_| anyhow::anyhow!("Cannot safely edit this TOML file"))?;
+        let servers = doc.get("mcp_servers");
+        let inline = servers.and_then(|s| s.as_inline_table());
         let mut next = text.to_owned();
-        let comma = if table.is_empty() { "" } else { "," };
-        next.insert_str(
-            start,
-            &format!(r#"{NAME} = {{ command = {command}, args = ["mcp"] }}{comma}"#),
-        );
-        next
-    } else {
-        format!("{text}\n[mcp_servers.{NAME}]\ncommand = {command}\nargs = [\"mcp\"]\n")
-    };
-    toml_edit::Document::parse(next.as_str())
-        .map_err(|_| anyhow::anyhow!("Cannot safely append a server table"))?;
-    Ok(Some(next))
-}
-
-// Borrow raw spans. Insert just after the opening brace of the selected
-// object, leaving all other bytes (including unusual escaping) intact.
-fn gemini(text: &str, exe: &str) -> Result<Option<String>> {
-    type Object<'a> = BTreeMap<String, &'a RawValue>;
-    let text = if text.is_empty() { "{}" } else { text };
-    let invalid = |_| anyhow::anyhow!("Expected a JSON object in settings.json");
-    let root: Object = serde_json::from_str(text).map_err(invalid)?;
-    let server = json!({"command":exe,"args":["mcp"]});
-    let (object, addition, comma) = if let Some(raw) = root.get("mcpServers") {
-        let servers: Object = serde_json::from_str(raw.get()).map_err(invalid)?;
-        if servers.contains_key(NAME) {
-            return Ok(None);
-        }
-        (
-            raw.get(),
-            format!("\"{NAME}\":{server}"),
-            !servers.is_empty(),
-        )
-    } else {
-        (
-            text.trim_start(),
-            format!("\"mcpServers\":{{\"{NAME}\":{server}}}"),
-            !root.is_empty(),
-        )
-    };
-    let at = object.as_ptr() as usize - text.as_ptr() as usize + 1;
-    let mut next = text.to_owned();
-    next.insert_str(at, &format!("{addition}{}", if comma { "," } else { "" }));
-    Ok(Some(next))
-}
-
-type Edit = fn(&str, &str) -> Result<Option<String>>;
-fn configure(dir: &Path, file: &str, edit: Edit, exe: &str, dry: bool) -> Result<()> {
-    match dir.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-        Ok(m) if !m.is_dir() => {
-            println!("Skipped {} (not a regular client directory)", dir.display());
-            return Ok(());
-        }
-        _ => {}
-    }
-    let path = dir.join(file);
-    let mut text = String::new();
-    let original = match path.symlink_metadata() {
-        Ok(m) if !m.is_file() || m.nlink() != 1 => {
-            println!("Skipped {} (linked or special file)", path.display());
-            return Ok(());
-        }
-        Ok(m) => {
-            ensure!(m.len() <= 16 << 20, "Configuration exceeds 16 MiB");
-            let mut file = fs::File::open(&path)?;
-            file.read_to_string(&mut text)?;
-            Some(m)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    let Some(next) = edit(&text, exe)? else {
-        println!("Unchanged {} ({NAME} already present)", path.display());
-        return Ok(());
-    };
-    if !dry {
-        let mut temp = NamedTempFile::new_in(dir)?;
-        temp.write_all(next.as_bytes())?;
-        if let Some(m) = &original {
-            temp.as_file()
-                .set_permissions(fs::Permissions::from_mode(m.mode() & 0o777))?;
-        }
-        temp.as_file().sync_all()?;
-        if let Some(m) = original {
-            let current = path.symlink_metadata()?;
-            ensure!(
-                current.ino() == m.ino()
-                    && current.dev() == m.dev()
-                    && current.modified()? == m.modified()?
-                    && current.len() == m.len(),
-                "Configuration changed during installation"
-            );
-            temp.persist(&path)?;
+        if let Some(entry) = servers.and_then(|t| t.get(NAME)) {
+            let Some(table) = entry.as_table_like() else {
+                return Ok(None);
+            };
+            let Some(cmd) = entry.get("command").and_then(|c| c.as_str()) else {
+                return Ok(None);
+            };
+            let Some(args) = entry.get("args").and_then(|a| a.as_array()) else {
+                return Ok(None);
+            };
+            if args.len() != 1 || args.get(0).and_then(|s| s.as_str()) != Some("mcp") {
+                return Ok(None);
+            }
+            let mut old = json!({"command":cmd,"args":["mcp"]});
+            if let Some(vars) = entry.get("env").and_then(|v| v.as_table_like()) {
+                old["env"] = json!(
+                    vars.iter()
+                        .map(|(k, v)| (k, v.as_str()))
+                        .collect::<BTreeMap<_, _>>()
+                );
+            }
+            if table.len() != old.as_object().unwrap().len()
+                || !self.managed(&old)
+                || (!self.remove && old == *self.server)
+            {
+                return Ok(None);
+            }
+            if !self.remove && old["env"] == self.server["env"] {
+                let span = entry["command"].span().context("Missing command span")?;
+                next.replace_range(
+                    span,
+                    &toml_edit::Value::from(self.server["command"].as_str().unwrap()).to_string(),
+                );
+                return Ok(Some(next));
+            }
+            let span = entry.span().context("Missing server span")?;
+            if let Some(inline) = inline {
+                let start = inline
+                    .key(NAME)
+                    .and_then(|k| k.span())
+                    .context("Missing inline key")?
+                    .start;
+                remove_member(&mut next, start, span.end);
+            } else {
+                ensure!(
+                    text[span.clone()].starts_with("[mcp_servers.review_master]"),
+                    "Cannot safely remove a customised server table"
+                );
+                // A table span covers only its header. Stop at the last
+                // owned value, leaving any following comment or table alone.
+                let end = table
+                    .iter()
+                    .filter_map(|(_, v)| v.span())
+                    .map(|s| s.end)
+                    .max()
+                    .context("Missing server fields")?;
+                ensure!(
+                    !text[span.end..end]
+                        .lines()
+                        .any(|line| line.trim_start().starts_with('#')),
+                    "Cannot safely remove a commented server table"
+                );
+                let start = span.start
+                    - usize::from(
+                        text[..span.start].ends_with('\n') && text[end..].starts_with('\n'),
+                    );
+                let end = end + usize::from(text[end..].starts_with('\n'));
+                next.replace_range(start..end, "");
+            }
+            if !self.remove {
+                return self.codex(&next);
+            }
         } else {
-            temp.persist_noclobber(&path)?;
+            if self.remove {
+                return Ok(None);
+            }
+            let command = toml_edit::Value::from(self.server["command"].as_str().unwrap());
+            let vars = self.server["env"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| format!("{k} = {}", toml_edit::Value::from(v.as_str().unwrap())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if let Some(table) = inline {
+                let at = table.span().context("Missing inline table span")?.start + 1;
+                let comma = if table.is_empty() { "" } else { "," };
+                next.insert_str(at,&format!(r#"{NAME} = {{ command = {command}, args = ["mcp"], env = {{ {vars} }} }}{comma}"#));
+            } else {
+                next.push_str(&format!("\n[mcp_servers.{NAME}]\ncommand = {command}\nargs = [\"mcp\"]\nenv = {{ {vars} }}\n"));
+            }
+        }
+        toml_edit::Document::parse(next.as_str())
+            .map_err(|_| anyhow::anyhow!("Cannot safely edit this TOML file"))?;
+        Ok(Some(next))
+    }
+
+    fn json(&mut self, text: &str) -> Result<Option<String>> {
+        let (bom, body) = if let Some(b) = text.strip_prefix('\u{feff}') {
+            ("\u{feff}", b)
+        } else {
+            ("", text)
+        };
+        let body = if body.is_empty() { "{}" } else { body };
+        let object = |s| {
+            serde_json::from_str::<Object>(s).map_err(|_| {
+                anyhow::anyhow!(
+                    "Expected a JSON object. Files with comments cannot be edited safely"
+                )
+            })
+        };
+        let root = object(body)?;
+        let mut next = body.to_owned();
+        let offset = |s: &str| s.as_ptr() as usize - body.as_ptr() as usize;
+        if let Some(raw) = root.get("mcpServers") {
+            let servers = object(raw.get())?;
+            if let Some(entry) = servers.get(NAME) {
+                let old: Value = serde_json::from_str(entry.get())?;
+                if !self.managed(&old) || (!self.remove && old == *self.server) {
+                    return Ok(None);
+                }
+                let start = offset(entry.get());
+                if !self.remove {
+                    next.replace_range(start..start + entry.get().len(), &self.server.to_string());
+                } else {
+                    let (name, value) = if servers.len() == 1 && self.receipt["container"] == true {
+                        ("mcpServers", raw.get())
+                    } else {
+                        (NAME, entry.get())
+                    };
+                    let pos = offset(value);
+                    let key = body[..pos]
+                        .trim_end()
+                        .strip_suffix(':')
+                        .context("Expected a JSON key")?
+                        .trim_end();
+                    let start = key
+                        .strip_suffix(&format!("\"{name}\""))
+                        .context("Cannot remove an escaped server key safely")?
+                        .len();
+                    remove_member(&mut next, start, pos + value.len());
+                }
+            } else {
+                if self.remove {
+                    return Ok(None);
+                }
+                let comma = if servers.is_empty() { "" } else { "," };
+                next.insert_str(
+                    offset(raw.get()) + 1,
+                    &format!("\"{NAME}\":{}{comma}", self.server),
+                );
+                self.receipt["container"] = json!(false);
+            }
+        } else {
+            if self.remove {
+                return Ok(None);
+            }
+            let comma = if root.is_empty() { "" } else { "," };
+            next.insert_str(
+                offset(body.trim_start()) + 1,
+                &format!("\"mcpServers\":{{\"{NAME}\":{}}}{comma}", self.server),
+            );
+            self.receipt["container"] = json!(true);
+        }
+        object(&next)?;
+        if self.remove && self.receipt["empty"] == true && next == "{}" {
+            next.clear();
+        }
+        Ok(Some(format!("{bom}{next}")))
+    }
+}
+
+fn remove_member(text: &mut String, start: usize, end: usize) {
+    let after = text[end..].trim_start();
+    let before = text[..start].trim_end();
+    if after.starts_with(',') {
+        text.replace_range(start..text.len() - after.len() + 1, "");
+    } else if before.ends_with(',') {
+        text.replace_range(before.len() - 1..end, "");
+    } else {
+        text.replace_range(start..end, "");
+    }
+}
+
+struct Change {
+    path: PathBuf,
+    before: Option<String>,
+    after: Option<String>,
+    mode: u32,
+}
+
+fn read(path: &Path) -> Result<(Option<String>, u32)> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((None, 0o600)),
+        Err(e) => Err(e.into()),
+        Ok(m) => {
+            ensure!(
+                m.is_file() && m.nlink() == 1 && m.uid() == rustix::process::geteuid().as_raw(),
+                "Expected a user-owned file without links"
+            );
+            ensure!(m.len() <= 16 << 20, "Configuration exceeds 16 MiB");
+            Ok((Some(fs::read_to_string(path)?), m.mode() & 0o777))
         }
     }
-    println!(
-        "{} {NAME} ({exe} mcp) to {}",
-        if dry { "Would add" } else { "Added" },
-        path.display()
-    );
+}
+
+impl Change {
+    fn stage(&self, contents: &Option<String>) -> Result<Option<NamedTempFile>> {
+        let Some(text) = contents else {
+            return Ok(None);
+        };
+        let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
+        file.write_all(text.as_bytes())?;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(self.mode))?;
+        file.as_file().sync_all()?;
+        Ok(Some(file))
+    }
+    fn publish(&self, file: Option<NamedTempFile>, expected: &Option<String>) -> Result<()> {
+        let (current, mode) = read(&self.path)?;
+        ensure!(
+            current == *expected && (current.is_none() || mode == self.mode),
+            "Configuration changed during installation"
+        );
+        match file {
+            None => fs::remove_file(&self.path)?,
+            Some(f) if expected.is_some() => {
+                f.persist(&self.path)?;
+            }
+            Some(f) => {
+                f.persist_noclobber(&self.path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn apply(changes: &[Change]) -> Result<()> {
+    let staged = changes
+        .iter()
+        .map(|c| c.stage(&c.after))
+        .collect::<Result<Vec<_>>>()?;
+    for (i, (change, file)) in changes.iter().zip(staged).enumerate() {
+        if let Err(e) = change.publish(file, &change.before) {
+            for done in changes[..i].iter().rev() {
+                if let Err(err) = done
+                    .stage(&done.before)
+                    .and_then(|f| done.publish(f, &done.after))
+                {
+                    eprintln!("Could not restore {}: {err}", done.path.display());
+                }
+            }
+            return Err(e).with_context(|| format!("Updating {}", change.path.display()));
+        }
+    }
     Ok(())
 }
 
-pub async fn install(dry: bool) -> Result<()> {
-    let home = dirs::home_dir().context("Cannot find home directory")?;
-    let exe = env::current_exe()?;
-    let exe = exe.to_str().context("Expected a UTF-8 executable path")?;
-    for (dir, file, edit) in [
-        (".codex", "config.toml", codex as Edit),
-        (".gemini", "settings.json", gemini as Edit),
-    ] {
-        configure(&home.join(dir), file, edit, exe, dry)
-            .with_context(|| format!("Updating {dir}/{file}"))?;
-    }
-    if dry {
-        println!("Would start the daemon on demand and open the browser for pairing");
-        return Ok(());
-    }
-    open(None).await
+fn location(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
 }
 
+pub async fn install(dry: bool, remove: bool) -> Result<()> {
+    let home = dirs::home_dir().context("Cannot find home directory")?;
+    let base = dirs::data_local_dir().context("Cannot find data directory")?;
+    let port = env::var("RVW_PORT")
+        .unwrap_or_else(|_| "4810".into())
+        .parse::<u16>()?;
+    let exe = env::current_exe()?;
+    let server = json!({"command":exe,"args":["mcp"],"env":{"HOME":home,"XDG_DATA_HOME":base,"RVW_PORT":port.to_string()}});
+    let codex = location("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
+    let gemini = location("GEMINI_CLI_HOME")
+        .unwrap_or_else(|| home.clone())
+        .join(".gemini");
+    let claude = location("CLAUDE_CONFIG_DIR");
+    let config = claude.as_ref().unwrap_or(&home).join(".claude.json");
+    let mut paths = vec![codex.join("config.toml"), gemini.join("settings.json")];
+    if config.try_exists()? || claude.unwrap_or_else(|| home.join(".claude")).is_dir() {
+        paths.push(config);
+    }
+    let ledger = base.join("review-master/installed.json");
+    let (before, mode) = read(&ledger)?;
+    let mut receipts: BTreeMap<String, Value> =
+        serde_json::from_str(before.as_deref().unwrap_or("{}"))?;
+    let mut changes = vec![];
+    for path in paths {
+        let parent = path.parent().unwrap();
+        if !parent.try_exists()? {
+            continue;
+        }
+        if !parent.symlink_metadata()?.is_dir()
+            || path
+                .symlink_metadata()
+                .is_ok_and(|m| !m.is_file() || m.nlink() != 1)
+        {
+            println!("Skipped {} (linked or special file)", path.display());
+            continue;
+        }
+        let key = path
+            .to_str()
+            .context("Expected UTF-8 configuration path")?
+            .to_owned();
+        let (original, mode) = read(&path)?;
+        let text = original.as_deref().unwrap_or_default();
+        let mut receipt=receipts.get(&key).cloned().unwrap_or_else(|| {
+            json!({"created":original.is_none(),"empty":text.trim_start_matches('\u{feff}').is_empty()})
+        });
+        let mut server = server.clone();
+        if path.ends_with(".claude.json") {
+            server["type"] = json!("stdio");
+        }
+        let mut edit = Edit {
+            server: &server,
+            receipt: &mut receipt,
+            remove,
+        };
+        let result = if path.ends_with("config.toml") {
+            edit.codex(text)
+        } else {
+            edit.json(text)
+        };
+        let Some(next) = result.with_context(|| format!("Updating {}", path.display()))? else {
+            println!("Unchanged {}", path.display());
+            continue;
+        };
+        let delete = remove && receipt["created"] == true && next.is_empty();
+        if remove {
+            receipts.remove(&key);
+        } else {
+            receipt["server"] = server.clone();
+            receipts.insert(key, receipt);
+        }
+        let action = match (dry, remove) {
+            (true, true) => "Would remove",
+            (true, false) => "Would add or repair",
+            (false, true) => "Removing",
+            (false, false) => "Added or repaired",
+        };
+        println!("{action} {NAME} in {}", path.display());
+        if dry && !remove {
+            println!("  {server}");
+        }
+        changes.push(Change {
+            path,
+            before: original,
+            after: (!delete).then_some(next),
+            mode,
+        });
+    }
+    if dry {
+        if !remove {
+            println!("Would start the daemon on demand and open the browser for pairing");
+        }
+        return Ok(());
+    }
+    if !changes.is_empty() {
+        data::directory()?;
+        let after = if receipts.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&receipts)?)
+        };
+        if before != after {
+            changes.push(Change {
+                path: ledger,
+                before,
+                after,
+                mode,
+            });
+        }
+        apply(&changes)?;
+    }
+    if remove { Ok(()) } else { open(None).await }
+}
 pub async fn open(review: Option<&String>) -> Result<()> {
     if let Some(id) = review
         && !id
@@ -161,17 +438,22 @@ pub async fn open(review: Option<&String>) -> Result<()> {
         bail!("Expected a review id such as rv_1")
     }
     daemon::ensure_running().await?;
-    let (port, ticket) = control::endpoint(&data::directory()?, true).await?;
+    let dir = data::directory()?;
+    let request = format!("pair {}", review.map(String::as_str).unwrap_or_default());
+    let (port, file) = control::endpoint(&dir, Some(&request)).await?;
     let origin = format!("http://{}", rvw_server::address(port));
-    let path = review.map_or(String::new(), |id| format!("/{id}"));
-    let url = format!("{origin}/pair#{}{path}", ticket.unwrap());
+    let file = file.unwrap();
+    ensure!(
+        file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
+        "Invalid pairing path"
+    );
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    let status = Command::new(opener)
-        .arg(url)
+    let status = crate::child_command(opener)
+        .arg(dir.join(file))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -185,18 +467,44 @@ pub async fn open(review: Option<&String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn inline_servers_and_invalid_settings() {
         let original = "mcp_servers = { other = { command = 'x' } } # keep";
-        let next = codex(original, "rvw").unwrap().unwrap();
+        let server = json!({"command":"rvw","args":["mcp"],"env":{"RVW_PORT":"0"}});
+        let mut receipt = json!({"server":server});
+        let mut edit = Edit {
+            server: &server,
+            receipt: &mut receipt,
+            remove: false,
+        };
+        let next = edit.codex(original).unwrap().unwrap();
         assert!(next.ends_with(" other = { command = 'x' } } # keep"));
-        assert!(codex(&next, "rvw").unwrap().is_none());
+        assert!(edit.codex(&next).unwrap().is_none());
+        edit.remove = true;
+        assert_eq!(edit.codex(&next).unwrap().unwrap(), original);
         assert!(
-            !gemini(r#"{"mcpServers":"private"}"#, "rvw")
+            !edit
+                .json(r#"{"mcpServers":"private"}"#)
                 .unwrap_err()
                 .to_string()
                 .contains("private")
+        );
+    }
+    #[test]
+    fn failure_during_publish_restores_previous_configurations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let changes = ["a", "b"].map(|name| Change {
+            path: tmp.path().join(name),
+            before: None,
+            after: Some("new".into()),
+            mode: 0o600,
+        });
+        fs::write(&changes[1].path, "concurrent edit").unwrap();
+        assert!(apply(&changes).is_err());
+        assert!(!changes[0].path.exists());
+        assert_eq!(
+            fs::read_to_string(&changes[1].path).unwrap(),
+            "concurrent edit"
         );
     }
 }

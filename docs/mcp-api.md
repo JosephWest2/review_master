@@ -82,16 +82,24 @@ It also accepts the 2025-11-25 `initialize` handshake for older clients. It retu
 as the command in structured content and as text. A tool failure sets `isError` and includes the
 JSON error as text. Only protocol messages go to stdout.
 
-**Every agent call carries a session.** Use a stable name so thread claims and idempotency keys
+**Agent sessions (proposed).** A session is a self-declared name for cooperation. The token authenticates the agent. Use a stable name so thread claims and idempotency keys
 work across commands and reconnects. The daemon filters the caller's own events out of actionable
-waits. Only the browser can act as the reader. Agent calls cannot check off items, respond, or
+waits. Only the owner interface offers reader actions. Agent calls cannot check off items, respond, or
 remove an item the reader added.
 
-*(proposed)* `--session` takes precedence over `RVW_SESSION`. When neither is available,
+*(proposed)* `--session` takes precedence over `RVW_SESSION`. An empty environment value is ignored. When neither is available,
 pass `caller` in the arguments. A submission can also supply its caller as `session`.
 Names use printable ASCII with no surrounding whitespace. An empty name or conflicting
 identities fail. On a wait, `session` names the session **being watched**, independently
 of the caller. Waiting renews claims without showing presence in the UI.
+
+*(proposed)* Each stdio line is limited to 2 MiB. Bad UTF-8 and oversized lines yield a
+parse error and the shim continues with the next line. A task failure returns an internal
+error for that request. Transport failures use `transport`, expired requests use `timeout`
+and a pending wait at end of input returns `timed_out` with the incoming cursor.
+Tool inputs have object schemas. The operation checks alternative fields, including
+exactly one of `reviews`, `session` or `repo` for a wait and either `repo` or the pair
+`review_id` and `revision` for `add_items`.
 
 ### Local HTTP contract (proposed)
 
@@ -99,7 +107,7 @@ Post the JSON object to `/api/<tool_name>` with `Authorization: Bearer <agent-to
 and `X-Rvw-Session: <name>`. The header is required even when the object names a caller.
 `POST /api/schema` lists all agent contracts including the command-only `gate`. The service
 accepts the bound loopback host and rejects foreign origins. Agent requests carry no cookies.
-Requests are limited to 2 MiB and 90 seconds. A wait holds for at most 45 seconds pending
+Headers have a five-second deadline. Requests are limited to 2 MiB and 90 seconds. A wait holds for at most 45 seconds pending
 the client measurements in [D6](decisions.md#d6-feedback-delivery). Disconnecting releases
 the wait. A timeout on a write can leave its outcome unknown, so the original key matters.
 
@@ -108,10 +116,14 @@ Missing resources return 404, stale state and conflicting keys return 409, inval
 returns 400 and missing credentials return 401. The shared host and origin check returns
 403 before dispatch.
 
-The HTTP API takes absolute repository paths. Both clients resolve relative paths from
-their working directory. The daemon registers each canonical directory on first use.
-A linked working tree has its own scope and shares Git objects with its main checkout.
-Gate checks use the same scope as the submission.
+MCP and HTTP require absolute repository paths. The MCP shim may run outside the
+project. The CLI resolves relative paths from the calling directory. A directory
+inside a Git working tree selects its canonical root in every operation. File targets
+are relative to that root. Linked worktrees share Git objects with the main checkout
+and have separate reviews, lists and gates. A plain directory supports exploration
+lists, additions to those lists and waits for standalone events. Submissions, review
+listings, guidelines and the gate require a working tree. Missing directories, the
+filesystem root and the home directory itself are refused.
 
 ## Tools
 
@@ -162,7 +174,7 @@ option sets and policy until the settings registry is available.
 
 ```json
 {
-  "repo": "/home/me/dev/app",
+  "repo": "/work/app",
   "base": "main",
   "head": "HEAD",
   "compare": "merge_base",
@@ -307,7 +319,7 @@ the list leaves it in the file explorer. To append while exploring, pass `repo` 
 
 ```json
 {
-  "repo": ".", "items": [
+  "repo": "/work/app", "items": [
     {"path": "src/auth/mod.rs", "priority": "medium", "note": "Start at the login handler."}
   ]
 }
@@ -337,7 +349,7 @@ Replacing a list resets check-offs for agent items and keeps the reader's additi
 
 ```json
 {
-  "repo": ".", "title": "How sessions expire", "key": "expiry-tour",
+  "repo": "/work/app", "title": "How sessions expire", "key": "expiry-tour",
   "items": [
     {"path": "src/auth/session.rs", "lines": [[41, 97]], "priority": "high", "note": "Follow the expiry check on read."}
   ]
@@ -351,7 +363,7 @@ list reports that there is no list. When the list contains reader additions, onl
 can remove it *(proposed)*. Check-offs are private and emit no events.
 
 ```json
-{"repo": "."}
+{"repo": "/work/app"}
 ```
 
 ### Links
@@ -364,12 +376,9 @@ Four things make a link dependable:
 
 - **The port is fixed.** If it is taken, the daemon says so and does not start on another one,
   because a moved port would break every link already pasted. The MVP uses `RVW_PORT` until the port setting is available.
-- **The browser is paired once.** The link carries no secret. The browser holds a session cookie
-  that it gets the first time the UI is opened through `rvw open`, which `rvw install` does as its
-  last step. The browser session is separate from the token agents use, and requests are checked
-  for origin.
-- **An unpaired browser is told what to do.** A new default browser, or one whose cookies were
-  cleared, gets a page that says to run `rvw open` once. It does not get the review.
+- **Browser sessions (proposed).** Links and the public shell contain no secret.
+  `rvw open` pairs the browser. Its session lives in storage scoped to the daemon's
+  origin and expires after 30 idle days. See [pairing](zero-setup.md#installation-and-browser-pairing-proposed).
 - **Opening a link is fast from cold.** A click in a chat window opens a new browser tab, so the
   client has to start quickly every time. That has its own budget in
   [overview.md](overview.md#performance-budgets). A packaged shell could route links into one
@@ -541,7 +550,7 @@ carried over.
 
 ```json
 {
-  "repo": "/home/me/dev/app",
+  "repo": "/work/app",
   "view": "vw_3kd1",
   "title": "The transaction system",
   "locations": [
@@ -563,7 +572,7 @@ carried over.
 locations:
 
 ```json
-{ "repo": "/home/me/dev/app", "at": "sessions-to-db", "compare": "main" }
+{ "repo": "/work/app", "at": "sessions-to-db", "compare": "main" }
 ```
 
 `at` and `compare` each take a branch, a tag, a commit, or `"working-tree"`. `compare` also takes
@@ -576,7 +585,7 @@ change this way, and check-offs and the response still belong to the review's ow
 
 ```json
 {
-  "repo": "/home/me/dev/app",
+  "repo": "/work/app",
   "files": { "include": "^src/", "exclude": "test|\\.lock$", "contains": "SessionStore", "changed": true }
 }
 ```
@@ -598,7 +607,7 @@ To leave notes on code, and to clear them:
 
 ```json
 {
-  "repo": "/home/me/dev/app",
+  "repo": "/work/app",
   "set": "Transaction system",
   "notes": [
     {
@@ -611,7 +620,7 @@ To leave notes on code, and to clear them:
 ```
 
 ```json
-{ "repo": "/home/me/dev/app", "set": "Transaction system", "clear": true }
+{ "repo": "/work/app", "set": "Transaction system", "clear": true }
 ```
 
 ## How feedback reaches the agent
@@ -772,7 +781,11 @@ Use dashes for underscores, `--review` for `review_id`, `--thread` for `thread_i
 `--watch-session` for the session being watched. `--items` accepts an array, a file or
 `-`. Supply multiple ids as an array or comma-separated list. Required repository paths
 default to the current directory on the command line. For `add-items` and `wait`, give
-the repository explicitly when it is the target.
+the repository explicitly when it is the target. `--base null` drops a comparison
+on a revision. To name a branch literally called `null`, use JSON input.
+A plain Git hook can run `rvw gate HEAD` without setting a session. The CLI supplies
+the internal request name `gate` if needed. The check neither registers a scope nor
+renews claims.
 
 The table includes planned commands. Bare `rvw` currently starts the daemon and prints
 help. Use `rvw open` for the browser. Opening arbitrary paths, the viewer operations,
@@ -780,6 +793,9 @@ settings, guidance, assistant and index commands are future work.
 
 | Command | Does |
 | --- | --- |
+| `rvw uninstall [--dry-run]` | Removes installed client entries (proposed) |
+| `rvw sessions` | Lists active browser sessions (proposed) |
+| `rvw sessions revoke <id>` or `rvw sessions revoke all` | Revokes browser access (proposed) |
 | `rvw install [--dry-run]` | Adds the MCP server for [supported clients](zero-setup.md#what-happens-on-a-new-machine) and opens the browser for pairing. |
 | `rvw serve` | Runs the daemon in the foreground. Normally it is started on demand. |
 | `rvw stop` | Stops the daemon if it is running. |
@@ -822,19 +838,20 @@ describe the intended interfaces as those features arrive.
 | Settings history and undo, the settings schema, `rvw guidance show` | No | Yes |
 | Attaching an index | No | Yes |
 | The gate | No. It is run by a hook or a script | Yes |
-| Installing, starting or stopping the daemon, opening the UI | No. These are done by a person or a script, and are not part of what an agent is offered | Yes |
+| Installing, uninstalling, managing browser sessions, starting or stopping the daemon, opening the UI | No. These are done by a person or a script, and are not part of what an agent is offered | Yes |
 
 Both interfaces are generated from one table of operations, so that they cannot drift apart.
 
 ## The UI's API
 
-*(proposed)* Two browser-only POSTs are available. Each requires the browser cookie and
+*(proposed)* Two browser-only POSTs are available. Each requires `X-Rvw-Browser` and
 an exact same-origin `Origin` header. Neither accepts an Authorization header.
+`POST /pair` exchanges a single-use ticket in the body for `{"session":"…"}`.
+The client uses same-origin fetch with cookies omitted and redirects disabled.
 `/owner/comment` takes `review_id`, `revision`, `intent`, `body` and an optional code
 `anchor`, and returns `thread_id`. `/owner/respond` takes `review_id`, `revision`, the
 `option` id and an optional `note`. A receipt acknowledges the held answer. Delivery
-still waits for the undo window. Review and item links serve the bundled shell for
-paired browsers. The viewer comes later.
+still waits for the undo window. Review and item links serve the public bundled shell. The viewer comes later.
 
 The planned web client uses an HTTP API on the same daemon, backed by the same core operations as the MCP
 tools and the commands, and one event stream for live updates. It adds the read paths that agents do not need: file

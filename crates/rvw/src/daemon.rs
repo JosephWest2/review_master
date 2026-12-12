@@ -1,11 +1,6 @@
 //! Serialise the lifecycle from the first version check through readiness.
 use std::{
-    env, fs,
-    os::unix::process::CommandExt,
-    path::Path,
-    process::{Command, Stdio},
-    thread,
-    time::Duration,
+    env, fs, os::unix::process::CommandExt, path::Path, process::Stdio, thread, time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -40,7 +35,7 @@ pub async fn ensure_running() -> Result<()> {
         return Ok(());
     }
 
-    let mut command = Command::new(env::current_exe()?);
+    let mut command = crate::child_command(env::current_exe()?);
     command
         .args(["serve", "--detached"])
         .current_dir(&dir)
@@ -107,17 +102,22 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let http = rvw_server::bind(build.port).await?;
     let address = http.local_addr()?;
-    let api = rvw_server::Api::open(
-        dir,
-        address.port(),
-        fs::read_to_string(dir.join("token"))?,
-        data::browser_secret(dir)?,
-    )
-    .await?;
+    let api =
+        rvw_server::Api::open(dir, address.port(), fs::read_to_string(dir.join("token"))?).await?;
     if socket.try_exists()? {
         fs::remove_file(&socket)?;
     }
+    // A crash may have left an unredeemable launch file behind.
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name.starts_with("pair-") && name.ends_with(".html") {
+            fs::remove_file(path)?;
+        }
+    }
     let control = UnixListener::bind(&socket)?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     drop(lock);
     eprintln!("Review Master listening at http://{address}");
 

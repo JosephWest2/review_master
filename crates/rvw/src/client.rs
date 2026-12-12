@@ -6,14 +6,14 @@ use hyper::{Request, body::Bytes, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use rvw_server::operations::{Action, Operation};
 use serde_json::Value;
-use std::{env, fs, path::Path, time::Duration};
+use std::{fs, time::Duration};
 use tokio::{net::TcpStream, sync::OnceCell, time::timeout};
 
 static STARTED: OnceCell<()> = OnceCell::const_new();
 
-pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Result<Value> {
+fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String> {
     let fields = args
-        .as_object_mut()
+        .as_object()
         .context("Expected an object of arguments")?;
     let caller = caller
         .or_else(|| fields.get("caller").and_then(Value::as_str))
@@ -22,6 +22,7 @@ pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Resu
                 .then(|| fields.get("session")?.as_str())
                 .flatten()
         })
+        .or_else(|| (op.action == Action::Gate).then_some("gate"))
         .context("Supply RVW_SESSION, --session or caller to identify this session")?;
     ensure!(
         !caller.trim().is_empty()
@@ -29,28 +30,23 @@ pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Resu
             && caller.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
         "Give a nonempty printable caller session"
     );
-    let session = caller.to_owned();
-    if let Some(path) = fields.get_mut("repo")
-        && let Some(s) = path.as_str()
-        && Path::new(s).is_relative()
-    {
-        ensure!(!s.is_empty(), "Give a repository path");
-        *path = Value::String(
-            env::current_dir()?
-                .join(s)
-                .into_os_string()
-                .into_string()
-                .ok()
-                .context("Expected a UTF-8 path")?,
-        );
-    }
+    Ok(caller.to_owned())
+}
+
+pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<Value> {
+    let session = match identify(op, &args, caller) {
+        Ok(name) => name,
+        Err(e) => {
+            return Ok(serde_json::json!({"error":{"code":"invalid","message":e.to_string()}}));
+        }
+    };
     STARTED.get_or_try_init(daemon::ensure_running).await?;
     let dir = data::directory()?;
-    let (port, _) = match control::endpoint(&dir, false).await {
+    let (port, _) = match control::endpoint(&dir, None).await {
         Ok(endpoint) => endpoint,
         Err(_) => {
             daemon::ensure_running().await?;
-            control::endpoint(&dir, false).await?
+            control::endpoint(&dir, None).await?
         }
     };
     let address = rvw_server::address(port);

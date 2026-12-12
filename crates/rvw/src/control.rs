@@ -118,12 +118,23 @@ async fn handle(
         stream.write_all(greeting.as_bytes()).await.ok()?;
         match line(&mut stream).await.ok()?.as_str() {
             "stop\n" => Some(stream),
-            "pair\n" => {
-                let key = api.grant().ok()?;
-                stream.write_all(format!("{key}\n").as_bytes()).await.ok()?;
+            request => {
+                let command = request.strip_suffix('\n')?;
+                let result = match command {
+                    "sessions" => api.sessions().await,
+                    "revoke all" => api.revoke(None).await,
+                    _ if command.starts_with("revoke ") => {
+                        api.revoke(Some(command[7..].parse().ok()?)).await
+                    }
+                    _ => api.grant(command.strip_prefix("pair ")?),
+                }
+                .ok()?;
+                stream
+                    .write_all(format!("{result}\n").as_bytes())
+                    .await
+                    .ok()?;
                 None
             }
-            _ => None,
         }
     })
     .await
@@ -153,7 +164,7 @@ pub async fn wait_for_stop(
     }
 }
 
-pub async fn endpoint(dir: &Path, pair: bool) -> Result<(u16, Option<String>)> {
+pub async fn endpoint(dir: &Path, command: Option<&str>) -> Result<(u16, Option<String>)> {
     timeout(TIMEOUT, async {
         let mut stream = UnixStream::connect(dir.join("daemon.sock")).await?;
         let greeting = line(&mut stream).await?;
@@ -163,19 +174,18 @@ pub async fn endpoint(dir: &Path, pair: bool) -> Result<(u16, Option<String>)> {
             .context("Missing daemon port")?
             .1
             .parse()?;
-        let ticket = if pair {
-            stream.write_all(b"pair\n").await?;
-            let key = line(&mut stream).await?;
-            let key = key.trim_end();
-            ensure!(
-                key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
-                "Pairing unavailable"
-            );
-            Some(key.into())
+        let reply = if let Some(command) = command {
+            stream.write_all(format!("{command}\n").as_bytes()).await?;
+            let mut response = String::new();
+            BufReader::new(stream.take(2 << 20))
+                .read_line(&mut response)
+                .await?;
+            ensure!(response.ends_with('\n'), "Incomplete control socket reply");
+            Some(response.trim_end().to_owned())
         } else {
             None
         };
-        Ok((port, ticket))
+        Ok((port, reply))
     })
     .await?
 }

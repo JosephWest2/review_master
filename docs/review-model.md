@@ -304,6 +304,11 @@ review's state, and is not woken by them.
 
 ## Responding
 
+**For the owner screen in #8 (proposed).** The submitting agent supplies the options
+and decides which carry `go_ahead`, directly or by selecting a default set. Show which
+choices allow the gate before the owner answers. Use the flag on each option even if
+the label suggests something else.
+
 **The submission sets the options.** A review ends with a small set of answers to choose from. The
 agent that submits it says what they are, because it knows what it is asking and what it will do
 with each answer.
@@ -728,6 +733,12 @@ A check-off belongs to the human view. The following examples show each value se
   {"at": 15, "carried": false}
 ]
 ```
+
+**Attribution (proposed).** Agent session names are self-declared coordination labels.
+A browser pairing records a private `browser.paired` event outside all review scopes
+with `browser_session` and `paired_at`. The held answer keeps that public session id
+through delivery, so the `response.set` event can be compared with the pairing time
+even after revocation. Older answers can lack the id. No credential goes in an event.
 
 An event combines its envelope with the fields for that event. `by` is `human`, `agent` or
 `system`. Agent events include the session. On a response, `answered_at` records the choice

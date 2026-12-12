@@ -1,19 +1,20 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
+use rvw_core::Priority;
 use serde_json::{Value, json};
 
 pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. Only a go-ahead covers landing that exact revision. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
-const RUBRIC: &[(&str, &str)] = &[
+const RUBRIC: &[(Priority, &str)] = &[
     (
-        "high",
+        Priority::High,
         "Read every line. Costly mistakes, contracts and defaults, design choices, uncertain or untested changes, new dependencies, permissions or build steps.",
     ),
     (
-        "medium",
+        Priority::Medium,
         "Read for shape and sample details. Tested implementation, substantial refactors and tests defining critical behaviour.",
     ),
     (
-        "low",
+        Priority::Low,
         "A glance. Mechanical changes, generated files, formatting and fixtures.",
     ),
 ];
@@ -57,6 +58,7 @@ pub const ERRORS: &[&str] = &[
     "conflict",
     "timeout",
     "internal",
+    "transport",
 ];
 
 macro_rules! operations {
@@ -81,7 +83,7 @@ operations! {
         &["review_id","head"], &["base","compare","notes","items","options","addresses","key"], RECEIPT;
     Status, "get_review", "status", "Read the current revision, progress, threads and answer.",
         &["review_id"], &[], &["review","revision","threads","pin_pending","url"];
-    Wait, "wait_for_feedback", "wait", "Wait for feedback on reviews, a session or a repository. Reuse the cursor to pick up where you left off.",
+    Wait, "wait_for_feedback", "wait", "Watch exactly one of reviews, session or repo. Reuse the cursor to pick up where you left off.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
     Reply, "reply_to_thread", "reply", "Claim a thread to coordinate work, reply, or mark it addressed or declined.",
         &["thread_id"], &["claim","body","state","key"], &["thread"];
@@ -89,7 +91,7 @@ operations! {
         &["review_id"], &["key"], &["withdrawn"];
     List, "list_reviews", "list", "Find reviews and outstanding feedback, including standalone threads.",
         &["repo"], &["open_threads","status"], &["reviews","threads"];
-    Add, "add_items", "add-items", "Append reading suggestions to a review revision or the repository list.",
+    Add, "add_items", "add-items", "Append reading suggestions. Give either review_id and revision together, or repo alone.",
         &["items"], &["review_id","revision","repo","key"], &["items"];
     SetList, "set_reading_list", "reading-list set", "Write the repository's reading list while preserving the reader's additions.",
         &["repo","title","items"], &["key"], &["repo","title","items"];
@@ -103,6 +105,9 @@ operations! {
 
 fn field(name: &str) -> Value {
     match name {
+        "repo" => {
+            json!({"type":"string","description":"Absolute path inside the working tree or exploration directory."})
+        }
         "mode" => json!({"enum":["blocking","non_blocking"]}),
         "compare" => json!({"enum":["direct","merge_base"]}),
         "base" => json!({"type":["string","null"]}),
@@ -148,16 +153,6 @@ impl Operation {
         }
         schema["properties"]["caller"]["description"] =
             json!("Caller session name when RVW_SESSION or --session is unavailable.");
-        match self.action {
-            Action::Wait => {
-                schema["oneOf"] =
-                    json!([{"required":["reviews"]},{"required":["session"]},{"required":["repo"]}])
-            }
-            Action::Add => {
-                schema["oneOf"] = json!([{"required":["review_id","revision"],"not":{"required":["repo"]}},{"required":["repo"],"not":{"anyOf":[{"required":["review_id"]},{"required":["revision"]}]}}])
-            }
-            _ => {}
-        }
         schema
     }
 

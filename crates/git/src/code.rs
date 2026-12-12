@@ -66,7 +66,14 @@ struct Request {
 }
 
 fn invalid(e: anyhow::Error) -> core::Error {
-    core::Error::Invalid(diagnostic(&format!("{e:#}")))
+    let message = e.to_string();
+    if message.starts_with("git ") {
+        return core::Error::Invalid(
+            "Cannot read the local Git repository. Check for bad configuration or missing objects."
+                .into(),
+        );
+    }
+    core::Error::Invalid(diagnostic(&message))
 }
 
 impl Operation<'_> {

@@ -153,32 +153,77 @@ impl Api {
         result
     }
 
-    async fn scope(&self, path: &str) -> Result<String> {
+    async fn scope(&self, path: &str, action: Action) -> Result<String> {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(invalid("Send an absolute repository path to the daemon"));
         }
+        let objects = self.objects.clone();
         let name = tokio::task::spawn_blocking(move || {
-            path.canonicalize()
-                .ok()
-                .filter(|p| p.is_dir())
-                .and_then(|p| p.into_os_string().into_string().ok())
+            let path = path
+                .canonicalize()
+                .map_err(|_| invalid("Repository path does not exist or is inaccessible"))?;
+            if !path.is_dir() {
+                return Err(invalid("Expected a directory"));
+            }
+            let home = std::env::home_dir().and_then(|p| p.canonicalize().ok());
+            let forbidden =
+                |p: &std::path::Path| p.parent().is_none() || Some(p) == home.as_deref();
+            if forbidden(&path) {
+                return Err(invalid(
+                    "Choose a directory other than the filesystem root or home directory",
+                ));
+            }
+            for root in path.ancestors() {
+                if root.file_name().is_some_and(|n| n == ".git") {
+                    return Err(invalid("Choose a working directory outside Git metadata"));
+                }
+                if !root
+                    .join(".git")
+                    .try_exists()
+                    .map_err(|_| invalid("Cannot inspect the repository path"))?
+                {
+                    continue;
+                }
+                if forbidden(root)
+                    || !Reader::new(root, objects)
+                        .and_then(|reader| reader.is_worktree_root())
+                        .unwrap_or(false)
+                {
+                    return Err(invalid("Expected a Git working tree"));
+                }
+                return root
+                    .to_str()
+                    .map(String::from)
+                    .ok_or_else(|| invalid("Expected a UTF-8 path"));
+            }
+            if !matches!(
+                action,
+                Action::Add | Action::GetList | Action::SetList | Action::RemoveList | Action::Wait
+            ) {
+                return Err(invalid("This operation needs a Git working tree"));
+            }
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| invalid("Expected a UTF-8 path"))
         })
         .await
-        .map_err(|_| Error::Panic)?
-        .ok_or_else(|| invalid("Expected an existing repository directory"))?;
-        self.store.register_scope(name.clone()).await?;
+        .map_err(|_| Error::Panic)??;
+        if action != Action::Gate {
+            self.store.register_scope(name.clone()).await?;
+        }
         Ok(name)
     }
 
     pub(super) async fn dispatch(
         &self,
         op: &Operation,
-        session: String,
+        caller: core::AgentSession,
         mut v: Value,
     ) -> Result<Value> {
         use Action::*;
         validate(op, &v)?;
+        let session = caller.into_name();
         if v.get("caller").is_some_and(|s| s != &session)
             || op.action == Submit && v.get("session").is_some_and(|s| s != &session)
         {
@@ -188,10 +233,10 @@ impl Api {
         let db = &self.store;
         let key = decode(v["key"].clone())?;
         let scope = match v["repo"].as_str() {
-            Some(path) => self.scope(path).await?,
+            Some(path) => self.scope(path, op.action).await?,
             None => String::new(),
         };
-        if matches!(op.action, Guidelines | List | GetList | Status | Gate) {
+        if matches!(op.action, Guidelines | List | GetList | Status) {
             db.heartbeat(session.clone()).await?;
         }
         let kind = "code".to_owned();
@@ -241,7 +286,7 @@ impl Api {
                     (Target::Scope { scope, kind }, None)
                 };
                 let added = db
-                    .add_items(Some(session), key, target, decode(v["items"].take())?)
+                    .add_items(session, key, target, decode(v["items"].take())?)
                     .await?;
                 json!({"items":items(&added,url.as_deref())})
             }
@@ -341,7 +386,12 @@ impl Api {
         })
     }
 
-    pub(super) async fn owner(&self, action: &str, mut v: Value) -> Result<Value> {
+    pub(super) async fn owner(
+        &self,
+        browser: core::Browser,
+        action: &str,
+        mut v: Value,
+    ) -> Result<Value> {
         let id = review(&v["review_id"])?;
         let revision = decode(v["revision"].take())?;
         match action {
@@ -363,7 +413,8 @@ impl Api {
             }
             "respond" => {
                 self.store
-                    .respond(
+                    .respond_from(
+                        Some(browser),
                         id,
                         revision,
                         decode(v["option"].take())?,

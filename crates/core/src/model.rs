@@ -262,6 +262,8 @@ pub struct CheckOff {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_session: Option<i64>,
     pub revision: u32,
     pub option: Choice,
     pub note: Option<String>,

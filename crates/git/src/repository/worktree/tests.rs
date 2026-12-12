@@ -494,3 +494,28 @@ fn large_touched_file_matches_index_in_one_pass() {
     assert!(shot.changing.is_empty());
     assert_eq!(op.file_bytes, size);
 }
+
+#[test]
+fn large_file_touched_between_stat_and_open_can_still_be_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = fs::File::open(tmp.path()).unwrap();
+    let file = fs::File::create(tmp.path().join("log")).unwrap();
+    let size = 2 * MAX_FILE + 1;
+    file.set_len(size as u64).unwrap();
+    let observed = rustix::fs::fstat(&file).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(2))
+        .unwrap();
+    let reader = Reader::new(
+        tmp.path(),
+        Arc::new(DirectoryStore::new(tmp.path()).unwrap()),
+    )
+    .unwrap();
+    let mut op = reader.operation();
+    let mut content = Content::open(&parent, "log", &observed, false, &op).unwrap();
+    let (id, len) = content
+        .verify(&mut op, Kind::Sha1, Attributes::default(), None)
+        .unwrap();
+    assert_eq!(len, size as u64);
+    assert_eq!(id, hash(&vec![0; size], Kind::Sha1).unwrap());
+    assert_eq!(op.file_bytes, size);
+}

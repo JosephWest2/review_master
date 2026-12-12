@@ -147,7 +147,7 @@ impl Store {
             if let Some(result) = call.replay(db)? {
                 return Ok(result);
             }
-            let session = call.session.as_str();
+            let session = call.agent_name();
             let id = input.thread;
             let t = db.thread(id, None, false)?;
             if let Some(review) = t.review {

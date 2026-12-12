@@ -17,8 +17,13 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use include_dir::{Dir, include_dir};
-use tokio::net::TcpListener;
+use std::time::Duration;
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 
 pub fn address(port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
@@ -47,6 +52,15 @@ pub async fn serve(
         .fallback(get(asset))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let headers = request.headers();
+            // A private file opens this public page as a top-level navigation.
+            let landing = request.method() == axum::http::Method::GET
+                && request.uri().path() == "/pair"
+                && headers
+                    .get("sec-fetch-mode")
+                    .is_some_and(|v| v == "navigate")
+                && headers
+                    .get("sec-fetch-dest")
+                    .is_some_and(|v| v == "document");
             let local = headers.get_all(header::HOST).iter().count() == 1
                 && headers
                     .get(header::HOST)
@@ -58,11 +72,20 @@ pub async fn serve(
                 && headers
                     .get_all("sec-fetch-site")
                     .iter()
-                    .all(|h| h == "same-origin" || h == "none");
+                    .all(|h| h == "same-origin" || h == "none" || landing);
             let rejection = (!local).then(|| forbidden.clone());
             async move {
                 let mut response = match rejection {
-                    Some(message) => (StatusCode::FORBIDDEN, message).into_response(),
+                    Some(message) => {
+                        // Closing with an unread POST body can reset the connection
+                        // before the client receives the refusal. Bound both costs.
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            axum::body::to_bytes(request.into_body(), 2 << 20),
+                        )
+                        .await;
+                        (StatusCode::FORBIDDEN, message).into_response()
+                    }
                     None => match tokio::time::timeout(
                         std::time::Duration::from_secs(90),
                         next.run(request),
@@ -93,9 +116,38 @@ pub async fn serve(
             }
         }));
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    // The middleware deadline starts only after Hyper has read the headers.
+    let mut connections = JoinSet::new();
+    let (stop, drain) = watch::channel(());
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            _ = connections.join_next(), if !connections.is_empty() => {},
+            incoming = listener.accept() => {
+                let (stream, _) = incoming?;
+                let service = TowerToHyperService::new(app.clone());
+                let mut drain = drain.clone();
+                connections.spawn(async move {
+                    let connection = hyper::server::conn::http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(5))
+                        .serve_connection(TokioIo::new(stream), service);
+                    tokio::pin!(connection);
+                    tokio::select! {
+                        _ = &mut connection => {},
+                        _ = drain.changed() => {
+                            connection.as_mut().graceful_shutdown();
+                            let _ = connection.await;
+                        }
+                    }
+                });
+            }
+        }
+    }
+    drop(listener);
+    drop(stop);
+    while connections.join_next().await.is_some() {}
     Ok(())
 }
 

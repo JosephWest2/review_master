@@ -16,6 +16,41 @@ use std::{
     process::ExitCode,
 };
 
+// Do not copy an agent client's credentials to the daemon or desktop opener.
+fn child_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_clear();
+    for key in [
+        "HOME",
+        "PATH",
+        "RVW_PORT",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "USER",
+        "LOGNAME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "XDG_DATA_DIRS",
+        "XDG_CONFIG_DIRS",
+        "KDE_FULL_SESSION",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+}
+
 fn flag(name: &'static str) -> Arg {
     Arg::new(name).long(name).action(ArgAction::SetTrue)
 }
@@ -44,6 +79,9 @@ fn operation(op: &Operation, name: &'static str) -> Command {
         let mut arg = Arg::new(field).long(long);
         if schema["properties"][field]["type"] == "boolean" {
             arg = arg.action(ArgAction::SetTrue);
+        }
+        if field == "base" {
+            arg = arg.help("Base commit, or null to remove the comparison");
         }
         if field == "items" {
             arg = arg.help("Array as JSON, file path or - for stdin");
@@ -84,8 +122,22 @@ fn cli() -> Command {
                 .about("Run the local daemon in the foreground")
                 .arg(flag("detached").hide(true)),
         )
+        .subcommand(
+            Command::new("sessions")
+                .about("List paired browser sessions")
+                .subcommand(
+                    Command::new("revoke")
+                        .about("Revoke a browser session by id or all sessions")
+                        .arg(Arg::new("id").required(true)),
+                ),
+        )
         .subcommand(Command::new("stop").about("Stop the local daemon"))
         .subcommand(Command::new("mcp").about("Serve review tools over stdio"))
+        .subcommand(
+            Command::new("uninstall")
+                .about("Remove the installed MCP entries")
+                .arg(flag("dry-run")),
+        )
         .subcommand(
             Command::new("install")
                 .about("Add the MCP server to detected clients and pair the browser")
@@ -140,6 +192,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             let s = m.get_one::<String>(name).unwrap();
             match name {
                 "items" if !s.trim_start().starts_with('[') => read(s)?,
+                "base" if s == "null" => Value::Null,
                 "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?
@@ -165,24 +218,53 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     if op.required.contains(&"repo") {
         fields.entry("repo").or_insert(json!("."));
     }
+    if let Some(repo) = fields.get_mut("repo")
+        && let Some(path) = repo.as_str()
+    {
+        ensure!(!path.is_empty(), "Give a repository path");
+        *repo = json!(env::current_dir()?.join(path));
+    }
     Ok(args)
 }
 
 async fn run() -> Result<ExitCode> {
     let matches = cli().get_matches();
-    let session = matches
-        .get_one::<String>("identity")
-        .cloned()
-        .or_else(|| env::var("RVW_SESSION").ok());
+    let session = matches.get_one::<String>("identity").cloned().or_else(|| {
+        env::var("RVW_SESSION")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    });
     match matches.subcommand() {
         None => {
             daemon::ensure_running().await?;
             cli().print_help()?;
         }
+        Some(("sessions", m)) => {
+            let command = if let Some(("revoke", args)) = m.subcommand() {
+                let id = args.get_one::<String>("id").unwrap();
+                ensure!(
+                    id == "all" || id.parse::<i64>().is_ok_and(|i| i > 0),
+                    "Give a browser session id or all"
+                );
+                format!("revoke {id}")
+            } else {
+                "sessions".into()
+            };
+            daemon::ensure_running().await?;
+            println!(
+                "{}",
+                control::endpoint(&data::directory()?, Some(&command))
+                    .await?
+                    .1
+                    .unwrap()
+            );
+        }
         Some(("stop", _)) => daemon::stop().await?,
         Some(("serve", m)) => daemon::serve(m.get_flag("detached")).await?,
         Some(("mcp", _)) => mcp::serve(session).await?,
-        Some(("install", m)) => install::install(m.get_flag("dry-run")).await?,
+        Some((name @ ("install" | "uninstall"), m)) => {
+            install::install(m.get_flag("dry-run"), name == "uninstall").await?
+        }
         Some(("open", m)) => install::open(m.get_one::<String>("review")).await?,
         Some((name, m)) => {
             let (name, m) = if name == "reading-list" {

@@ -310,6 +310,13 @@ impl Reader {
             timeout: Duration::from_secs(8),
         })
     }
+    /// Verify the candidate with the same restricted Git used for snapshots.
+    pub fn is_worktree_root(&self) -> Result<bool> {
+        Ok(self
+            .operation()
+            .text(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])?
+            == "true")
+    }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = self.timeout.min(timeout);
         self

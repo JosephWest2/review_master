@@ -3,6 +3,8 @@
 //! Open one [Store] per daemon and clone it into request handlers. A single
 //! worker owns SQLite and runs deadlines even if there are no requests.
 //! All public operations complete after commit. A wait never occupies the worker.
+mod browsers;
+pub use browsers::*;
 mod effects;
 mod kind;
 mod lists;
@@ -106,7 +108,7 @@ pub enum Conflict {
     ReaderItems,
     #[error("Review has ended")]
     Ended,
-    #[error("That revision already has an answer")]
+    #[error("That revision already has an answer. Use submit_revision to send a new revision.")]
     Answered,
     #[error("Thread is not open")]
     ThreadNotOpen,
@@ -219,6 +221,9 @@ fn connect(path: &Path) -> Result<Connection> {
     }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS scopes(name TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS browsers(
+           id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB NOT NULL,
+           paired INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
@@ -349,10 +354,40 @@ impl Store {
     }
 }
 
+// Only owner operations construct Owner. Agent names, including "human",
+// always belong to the agent namespace.
+enum Caller {
+    Owner,
+    Agent(AgentSession),
+}
+
+pub struct AgentSession(String);
+impl AgentSession {
+    pub fn new(name: String) -> Result<Self> {
+        if name.trim().is_empty() {
+            return Err(Error::Invalid("A session is required".into()));
+        }
+        Ok(Self(name))
+    }
+    pub fn into_name(self) -> String {
+        self.0
+    }
+}
+
+impl Caller {
+    // Preserve the on-disk key namespace of pre-existing owner calls.
+    fn key_namespace(&self) -> &str {
+        match self {
+            Self::Owner => "",
+            Self::Agent(s) => &s.0,
+        }
+    }
+}
+
 /// Both preflight and commit check the key. A concurrent retry may have
 /// completed while this request was preparing its subject.
 struct Call {
-    session: String,
+    caller: Caller,
     tool: &'static str,
     key: Option<String>,
     input: Value,
@@ -365,21 +400,15 @@ impl Call {
         key: Option<String>,
         input: &impl Serialize,
     ) -> Result<Self> {
-        Self::with_caller(Some(session), tool, key, input)
+        Self::with_caller(Caller::Agent(AgentSession::new(session)?), tool, key, input)
     }
 
     fn with_caller(
-        session: Option<String>,
+        caller: Caller,
         tool: &'static str,
         key: Option<String>,
         input: &impl Serialize,
     ) -> Result<Self> {
-        // The empty session is reserved for the reader's keys. It never
-        // participates in agent claims or heartbeats.
-        if session.as_ref().is_some_and(|s| s.trim().is_empty()) {
-            return Err(Error::Invalid("A session is required".into()));
-        }
-        let session = session.unwrap_or_default();
         if key.as_ref().is_some_and(|k| k.trim().is_empty()) {
             return Err(Error::Invalid(
                 "Omit the key or give it a nonempty name".into(),
@@ -391,34 +420,40 @@ impl Call {
             Value::Null
         };
         Ok(Self {
-            session,
+            caller,
             tool,
             key,
             input,
         })
     }
 
-    fn author(&self) -> Author {
-        if self.session.is_empty() {
-            return Author::Human {
-                assistant_drafted: false,
-            };
+    fn agent_name(&self) -> &str {
+        match &self.caller {
+            Caller::Agent(session) => &session.0,
+            Caller::Owner => unreachable!("agent-only operation"),
         }
-        Author::Agent {
-            session: self.session.clone(),
+    }
+    fn author(&self) -> Author {
+        match &self.caller {
+            Caller::Owner => Author::Human {
+                assistant_drafted: false,
+            },
+            Caller::Agent(session) => Author::Agent {
+                session: session.0.clone(),
+            },
         }
     }
 
     fn actor(&self) -> String {
-        if self.session.is_empty() {
-            return "human".into();
+        match &self.caller {
+            Caller::Owner => "human".into(),
+            Caller::Agent(session) => format!("agent:{}", session.0),
         }
-        format!("agent:{}", self.session)
     }
 
     fn replay<T: DeserializeOwned>(&self, db: &Db) -> Result<Option<T>> {
-        if !self.session.is_empty() {
-            db.touch(&self.session)?;
+        if let Caller::Agent(session) = &self.caller {
+            db.touch(&session.0)?;
         }
         let Some(key) = &self.key else {
             return Ok(None);
@@ -427,7 +462,7 @@ impl Call {
             .sql
             .query_row(
                 "SELECT input,result FROM calls WHERE session=? AND tool=? AND key=?",
-                params![self.session, self.tool, key],
+                params![self.caller.key_namespace(), self.tool, key],
                 |r| Ok((r.get::<_, Value>(0)?, r.get::<_, Value>(1)?)),
             )
             .optional()?;
@@ -448,7 +483,7 @@ impl Call {
             db.sql.execute(
                 "INSERT INTO calls VALUES(?,?,?,?,?,?)",
                 params![
-                    self.session,
+                    self.caller.key_namespace(),
                     self.tool,
                     key,
                     owner,
