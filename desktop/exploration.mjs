@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { reviewComparison } from "./comparison.mjs";
 
 export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   const repo = join(root, "thread-test");
@@ -161,5 +162,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await picker.press("Enter");
   await source("new value").waitFor({ state: "hidden" });
   await source("old column").waitFor();
+  await reviewComparison(page, repo, agent, path);
   assert.deepEqual(errors, []);
 }

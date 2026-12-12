@@ -152,7 +152,7 @@ export function feedback(
     const previous = snapshot().base_revision;
     // When comparing two revisions the left pane is the older head.
     if (anchor?.side === "base" && previous) {
-      dest = { ...dest, revision: previous };
+      dest = { review_id: dest.review_id, revision: previous };
       anchor = { ...anchor, side: "head" };
     }
     show({ destination: dest, anchor }, row);
@@ -279,7 +279,6 @@ export function feedback(
       const a = d.anchor;
       if (
         d.destination.review_id !== review_id ||
-        d.destination.exploration_id !== snapshot().exploration_id ||
         d.thread ||
         !a?.lines ||
         !matches(a)
@@ -287,11 +286,13 @@ export function feedback(
         continue;
       const left =
         !!base_revision &&
+        !d.destination.exploration_id &&
         d.destination.revision === base_revision &&
         a.side === "head";
       if (
         !left &&
-        (d.destination.revision !== revision ||
+        (d.destination.exploration_id !== snapshot().exploration_id ||
+          d.destination.revision !== revision ||
           (a.side === "base" && (!page?.comparison || !!base_revision)))
       )
         continue;

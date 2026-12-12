@@ -35,6 +35,12 @@ export function Selectors(props: {
   const [left, setLeft] = createSignal(0),
     [top, setTop] = createSignal(0);
   let button!: HTMLButtonElement;
+  const head = () => {
+    const { requested, live } = props.payload.head;
+    return requested === "WORKTREE" && !live
+      ? "Saved working tree"
+      : label(requested);
+  };
   const choices = createMemo(() => {
     const query = text().trim().toLowerCase();
     const names = refs().filter(
@@ -90,11 +96,10 @@ export function Selectors(props: {
         type="button"
         aria-label="At"
         aria-expanded={picker() === "at"}
-        title={props.payload.head.commit ?? "Working tree"}
+        title={props.payload.head.commit ?? head()}
         onClick={(e) => open("at", e.currentTarget)}
       >
-        <span class="cut">{label(props.payload.head.requested)}</span>{" "}
-        <Icon name="down" />
+        <span class="cut">{head()}</span> <Icon name="down" />
       </button>
       vs
       <button
@@ -168,11 +173,7 @@ export function Selectors(props: {
                 >
                   <span>
                     {label(name ?? undefined) ===
-                    label(
-                      picker() === "at"
-                        ? props.payload.head.requested
-                        : props.base,
-                    )
+                    (picker() === "at" ? head() : label(props.base))
                       ? "●"
                       : "○"}
                   </span>

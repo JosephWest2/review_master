@@ -21,7 +21,11 @@ opened or traversed. Reads use daemon-owned manifests and never capture a new sn
   contains `exploration_id`. No review, response, Git ref or commit is created.
 - To change selectors pass `from` containing the current snapshot selector. Omitted sides
   stay fixed. Use `compare: null` for no comparison or `restore` with a previous selector
-  to restore its base. `refs` takes a selector and returns branch and tag names.
+  to restore its base. To keep a custom head and compare it with an earlier submission,
+  use the review selector with `base_revision` as `restore`. Keep that number alongside
+  the returned `exploration_id` in the review selector while the base matches. Comments
+  on that side target the earlier revision's head directly, without `exploration_id`.
+  `refs` takes a selector and returns branch and tag names.
 - With `refresh: true`, only live working-tree sides are recaptured. The response has
   `unchanged: true` or a new id and `changed` indicating whether the file named by
   `watching` changed on either side. Submitted working trees stay frozen.

@@ -143,8 +143,12 @@ either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
 Changing either one changes what the diff layer shows and nothing else. The file stays open at the
 same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
 they were. Press `d` to hide the comparison and again to restore it. Without a previous
-comparison, exploration compares with `HEAD`. In a review, *Submitted* returns to the
-submitted comparison and *Previous revision* compares with the last revision.
+comparison, exploration compares with `HEAD`.
+
+In a review, *Saved working tree* is the snapshot taken at submission. Choose *Working tree*
+to follow edits on disk. Choosing an earlier revision in *Compare with* or pressing
+*Previous revision* changes only the base to that revision’s saved head. The selection
+in *At* stays in place. *Submitted* restores both sides of the selected submission.
 
 Opening a directory with no review, `rvw .`, starts with the working tree and no comparison.
 It is meant to be as habitual as opening an editor in a directory. A directory that is not in a git

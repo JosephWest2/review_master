@@ -46,6 +46,14 @@ impl Api {
                 if scope != shot.repo {
                     return Err(invalid("Choose a snapshot of this repository"));
                 }
+                // An exploration can use an earlier review head as its base.
+                // The selector also names that revision for comment anchors.
+                if let Some(base) = fields.remove("base_revision") {
+                    let (_, earlier) = self.store.subject(id, decode(base)?).await?;
+                    if shot.payload["base"] != earlier.payload["head"] {
+                        return Err(invalid("The comparison does not match this revision"));
+                    }
+                }
                 revision
             } else {
                 let items = match self.store.reading_list(shot.repo.clone()).await {

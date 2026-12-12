@@ -314,15 +314,16 @@ export function App() {
       setPlace({ ...here, position });
     });
   }
-  function comparison(value?: number | null) {
-    const here = place();
-    if (!here) return;
-    open({
-      ...here,
-      exploration_id: undefined,
-      base_revision: value,
-      position: viewer()?.position(),
-    });
+  function comparison(base_revision?: number | null) {
+    const { review_id, revision } = snapshot();
+    const submitted = { review_id, revision, base_revision };
+    // Only Submitted resets both sides. Copy an earlier head as the base
+    // of the current exploration without resolving its head again.
+    if (shot() && base_revision !== undefined)
+      choose(
+        base_revision === null ? { compare: null } : { restore: submitted },
+      );
+    else changeSnapshot(submitted);
   }
   async function open(route: Partial<Place>, replace = false, restore = false) {
     const id = ++navigation;
@@ -503,6 +504,9 @@ export function App() {
         review_id: from.review_id,
         revision: from.revision,
         exploration_id: result.exploration_id,
+        base_revision: selection.at
+          ? (from.base_revision ?? undefined)
+          : selection.restore?.base_revision,
       });
     } catch (e) {
       fail(e);
@@ -512,15 +516,15 @@ export function App() {
     if (compared()) {
       lastScope = scope();
       lastComparison = snapshot();
-      if (!shot()) comparison(null);
-      else choose({ compare: null });
+      comparison(null);
     } else if (
       lastComparison &&
       lastScope === scope() &&
       lastComparison.review_id === snapshot().review_id &&
       lastComparison.revision === snapshot().revision
     ) {
-      if (shot()) choose({ restore: lastComparison });
+      if (shot() || lastComparison.exploration_id)
+        choose({ restore: lastComparison });
       else changeSnapshot(lastComparison);
     } else if (review() && !shot() && rev()?.payload.base) comparison();
     else if (review() && !shot() && num() > 1) comparison(num() - 1);
