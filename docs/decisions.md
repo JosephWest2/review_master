@@ -1093,11 +1093,20 @@ list above the fold. Nothing in the stored statuses changes.
   [D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list) dropped.
 
 **Working reference.** Of the arrangements in round 4 the owner called C3 "getting close"
-(2026-12-11): the summary is a card at the top right of the code, shown by default, that can be
-hidden; the note is one line above the code that opens to the whole note; the right panel is the
-assistant. The button that puts the left panel away sits at the far left of the header, before
-the launcher button, and the one for the right panel at the far right. This is a reference, not
-yet final.
+(2026-12-11). The right panel is the assistant. The button that puts the left panel away sits at
+the far left of the header, before the launcher button, and the one for the right panel at the
+far right. This is a reference, not yet final. Two parts of it have since been settled by the
+owner:
+
+- **The note** is one line above the code, with the item's priority and place in the list, that
+  opens to the whole note. The owner: stick with that for now.
+- **The summary** is not a card over the code, which is what C3 first drew. A *Summary* button
+  in the header, beside the response options, shows and hides it. It opens as a box at the top
+  right that covers everything there except the header, the assistant included, and is big
+  enough to read a real summary without being huge
+  ([mockup C8](mockups/README.md#c8-the-summary-open)). Proposed: it is open the first time a
+  review is opened and stays closed once closed; `i` and the button toggle it, and `Escape`
+  closes it.
 
 **What this needs from the model.** Nothing new for the summary: a review already carries one,
 written by the submitting agent ([mcp-api.md](mcp-api.md)). The assistant needs an operation that
