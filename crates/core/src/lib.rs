@@ -249,6 +249,23 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(sql)
 }
 
+// SQLite can persist WAL mode before it first tries to map shared memory.
+// Exercise a commit and checkpoint on the same filesystem before converting
+// the store. Each opener gets its own scratch database and companions.
+fn probe_wal(parent: &Path) -> Result<bool> {
+    let dir = tempfile::tempdir_in(parent)?;
+    let probe = Connection::open(dir.path().join("probe"))?;
+    // Only the disposable database can skip waiting for locks and disk flushes.
+    probe.busy_timeout(Duration::ZERO)?;
+    probe.pragma_update(None, "synchronous", "OFF")?;
+    let mode: String = probe.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+    if mode != "wal" {
+        return Ok(false);
+    }
+    probe.execute_batch("PRAGMA user_version=1")?;
+    Ok(probe.query_row("PRAGMA wal_checkpoint", [], |r| r.get::<_, i64>(0))? == 0)
+}
+
 fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
     // SQLite opens the sidecars after switching, so avoid occupied names.
     if let Some(file) = sql.path().filter(|file| !file.is_empty())
@@ -256,6 +273,8 @@ fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
             std::fs::symlink_metadata(format!("{file}{suffix}"))
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         })
+        && let Some(parent) = Path::new(file).parent()
+        && probe_wal(parent).unwrap_or(false)
     {
         // SQLite can decline WAL or fail to get the exclusive lock. Keep the
         // existing journal without spending the startup timeout on a reader.

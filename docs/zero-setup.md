@@ -185,9 +185,11 @@ The detached daemon writes stderr to `daemon.log`, starting over when it reaches
 
 **The review store.** The daemon has one SQLite writer. After checking the schema and
 committing any upgrade, it tries write-ahead logging (WAL) on local disk. This makes
-frequent commits such as recording browser activity cheaper. If SQLite declines the
-switch or the companion filenames are taken, the store keeps its existing journal.
-Both modes use full synchronization. Each request still waits for its commit.
+frequent commits such as recording browser activity cheaper. Before switching, the
+daemon tests a WAL commit and checkpoint in a temporary directory beside the store.
+The store keeps its existing journal if this test fails, if SQLite declines the
+switch or if the companion filenames are taken. Both modes use full synchronization.
+Each request still waits for its commit.
 
 **Backing up or moving the store.** Run `rvw stop` first and keep the daemon stopped
 while copying the private data directory. SQLite normally merges the log into
