@@ -1089,9 +1089,12 @@ list above the fold. Nothing in the stored statuses changes.
 - The panel does not get back the lists of threads and annotations that
   [D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list) dropped.
 
-**Still open.** Where the note and the summary sit. The owner's ideas for the summary: pointing
-at or clicking the title shows it, or a card at the top right that is shown by default and can be
-hidden. Round 4 draws three arrangements.
+**Working reference.** Of the arrangements in round 4 the owner called C3 "getting close"
+(2026-12-11): the summary is a card at the top right of the code, shown by default, that can be
+hidden; the note is one line above the code that opens to the whole note; the right panel is the
+assistant. The button that puts the left panel away sits at the far left of the header, before
+the launcher button, and the one for the right panel at the far right. This is a reference, not
+yet final.
 
 **What this needs from the model.** Nothing new for the summary: a review already carries one,
 written by the submitting agent ([mcp-api.md](mcp-api.md)). The assistant needs an operation that

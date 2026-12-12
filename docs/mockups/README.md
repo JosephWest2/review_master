@@ -35,11 +35,19 @@ No rail. The title is a button, shown open.
 
 ### C3. Both sides put away
 
-The buttons at each end of the header bring the panels back.
+The owner's reference so far ("getting close", 2026-12-11). The buttons at each end of the header
+bring the panels back: the left one sits before the launcher button, the right one at the far
+right.
 
 ![C3](c3-both-sides-put-away.png)
 
 [Open the page](c3-both-sides-put-away.html)
+
+The same arrangement with both sides open.
+
+![C3 with both sides open](c5-c3-with-both-sides-open.png)
+
+[Open the page](c5-c3-with-both-sides-open.html)
 
 ### C4. Exploring, with the assistant
 
