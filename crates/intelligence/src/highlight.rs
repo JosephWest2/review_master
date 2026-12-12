@@ -1,5 +1,6 @@
 use super::*;
 use tree_sitter::{QueryCursor, QueryCursorOptions, QueryCursorState, StreamingIterator};
+mod locals;
 
 /// A one-based, inclusive range of Unicode scalars and its capture name.
 pub type Token = (usize, usize, &'static str);
@@ -66,6 +67,7 @@ impl Grammar {
         // Captures arrive in source order. Inner captures (e.g. escapes)
         // override the enclosing string. Bound work even for deeply nested input.
         let mut remaining = 8 << 20;
+        let mut locals = None;
         while let Some((m, index)) = captures.next() {
             let c = m.captures[*index];
             let range = c.node.byte_range();
@@ -73,6 +75,21 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             remaining -= range.len();
+            if query
+                .property_predicates(m.pattern_index)
+                .iter()
+                .any(|(property, positive)| property.key.as_ref() == "local" && !positive)
+            {
+                // Only the JS family uses this predicate. Build the mask
+                // lazily, after the query's text predicates have matched.
+                let bindings = match &locals {
+                    Some(bindings) => bindings,
+                    None => locals.insert(locals::Locals::collect(&tree, source, deadline)?),
+                };
+                if bindings.contains(&source[range.clone()], range.start) {
+                    continue;
+                }
+            }
             let class = if names[c.index as usize] == "none" {
                 0
             } else {
@@ -102,6 +119,121 @@ impl Grammar {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn builtins(grammar: Grammar, source: &str) -> Vec<&str> {
+        let styles = grammar
+            .highlight(source, Instant::now() + Duration::from_secs(3))
+            .unwrap();
+        styles
+            .tokens(1, source)
+            .into_iter()
+            .filter(|&(_, _, class)| matches!(class, "variable.builtin" | "function.builtin"))
+            .map(|(start, end, _)| &source[start - 1..end])
+            .collect()
+    }
+
+    #[test]
+    fn javascript_local_predicates() {
+        for grammar in [
+            Grammar::Javascript,
+            Grammar::Jsx,
+            Grammar::Typescript,
+            Grammar::Tsx,
+        ] {
+            for (source, expected) in [
+                (
+                    "const console = {}; const require = x => x; console.log(require('x'));",
+                    vec![],
+                ),
+                (
+                    "function load(require) { return () => require('x'); } function log() { console.log(require('x')); }",
+                    vec!["console", "require"],
+                ),
+                (
+                    "console.log(window); { console.log(window); let console, window; } console.log(window);",
+                    vec!["console", "window", "console", "window"],
+                ),
+                (
+                    "const {log: console, nested: [require], document = window} = api; console.log(require(document));",
+                    vec!["window"],
+                ),
+                (
+                    "const {console: logger, [window.name]: key} = obj; console.log(window);",
+                    vec!["window", "console", "window"],
+                ),
+                (
+                    "import console, {load as require} from 'tools'; console.log(require('a'));",
+                    vec![],
+                ),
+                (
+                    "import * as window from 'ui'; import {module} from 'm'; window.show(module);",
+                    vec![],
+                ),
+                (
+                    "import {console as logger} from 'ui'; console.log(logger);",
+                    vec!["console"],
+                ),
+                (
+                    "function f() { if (ok) { var module; } return module; } module.exports = f;",
+                    vec!["module"],
+                ),
+                (
+                    "function require(x) { return x; } const fn1 = console => console.log(require('x')); console.log(fn1);",
+                    vec!["console"],
+                ),
+                (
+                    "try {} catch ({console}) { console.log(1); } for (const document of docs) use(document); use(console, document);",
+                    vec!["console", "document"],
+                ),
+                (
+                    "const f = function require() { require(); }; require('x'); this.log(arguments);",
+                    vec!["require", "this", "arguments"],
+                ),
+                (
+                    "function f(x = console.log()) { var console; return console; } let console2 = console;",
+                    vec!["console", "console"],
+                ),
+                (
+                    "{ let window; use(window); } use(window); const window = create();",
+                    vec![],
+                ),
+                (
+                    "class window { *load(...require) { yield require; } } use(window, require);",
+                    vec!["require"],
+                ),
+                (
+                    r"{ const \u0063onsole = logger; console.log(1); } console.log(2);",
+                    vec!["console"],
+                ),
+            ] {
+                assert_eq!(builtins(grammar, source), expected, "{grammar:?}: {source}");
+            }
+        }
+    }
+
+    #[test]
+    fn uncertain_bindings_keep_the_ordinary_capture() {
+        assert_eq!(
+            builtins(
+                Grammar::Javascript,
+                "with (obj) { console.log(1); } console.log(2);"
+            ),
+            ["console"]
+        );
+        assert!(builtins(Grammar::Javascript, "const [console = ; console.log(1);").is_empty());
+    }
+
+    #[test]
+    fn typed_parameters_and_jsx_expressions() {
+        for grammar in [Grammar::Typescript, Grammar::Tsx] {
+            let source = "function f({console}: Logger, require?: Loader) { console.log(require?.('x')); } console.log(require('x'));";
+            assert_eq!(builtins(grammar, source), ["console", "require"]);
+        }
+        for grammar in [Grammar::Jsx, Grammar::Tsx] {
+            let source = "const View = ({document}) => <p>{document.title}</p>; const other = <p>{document.title}</p>;";
+            assert_eq!(builtins(grammar, source), ["document"]);
+        }
+    }
 
     #[test]
     fn languages_and_positions() {

@@ -76,6 +76,26 @@ fn viewer_reads_only_saved_files_for_a_paired_owner() {
 }
 
 #[test]
+fn rendered_markdown_keeps_original_source_available() {
+    let h = Home::repo();
+    let source = "~~~python\rdef x():\r\n    pass\n~~~\r";
+    fs::write(h.root.path().join("repo/notes.md"), source).unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let doc = h.owner("markdown", json!({"text":source}));
+    assert_eq!(doc["events"][0]["lines"], json!([1, 4]));
+    let page = h.owner(
+        "file_rows",
+        json!({"review_id": receipt["review_id"], "revision":1, "path":"notes.md"}),
+    );
+    let mut copy = String::new();
+    for row in page["rows"].as_array().unwrap() {
+        copy.push_str(row["head"]["text"].as_str().unwrap());
+        copy.push_str(row["head"]["ending"].as_str().unwrap());
+    }
+    assert_eq!(copy, source);
+}
+
+#[test]
 fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");

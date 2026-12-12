@@ -229,6 +229,14 @@ The current parser ceiling is 1 MiB and 16 KiB per line. Parsing and querying sh
 a limit gives plain text and an explicit reason. These limits leave the Git reader's
 larger line comparison limits intact.
 
+JavaScript and TypeScript, including JSX and TSX, use the query's `#is-not? local`
+checks for built-ins. On the first such match the highlighter walks the same tree
+under the same deadline. Imports, parameters and declarations keep the ordinary
+token class for that name throughout their scope, including before a declaration.
+This check uses syntax alone. The highlighter skips guarded built-ins inside a
+`with` body, in a scope with an escaped binding name, or throughout a parse with
+errors. Each Markdown fence has its own scope.
+
 An in-memory LRU holds up to 4 MiB of styles by blob id, language and query version.
 The grammar version is fixed for the life of the process. A second LRU holds up to
 10 MiB of file rows and styles by the saved manifests, path and reader budgets. Neither
@@ -260,8 +268,9 @@ every place Markdown appears. *(Proposed: a CommonMark parser with the GitHub ex
   paragraph, list item and table row came from. That is what lets you point at a rendered
   paragraph and comment on it or ask about it: the target is the block, and the anchor is its
   lines in the file.
-- **Code blocks are highlighted** by the same grammars as code files, from the language named on
-  the fence.
+- **Code blocks are highlighted** by the same grammars as code files. Fence names
+  are case insensitive. Both `C` and `c` mean C. The uppercase `.C` and `.H`
+  convention for C++ applies only to filenames.
 - **Links go somewhere useful.** A relative link to a file in the repository opens it in the
   viewer, at the same snapshot. A link to a heading scrolls to it. A link out of the repository
   shows where it goes and opens in the browser.

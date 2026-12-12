@@ -7,7 +7,7 @@ pub use tree_sitter;
 use tree_sitter::{Language, ParseOptions, Parser, Query, Tree};
 
 /// Process-local caches never survive a change to the linked grammars or queries.
-pub const QUERY_VERSION: u32 = 1;
+pub const QUERY_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,10 +41,14 @@ impl Grammar {
             ".bashrc" | ".profile" | ".bash_profile" | ".zshrc" => return Some(Self::Shell),
             _ => {}
         }
-        if let Some((_, ext)) = name.rsplit_once('.')
-            && let Some(g) = Self::named(ext)
-        {
-            return Some(g);
+        if let Some((_, ext)) = name.rsplit_once('.') {
+            // Uppercase C and H are a C++ filename convention only.
+            if matches!(ext, "C" | "H") {
+                return Some(Self::Cpp);
+            }
+            if let Some(g) = Self::named(ext) {
+                return Some(g);
+            }
         }
         let line = first_line.trim_start_matches('\u{feff}');
         if line.starts_with("<?php") {
@@ -64,9 +68,6 @@ impl Grammar {
     /// Also accepts fenced code block language names.
     pub fn named(name: &str) -> Option<Self> {
         use Grammar::*;
-        if matches!(name, "C" | "H") {
-            return Some(Cpp);
-        }
         Some(match name.to_ascii_lowercase().as_str() {
             "rust" | "rs" => Rust,
             "typescript" | "ts" | "mts" | "cts" => Typescript,

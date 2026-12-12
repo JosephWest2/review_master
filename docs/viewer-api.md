@@ -78,6 +78,9 @@ Use text nodes for all source, including unstyled gaps.
 Send `{"text":"A **note**"}` for agent-authored text. The response is `{events:[...]}`.
 Events have `kind`, one-based inclusive source `lines`, and optional fields below.
 Draw text literally. Nothing is HTML and no event requests a resource.
+The renderer counts LF, CRLF and lone CR as one line break each and uses LF
+in rendered code. For an exact source copy use `file_rows` and concatenate
+each cell's `text` and `ending` on the chosen side.
 
 - `start` and `end` name a `tag` from paragraph, h1–h6, quote, list, item, table,
   header, row, cell, emphasis, strong, strike, link and code_block. An ordered

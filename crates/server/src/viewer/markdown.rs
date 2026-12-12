@@ -31,6 +31,15 @@ pub(super) fn render(text: &str) -> Result<Vec<u8>> {
     if text.len() > 1 << 20 {
         return Err(invalid("Markdown exceeds 1 MiB"));
     }
+    // Give the parser and the line map the same CommonMark line endings.
+    // Only the rendered document uses this copy.
+    let normalized;
+    let text = if text.contains('\r') {
+        normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
+    } else {
+        text
+    };
     let breaks = text.match_indices('\n').map(|(i, _)| i).collect::<Vec<_>>();
     let line = |i| 1 + breaks.partition_point(|&b| b < i);
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -125,6 +134,76 @@ pub(super) fn render(text: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn events(source: &str) -> Vec<Value> {
+        let mut doc: Value = serde_json::from_slice(&render(source).unwrap()).unwrap();
+        serde_json::from_value(doc["events"].take()).unwrap()
+    }
+
+    #[test]
+    fn markdown_line_endings_preserve_code_and_source_lines() {
+        let lf = "~~~python\ndef x():\n    pass\n~~~\n# One\n## Two\n";
+        for source in [
+            lf.to_owned(),
+            lf.replace('\n', "\r\n"),
+            lf.replace('\n', "\r"),
+            "~~~python\rdef x():\r\n    pass\n~~~\r# One\r\n## Two".into(),
+        ] {
+            let doc = events(&source);
+            assert_eq!(doc[0]["lines"], json!([1, 4]), "{source:?}");
+            assert_eq!(doc[0]["tokens"][0][0], json!([1, 3, "keyword"]));
+            assert_eq!(doc[0]["tokens"][1][0], json!([5, 8, "keyword"]));
+            let code: String = doc
+                .iter()
+                .take_while(|e| e["kind"] != "end")
+                .filter_map(|e| e["text"].as_str())
+                .collect();
+            assert_eq!(code, "def x():\n    pass\n");
+            let blocks: Vec<_> = doc
+                .iter()
+                .filter(|e| e["kind"] == "start")
+                .map(|e| e["lines"].clone())
+                .collect();
+            assert_eq!(blocks, [json!([1, 4]), json!([5, 5]), json!([6, 6])]);
+        }
+    }
+
+    #[test]
+    fn fence_names_are_case_insensitive_even_for_c() {
+        for name in ["C", "c"] {
+            let doc = events(&format!(
+                "~~~{name}\nint main(void) {{ int this = 0; return this; }}\n~~~"
+            ));
+            assert_eq!(doc[0]["language"], "c");
+            let tokens = doc[0]["tokens"][0].as_array().unwrap();
+            assert!(tokens.contains(&json!([22, 25, "variable"])));
+            assert!(tokens.contains(&json!([39, 42, "variable"])));
+        }
+        assert_eq!(Grammar::detect("source.C", ""), Some(Grammar::Cpp));
+        assert_eq!(Grammar::detect("source.c", ""), Some(Grammar::C));
+    }
+
+    #[test]
+    fn javascript_fences_keep_bindings_inside_the_block() {
+        for name in ["js", "jsx", "ts", "tsx"] {
+            let doc = events(&format!(
+                "~~~{name}\nconst console = {{}}; const require = x => x;\nconsole.log(require('x'));\n~~~\n~~~{name}\nconsole.log(require('x'));\n~~~"
+            ));
+            let mut fences = doc.iter().filter_map(|e| e.get("tokens"));
+            let local = fences.next().unwrap();
+            assert_eq!(local[1][0], json!([1, 7, "variable"]));
+            assert!(!local.to_string().contains("builtin"));
+            let global = fences.next().unwrap();
+            assert_eq!(global[0][0], json!([1, 7, "variable.builtin"]));
+            assert!(
+                global[0]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!([13, 19, "function.builtin"]))
+            );
+        }
+    }
+
     #[test]
     fn fences_use_source_classes_and_retain_newlines() {
         let doc: Value =
