@@ -58,7 +58,9 @@ not get to write locations freehand:
 
 - **Its read tools return handles.** Every search hit, definition, reference and range of lines it
   reads comes back with an id. The show tools take those ids. A location built from a handle is
-  right by construction, because the daemon produced it.
+  right by construction, because the daemon produced it. A handle names one state of the snapshot.
+  When a working tree has changed since, the location is carried forward by its text and shown as
+  moved or gone if the text is no longer there.
 - **Anything else needs a quote.** When the assistant wants to point at a place it did not get from
   a tool, it must give the text it expects to find there. The daemon looks for that text at the
   stated lines. If it is there, the location is good. If it is found nearby, the location is
@@ -263,7 +265,7 @@ fast_model = "claude-haiku-5-5"   # optional: used for short navigation requests
 ```
 
 - A key is held by the daemon and never sent to the web client.
-- Code leaves your machine only when you use the assistant, and only to the provider you picked.
+- Code leaves your machine only when you use the assistant, and only to the connection in use.
   The chat panel names it. The assistant can be turned off, globally or per repository.
 - With no provider at all, everything else in Review Master works. The location list, find
   references and search do not depend on the assistant.

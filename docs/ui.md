@@ -414,7 +414,7 @@ the command palette lists every action with its current key.
 | Choose what to compare with | `Shift-d` |
 | Changes only / whole file | `z` |
 | Show the explorer and reveal the current file | `e` |
-| Scroll | The wheel, the arrow keys, `PageUp` `PageDown`, `Home` `End` |
+| Scroll | The wheel, `PageUp` `PageDown`, `Home` `End`, and the arrow keys (which move the target instead once a jump has set one) |
 | Select text | Drag, or double-click a word |
 | Copy the selection | `Ctrl-c` |
 | Command palette | `p`, or `Ctrl-Shift-p`, or the button in the header |

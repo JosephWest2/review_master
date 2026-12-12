@@ -64,7 +64,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
 | **Priority rubric and gate** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
 | **Appearance and keys** | A light and a dark theme following the system setting. Nothing to learn before starting: pointing and scrolling work as on a web page, and `?` lists the keys. | Themes. Rebinding any key. |
-| **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. Review Master never picks a key or a login itself. See below. | Any provider and model. |
+| **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. A key or a login found on this machine is never used until you have picked it yourself. See below. | Any provider and model. |
 | **Voice** | The best available speech provider for the platform is chosen automatically. See [voice.md](voice.md). | Any provider, microphone, language and clean-up behaviour. |
 | **Settings** | No configuration file needs to exist. | Every setting can be changed by asking an agent, with `rvw config`, on the settings page, or in a file. See [configuration.md](configuration.md). |
 
@@ -86,9 +86,14 @@ machine, and you pick one:
 
 **Nothing is taken.** A key or a login that exists on your machine was put there for some other
 purpose, and Review Master does not help itself to it. Until a connection is chosen, the
-assistant makes no calls. The choice is yours. It is also a setting like any other, so you can
-make it in the panel or ask an agent to make it, and a change made by an agent shows a notice
-with an undo ([configuration.md](configuration.md#who-may-change-what)).
+assistant makes no calls.
+
+**The first use is your pick.** A credential that Review Master found on the machine (one of the
+two environment variables, or an installed coding agent's login) is used for the first time only
+when you pick it in the panel. This is the one choice an agent cannot make for you. After that,
+which connection and which model are in use are settings like any other, and an agent you ask
+can switch among the connections you have made. A key that you paste, or that you give to an
+agent to set, was given for this purpose and needs no second step.
 
 **What "available" means, exactly.** To build that list Review Master checks three things and
 nothing else:
@@ -106,8 +111,9 @@ exported in a shell profile. The `rvw` command does, because you run it in your 
 `rvw` opens a window it tells the daemon which of the two names are set, without their values,
 and the option appears in the list. If you pick it and the daemon cannot see the variable
 itself, the panel shows the one command that hands the key over from your shell:
-`rvw assistant connect --from-env ANTHROPIC_API_KEY`. `rvw install` asks nothing about keys and
-copies nothing.
+`rvw assistant connect --from-env ANTHROPIC_API_KEY`. The daemon accepts that command only for an
+option you have just picked in the panel, so running it is not a way round the pick.
+`rvw install` asks nothing about keys and copies nothing.
 
 **Using a coding agent you already have.** This is the option that needs no key at all, and it
 lets the assistant run on a subscription. Review Master starts the client with provider keys
