@@ -5,6 +5,7 @@
 //! All public operations complete after commit. A wait never occupies the worker.
 mod effects;
 mod kind;
+mod lists;
 mod model;
 mod reviews;
 mod threads;
@@ -72,6 +73,8 @@ pub enum Missing {
     Revision,
     #[error("kind")]
     Kind,
+    #[error("reading list")]
+    ReadingList,
     #[error("item")]
     Item,
     #[error("option")]
@@ -94,6 +97,10 @@ pub enum Precondition {
 pub enum Conflict {
     #[error("The review changed during the operation")]
     Stale(Box<Summary>),
+    #[error("The repository reading list changed during the operation")]
+    StaleList,
+    #[error("Only the reader can remove their own items")]
+    ReaderItems,
     #[error("Review has ended")]
     Ended,
     #[error("That revision already has an answer")]
@@ -162,7 +169,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 
 fn connect(path: &Path) -> Result<Connection> {
     let mut sql = Connection::open(path)?;
@@ -176,7 +183,7 @@ fn connect(path: &Path) -> Result<Connection> {
             .exists([])?
     {
         tx.execute_batch(include_str!("schema.sql"))?;
-    } else if found != SCHEMA {
+    } else if found != 1 && found != SCHEMA {
         return Err(Error::Schema {
             found,
             supported: SCHEMA,
@@ -198,6 +205,14 @@ fn connect(path: &Path) -> Result<Connection> {
         if !tx.table_exists(Some("main"), table)? {
             return Err(Error::MissingTable(table));
         }
+    }
+    if found == 1 {
+        tx.execute_batch(include_str!("migrate_lists.sql"))?;
+    }
+    if found < SCHEMA {
+        tx.execute_batch(include_str!("lists.sql"))?;
+    } else if !tx.table_exists(Some("main"), "reading_lists")? {
+        return Err(Error::MissingTable("reading_lists"));
     }
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
@@ -223,6 +238,7 @@ struct Db {
     settings: Settings,
     now: Time,
     deliveries: BTreeMap<Id, Backoff>,
+    claim_retry: Backoff,
     notify: watch::Sender<()>,
     changed: Cell<bool>,
     #[cfg(test)]
@@ -247,11 +263,12 @@ impl Store {
                 let init = || -> Result<Db> {
                     let sql = connect(&path)?;
                     Ok(Db {
-                        effects: effects::Queue::load(&sql, callbacks)?,
+                        effects: effects::Queue::load(&sql, callbacks, settings.effect_timeout_ms)?,
                         sql,
                         kinds,
                         now: (settings.clock)(),
                         deliveries: BTreeMap::new(),
+                        claim_retry: Backoff::default(),
                         settings,
                         notify,
                         changed: Cell::new(false),
@@ -334,6 +351,21 @@ impl Call {
         key: Option<String>,
         input: &impl Serialize,
     ) -> Result<Self> {
+        Self::with_caller(Some(session), tool, key, input)
+    }
+
+    fn with_caller(
+        session: Option<String>,
+        tool: &'static str,
+        key: Option<String>,
+        input: &impl Serialize,
+    ) -> Result<Self> {
+        // The empty session is reserved for the reader's keys. It never
+        // participates in agent claims or heartbeats.
+        if session.as_ref().is_some_and(|s| s.trim().is_empty()) {
+            return Err(Error::Invalid("A session is required".into()));
+        }
+        let session = session.unwrap_or_default();
         if key.as_ref().is_some_and(|k| k.trim().is_empty()) {
             return Err(Error::Invalid(
                 "Omit the key or give it a nonempty name".into(),
@@ -352,12 +384,28 @@ impl Call {
         })
     }
 
+    fn author(&self) -> Author {
+        if self.session.is_empty() {
+            return Author::Human {
+                assistant_drafted: false,
+            };
+        }
+        Author::Agent {
+            session: self.session.clone(),
+        }
+    }
+
     fn actor(&self) -> String {
+        if self.session.is_empty() {
+            return "human".into();
+        }
         format!("agent:{}", self.session)
     }
 
     fn replay<T: DeserializeOwned>(&self, db: &Db) -> Result<Option<T>> {
-        db.touch(&self.session)?;
+        if !self.session.is_empty() {
+            db.touch(&self.session)?;
+        }
         let Some(key) = &self.key else {
             return Ok(None);
         };
@@ -464,7 +512,8 @@ impl Db {
                             Ok(())
                         });
                     }
-                    Duration::from_millis(timer_failure.delay as u64)
+                    let retry = Duration::from_millis(timer_failure.delay as u64);
+                    guarded(|| Ok(self.run_effects())).map_or(retry, |delay| retry.min(delay))
                 }
             };
         }
@@ -478,10 +527,12 @@ impl Db {
             .prepare_cached(
                 "SELECT min(t) FROM (SELECT min(due) t FROM responses WHERE due IS NOT NULL
              AND review NOT IN (SELECT value FROM json_each(?))
-             UNION ALL SELECT min(expires) FROM threads WHERE expires IS NOT NULL
+             UNION ALL SELECT max(?,min(expires)) FROM threads WHERE expires IS NOT NULL
              UNION ALL SELECT ?)",
             )?
-            .query_row(params![json!(failed), retry], |r| r.get(0))?)
+            .query_row(params![json!(failed), self.claim_retry.next, retry], |r| {
+                r.get(0)
+            })?)
     }
 
     fn end_delivery_retry(&mut self, id: Id, outcome: &str) {
@@ -500,7 +551,28 @@ impl Db {
             .prepare_cached("SELECT review FROM responses WHERE due<=? ORDER BY due,review")?
             .query_map([self.now], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<Id>>>()?;
-        self.transaction(|db| db.expire_claims())?;
+        // Undo can remove a hold after a backwards clock step. Its retry
+        // would otherwise remain the earliest deadline forever.
+        for id in self.deliveries.keys().copied().collect::<Vec<_>>() {
+            if !self
+                .sql
+                .prepare_cached("SELECT 1 FROM responses WHERE review=? AND state='held'")?
+                .exists([id])?
+            {
+                self.end_delivery_retry(id, "hold cancelled");
+            }
+        }
+        if self.now >= self.claim_retry.next {
+            match guarded(|| self.transaction(|db| db.expire_claims())) {
+                Ok(()) => self.claim_retry = Backoff::default(),
+                Err(error) => {
+                    if self.claim_retry.delay == 0 {
+                        eprintln!("Claim expiry failed, retrying: {error}");
+                    }
+                    self.claim_retry.fail(self.now);
+                }
+            }
+        }
         for id in ids {
             if self.deliveries.get(&id).is_some_and(|b| b.next > self.now) {
                 continue;
@@ -580,5 +652,73 @@ mod tests {
         }).await.unwrap();
         store.heartbeat("s".into()).await.unwrap();
         store.heartbeat("s".into()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_retry_leaves_no_deadline_after_a_hold_disappears() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        store
+            .dispatch(|db| {
+                // Undo after a backwards clock step can leave a retry without a hold.
+                db.deliveries.insert(42, Backoff::default());
+                db.expire()?;
+                assert_eq!(db.next_deadline()?, None);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_claim_expiry_schedules_a_future_wakeup() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        store
+            .dispatch(|db| {
+                db.sql.execute_batch(
+                    "INSERT INTO threads(scope,kind,intent,state,original,claimed_by,expires)
+                     VALUES('x','x','x','x','x','s',0);
+                     CREATE TRIGGER fail_expiry BEFORE UPDATE OF claimed_by ON threads
+                     BEGIN SELECT RAISE(ABORT,'fault'); END;",
+                )?;
+                db.expire()?;
+                assert!(db.claim_retry.next > db.now);
+                assert_eq!(db.next_deadline()?, Some(db.claim_retry.next));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn timer_error_runs_effects_before_the_next_job() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        let reply = store
+            .dispatch(|db| {
+                // Fail the deadline query after the job. An unregistered kind
+                // makes cleanup finish synchronously in the same worker turn.
+                db.sql.execute_batch(
+                    "INSERT INTO removed VALUES(42,'s','gone','scope');
+                     DROP TABLE responses;",
+                )?;
+                Ok(db.enqueue_cleanup(42))
+            })
+            .await
+            .unwrap();
+        store
+            .dispatch(move |_| {
+                assert_eq!(
+                    reply.borrow().as_ref().unwrap()["code"],
+                    "cleanup_abandoned"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 }

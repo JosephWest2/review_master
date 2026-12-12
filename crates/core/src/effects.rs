@@ -1,7 +1,7 @@
 //! SQLite holds the durable intent. The store worker owns retry times and
 //! serializes callbacks for one review, including a pin followed by removal.
 use super::*;
-use std::{ops::ControlFlow, sync::Weak};
+use std::sync::Weak;
 
 // Bound thread creation when recovering a large backlog at startup.
 const MAX_CALLBACKS: usize = 32;
@@ -22,10 +22,10 @@ struct Pending {
 }
 
 impl Pending {
-    fn new(deadline: Option<Instant>) -> Self {
+    fn new(timeout_ms: u32) -> Self {
         Self {
             retry: Backoff::default(),
-            deadline,
+            deadline: Some(Instant::now() + Duration::from_millis(timeout_ms.into())),
             first: Some(watch::channel(None).0),
         }
     }
@@ -45,7 +45,11 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    pub(super) fn load(sql: &Connection, jobs: Weak<mpsc::Sender<Job>>) -> Result<Self> {
+    pub(super) fn load(
+        sql: &Connection,
+        jobs: Weak<mpsc::Sender<Job>>,
+        timeout_ms: u32,
+    ) -> Result<Self> {
         let pending = sql
             .prepare(
                 "SELECT review,number FROM revisions WHERE pin_pending
@@ -57,7 +61,7 @@ impl Queue {
                         id: r.get(0)?,
                         revision: r.get(1)?,
                     },
-                    Pending::new(None),
+                    Pending::new(timeout_ms),
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -123,28 +127,18 @@ impl Store {
         .await?;
         recv.await.map_err(|_| Error::Stopped)
     }
+}
 
+impl Db {
     /// Register the first attempt in the same worker job as the commit, even
     /// if the client disconnects. A replay joins it without starting another.
-    pub(super) async fn commit_subject(
-        &self,
-        commit: impl FnOnce(&Db) -> Result<ControlFlow<Receipt, Receipt>> + Send + 'static,
-    ) -> Result<Receipt> {
-        self.dispatch(move |db| {
-            let receipt = match db.transaction(commit)? {
-                ControlFlow::Break(replay) => return Ok(db.effects.replay(replay)),
-                ControlFlow::Continue(receipt) => receipt,
-            };
-            let key = Effect {
-                id: receipt.review,
-                revision: Some(receipt.revision.number),
-            };
-            db.enqueue(key);
-            Ok(db.effects.replay(receipt))
-        })
-        .await?
-        .finish()
-        .await
+    pub(super) fn pin_subject(&mut self, receipt: Receipt) -> PinResult {
+        let key = Effect {
+            id: receipt.review,
+            revision: Some(receipt.revision.number),
+        };
+        self.enqueue(key);
+        self.effects.replay(receipt)
     }
 }
 
@@ -161,7 +155,7 @@ impl Db {
     fn enqueue(&mut self, key: Effect) {
         self.effects
             .pending
-            .insert(key, Pending::new(Some(self.effect_deadline())));
+            .insert(key, Pending::new(self.settings.effect_timeout_ms));
     }
 
     pub(super) fn enqueue_cleanup(&mut self, id: Id) -> Reply {

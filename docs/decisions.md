@@ -749,7 +749,7 @@ asks for: the agent knows what it is asking and decides what to offer.
 | --- | --- |
 | **Defaults.** No options sent means *Approve* and *Request changes* for a blocking review, and *Seen* for a non-blocking one. | Nothing to think about in the common cases, and no required field. |
 | **A go-ahead flag on an option.** It means that the revision answered may land as it is. An option that only lets the agent carry on does not carry it. | `rvw gate` needs to know which answer allows a merge, and "may proceed" was too loose: an answer of *Go on* to an approach would have let a merge through. It is the only meaning the daemon gives an option. |
-| **No gate inside the UI.** Every option is available from the start. Unread items, unlisted items and open must-fix threads are shown beside the options. A repository can require everything read before a go-ahead. | The owner's point that marking every file is not the natural way to review. "Nothing is hidden" stays as something you can see, not something you must click through. |
+| **By default every answer is available from the start.** Progress appears in the reading list. A repository can require every listed item to be read before a go-ahead. | You can answer a review without marking each file. The explorer shows all changes. |
 | **Check-offs are not events.** The agent sees how far you have read as counts, and is not woken by them. | A check-off is not something an agent acts on. |
 | **`r` opens the options**, and a number picks one. | The key that marked an item "needs changes" is free. |
 
@@ -941,10 +941,8 @@ cases, as they did before.
 | **A repository open in the viewer shows the reviews waiting on it**, where the reading list would be. | The queue was the only way into a review. |
 | **Opening a review from a repository stays in the same window**, and a file in both stays open at the same place. Leaving the review puts the repository back. | A review is the repository at a particular comparison, with a list and a request added. It should feel like that. |
 
-**What stays different, on purpose.** A review's reading list is not only a list an agent showed
-you. It has priorities and check-offs, and the daemon checks it against the real diff so that no
-changed code is left out. That check needs a comparison, so it does not apply to a list an agent
-posts while you explore.
+**Reading lists.** Both uses have priorities and check-offs. A review keeps a list for each
+revision. Exploring has one current list per repository ([D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list)).
 
 **Costs.**
 
@@ -978,7 +976,7 @@ checked against the documents before anything was changed, and all seven of the 
 | A revision arriving inside the undo window had no defined outcome. | A response is for one named revision, a held response is stored, and each case has one outcome. [review-model.md](review-model.md#status) |
 | Items hung off the review, so an earlier revision could not be reopened as it was. Threads with no review could not be stored. | Each revision keeps its own list, check-offs, options and rules. Threads and events can belong to a repository. [review-model.md](review-model.md#vocabulary) |
 | A waiting agent could miss the end of a review, and one position across several reviews could lose events. | The default wait wakes on anything that changes whether to wait. The cursor is opaque and holds a position per review. [mcp-api.md](mcp-api.md#wait_for_feedback) |
-| One listed line covered a whole block of changes, and a context item's check-off always carried over. | Coverage is by changed line, changes with no lines count, and a check-off carries only when what it pointed at is the same. [review-model.md](review-model.md#nothing-is-hidden) |
+| One listed line covered a whole block of changes, and a context item's check-off always carried over. | Coverage advice for the agent includes changed lines and changes with no lines, and a check-off carries only when what it pointed at is the same. [review-model.md](review-model.md#who-chooses-the-list) |
 | A repository's file could supply text that reached agents as instructions. | A repository's guidance is returned by `get_guidelines` only, marked as the repository's. [configuration.md](configuration.md#what-agents-are-told-is-configuration-too) |
 | The accuracy bar could be passed by rarely jumping, and 200 identifiers could not support it. | Errors are counted over jumps, the sample is widened, and several answers mean a list. [code-intelligence.md](code-intelligence.md#measuring-it) |
 | The cache key, and trust in an index found in the repository. | The language is part of the key. A found index's answer is used for a jump only where the parser does not disagree. [code-intelligence.md](code-intelligence.md#using-what-is-already-there) |
@@ -1023,10 +1021,8 @@ how you move between reviews and repositories.
 | Exploring | A repository with no review can have a reading list too, made by an agent on request. This fits [D22](#d22-exploring-and-reviewing-are-one-system). |
 
 **What this replaces.** The earlier design had the daemon add an *unlisted* item for every change
-the agent's list did not cover, and counted them in the header. That is withdrawn. Until the other
-documents are brought into line, this decision wins where they mention unlisted items or coverage
-shown to the reader: [review-model.md](review-model.md), [mcp-api.md](mcp-api.md),
-[overview.md](overview.md) and [roadmap.md](roadmap.md).
+the agent's list did not cover, and counted them in the header. The other documents now follow
+the curated design.
 
 **Still open.**
 

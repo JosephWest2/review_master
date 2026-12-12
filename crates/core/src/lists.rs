@@ -1,0 +1,343 @@
+//! Reading lists belong to a review revision or directly to a scope.
+use super::*;
+use reviews::{attribute, merge_reader_items, reader_items, submitted_items, validate_items};
+use std::{
+    collections::BTreeSet,
+    ops::ControlFlow::{Break, Continue},
+};
+
+impl Store {
+    /// A reader passes no session. Either caller can supply a key.
+    pub async fn add_items(
+        &self,
+        session: Option<String>,
+        key: Option<String>,
+        target: Target,
+        items: Vec<Item>,
+    ) -> Result<Vec<Item>> {
+        if items.is_empty() {
+            return Err(Error::Invalid("Give at least one item to add".into()));
+        }
+        let call = Call::with_caller(session, "add_items", key, &(&target, &items))?;
+        let plan = self
+            .run(move |db| {
+                if let Some(result) = call.replay(db)? {
+                    return Ok(Break(result));
+                }
+                submitted_items(&items)?;
+                let (scope, kind, revision, previous, version) = match &target {
+                    Target::Review { review, revision } => {
+                        let summary = db.latest_list(*review, *revision)?;
+                        (
+                            summary.scope,
+                            db.kind(&summary.kind)?,
+                            Some(db.revision(*review, *revision)?),
+                            Vec::new(),
+                            db.generation(*review)?,
+                        )
+                    }
+                    Target::Scope { scope, kind } => {
+                        let list = db.scope_list(scope, kind)?;
+                        (
+                            scope.clone(),
+                            db.kind(kind)?,
+                            None,
+                            list.items,
+                            db.list_version(scope, false)?,
+                        )
+                    }
+                };
+                Ok(Continue((
+                    call, target, scope, kind, revision, previous, version, items,
+                )))
+            })
+            .await?;
+        let (call, target, scope, kind, revision, previous, version, mut items) = match plan {
+            Break(result) => return Ok(result),
+            Continue(plan) => plan,
+        };
+        let mut items = blocking(move || {
+            let existing = revision.as_ref().map_or(previous.as_slice(), |r| &r.items);
+            check_addition(existing, &items)?;
+            kind.prepare_items(
+                &scope,
+                revision.as_ref(),
+                ItemSource::Addition(existing),
+                &mut items,
+            )?;
+            validate_items(&items)?;
+            check_addition(existing, &items)?;
+            Ok(items)
+        })
+        .await?;
+        self.run(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            attribute(&mut items, &[], &call.author());
+            let actor = call.actor();
+            let ids: Vec<_> = items.iter().map(|i| &i.id).collect();
+            let owner = match target {
+                Target::Review { review, revision } => {
+                    let summary = db.latest_list(review, revision)?;
+                    let mut current = db.revision(review, revision)?;
+                    if db.generation(review)? != version || overlaps(&current.items, &items) {
+                        return Err(Conflict::Stale(Box::new(summary)).into());
+                    }
+                    current.items.extend_from_slice(&items);
+                    db.replace_revision(review, &current)?;
+                    db.event(
+                        review,
+                        &actor,
+                        "items.added",
+                        json!({"revision":revision,"items":ids}),
+                    )?;
+                    Some(review)
+                }
+                Target::Scope { scope, kind } => {
+                    if db.list_version(&scope, false)? != version {
+                        return Err(Conflict::StaleList.into());
+                    }
+                    let mut list = db.scope_list(&scope, &kind)?;
+                    if overlaps(&list.items, &items) {
+                        return Err(Conflict::StaleList.into());
+                    }
+                    list.items.extend_from_slice(&items);
+                    db.sql.execute(
+                        "UPDATE reading_lists SET document=? WHERE scope=?",
+                        params![json!(list), scope],
+                    )?;
+                    db.list_event(&list, &actor, "items.added", json!({"items":ids}))?;
+                    None
+                }
+            };
+            call.save(db, owner, items)
+        })
+        .await
+    }
+
+    pub async fn set_reading_list(
+        &self,
+        session: String,
+        key: Option<String>,
+        list: ReadingList,
+    ) -> Result<ReadingList> {
+        let call = Call::new(session, "set_reading_list", key, &list)?;
+        let plan = self
+            .run(move |db| {
+                if let Some(result) = call.replay(db)? {
+                    return Ok(Break(result));
+                }
+                if list.scope.trim().is_empty() || list.title.trim().is_empty() {
+                    return Err(Error::Invalid(
+                        "A repository list needs a scope and title".into(),
+                    ));
+                }
+                submitted_items(&list.items)?;
+                let kind = db.kind(&list.kind)?;
+                let version = db.list_version(&list.scope, true)?;
+                let keep = match db.reading_list(&list.scope) {
+                    Ok(old) => {
+                        let keep = reader_items(&old.items);
+                        if old.kind != list.kind && !keep.is_empty() {
+                            return Err(Conflict::ReaderItems.into());
+                        }
+                        keep
+                    }
+                    Err(Error::Missing(Missing::ReadingList)) => vec![],
+                    Err(error) => return Err(error),
+                };
+                Ok(Continue((call, kind, list, version, keep)))
+            })
+            .await?;
+        let (call, kind, mut list, version, keep) = match plan {
+            Break(result) => return Ok(result),
+            Continue(plan) => plan,
+        };
+        let author = call.author();
+        let reader_ids: BTreeSet<_> = keep.iter().map(|i| i.id.clone()).collect();
+        let list = blocking(move || {
+            merge_reader_items(&mut list.items, &keep)?;
+            kind.prepare_items(&list.scope, None, ItemSource::New, &mut list.items)?;
+            validate_items(&list.items)?;
+            attribute(&mut list.items, &keep, &author);
+            Ok(list)
+        })
+        .await?;
+        self.run(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            if db.list_version(&list.scope, true)? != version {
+                return Err(Conflict::StaleList.into());
+            }
+            let mut checks = BTreeMap::new();
+            if !reader_ids.is_empty() {
+                checks = db.list_checks(&list.scope)?;
+                checks.retain(|id, _| reader_ids.contains(id));
+            }
+            db.sql.execute(
+                "INSERT OR REPLACE INTO reading_lists(scope,document,checks) VALUES(?,?,?)",
+                params![list.scope, json!(list), json!(checks)],
+            )?;
+            let ids: Vec<_> = list.items.iter().map(|i| &i.id).collect();
+            db.list_event(
+                &list,
+                &call.actor(),
+                "reading_list.set",
+                json!({"title":list.title,"items":ids}),
+            )?;
+            call.save(db, None, list)
+        })
+        .await
+    }
+
+    pub async fn remove_reading_list(
+        &self,
+        session: String,
+        key: Option<String>,
+        scope: String,
+    ) -> Result<()> {
+        self.remove_list(Some(session), key, scope).await
+    }
+
+    pub async fn remove_own_reading_list(&self, key: Option<String>, scope: String) -> Result<()> {
+        self.remove_list(None, key, scope).await
+    }
+
+    async fn remove_list(
+        &self,
+        session: Option<String>,
+        key: Option<String>,
+        scope: String,
+    ) -> Result<()> {
+        let call = Call::with_caller(session, "remove_reading_list", key, &scope)?;
+        self.run(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            let list = db.reading_list(&scope)?;
+            if !call.session.is_empty()
+                && list
+                    .items
+                    .iter()
+                    .any(|i| matches!(i.added_by, Some(Author::Human { .. })))
+            {
+                return Err(Conflict::ReaderItems.into());
+            }
+            db.sql
+                .execute("DELETE FROM reading_lists WHERE scope=?", [scope])?;
+            db.list_event(&list, &call.actor(), "reading_list.removed", json!({}))?;
+            call.save(db, None, ())
+        })
+        .await
+    }
+
+    pub async fn reading_list(&self, scope: String) -> Result<ReadingList> {
+        self.run(move |db| db.reading_list(&scope)).await
+    }
+
+    pub async fn list_view(&self, scope: String) -> Result<ListView> {
+        self.run(move |db| {
+            Ok(ListView {
+                list: db.reading_list(&scope)?,
+                checks: db.list_checks(&scope)?,
+            })
+        })
+        .await
+    }
+
+    pub async fn check_list_item(&self, scope: String, item: String, read: bool) -> Result<()> {
+        self.run(move |db| {
+            if !db.reading_list(&scope)?.items.iter().any(|i| i.id == item) {
+                return Err(Error::Missing(Missing::Item));
+            }
+            let mut checks = db.list_checks(&scope)?;
+            if read {
+                checks.entry(item).or_insert(CheckOff {
+                    at: db.now,
+                    carried: false,
+                });
+            } else {
+                checks.remove(&item);
+            }
+            db.sql.execute(
+                "UPDATE reading_lists SET checks=? WHERE scope=?",
+                params![json!(checks), scope],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+fn overlaps(current: &[Item], items: &[Item]) -> bool {
+    let ids: BTreeSet<_> = items.iter().map(|i| &i.id).collect();
+    current.iter().any(|i| ids.contains(&i.id))
+}
+
+fn check_addition(current: &[Item], items: &[Item]) -> Result<()> {
+    if overlaps(current, items) {
+        return Err(Error::Invalid("Each item needs a unique id".into()));
+    }
+    Ok(())
+}
+
+impl Db {
+    // A set or removal has a unique sequence even when the new document
+    // is identical. Appends commute with other appends, but a replacement
+    // needs to account for any reader additions made during preparation.
+    fn list_version(&self, scope: &str, include_additions: bool) -> Result<i64> {
+        Ok(self.sql.query_row(
+            "SELECT coalesce(max(seq),0) FROM events WHERE scope=? AND review IS NULL
+             AND (name IN ('reading_list.set','reading_list.removed') OR (? AND name='items.added'))",
+            params![scope, include_additions], |r| r.get(0),
+        )?)
+    }
+
+    fn latest_list(&self, id: Id, n: u32) -> Result<Summary> {
+        let summary = self.active(id)?;
+        if summary.latest_revision != n {
+            return Err(Conflict::Stale(Box::new(summary)).into());
+        }
+        Ok(summary)
+    }
+
+    fn reading_list(&self, scope: &str) -> Result<ReadingList> {
+        let value = self
+            .sql
+            .query_row(
+                "SELECT document FROM reading_lists WHERE scope=?",
+                [scope],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::Missing(Missing::ReadingList))?;
+        Ok(from_value(value)?)
+    }
+
+    fn scope_list(&self, scope: &str, kind: &str) -> Result<ReadingList> {
+        let list = self.reading_list(scope)?;
+        if list.kind != kind {
+            return Err(Error::Missing(Missing::ReadingList));
+        }
+        Ok(list)
+    }
+
+    fn list_checks(&self, scope: &str) -> Result<BTreeMap<String, CheckOff>> {
+        Ok(from_value(self.sql.query_row(
+            "SELECT checks FROM reading_lists WHERE scope=?",
+            [scope],
+            |r| r.get(0),
+        )?)?)
+    }
+
+    fn list_event(&self, list: &ReadingList, actor: &str, name: &str, data: Value) -> Result<()> {
+        self.sql.execute(
+            "INSERT INTO events(scope,kind,actor,at,name,data) VALUES(?,?,?,?,?,?)",
+            params![list.scope, list.kind, actor, self.now, name, data],
+        )?;
+        self.changed.set(true);
+        Ok(())
+    }
+}
