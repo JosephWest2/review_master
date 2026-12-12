@@ -341,7 +341,7 @@ impl Operation<'_> {
             _ => None,
         };
         let existing = match source {
-            ItemSource::Addition(existing) => existing,
+            ItemSource::Addition(existing) | ItemSource::Amendment(existing) => existing,
             _ => previous.map_or(&[][..], |r| &r.items),
         };
         let prior: BTreeMap<_, _> = existing.iter().map(|i| (&i.id, i)).collect();
@@ -355,6 +355,7 @@ impl Operation<'_> {
             .map(|(h, b)| history(Comparison::build(self, h, b.as_ref())))
             .transpose()?
             .flatten();
+        let amendment = matches!(source, ItemSource::Amendment(_));
         let inherited = matches!(source, ItemSource::Inherited(_));
         let mapping = old
             .as_ref()
@@ -406,7 +407,7 @@ impl Operation<'_> {
             // Only inheritance and the kind's mapped owner items carry computed
             // state. An echoed agent flag cannot suppress validation or coverage.
             let before = prior.map(|p| Target::parse(&p.target)).transpose()?;
-            let mapped_owner = previous.is_some()
+            let mapped_owner = (amendment || previous.is_some())
                 && prior.is_some_and(|p| matches!(p.added_by, Some(core::Author::Human { .. })));
             if !inherited && !mapped_owner {
                 t.missing = false;
@@ -451,6 +452,9 @@ impl Operation<'_> {
                 result.changed.insert(id.clone());
             }
             item.target = serde_json::to_value(t)?;
+            if amendment && prior.is_some_and(|p| p.target != item.target) {
+                result.changed.insert(id.clone());
+            }
         }
         if !matches!(source, ItemSource::Addition(_)) {
             view.coverage(self, &targets, &mut result)?;

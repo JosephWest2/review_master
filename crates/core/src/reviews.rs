@@ -334,7 +334,7 @@ impl Store {
                 let changes = base.kind.prepare_items(
                     &base.review.scope,
                     Some(&base.revision),
-                    ItemSource::Replacement(&base.revision),
+                    ItemSource::Amendment(&base.revision.items),
                     &mut items,
                 )?;
                 validate_items(&items)?;

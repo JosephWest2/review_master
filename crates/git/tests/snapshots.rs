@@ -491,6 +491,103 @@ async fn coverage_by_side_and_metadata_is_private_advice() {
 }
 
 #[tokio::test]
+async fn amendments_distinguish_identical_edits_at_different_targets() {
+    let r = Repo::new();
+    for value in ["old", "new"] {
+        let read = format!("read\n{value}\n");
+        let write = format!("write\n{value}\n");
+        r.file("read", &read);
+        r.file("write", &write);
+        r.file("both", read + &write);
+        r.commit();
+    }
+    let db = r.store().await;
+    let payload = json!({"head":"HEAD","base":"HEAD~1"});
+    let items = vec![
+        item(json!({"path":"read"})),
+        item(json!({"path":"both","lines":[[2,2]]})),
+    ];
+    let one = db
+        .submit("author".into(), None, r.submission(payload.clone(), items))
+        .await
+        .unwrap();
+    let id = one.review;
+    for name in ["it_1", "it_2"] {
+        db.check(id, 1, name.into(), true).await.unwrap();
+    }
+    let mut items = one.revision.items.clone();
+    items[0].target = json!({"path":"write"});
+    items[1].target = json!({"path":"both","lines":[[4,4]]});
+
+    // A new revision compares content, even with an explicit replacement list.
+    let mut revision = next(id, payload);
+    revision.items = Some(items);
+    let two = db.revise("editor".into(), None, revision).await.unwrap();
+    assert_eq!(two.carried, ["it_1", "it_2"]);
+    assert!(two.revision.changed.is_empty());
+
+    // Point the same ids back at the original targets within that revision.
+    let edit = core::Amendment {
+        review: id,
+        revision: 2,
+        title: None,
+        summary: None,
+        items: Some(one.revision.items),
+    };
+    let amended = db.amend("editor".into(), None, edit).await.unwrap();
+    assert_eq!(json!(amended.revision.changed), json!(["it_1", "it_2"]));
+    assert!(db.view(id, None).await.unwrap().checks.is_empty());
+    assert_eq!(db.view(id, Some(1)).await.unwrap().checks.len(), 2);
+}
+
+#[tokio::test]
+async fn amendments_keep_checks_for_oversized_worktree_targets() {
+    let r = Repo::new();
+    r.file("large", "before");
+    r.commit();
+    fs::File::create(r.path.join("large"))
+        .unwrap()
+        .set_len(17 << 20)
+        .unwrap();
+    let db = r.store().await;
+    let payload = json!({"head":"WORKTREE","base":"HEAD"});
+    let items = vec![item(json!({"path":"large"}))];
+    let one = db
+        .submit("author".into(), None, r.submission(payload.clone(), items))
+        .await
+        .unwrap();
+    let id = one.review;
+    db.check(id, 1, "it_1".into(), true).await.unwrap();
+    let mut moved = one.revision.items[0].clone();
+    moved.target = json!({"path":"./large"});
+    moved.section = Some("Details".into());
+    moved.note = "Read last".into();
+    let edit = core::Amendment {
+        review: id,
+        revision: 1,
+        title: None,
+        summary: None,
+        items: Some(vec![moved]),
+    };
+    let amended = db.amend("editor".into(), None, edit).await.unwrap();
+    assert!(amended.revision.changed.is_empty());
+    let view = db.view(id, None).await.unwrap();
+    assert!(view.checks.contains_key("it_1"));
+    let item = &view.revision.items[0];
+    assert_eq!(item.added_by, one.revision.items[0].added_by);
+    assert_eq!(item.note, "Read last");
+    assert_eq!(item.section.as_deref(), Some("Details"));
+
+    // The unavailable bytes still cannot establish continuity across revisions.
+    let two = db
+        .revise("editor".into(), None, next(id, payload))
+        .await
+        .unwrap();
+    assert!(two.carried.is_empty());
+    assert!(two.revision.changed.contains("it_1"));
+}
+
+#[tokio::test]
 async fn rebase_maps_read_ranges_and_threads_but_changed_content_resets() {
     let r = Repo::new();
     r.file("code", "one\nold\nend\n");
@@ -912,6 +1009,9 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         )
         .await
         .unwrap();
+    db.check(rec.review, 1, owner[0].id.clone(), true)
+        .await
+        .unwrap();
     let mut addition = item(json!({"path":"./a","lines":[[1,1],[1,1]]}));
     addition.note = "update".into();
     let edit = core::Amendment {
@@ -924,10 +1024,10 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
     let amended = db.amend("s".into(), None, edit).await.unwrap();
     assert_eq!(amended.revision.items.len(), 1);
     assert_eq!(amended.revision.items[0].id, owner[0].id);
+    assert_eq!(amended.revision.items[0].added_by, owner[0].added_by);
+    assert_eq!(amended.revision.items[0].note, "update");
+    assert!(amended.revision.changed.is_empty());
     assert!(amended.revision.warnings.is_empty());
-    db.check(rec.review, 1, owner[0].id.clone(), true)
-        .await
-        .unwrap();
     r.file("a", "prefix\ntext\n");
     r.commit();
     let revised = db
@@ -1389,6 +1489,7 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
                 .unwrap();
             let mut items = two.revision.items;
             assert_eq!(items[0].target["missing"], true);
+            db.check(id, 2, items[0].id.clone(), true).await.unwrap();
             items[0].note = "edited".into();
             items[1].target["missing"] = json!(true);
             let result = if revise {
@@ -1414,6 +1515,11 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
             };
             assert_eq!(result.revision.items[0].target["missing"], true);
             assert!(result.revision.items[1].target.get("missing").is_none());
+            let view = db.view(id, None).await.unwrap();
+            assert_eq!(
+                view.checks.contains_key(&view.revision.items[0].id),
+                !revise
+            );
         }
     }
 }

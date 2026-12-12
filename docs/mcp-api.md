@@ -366,6 +366,8 @@ reader's mapped target, even when the supplied path is old. On a new revision a 
 change still resets the check-off. A concurrent addition makes an amendment with items
 or a repository replacement stale. A revision instead repeats the list merge.
 
+Within a revision, `amend_review` keeps a check-off for the same id and prepared target.
+Reusing an id for a different file or range resets it even if the text is identical.
 An `amend_review` that supplies items returns fresh coverage advice, including any
 `unlisted_changes`. Advice belongs only to that call. A keyed retry in the same
 session returns the original receipt. A title or summary edit returns no coverage advice.

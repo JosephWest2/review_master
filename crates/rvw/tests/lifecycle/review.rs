@@ -2925,8 +2925,9 @@ fn check_item_after_amendment() {
     let home = Home::repo();
     home.project("review.require_read=true");
     let repo = home.root.path().join("repo");
-    fs::write(repo.join("query.rs"), "query").unwrap();
-    fs::write(repo.join("checks.rs"), "checks").unwrap();
+    for path in ["query.rs", "checks.rs"] {
+        fs::write(repo.join(path), "mod tests;\n").unwrap();
+    }
     home.git(&["add", "query.rs", "checks.rs"]);
     home.git(&["commit", "-qm", "sources"]);
     let mut agent = Agent {
@@ -2944,6 +2945,8 @@ fn check_item_after_amendment() {
     let old = view();
     let mut stale = json!({"review_id":id,"revision":1,"item":"one","read":true,
                            "target":old["revision"]["items"][0]["target"]});
+    home.owner("check_item", stale.clone());
+    assert!(view()["checks"]["one"].is_object());
     agent.call(
         "amend_review",
         json!({"review_id":id,"revision":1,"items":[{"id":"one","path":"checks.rs"}]}),

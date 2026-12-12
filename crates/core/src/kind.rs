@@ -22,20 +22,22 @@ pub struct Prepared {
     pub require_read: bool,
 }
 
-/// Targets supplied for the current snapshot need no remapping. Replacements
-/// can still reuse ids, so the kind compares their contents for check-offs.
+/// Targets supplied for the current snapshot need no remapping.
 pub enum ItemSource<'a> {
     New,
     /// Existing list, including standalone items. Reserve its ids when
     /// assigning new ones. Only the additions appear in the mutable slice.
     Addition(&'a [Item]),
+    /// Same revision. Compare prepared targets for reused ids.
+    Amendment(&'a [Item]),
+    /// New revision with an explicit list. Compare content for reused ids.
     Replacement(&'a Revision),
     Inherited(&'a Revision),
 }
 
 #[derive(Default)]
 pub struct ItemChanges {
-    /// Stable ids whose content changed, whether previously read or unread.
+    /// Stable ids whose target or content changed, whether previously read or unread.
     pub changed: BTreeSet<String>,
     /// Advice for the submitting agent only, omitted from shared views.
     pub warnings: Vec<Value>,
