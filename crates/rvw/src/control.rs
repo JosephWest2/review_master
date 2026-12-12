@@ -37,19 +37,21 @@ impl Build {
     }
 
     // Resolve a startup port only after checking for a reusable daemon.
-    pub fn port(&self) -> Result<u16> {
+    pub fn port(&self, dir: &Path) -> Result<u16> {
         if let Some(&port) = self.port.get() {
             return Ok(port);
         }
-        let settings = crate::data::settings();
-        let mut port = if let Some(port) = settings.configured_port() {
+        use rvw_server::settings::Snapshot;
+        let mut port = if let Some(port) =
+            Snapshot::configured_port(&crate::data::config_dir()?, dir)?
+        {
             port
         } else {
             match env::var("RVW_PORT") {
                 Ok(value) => value
                     .parse()
                     .context("RVW_PORT must be a port number (0-65535)")?,
-                Err(env::VarError::NotPresent) => settings.number("server.port") as u16,
+                Err(env::VarError::NotPresent) => Snapshot::default().number("server.port") as u16,
                 Err(e) => return Err(e.into()),
             }
         };
@@ -119,7 +121,7 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
             if build.can_reuse(&daemon) {
                 return Ok(true);
             }
-            let port = build.port()?;
+            let port = build.port(socket.parent().context("Missing daemon directory")?)?;
             let bound = daemon
                 .build
                 .as_str()

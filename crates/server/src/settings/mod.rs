@@ -24,8 +24,13 @@ impl Snapshot {
     pub fn read(dir: &Path) -> Result<Self> {
         Ok(Self(User::read(dir)?, Default::default()))
     }
-    pub fn configured_port(&self) -> Option<u16> {
-        at(&self.0, "", "server.port").as_u64().map(|p| p as u16)
+    pub fn configured_port(config: &Path, data: &Path) -> Result<Option<u16>> {
+        let port = match Self::read(config) {
+            Ok(settings) => at(&settings.0, "", "server.port").clone(),
+            // Match Manager::open when the file cannot replace the saved snapshot.
+            Err(_) => Store::saved_global_setting(&data.join("reviews.sqlite"), "server.port")?,
+        };
+        Ok(port.as_u64().map(|p| p as u16))
     }
     fn record(&mut self, changes: &Value, id: i64) {
         for change in changes.as_array().unwrap() {
@@ -116,8 +121,18 @@ pub use vault::keyring_helper;
 use vault::{Keyring, Vault};
 
 #[derive(Default)]
+enum Cleanup {
+    #[default]
+    None,
+    Scheduled,
+    // A deletion may have failed. Only an explicit unset should prompt again.
+    Retry,
+}
+
+#[derive(Default)]
 struct Pending {
     reserved: BTreeSet<String>,
+    cleanup: Cleanup,
     // A mixed batch must fit on disk before it can replace a credential.
     // Independent writers keep this unpublished file up to date.
     staged: Option<(Vec<Value>, tempfile::NamedTempFile)>,
@@ -159,20 +174,38 @@ impl Manager {
         store: Store,
         current: Arc<RwLock<Snapshot>>,
     ) -> Result<Arc<Self>> {
-        let mut saved = Snapshot::default();
-        for event in store.settings_changes().await? {
-            saved.record(&event["changes"], event["id"].as_i64().unwrap());
-            apply_changes(&mut saved.0, event["changes"].as_array().unwrap());
-        }
-        *current.write().unwrap() = saved;
         let keyring = Arc::new(Keyring(
             blake3::hash(dir.as_os_str().as_encoded_bytes()).to_string(),
         ));
+        Self::open_with_vault(dir, store, current, keyring).await
+    }
+
+    async fn open_with_vault(
+        dir: PathBuf,
+        store: Store,
+        current: Arc<RwLock<Snapshot>>,
+        keyring: Arc<dyn Vault>,
+    ) -> Result<Arc<Self>> {
+        let mut saved = Snapshot::default();
+        let mut pending = Pending::default();
+        for event in store.settings_changes().await? {
+            saved.record(&event["changes"], event["id"].as_i64().unwrap());
+            let changes = event["changes"].as_array().unwrap();
+            apply_changes(&mut saved.0, changes);
+            if changes.iter().any(|c| c["key"] == SECRET) {
+                pending.cleanup = if event["by"] == "file" {
+                    Cleanup::Retry
+                } else {
+                    Cleanup::None
+                };
+            }
+        }
+        *current.write().unwrap() = saved;
         let manager = Arc::new(Self {
             dir,
             store,
             current,
-            writer: Default::default(),
+            writer: tokio::sync::Mutex::new(pending),
             keyring,
         });
         manager
@@ -185,7 +218,11 @@ impl Manager {
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let Some(manager) = weak.upgrade() else { break };
-                let _ = manager.refresh(manager.writer.lock().await, true).await;
+                let _ = manager.reload().await;
+                let lock = manager.writer.lock().await;
+                if matches!(lock.cleanup, Cleanup::Scheduled) {
+                    let _ = manager.cleanup_detached_key(lock).await;
+                }
             }
         });
         Ok(manager)
@@ -194,11 +231,30 @@ impl Manager {
         self.current.read().unwrap().clone()
     }
     pub async fn reload(&self) -> Result<()> {
-        self.refresh(self.writer.lock().await, false)
-            .await
-            .map(drop)
+        self.refresh(self.writer.lock().await).await.map(drop)
     }
-    async fn refresh<'a>(&'a self, lock: Writer<'a>, background: bool) -> Result<Writer<'a>> {
+    // A file edit has already happened. Record the new address and detach the
+    // key together, then let the watcher try deletion without blocking writes.
+    async fn cleanup_detached_key(&self, mut lock: Writer<'_>) -> Result<()> {
+        if !lock.reserved.is_empty() {
+            return Err(Error::SettingsConflict(
+                "A keyring update is in progress".into(),
+            ));
+        }
+        lock.reserved.insert(SECRET.into());
+        drop(lock);
+        let result = self.keyring.replace(None).await;
+        let mut lock = self.writer.lock().await;
+        lock.reserved.remove(SECRET);
+        lock.cleanup = if result.is_ok() {
+            Cleanup::None
+        } else {
+            Cleanup::Retry
+        };
+        result
+    }
+
+    async fn refresh<'a>(&'a self, lock: Writer<'a>) -> Result<Writer<'a>> {
         let dir = self.dir.clone();
         let mut file = tokio::task::spawn_blocking(move || User::read(&dir))
             .await
@@ -206,16 +262,6 @@ impl Manager {
         let old = self.snapshot().0;
         put(&mut file, "", SECRET, at(&old, "", SECRET).clone());
         if old != file {
-            // An external address edit can require a keyring deletion. Only
-            // the file watcher may wait for it. Other calls keep the last snapshot.
-            if !background
-                && !at(&old, "", SECRET).is_null()
-                && View::new(&file, "").value(ADDRESS) != View::new(&old, "").value(ADDRESS)
-            {
-                return Err(Error::SettingsConflict(
-                    "A file edit is waiting for a keyring update".into(),
-                ));
-            }
             self.commit(lock, "file".into(), file, None, None, None)
                 .await?;
             return Ok(self.writer.lock().await);
@@ -228,7 +274,7 @@ impl Manager {
         by: String,
         mut next: User,
         secret: Option<String>,
-        project: Option<&Project>,
+        projects: Option<(&Project, &Project)>,
         undo: Option<i64>,
     ) -> Result<Value> {
         let old = self.snapshot().0;
@@ -262,8 +308,8 @@ impl Manager {
             restart |= d.restart;
             keyring |= d.secret;
             write |= !d.secret;
-            let effective = |u: &User| {
-                let view = if let Some(p) = &project
+            let effective = |u: &User, project: Option<&Project>| {
+                let view = if let Some(p) = project
                     && p.scope == *scope
                 {
                     View::project(u, p)
@@ -272,7 +318,10 @@ impl Manager {
                 };
                 view.public_value(key).0
             };
-            changes.push(json!({"scope":scope,"key":key,"old":previous,"new":new,"before":effective(&old),"after":effective(&next),"restart":d.restart}));
+            let before = effective(&old, projects.map(|(before, _)| before));
+            let after = effective(&next, projects.map(|(_, after)| after));
+            changes.push(json!({"scope":scope,"key":key,"old":previous,"new":new,
+                "before":before,"after":after,"restart":d.restart}));
         }
         if changes.is_empty() {
             return Ok(json!({"id":0,"changes":[],"restart":false}));
@@ -294,6 +343,7 @@ impl Manager {
                 "A keyring update is already changing these settings".into(),
             ));
         }
+        let detached = keyring && by == "file";
         let write_file = by != "file" && write;
         let mut staged = if write_file {
             Some(self.stage(next.clone()).await?)
@@ -301,7 +351,7 @@ impl Manager {
             None
         };
         let mut merged = None;
-        if keyring {
+        if keyring && !detached {
             lock.reserved = reserved;
             lock.staged = staged.take().map(|file| (changes.clone(), file));
             drop(lock);
@@ -313,6 +363,7 @@ impl Manager {
             lock.reserved.clear();
             staged = lock.staged.take().map(|(_, file)| file);
             result?;
+            lock.cleanup = Cleanup::None;
             // Preserve independent writes completed while the prompt was open.
             next = self.snapshot().0;
             apply_changes(&mut next, &changes);
@@ -334,6 +385,9 @@ impl Manager {
             .store
             .apply_settings(next.runtime(), Some((by, data.clone())))
             .await?;
+        if detached {
+            lock.cleanup = Cleanup::Scheduled;
+        }
         next.record(&data["changes"], id);
         *self.current.write().unwrap() = next;
         if restart {
@@ -400,6 +454,16 @@ impl Manager {
             .await
             .map_err(|_| Error::Panic)?
     }
+    async fn report_warnings(&self, project: Option<&Project>) -> Result<()> {
+        if let Some(p) = project
+            && !p.warnings.is_empty()
+        {
+            self.store
+                .settings_warning(json!({"repo":p.scope,"warnings":p.warnings}))
+                .await?;
+        }
+        Ok(())
+    }
     async fn run(
         &self,
         action: Action,
@@ -410,7 +474,7 @@ impl Manager {
         use Action::*;
         let error = self.reload().await.err();
         let snapshot = self.snapshot();
-        let project = if let Some(reader) = reader {
+        let project = if let Some(reader) = reader.clone() {
             let copy = snapshot.0.clone();
             Some(
                 tokio::task::spawn_blocking(move || Project::load(&reader, &copy))
@@ -420,13 +484,10 @@ impl Manager {
         } else {
             None
         };
-        if let Some(p) = &project
-            && !p.warnings.is_empty()
-        {
-            self.store
-                .settings_warning(json!({"repo":p.scope,"warnings":p.warnings}))
-                .await?;
+        if !matches!(action, Change | Unset) {
+            self.report_warnings(project.as_ref()).await?;
         }
+        let mut replacement = None;
         let user = &snapshot.0;
         let scope = project.as_ref().map_or("", |p| p.scope.as_str());
         let view = project
@@ -448,20 +509,10 @@ impl Manager {
             }
             Log => json!({"events":self.store.settings_changes().await?}),
             Undo => {
-                let lock = self.refresh(self.writer.lock().await, false).await?;
+                let lock = self.refresh(self.writer.lock().await).await?;
                 return self.undo(lock, by, input["id"].as_i64()).await;
             }
             Change | Unset => {
-                let lock = self.refresh(self.writer.lock().await, false).await?;
-                let mut user = self.snapshot().0;
-                if project.is_some()
-                    && View::new(&user, scope).value(BRANCH)
-                        != View::new(&snapshot.0, scope).value(BRANCH)
-                {
-                    return Err(Error::SettingsConflict(
-                        "Default branch changed during repository read. Retry.".into(),
-                    ));
-                }
                 if action == Unset {
                     input["changes"] = json!([{"key":input["setting"]}])
                 }
@@ -469,7 +520,7 @@ impl Manager {
                     .as_array_mut()
                     .filter(|a| !a.is_empty())
                     .ok_or_else(|| invalid("Supply a nonempty changes array"))?;
-                let mut seen = BTreeSet::new();
+                let mut batch = BTreeMap::new();
                 let mut secret = None;
                 for c in changes {
                     let fields = c
@@ -481,7 +532,7 @@ impl Manager {
                         .and_then(Value::as_str)
                         .ok_or_else(|| invalid("Expected a setting key"))?;
                     let d = declaration(key)?;
-                    if fields.len() != 1 || !seen.insert(key.to_owned()) {
+                    if fields.len() != 1 || batch.contains_key(key) {
                         return Err(invalid("Use each key once with an optional value"));
                     }
                     if d.scope == "global" && !scope.is_empty() {
@@ -492,13 +543,62 @@ impl Manager {
                     }
                     if d.secret && !value.is_null() {
                         secret = Some(value.as_str().unwrap().to_owned());
-                        put(&mut user, scope, key, json!(true))
+                        batch.insert(key, json!(true));
                     } else {
-                        put(&mut user, scope, key, value)
+                        batch.insert(key, value);
                     }
                 }
-                self.commit(lock, by, user, secret, project.as_ref(), None)
-                    .await?
+                // Resolve the proposed branch before taking the writer. A scoped
+                // unset can also reveal a different global branch.
+                let apply = |mut user: User| {
+                    for (key, value) in &batch {
+                        put(&mut user, scope, key, value.clone());
+                    }
+                    user
+                };
+                let branch = |u: &User| View::new(u, scope).value(BRANCH);
+                if let (Some(reader), Some(old)) = (reader, &project)
+                    && batch.contains_key(BRANCH)
+                {
+                    let proposed = apply(user.clone());
+                    let target = branch(&proposed);
+                    if target != branch(user) {
+                        let scope = old.scope.clone();
+                        replacement = Some(
+                            tokio::task::spawn_blocking(move || {
+                                Project::read(&reader, scope, target.as_str().unwrap(), &proposed)
+                            })
+                            .await
+                            .map_err(|_| Error::Panic)??,
+                        );
+                    }
+                }
+                let lock = self.refresh(self.writer.lock().await).await?;
+                // A detached key can still be in a previously unavailable vault.
+                // An explicit unset retries deletion even after a restart.
+                if batch.len() == 1
+                    && batch.get(SECRET).is_some_and(Value::is_null)
+                    && !matches!(lock.cleanup, Cleanup::None)
+                {
+                    self.cleanup_detached_key(lock).await?;
+                    return Ok(json!({"id":0,"changes":[],"restart":false}));
+                }
+                let current = self.snapshot().0;
+                let previous = branch(&current);
+                let next = apply(current);
+                let projects = project
+                    .as_ref()
+                    .map(|old| (old, replacement.as_ref().unwrap_or(old)));
+                if let Some((old, new)) = projects
+                    && (previous != old.requested || branch(&next) != new.requested)
+                {
+                    return Err(Error::SettingsConflict(
+                        "Default branch changed during repository read. Retry.".into(),
+                    ));
+                }
+                self.report_warnings(projects.map(|(_, after)| after))
+                    .await?;
+                self.commit(lock, by, next, secret, projects, None).await?
             }
             Find | GetSetting | SettingsList => {
                 let words = input["query"].as_str().unwrap_or("").to_lowercase();
@@ -532,7 +632,7 @@ impl Manager {
             }
             _ => return Err(invalid("Unknown settings operation")),
         };
-        if let Some(p) = project
+        if let Some(p) = replacement.or(project)
             && !p.warnings.is_empty()
             && action != Guidance
         {

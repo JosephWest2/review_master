@@ -144,13 +144,26 @@ impl Reader {
         ];
         let mut args = vec!["ls-tree", "-lz", id, "--"];
         args.extend(paths);
-        let listing = String::from_utf8(op.git(&args, &[], 4096)?)?;
+        let listing = match op.git(&args, &[], 4096) {
+            Ok(listing) => String::from_utf8(listing)?,
+            Err(e) if exhausted(&e) => return Err(e),
+            Err(_) => {
+                files
+                    .errors
+                    .push((".review-master", "Git could not read the settings tree"));
+                return Ok(files);
+            }
+        };
+        files.config = Some(false);
         for entry in listing.split_terminator('\0') {
             let (header, path) = entry.split_once('\t').context("Invalid settings entry")?;
             let path = paths
                 .into_iter()
                 .find(|p| *p == path)
                 .context("Unexpected settings entry")?;
+            if path == ".review-master/config.toml" {
+                files.config = Some(true);
+            }
             let mut fields = header.split_whitespace();
             let mode = fields.next();
             if !matches!(mode, Some("100644" | "100755")) || fields.next() != Some("blob") {
@@ -197,6 +210,8 @@ impl Reader {
 pub struct ProjectFiles {
     pub branch: Option<String>,
     pub commit: Option<String>,
+    /// None when we could not inspect a tree. A rejected entry is still present.
+    pub config: Option<bool>,
     pub contents: BTreeMap<&'static str, String>,
     pub errors: Vec<(&'static str, &'static str)>,
 }

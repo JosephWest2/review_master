@@ -40,7 +40,7 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
         return Ok(());
     }
 
-    let port = build.port()?;
+    let port = build.port(&dir)?;
     let mut command = crate::daemon_command(env::current_exe()?);
     command
         .args(["serve", "--detached"])
@@ -151,7 +151,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
 
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
-    let port = build.port()?;
+    let port = build.port(dir)?;
     let http = rvw_server::bind(port)
         .await
         .with_context(|| control::port_error(port))?;

@@ -398,6 +398,24 @@ impl Store {
         self.settings_log(0, Duration::ZERO, false).await
     }
 
+    /// A launcher needs the last explicit choice before opening the daemon's store.
+    pub fn saved_global_setting(path: &Path, key: &str) -> Result<Value> {
+        if !path.try_exists()? {
+            return Ok(Value::Null);
+        }
+        let sql = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let saved = sql
+            .query_row(
+                "SELECT c.value->'new' FROM events e, json_each(e.data, '$.changes') c
+             WHERE e.name='settings.changed' AND c.value->>'scope'='' AND c.value->>'key'=?
+             ORDER BY e.seq DESC LIMIT 1",
+                [key],
+                |row| row.get::<_, Value>(0),
+            )
+            .optional()?;
+        Ok(saved.unwrap_or_default())
+    }
+
     async fn settings_log(&self, after: Id, wait: Duration, notices: bool) -> Result<Vec<Value>> {
         let mut changed = self.changed.clone();
         let deadline = tokio::time::Instant::now() + wait;

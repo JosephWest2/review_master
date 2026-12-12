@@ -155,8 +155,8 @@ pub struct Project {
     pub warnings: Vec<Value>,
     branch: Option<String>,
     commit: Option<String>,
-    requested: String,
-    config: bool,
+    pub(super) requested: String,
+    config: Option<bool>,
 }
 
 impl Project {
@@ -177,7 +177,7 @@ impl Project {
         Self::read(reader, scope, branch.as_str().unwrap(), user)
     }
 
-    fn read(reader: &Reader, scope: String, branch: &str, user: &User) -> Result<Self> {
+    pub(super) fn read(reader: &Reader, scope: String, branch: &str, user: &User) -> Result<Self> {
         let mut p = Project {
             scope,
             requested: branch.into(),
@@ -193,11 +193,11 @@ impl Project {
         };
         p.branch = files.branch;
         p.commit = files.commit;
+        p.config = files.config;
         for (path, reason) in files.errors {
             p.warn(path, reason);
         }
         if let Some(config) = files.contents.get(".review-master/config.toml") {
-            p.config = true;
             match table(config) {
                 Ok(raw) => p.entries("", raw),
                 Err(_) => p.warn(".review-master/config.toml", "invalid TOML"),
@@ -287,6 +287,20 @@ impl Project {
         };
         let baseline = View::project(&empty, original);
         let mut differences = Values::new();
+        let mut warnings = self.warnings.clone();
+        if !self.requested.is_empty()
+            && (original.branch != self.branch
+                || original.commit != self.commit
+                || original.warnings != self.warnings)
+        {
+            for mut warning in original.warnings.clone() {
+                let source = &mut warning["repository"];
+                source["original"] = json!(true);
+                source["branch"] = json!(original.branch);
+                source["commit"] = json!(original.commit);
+                warnings.push(warning);
+            }
+        }
         for key in current.keys().union(&baseline.keys()).copied() {
             if !(matches!(
                 key,
@@ -327,7 +341,7 @@ impl Project {
             require_blocking: policy["require_blocking"] == true,
             require_read: policy["require_read"] == true,
             blocking_paths: serde_json::from_value(paths)?,
-            warnings: self.warnings.clone(),
+            warnings,
             rules: json!({"policy":policy,"rubric":current.value(RUBRIC),
                 "repository_rubric":self.values.get(RUBRIC), "repository":self.source(),
                 "original_repository":original.source(),"differences":differences}),

@@ -74,6 +74,8 @@ source (proposed). The terminal alone cannot identify who ran the command. With
 **Change.** `rvw config set viewer.default_layout=split notify.non_blocking=false` changes
 two settings together. The result has one id, a `changes` array with each effective
 `before` and `after` and the stored layer's `old` and `new`, and a `restart` flag.
+When a repository change selects another branch, `before` uses the previous branch.
+`after` and the warnings use the newly selected branch.
 A null layer value means there is no override. An unchanged batch returns id zero.
 Use JSON for arrays and objects. A bare word is a string. A value of `-` reads text from
 standard input. The ordinary `--input` form accepts a JSON object too.
@@ -84,6 +86,8 @@ Changes to the port and connection budgets take effect on daemon restart. The de
 and change result mark these with `restart: true`. Clients find the running daemon
 through its private socket and use the port it reports. At startup, an explicit
 `server.port` takes precedence over `RVW_PORT`, then the built-in default applies.
+If the file is invalid at startup, the last valid setting in this daemon's data
+directory still applies. Unsetting the port restores the environment fallback.
 An old MCP entry with a pinned port cannot move a running daemon. Setting an occupied
 port reports the conflict. If another program takes the port after shutdown, use
 `rvw config set server.port=0` to recover on a free port, or choose a specific free port.
@@ -168,6 +172,12 @@ unlock it and repeat the change to confirm the credential. Other repositories an
 remain usable. There is no plaintext fallback or automatic import from the environment.
 No model connection is made.
 
+Editing the address by hand immediately detaches the old key. The daemon records the
+new address and the removal together, then tries to delete the old key in the background.
+If the keyring is unavailable, the old entry can remain there but stays inactive even
+after a restart. Use `rvw config unset assistant.api_key` to retry deletion or set a
+new key for the new address.
+
 ## Layers
 
 A setting's value comes from the first of these that has one:
@@ -198,6 +208,10 @@ file was present, and whether a branch override was used. When the branch was ov
 the daemon also reads the ordinary default branch for comparison. The record includes the
 original source, built-in and repository values for comparison, and the relevant settings
 change ids for looking up who made a change and when. Missing sources are recorded as null.
+An unreadable configuration entry still counts as present. If the tree could not be
+inspected, `config` is null. Warnings from the original branch appear alongside those
+from the selected branch on the receipt, revision and owner stream. Their `repository`
+section marks them with `original: true` and includes the branch and commit when known.
 
 `rvw config get` says which layer a value came from.
 

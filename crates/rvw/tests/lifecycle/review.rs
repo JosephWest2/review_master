@@ -1986,6 +1986,120 @@ review.require_read=true"#,
 }
 
 #[test]
+fn settings_branch_batch_uses_the_project_on_each_side() {
+    let h = Home::repo();
+    h.git(&["branch", "topic"]);
+    h.project("review.require_blocking=true\nunknown.key=1");
+    let batch = |branch: &str, value: &str| {
+        h.rvw(&[
+            "config",
+            "set",
+            "--repo",
+            ".",
+            &format!("repository.default_branch={branch}"),
+            &format!("review.require_blocking={value}"),
+        ])
+    };
+    let topic = batch("topic", "false");
+    let policy = &topic["changes"][1];
+    assert_eq!(policy["key"], "review.require_blocking");
+    assert_eq!(policy["before"], true);
+    assert_eq!(policy["after"], false);
+    assert!(topic.get("warnings").is_none());
+    assert_eq!(h.rvw(&["guidelines"])["policy"]["require_blocking"], false);
+    let main = batch("main", "null");
+    assert_eq!(main["changes"][1]["before"], false);
+    assert_eq!(main["changes"][1]["after"], true);
+    assert_eq!(main["warnings"][0]["repository"]["key"], "unknown.key");
+    let log = h.rvw(&["config", "log"]);
+    assert_eq!(log["events"][0]["changes"], topic["changes"]);
+    assert_eq!(log["events"][1]["changes"], main["changes"]);
+    let events = h.owner("settings_events", json!({"after":0}));
+    let notices = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["name"] == "settings.warning")
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["warnings"], main["warnings"]);
+    assert!(notices[0]["id"].as_i64().unwrap() > topic["id"].as_i64().unwrap());
+    let unset = h.rvw(&[
+        "config",
+        "unset",
+        "--repo",
+        ".",
+        "repository.default_branch",
+    ]);
+    assert_eq!(unset["warnings"], main["warnings"]);
+}
+
+#[test]
+fn settings_override_preserves_original_warnings_and_config_presence() {
+    let h = Home::repo();
+    h.git(&["branch", "topic"]);
+    h.project("repo_marker_key=1\nreview.require_blocking=true");
+    h.rvw(&[
+        "config",
+        "set",
+        "--repo",
+        ".",
+        "repository.default_branch=topic",
+    ]);
+    let first = h.rvw(&["submit", "--head", "HEAD", "--mode", "non_blocking"]);
+    assert_eq!(first["mode"], "non_blocking");
+    let id = first["review_id"].as_str().unwrap();
+    fs::write(
+        h.root.path().join("repo/.review-master/config.toml"),
+        [0xff],
+    )
+    .unwrap();
+    h.git(&["commit", "-qam", "unreadable"]);
+    let second = h.rvw(&["revise", id, "--head", "HEAD"]);
+    let events = h.owner("settings_events", json!({"after":0}));
+    for (receipt, key) in [
+        (&first, "repo_marker_key"),
+        (&second, ".review-master/config.toml"),
+    ] {
+        let view = h.owner(
+            "get_review",
+            json!({"review_id":id,"revision":receipt["revision"]}),
+        );
+        let revision = &view["revision"];
+        let original = &revision["rules"]["original_repository"];
+        assert_eq!(original["config"], true);
+        assert_eq!(original["branch"], "refs/heads/main");
+        assert_eq!(original["commit"], receipt["head"]["commit"]);
+        assert_eq!(revision["rules"]["repository"]["config"], false);
+        let mut warning = receipt["warnings"][0].clone();
+        let source = warning["repository"].take();
+        assert_eq!(source["source"], "repository");
+        assert_eq!(source["original"], true);
+        assert_eq!(source["key"], key);
+        assert_eq!(source["branch"], original["branch"]);
+        assert_eq!(source["commit"], original["commit"]);
+        assert!(!warning.to_string().contains("repo_marker"));
+        assert_eq!(revision["warnings"], receipt["warnings"]);
+        assert!(
+            events["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == "settings.warning"
+                    && e["review_id"] == id
+                    && e["revision"] == receipt["revision"]
+                    && e["warnings"] == receipt["warnings"])
+        );
+    }
+    assert!(
+        second["warnings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("UTF-8")
+    );
+}
+
+#[test]
 fn settings_branch_override_keeps_the_original_policy_and_audit_id() {
     let h = Home::repo();
     h.git(&["branch", "topic"]);
@@ -2040,8 +2154,8 @@ fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
     assert_eq!(changed["restart"], true);
     h.rvw(&["config", "log"]);
     assert_eq!(h.connect().1, initial);
-    h.stop();
     let pinned = unused_port();
+    h.stop();
     let get = || {
         parse(&success(
             h.agent()
@@ -2054,6 +2168,7 @@ fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
     assert_eq!(get()["settings"][0]["value"], port);
     let (mut held, bound) = h.connect();
     assert_eq!(bound.port(), port);
+    h.rvw(&["config", "set", "review.undo_ms=321"]);
     fs::write(h.config_file(), "server.port=bad").unwrap();
     assert_eq!(get()["settings"][0]["value"], port);
     assert!(h.rvw(&["config", "get", "server.port"])["file_error"].is_string());
@@ -2063,6 +2178,28 @@ fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
     held.read_exact(&mut reply).unwrap();
     assert_eq!(&reply, b"ok\n");
     assert!(changed["message"].as_str().unwrap().contains("next time"));
+    drop(held);
+    h.stop();
+    let recovered = get();
+    assert!(recovered["file_error"].is_string());
+    assert_eq!(recovered["settings"][0]["value"], port);
+    assert_eq!(h.connect().1.port(), port);
+    let other = Home::repo();
+    assert_eq!(
+        rvw_server::settings::Snapshot::configured_port(
+            h.config_file().parent().unwrap(),
+            &other.data()
+        )
+        .unwrap(),
+        None
+    );
+    assert!(!other.data().exists());
+    fs::write(h.config_file(), "").unwrap();
+    h.rvw(&["config", "log"]);
+    fs::write(h.config_file(), "server.port=bad").unwrap();
+    h.stop();
+    assert_eq!(get()["settings"][0]["layer"], "default");
+    assert_eq!(h.connect().1.port(), pinned);
 }
 
 #[test]

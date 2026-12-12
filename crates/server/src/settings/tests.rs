@@ -1,18 +1,148 @@
 use super::*;
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Default)]
-struct MemoryVault(Mutex<Option<(String, String)>>);
+struct MemoryVault {
+    credential: Mutex<Option<(String, String)>>,
+    unavailable: AtomicBool,
+}
 impl Vault for MemoryVault {
     fn replace<'a>(
         &'a self,
         c: Option<(&'a str, &'a str)>,
     ) -> futures_util::future::BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            *self.0.lock().unwrap() = c.map(|(address, key)| (address.into(), key.into()));
+            if self.unavailable.load(Ordering::Relaxed) {
+                return Err(invalid("Vault unavailable"));
+            }
+            *self.credential.lock().unwrap() = c.map(|(address, key)| (address.into(), key.into()));
             Ok(())
         })
     }
+}
+
+#[tokio::test]
+async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let manager = manager_with_vault(dir.path(), vault.clone()).await;
+    let call = |action, input| manager.execute(action, "command_line".into(), None, input);
+    call(
+        Action::Change,
+        json!({"changes":[
+            {"key":ADDRESS,"value":"https://old.invalid"},
+            {"key":SECRET,"value":"old-key"}
+        ]}),
+    )
+    .await
+    .unwrap();
+    let earlier = call(
+        Action::Change,
+        json!({"changes":[{"key":"review.undo_ms","value":77}]}),
+    )
+    .await
+    .unwrap();
+    vault.unavailable.store(true, Ordering::Relaxed);
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "assistant.address='https://new.invalid'\nreview.undo_ms=77\nassistant.model='edited'",
+    )
+    .unwrap();
+    call(Action::Undo, json!({"id":earlier["id"]}))
+        .await
+        .unwrap();
+    let lock = manager.writer.lock().await;
+    assert!(matches!(lock.cleanup, Cleanup::Scheduled));
+    assert!(manager.cleanup_detached_key(lock).await.is_err());
+    call(
+        Action::Change,
+        json!({"changes":[{"key":"viewer.default_layout","value":"split"}]}),
+    )
+    .await
+    .unwrap();
+    let check = |manager: &Manager| {
+        let snapshot = manager.snapshot();
+        assert_eq!(at(&snapshot.0, "", ADDRESS), "https://new.invalid");
+        assert!(at(&snapshot.0, "", SECRET).is_null());
+        assert_eq!(User::read(dir.path()).unwrap().0, snapshot.0.0);
+        assert_eq!(at(&snapshot.0, "", "assistant.model"), "edited");
+        assert!(at(&snapshot.0, "", "review.undo_ms").is_null());
+        assert_eq!(
+            *vault.credential.lock().unwrap(),
+            Some(("https://old.invalid".into(), "old-key".into()))
+        );
+    };
+    check(&manager);
+    let log = manager.store.settings_changes().await.unwrap();
+    assert_eq!(log[2]["by"], "file");
+    assert!(
+        log[2]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["key"] == SECRET && c["old"] == true && c["new"].is_null())
+    );
+    assert!(!json!(log).to_string().contains("old-key"));
+    let store = manager.store.clone();
+    drop(manager);
+    let restarted =
+        Manager::open_with_vault(dir.path().into(), store, Default::default(), vault.clone())
+            .await
+            .unwrap();
+    check(&restarted);
+    restarted
+        .execute(Action::Undo, "command_line".into(), None, json!({}))
+        .await
+        .unwrap();
+    check(&restarted);
+    vault.unavailable.store(false, Ordering::Relaxed);
+    restarted
+        .execute(
+            Action::Unset,
+            "command_line".into(),
+            None,
+            json!({"setting":SECRET}),
+        )
+        .await
+        .unwrap();
+    assert!(vault.credential.lock().unwrap().is_none());
+    restarted
+        .execute(
+            Action::Change,
+            "command_line".into(),
+            None,
+            json!({"changes":[{"key":SECRET,"value":"new-key"}]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *vault.credential.lock().unwrap(),
+        Some(("https://new.invalid".into(), "new-key".into()))
+    );
+    // A normal hand edit while stopped also detaches on startup. This time
+    // the watcher can finish the deletion without an explicit retry.
+    let store = restarted.store.clone();
+    drop(restarted);
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "assistant.address='https://third.invalid'",
+    )
+    .unwrap();
+    let reopened =
+        Manager::open_with_vault(dir.path().into(), store, Default::default(), vault.clone())
+            .await
+            .unwrap();
+    assert!(at(&reopened.snapshot().0, "", SECRET).is_null());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while vault.credential.lock().unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 async fn manager_with_vault(dir: &Path, vault: Arc<dyn Vault>) -> Arc<Manager> {
@@ -43,7 +173,7 @@ async fn write_only_replacement_undo_and_address_binding() {
         let response = call(Action::Change, key(text)).await.unwrap();
         assert!(!response.to_string().contains(text));
         assert_eq!(
-            vault.0.lock().unwrap().clone().unwrap(),
+            vault.credential.lock().unwrap().clone().unwrap(),
             ("https://example.invalid".into(), text.into())
         );
     }
@@ -67,14 +197,22 @@ async fn write_only_replacement_undo_and_address_binding() {
             .contains("api_key")
     );
     call(Action::Undo, json!({})).await.unwrap();
-    assert!(vault.0.lock().unwrap().is_none());
+    assert!(vault.credential.lock().unwrap().is_none());
+    vault.unavailable.store(true, Ordering::Relaxed);
+    assert_eq!(
+        call(Action::Unset, json!({"setting":SECRET}))
+            .await
+            .unwrap()["id"],
+        0
+    );
+    vault.unavailable.store(false, Ordering::Relaxed);
     call(Action::Change, key("secret-three")).await.unwrap();
     call(Action::Change, address("https://other.invalid"))
         .await
         .unwrap();
-    assert!(vault.0.lock().unwrap().is_none());
+    assert!(vault.credential.lock().unwrap().is_none());
     call(Action::Undo, json!({})).await.unwrap();
-    assert!(vault.0.lock().unwrap().is_none());
+    assert!(vault.credential.lock().unwrap().is_none());
 }
 
 #[test]
@@ -136,7 +274,7 @@ async fn rejected_settings_file_preserves_the_previous_credential() {
         assert!(result.unwrap_err().to_string().contains("exceeds 2 MiB"));
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert_eq!(
-            *vault.0.lock().unwrap(),
+            *vault.credential.lock().unwrap(),
             Some(("https://one.invalid".into(), "first".into()))
         );
         assert_eq!(manager.store.settings_changes().await.unwrap().len(), 1);
