@@ -133,7 +133,14 @@ impl<'a> Comparison<'a> {
         for (path, entry) in &at.files {
             op.check()?;
             let status = match old.files.get(path) {
-                Some(before) if !entry.unavailable() && before == entry => continue,
+                Some(before)
+                    if before.mode == entry.mode
+                        && old
+                            .content_id(path, before)
+                            .is_some_and(|id| Some(id) == at.content_id(path, entry)) =>
+                {
+                    continue;
+                }
                 Some(_) => Status::Modified,
                 None => {
                     if let Some(from) = deleted.get_mut(&entry.id).and_then(Vec::pop) {
@@ -233,7 +240,11 @@ impl<'a> Comparison<'a> {
     }
     pub(super) fn render(&self, op: &mut Operation<'_>, path: &str) -> Result<FileRows> {
         let (before, after) = self.entries(path);
-        ensure!(before.is_some() || after.is_some(), "no such file: {path}");
+        ensure!(
+            before.is_some() || after.is_some(),
+            "no such file: {}",
+            diagnostic(path)
+        );
         if let Some(base) = self.base {
             op.load(base, before)?;
         }

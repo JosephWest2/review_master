@@ -295,8 +295,8 @@ where they could name a program.
 reads raw objects, index entries, attributes and ignore rules, and updates pin refs.
 This lets the reader stop a stalled operation even during pack decompression. Gitoxide
 decodes commits and trees, hashes and encodes objects, and computes histogram diffs.
-A working snapshot reuses indexed objects and stores changed content and a manifest
-outside the repository. It creates no commit.
+A working revision pins the existing checkout commit and reuses its blobs. The daemon
+stores other captured content and the manifest outside the repository. It creates no commit.
 
 ## D10: Assistant runtime
 

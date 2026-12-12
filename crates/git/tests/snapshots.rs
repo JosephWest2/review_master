@@ -598,7 +598,7 @@ async fn vanished_owner_targets_are_retained_for_both_kinds_of_revision() {
 }
 
 #[tokio::test]
-async fn worktree_submission_survives_reopen_without_creating_objects_or_refs() {
+async fn worktree_submission_only_pins_the_existing_checkout() {
     let r = Repo::new();
     r.file("tracked", "old");
     r.commit();
@@ -635,7 +635,17 @@ async fn worktree_submission_survives_reopen_without_creating_objects_or_refs() 
             .text,
         "extra"
     );
-    assert_eq!(state(), before);
+    let after = state();
+    assert_eq!(after.1, before.1);
+    assert_eq!(
+        after.0,
+        format!(
+            "{}\n{} refs/review-master/{}/1-head",
+            before.0,
+            r.git(&["rev-parse", "HEAD"]),
+            rec.review
+        )
+    );
 }
 
 #[tokio::test]
@@ -965,22 +975,42 @@ fn large_clean_tree_only_copies_the_modified_file_and_reuses_store_objects() {
         .unwrap()
         .set_len(20 << 20)
         .unwrap();
-    for n in 1..7 {
+    for n in 1..6 {
         fs::hard_link(r.path.join("large"), r.path.join(format!("large{n}"))).unwrap();
     }
+    fs::File::create(r.path.join("touched"))
+        .unwrap()
+        .set_len(17 << 20)
+        .unwrap();
     r.file("small", "first");
     r.commit();
     let head = r.shot("HEAD");
     let cache = r._tmp.path().join("cache");
     assert_eq!(r.shot("WORKTREE").files(), head.files());
-    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+    fs::File::open(r.path.join("touched"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    for _ in 0..2 {
+        let shot = r.shot("WORKTREE");
+        assert_eq!(shot.tree(), head.tree());
+        assert!(
+            r.reader
+                .compare(&shot, Some(&head))
+                .unwrap()
+                .changed_paths()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(objects(&cache), 0);
     r.file("small", "changed");
     let shot = r.shot("WORKTREE");
     let view = r.reader.compare(&shot, Some(&head)).unwrap();
     assert_eq!(view.changed_paths().unwrap().len(), 1);
     assert_eq!(view.rows("large").unwrap().notices, [Notice::Large]);
     let object = cache.join(&shot.files()["small"].id);
-    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+    assert_eq!(objects(&cache), 1);
     let original = fs::File::open(&object).unwrap();
     assert_eq!(shot.tree(), r.shot("WORKTREE").tree());
     assert_eq!(
@@ -1420,7 +1450,7 @@ fn only_a_dirty_file_is_read_and_identical_repetition_writes_nothing() {
         read,
         std::collections::BTreeSet::from(["file17".to_owned()])
     );
-    assert_eq!(fs::read_dir(&cache).unwrap().count(), 2); // blob and manifest
+    assert_eq!(objects(&cache), 2); // blob and manifest
     let writes = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
     inotify::add_watch(
         &writes,
@@ -1546,4 +1576,388 @@ fn schemas_describe_unicode_columns_and_computed_missing_state() {
         )
         .unwrap();
     assert_eq!(anchor.quote.as_deref(), Some("éλ"));
+}
+
+fn prune(r: &Repo) {
+    r.git(&["reflog", "expire", "--expire=now", "--all"]);
+    r.git(&["gc", "-q", "--prune=now"]);
+}
+
+fn durable_capture(case: &str) {
+    let r = Repo::new();
+    r.file("f", "base");
+    r.file("g", "context");
+    r.commit();
+    if case == "branch" {
+        r.git(&["switch", "-c", "work"]);
+    }
+    r.file("f", case);
+    if matches!(case, "branch" | "reset") {
+        r.commit();
+    } else {
+        r.git(&["add", "f"]);
+    }
+    r.file("g", "dirty");
+    let tip = r.git(&["rev-parse", "HEAD"]);
+    let mut payload = json!({"head":"WORKTREE"});
+    if case != "reset" {
+        payload["base"] = json!("main");
+    }
+    let revision = r.prepare(payload, 2).unwrap();
+    let code = r.code();
+    let read = || {
+        let (head, base) = code.snapshots(r.scope(), &revision).unwrap();
+        let render = |shot: &Snapshot, before: Option<&Snapshot>| {
+            let view = r.reader.compare(shot, before).unwrap();
+            shot.files()
+                .keys()
+                .map(|p| serde_json::to_value(view.rows(p).unwrap()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        (
+            render(&head, None),
+            base.as_ref().map(|b| render(b, None)),
+            render(&head, base.as_ref()),
+        )
+    };
+    let expected = read();
+    for _ in 0..2 {
+        code.pin(r.scope(), 7, &revision).unwrap();
+    }
+    match case {
+        "branch" => {
+            r.git(&["switch", "main"]);
+            r.git(&["branch", "-D", "work"]);
+        }
+        "reset" => {
+            r.git(&["reset", "--hard", "HEAD~1"]);
+        }
+        "stash" => {
+            r.git(&["stash", "-q"]);
+            r.git(&["stash", "drop", "-q"]);
+        }
+        _ => {
+            r.git(&["reset", "--hard"]);
+        }
+    }
+    prune(&r);
+    assert_eq!(read(), expected);
+    assert_eq!(r.git(&["rev-parse", "refs/review-master/7/2-head"]), tip);
+    code.cleanup(r.scope(), 7).unwrap();
+    assert!(r.git(&["for-each-ref", "refs/review-master/"]).is_empty());
+}
+
+#[test]
+fn discarded_stage_survives_gc() {
+    durable_capture("stage")
+}
+#[test]
+fn deleted_branch_survives_gc() {
+    durable_capture("branch")
+}
+#[test]
+fn no_base_survives_gc() {
+    durable_capture("reset")
+}
+#[test]
+fn dropped_stash_survives_gc() {
+    durable_capture("stash")
+}
+
+#[tokio::test]
+async fn pruned_old_revision_does_not_block_inheritance() {
+    revise_after_prune(false).await;
+    revise_after_prune(true).await;
+}
+
+async fn revise_after_prune(promisor: bool) {
+    let r = Repo::new();
+    r.file("f", "old\n");
+    r.file("same", "context\n");
+    r.commit();
+    let db = r.store().await;
+    let payload = json!({"head":"WORKTREE"});
+    let one = db
+        .submit(
+            "s".into(),
+            None,
+            r.submission(
+                payload.clone(),
+                vec![
+                    item(json!({"path":"f","lines":[[1,1]]})),
+                    item(json!({"path":"same"})),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+    for id in ["it_1", "it_2"] {
+        db.check(one.review, 1, id.into(), true).await.unwrap();
+    }
+    let anchor = r
+        .code()
+        .anchor(
+            r.scope(),
+            Some(&one.revision),
+            json!({"path":"f","lines":[1,1]}),
+        )
+        .unwrap();
+    // Simulate an older review without a checkout pin.
+    r.code().cleanup(r.scope(), one.review).unwrap();
+    r.file("f", "replacement\n");
+    r.git(&["commit", "-qam", "replacement", "--amend"]);
+    prune(&r);
+    if promisor {
+        r.git(&["config", "core.repositoryFormatVersion", "1"]);
+        r.git(&["config", "remote.origin.url", "file:///nonexistent"]);
+        r.git(&["config", "remote.origin.promisor", "true"]);
+        r.git(&["config", "extensions.partialClone", "origin"]);
+    }
+    let two = db
+        .revise("s".into(), None, next(one.review, payload))
+        .await
+        .unwrap();
+    assert_eq!(two.revision.items.len(), 2);
+    assert_eq!(two.revision.items[0].target["missing"], true);
+    assert_eq!(two.carried, ["it_2"]);
+    assert!(
+        r.code()
+            .remap(r.scope(), &one.revision, &two.revision, &anchor)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn checkout_pruned_before_pin_is_permanent() {
+    let r = Repo::new();
+    r.file("f", "first");
+    r.commit();
+    let rev = r.prepare(json!({"head":"WORKTREE"}), 1).unwrap();
+    r.file("f", "replacement");
+    r.git(&["commit", "-qam", "replacement", "--amend"]);
+    prune(&r);
+    assert!(matches!(
+        r.code().pin(r.scope(), 7, &rev),
+        Err(core::Error::Permanent(_))
+    ));
+}
+
+#[test]
+fn removed_git_directory_is_permanent() {
+    let r = Repo::new();
+    r.file("f", "first");
+    r.commit();
+    let rev = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
+    fs::remove_dir_all(r.path.join(".git")).unwrap();
+    assert!(matches!(
+        r.code().pin(r.scope(), 7, &rev),
+        Err(core::Error::Permanent(_))
+    ));
+}
+
+#[test]
+fn config_diagnostics_cannot_add_lines_or_terminal_controls() {
+    let r = Repo::new();
+    r.git(&["config", "core.autocrlf", "bad\ntext\t\x1b[31m"]);
+    let err = r
+        .prepare(json!({"head":"WORKTREE"}), 1)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("bad") && !err.chars().any(char::is_control),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn touched_auto_text_preserves_index_crlf_and_stores_no_blob() {
+    let r = Repo::new();
+    r.file("file", "one\r\ntwo\r\n");
+    r.commit();
+    r.file(".gitattributes", "file text=auto\n");
+    r.commit();
+    let head = r.shot("HEAD");
+    fs::File::open(r.path.join("file"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let work = r.shot("WORKTREE");
+    assert_eq!(work.tree(), head.tree());
+    assert!(
+        !r._tmp
+            .path()
+            .join("cache")
+            .join(&head.files()["file"].id)
+            .exists()
+    );
+}
+
+#[test]
+fn external_filter_only_disables_identity_for_raw_changes() {
+    let r = Repo::new();
+    r.file(".gitattributes", "file filter=external\n");
+    r.file("file", "unchanged");
+    r.commit();
+    r.git(&["config", "filter.external.clean", "false"]);
+    let prepare = || {
+        r.code()
+            .prepare(core::Prepare {
+                scope: r.scope(),
+                number: 1,
+                payload: json!({"head":"WORKTREE"}),
+                previous: None,
+            })
+            .unwrap()
+    };
+    let tree = r.git(&["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(prepare().identity.as_ref(), Some(&tree));
+    fs::File::open(r.path.join("file"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(prepare().identity.as_ref(), Some(&tree));
+    r.file("file", "dirty");
+    assert!(prepare().identity.is_none());
+}
+
+#[test]
+fn unknown_large_contents_are_not_equal() {
+    let r = Repo::new();
+    let size = (1 << 20) + 1;
+    r.file("extra", vec![1; size]);
+    let a = r.shot("WORKTREE");
+    r.file("extra", vec![2; size]);
+    let b = r.shot("WORKTREE");
+    assert_eq!(
+        r.reader
+            .compare(&b, Some(&a))
+            .unwrap()
+            .changed_paths()
+            .unwrap()["extra"]
+            .status,
+        Status::Modified
+    );
+}
+
+#[test]
+fn add_between_listings_cannot_hide_a_file() {
+    if let Ok(path) = std::env::var("TEST_LISTING_RACE") {
+        let reader = Reader::new(
+            &path,
+            Arc::new(
+                DirectoryStore::new(Path::new(&path).parent().unwrap().join("store")).unwrap(),
+            ),
+        )
+        .unwrap();
+        let s = reader.snapshot("WORKTREE").unwrap();
+        assert!(s.files().contains_key("moving"));
+        assert!(s.untracked().is_empty());
+        return;
+    }
+    let r = Repo::new();
+    r.file("tracked", "a");
+    r.commit();
+    r.file("moving", "b");
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let bin = r._tmp.path().join("git");
+    fs::write(
+        &bin,
+        format!(
+            r#"#!/bin/sh
+case " $* " in
+    *" ls-files "*)
+        '{0}' "$@" || exit 1
+        if [ ! -e .git/interleaved ]; then
+            : > .git/interleaved
+            '{0}' add moving || exit 1
+        fi
+        ;;
+    *) exec '{0}' "$@" ;;
+esac
+"#,
+            real.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "add_between_listings_cannot_hide_a_file"])
+            .env("TEST_LISTING_RACE", &r.path)
+            .env("PATH", r._tmp.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(r.path.join(".git/interleaved").exists());
+}
+
+#[test]
+#[ignore = "creates more than 32 MiB of untracked names"]
+fn untracked_listing_can_exceed_git_output_buffer() {
+    let r = Repo::new();
+    for i in 0..140_000 {
+        r.file(&format!("{i:06}{}", "a".repeat(239)), []);
+    }
+    let shot = r.shot("WORKTREE");
+    assert_eq!(shot.files().len(), 1000);
+    assert_eq!(shot.omitted_count(), 139_000);
+    assert_eq!(shot.omitted().len(), 32);
+}
+
+fn objects(cache: &Path) -> usize {
+    fs::read_dir(cache)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_str()
+                .unwrap()
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        })
+        .count()
+}
+
+#[test]
+fn unborn_and_intent_to_add_files_are_saved_outside_git() {
+    let r = Repo::new();
+    r.file("staged", "staged");
+    r.file("intent", "working");
+    r.file("empty", "");
+    r.git(&["add", "staged"]);
+    r.git(&["add", "-N", "intent", "empty"]);
+    let rev = r.prepare(json!({"head":"WORKTREE"}), 1).unwrap();
+    r.code().pin(r.scope(), 7, &rev).unwrap();
+    fs::remove_dir_all(r.path.join(".git")).unwrap();
+    let (shot, _) = r.code().snapshots(r.scope(), &rev).unwrap();
+    assert_eq!(shot.checkout(), None);
+    let view = r.reader.compare(&shot, None).unwrap();
+    assert_eq!(view.rows("staged").unwrap().rows[0].text, "staged");
+    assert_eq!(view.rows("intent").unwrap().rows[0].text, "working");
+    assert!(view.rows("empty").unwrap().rows.is_empty());
+}
+
+#[test]
+fn crlf_split_across_buffers_is_normalized_before_comparison() {
+    let r = Repo::new();
+    r.file(".gitattributes", "file text\n");
+    let text = format!("{}\r\nend\r", "x".repeat(65535));
+    r.file("file", &text);
+    r.commit();
+    fs::File::open(r.path.join("file"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(r.shot("WORKTREE").tree(), r.shot("HEAD").tree());
+    r.file("file", format!("{text}extra"));
+    assert_eq!(
+        r.shot("WORKTREE").files()["file"].id,
+        r.git(&["hash-object", "file"])
+    );
 }

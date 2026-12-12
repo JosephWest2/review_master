@@ -66,7 +66,7 @@ struct Request {
 }
 
 fn invalid(e: anyhow::Error) -> core::Error {
-    core::Error::Invalid(format!("{e:#}"))
+    core::Error::Invalid(diagnostic(&format!("{e:#}")))
 }
 
 impl Operation<'_> {
@@ -120,11 +120,11 @@ impl Operation<'_> {
             let effective = if req.compare == Compare::Direct {
                 requested.clone()
             } else {
-                let tip = match &head.commit {
-                    Some(id) => id.clone(),
-                    None => self.resolve("HEAD")?,
-                };
-                self.merge_base(&requested, &tip)?
+                let tip = head
+                    .commit()
+                    .or(head.checkout())
+                    .context("missing local commit HEAD")?;
+                self.merge_base(&requested, tip)?
             };
             let before = self.commit(&effective)?;
             ensure!(before.files != head.files, "no changes between snapshots");
@@ -135,6 +135,7 @@ impl Operation<'_> {
         let mut after = self.save(&head, &req.head)?;
         if head.commit.is_none() {
             after["untracked"] = json!(head.untracked);
+            after["checkout"] = json!(head.checkout);
         }
         Ok(Prepared {
             identity: (head.omitted_count == 0
@@ -221,14 +222,23 @@ impl Kind for Code {
         original: &Anchor,
     ) -> core::Result<Option<Anchor>> {
         self.reader(scope)
-            .and_then(|reader| reader.operation().remap(from, to, original))
+            .and_then(|reader| {
+                items::history(reader.operation().remap(from, to, original)).map(Option::flatten)
+            })
             .map_err(invalid)
     }
     fn pin(&self, scope: &str, review: Id, revision: &Revision) -> core::Result<()> {
         let mut refs = vec![];
         let payload = &revision.payload;
         for (role, value) in [
-            ("head", &payload["head"]["commit"]),
+            (
+                "head",
+                if payload["head"]["commit"].is_null() {
+                    &payload["head"]["checkout"]
+                } else {
+                    &payload["head"]["commit"]
+                },
+            ),
             ("base", &payload["base"]["commit"]),
             ("requested", &payload["base"]["requested_commit"]),
         ] {
@@ -241,7 +251,10 @@ impl Kind for Code {
         if refs.is_empty() {
             return Ok(());
         }
-        if !Path::new(scope).try_exists()? {
+        let root = Path::new(scope);
+        if !(root.join(".git").try_exists()?
+            || root.join("HEAD").try_exists()? && root.join("objects").try_exists()?)
+        {
             return Err(core::Error::Permanent("repository no longer exists".into()));
         }
         let reader = self.reader(scope).map_err(invalid)?;

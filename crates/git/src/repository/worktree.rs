@@ -2,7 +2,12 @@
 //! even a read-only diff-files may invoke a clean driver for a racy file.
 use super::*;
 use rustix::fs::{AtFlags, FileType, Stat, openat, readlinkat, statat};
-use std::io;
+use std::{
+    io::{self, BufRead},
+    os::unix::fs::MetadataExt,
+};
+mod verify;
+use verify::{Cache, Content};
 
 const UNTRACKED: usize = 1000;
 const EXTRA_BYTES: usize = 1 << 20;
@@ -52,9 +57,10 @@ fn cached_stat(input: &mut &[u8]) -> Result<[u32; 9]> {
     Ok(fields)
 }
 
-fn clean(stat: &Stat, cached: [u32; 9], mode: u32) -> bool {
+fn clean(stat: &Stat, cached: [u32; 9], mode: u32, index_time: (i64, i64)) -> bool {
     let [cs, cn, ms, mn, _, ino, uid, gid, size] = cached;
-    cs == stat.st_ctime as u32
+    verify::older(stat, index_time)
+        && cs == stat.st_ctime as u32
         && cn == stat.st_ctime_nsec as u32
         && ms == stat.st_mtime as u32
         && mn == stat.st_mtime_nsec as u32
@@ -96,34 +102,70 @@ fn locate<'a>(root: &fs::File, path: &'a str) -> io::Result<Option<(fs::File, &'
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 struct Attributes {
     raw: bool,
     text: bool,
     auto: bool,
 }
 
-impl Attributes {
-    fn normalize(&self, bytes: &mut Vec<u8>) {
-        if self.raw || !self.text || !bytes.contains(&b'\r') {
-            return;
+// Keep only the eligible prefix and a bounded sample. Count the remaining
+// NULs in the pipe, without allocating or buffering the rest of the listing.
+fn untracked(mut input: impl BufRead, limit: usize) -> Result<(usize, (Vec<u8>, usize))> {
+    let mut bytes = Vec::new();
+    let mut eligible = 0;
+    let mut omitted = 0;
+    let mut extra = 0;
+    while eligible < limit || omitted < 32 {
+        let start = bytes.len();
+        let n = input.by_ref().take(4098).read_until(0, &mut bytes)?;
+        if n == 0 {
+            break;
         }
-        if self.auto
-            && (bytes.contains(&0)
-                || bytes
-                    .split_inclusive(|b| *b == b'\n')
-                    .any(|line| line.strip_suffix(b"\r\n").unwrap_or(line).contains(&b'\r')))
+        if bytes.last() != Some(&0) {
+            ensure!(n == 4098, "incomplete untracked listing");
+            input.skip_until(0)?;
+            bytes.push(0);
+        }
+        if eligible < limit
+            && std::str::from_utf8(&bytes[start..bytes.len() - 1]).is_ok_and(|p| path_ok(p).is_ok())
         {
-            return;
+            eligible += 1;
+        } else if omitted < 32 {
+            omitted += 1;
+        } else {
+            bytes.truncate(start);
+            extra += 1;
         }
-        let mut out = 0;
-        for i in 0..bytes.len() {
-            if bytes[i] != b'\r' || bytes.get(i + 1) != Some(&b'\n') {
-                bytes[out] = bytes[i];
-                out += 1;
-            }
+    }
+    loop {
+        let buf = input.fill_buf()?;
+        if buf.is_empty() {
+            break;
         }
-        bytes.truncate(out);
+        extra += buf.iter().filter(|b| **b == 0).count();
+        let n = buf.len();
+        input.consume(n);
+    }
+    Ok((bytes.len(), (bytes, extra)))
+}
+
+type IndexStamp = (u64, u64, i64, i64, i64, i64);
+fn index_stamp(path: &Path) -> Result<Option<IndexStamp>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => {
+            ensure!(m.is_file(), "invalid index file");
+            Ok(Some((
+                m.dev(),
+                m.ino(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -215,6 +257,7 @@ impl Operation<'_> {
     fn index_files(
         &mut self,
         dir: &fs::File,
+        index_time: (i64, i64),
         only: Option<&BTreeSet<String>>,
         shot: &mut Snapshot,
         candidates: &mut Vec<Candidate>,
@@ -257,7 +300,11 @@ impl Operation<'_> {
             let skip = fields.next() == Some("S");
             let mode = u32::from_str_radix(fields.next().context("missing mode")?, 8)?;
             let id = fields.next().context("missing index id")?;
-            ensure!(fields.next() == Some("0"), "unmerged index entry {path}");
+            ensure!(
+                fields.next() == Some("0"),
+                "unmerged index entry {}",
+                diagnostic(path)
+            );
             check_id(id)?;
             ensure!(
                 seen.insert(path) && seen.len() <= MAX_FILES,
@@ -272,7 +319,7 @@ impl Operation<'_> {
                 let Some((_, _, stat)) = locate(dir, path)? else {
                     continue;
                 };
-                if !clean(&stat, cached, mode) {
+                if !clean(&stat, cached, mode, index_time) {
                     candidates.push(Candidate {
                         path: path.into(),
                         index: Some(entry),
@@ -317,7 +364,15 @@ impl Operation<'_> {
                 "--exclude-standard",
                 "-z",
             ]);
-        let others = self.list_files(cmd, only)?;
+        let others = if !plain && only.is_none() {
+            let (bytes, extra) = self.run_with(cmd, &[], |out, _| {
+                untracked(io::BufReader::new(out), UNTRACKED)
+            })?;
+            shot.omitted_count += extra;
+            bytes
+        } else {
+            self.list_files(cmd, only)?
+        };
         let mut extras = 0;
         for bytes in others.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             self.check()?;
@@ -346,6 +401,95 @@ impl Operation<'_> {
         Ok(())
     }
 
+    fn listings(
+        &mut self,
+        dir: &fs::File,
+        plain: bool,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<(Snapshot, Vec<Candidate>)> {
+        let path = if plain {
+            None
+        } else {
+            Some(PathBuf::from(self.text(&[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "index",
+            ])?))
+        };
+        // A concurrent add or reset replaces the index. Discard both
+        // listings together, including any omission count, and try again.
+        for _ in 0..3 {
+            let mut shot = Snapshot::default();
+            let mut candidates = Vec::new();
+            let stamp = path.as_deref().map(index_stamp).transpose()?.flatten();
+            if !plain {
+                let time = stamp.map_or((0, 0), |(_, _, s, n, _, _)| (s, n));
+                self.index_files(dir, time, only, &mut shot, &mut candidates)?;
+            }
+            self.other_files(plain, only, &mut shot, &mut candidates)?;
+            if let Some(path) = &path
+                && index_stamp(path)? != stamp
+            {
+                continue;
+            }
+            self.sizes(&mut shot.files)?;
+            return Ok((shot, candidates));
+        }
+        bail!("index changed repeatedly during capture")
+    }
+
+    // Only a blob reachable from the captured checkout is protected by
+    // the head pin. Copy sparse and clean staged blobs in bounded batches.
+    fn preserve_index(
+        &mut self,
+        shot: &mut Snapshot,
+        protected: &BTreeSet<String>,
+        remaining: &mut usize,
+    ) -> Result<()> {
+        let mut ids = Vec::new();
+        let mut size = 0;
+        for (path, e) in &mut shot.files {
+            if e.mode == 0o160000 || protected.contains(&e.id) || shot.stored.contains(&e.id) {
+                continue;
+            }
+            if e.size > (*remaining).min(MAX_FILE) as u64 {
+                shot.fingerprints
+                    .insert(path.clone(), std::mem::take(&mut e.id));
+                continue;
+            }
+            *remaining -= e.size as usize;
+            shot.stored.insert(e.id.clone());
+            if self.reader.store.contains(&e.id) {
+                continue;
+            }
+            if size + e.size as usize + 100 > MAX_OUTPUT {
+                self.copy_blobs(&ids, size)?;
+                ids.clear();
+                size = 0;
+            }
+            size += e.size as usize + 100;
+            ids.push(e.id.clone());
+        }
+        self.copy_blobs(&ids, size)
+    }
+    fn copy_blobs(&mut self, ids: &[String], size: usize) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        // The payload is already charged to the working snapshot. Only
+        // charge the batch headers to Git's separate metadata budget.
+        let mut copy = self.reader.operation();
+        copy.deadline = self.deadline;
+        let blobs = copy.batch(ids, "blob", size)?;
+        self.charge(copy.bytes - blobs.iter().map(Vec::len).sum::<usize>())?;
+        for (id, data) in ids.iter().zip(blobs) {
+            self.check()?;
+            self.reader.store.put(id, &data)?;
+        }
+        Ok(())
+    }
+
     fn capture(
         &mut self,
         only: Option<&BTreeSet<String>>,
@@ -354,8 +498,6 @@ impl Operation<'_> {
         let root = &self.reader.root;
         let plain = !root.join(".git").try_exists()?;
         reject_link(&root.join(".git"))?;
-        let mut shot = Snapshot::default();
-        let mut candidates = Vec::new();
         let dir = fs::File::open(root)?;
         let mut kind = Kind::Sha1;
         if plain {
@@ -363,107 +505,122 @@ impl Operation<'_> {
                 !(root.join("HEAD").is_file() && root.join("objects").is_dir()),
                 "bare repository has no working tree"
             );
-        } else {
-            if self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
-                kind = Kind::Sha256;
-            }
-            self.index_files(&dir, only, &mut shot, &mut candidates)?;
-            self.sizes(&mut shot.files)?;
+        } else if self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
+            kind = Kind::Sha256;
         }
-        self.other_files(plain, only, &mut shot, &mut candidates)?;
-        let attrs = if plain {
-            Vec::new()
-        } else {
-            self.attributes(&candidates)?
-        };
-        for (i, c) in candidates.into_iter().enumerate() {
-            self.check()?;
-            let path = c.path;
-            let Some((parent, name, stat)) = locate(&dir, &path)? else {
-                continue;
-            };
-            let mode = disk_mode(&stat).unwrap();
-            let limit = remaining.min(if c.extra { EXTRA_BYTES } else { MAX_FILE });
-            let mut entry = Entry {
-                mode,
-                id: String::new(),
-                size: stat.st_size as u64,
-            };
-            if entry.size <= limit as u64 {
-                let mut bytes = if mode == 0o120000 {
-                    readlinkat(&parent, name, Vec::new())?.into_bytes()
-                } else {
-                    let file: fs::File = openat(&parent, name, FLAGS, Mode::empty())?.into();
-                    ensure!(file.metadata()?.is_file(), "expected regular file");
-                    let mut bytes = Vec::new();
-                    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-                    bytes
-                };
-                remaining = remaining.saturating_sub(bytes.len());
-                if bytes.len() <= limit {
-                    if mode != 0o120000
-                        && let Some(attr) = attrs.get(i)
-                    {
-                        if attr.raw {
-                            shot.raw_filters.insert(path.clone());
-                        }
-                        // Auto conversion also preserves an existing CRLF blob.
-                        let already_indexed = attr.auto
-                            && bytes.contains(&b'\r')
-                            && c.index.as_ref().map(|e| e.id.as_str())
-                                == Some(&hash(&bytes, kind)?);
-                        if !already_indexed {
-                            attr.normalize(&mut bytes);
-                        }
-                    }
-                    entry.size = bytes.len() as u64;
-                    entry.id = hash(&bytes, kind)?;
-                    if only.is_some() {
-                        self.blobs.insert(entry.id.clone(), bytes.into());
-                    } else if c.index.is_none_or(|e| e.id != entry.id)
-                        && shot.stored.insert(entry.id.clone())
-                    {
-                        self.reader.store.put(&entry.id, &bytes)?;
+        let (mut shot, candidates) = self.listings(&dir, plain, only)?;
+        let mut protected = BTreeSet::new();
+        let mut removed_from_index = BTreeSet::new();
+        if !plain && only.is_none() {
+            // --revs-only returns no revision for an unborn branch.
+            let id = self.text(&["rev-parse", "--revs-only", "HEAD"])?;
+            if !id.is_empty() {
+                check_id(&id)?;
+                let head = self.commit(&id)?;
+                for c in &candidates {
+                    if c.extra && head.files.contains_key(&c.path) {
+                        removed_from_index.insert(c.path.as_str());
                     }
                 }
+                protected.extend(
+                    head.files
+                        .into_values()
+                        .filter(|e| e.mode != 0o160000)
+                        .map(|e| e.id),
+                );
+                shot.checkout = Some(id);
             }
-            if c.extra {
-                shot.untracked.push(path.clone());
+            self.preserve_index(&mut shot, &protected, &mut remaining)?;
+        }
+        let key = hash(root.as_os_str().as_encoded_bytes(), Kind::Sha256)?;
+        let store = &self.reader.store;
+        let mut cache = if only.is_none() && candidates.iter().any(|c| c.index.is_some()) {
+            Cache::open(store.as_ref(), &key)
+        } else {
+            Cache::default()
+        };
+        let before = Cache::begin();
+        for batch in candidates.chunks(4096) {
+            let attrs = if plain {
+                Vec::new()
+            } else {
+                self.attributes(batch)?
+            };
+            for (i, c) in batch.iter().enumerate() {
+                self.check()?;
+                let path = &c.path;
+                let Some((parent, name, stat)) = locate(&dir, path)? else {
+                    continue;
+                };
+                let mode = disk_mode(&stat).unwrap();
+                let attr = if mode == 0o120000 {
+                    Attributes::default()
+                } else {
+                    attrs.get(i).copied().unwrap_or_default()
+                };
+                let limit = remaining.min(if c.extra { EXTRA_BYTES } else { MAX_FILE });
+                let mut entry = Entry {
+                    mode,
+                    id: String::new(),
+                    size: stat.st_size as u64,
+                };
+                let mut content = None;
+                if let Some(hit) = cache
+                    .get(c, &stat, &attr)
+                    .filter(|e| protected.contains(&e.id) || store.contains(&e.id))
+                {
+                    entry = hit;
+                } else if c.index.is_some()
+                    || removed_from_index.contains(path.as_str())
+                    || entry.size <= limit as u64
+                {
+                    let mut file = Content::open(&parent, name, &stat)?;
+                    (entry.id, entry.size) = file.verify(self, kind, attr, c.index.as_ref())?;
+                    content = Some(file);
+                }
+                if !entry.unavailable()
+                    && !protected.contains(&entry.id)
+                    && !shot.stored.contains(&entry.id)
+                    && !self.blobs.contains_key(&entry.id)
+                {
+                    if entry.size > limit as u64 {
+                        shot.fingerprints
+                            .insert(path.clone(), std::mem::take(&mut entry.id));
+                    } else {
+                        remaining -= entry.size as usize;
+                        if let Some(file) = &mut content {
+                            let bytes = file.bytes(self, &entry, kind)?;
+                            if only.is_some() {
+                                self.blobs.insert(entry.id.clone(), bytes.into());
+                            } else {
+                                store.put(&entry.id, &bytes)?;
+                            }
+                        }
+                        if only.is_none() {
+                            shot.stored.insert(entry.id.clone());
+                        }
+                    }
+                }
+                if only.is_none() && content.is_some() && !entry.unavailable() {
+                    cache.insert(before, c, &stat, attr, &entry);
+                }
+                if attr.raw && c.index.as_ref().is_none_or(|e| e.id != entry.id) {
+                    shot.raw_filters.insert(path.clone());
+                }
+                if c.extra {
+                    shot.untracked.push(path.clone());
+                }
+                shot.files.insert(path.clone(), entry);
             }
-            shot.files.insert(path, entry);
         }
         if only.is_none() {
             shot.tree = self.tree_id(&shot.files, kind)?;
+            cache.save(store.as_ref(), &key)?;
         }
         self.check()?;
         Ok(shot)
     }
 }
 
-#[test]
-fn content_exceeding_the_remaining_budget_stays_present_without_a_blob() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("plain");
-    let cache = tmp.path().join("cache");
-    fs::create_dir(&root).unwrap();
-    fs::write(root.join("a"), "1234").unwrap();
-    fs::write(root.join("b"), "5678").unwrap();
-    let reader = Reader::new(&root, Arc::new(DirectoryStore::new(&cache).unwrap())).unwrap();
-    // Use the same limit check without hashing 128 MiB in a debug build.
-    let shot = reader.operation().capture(None, 7).unwrap();
-    assert_eq!(shot.files.len(), 2);
-    assert!(!shot.files["a"].unavailable());
-    assert!(shot.files["b"].unavailable());
-    assert_eq!(shot.files["b"].size, 4);
-    assert_eq!(
-        reader
-            .compare(&shot, None)
-            .unwrap()
-            .rows("b")
-            .unwrap()
-            .notices,
-        [Notice::Large]
-    );
-    assert_eq!(fs::read_dir(cache).unwrap().count(), 1);
-    assert!(shot.tree().is_empty());
-}
+#[cfg(test)]
+mod tests;

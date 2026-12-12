@@ -39,8 +39,16 @@ fn header(line: &str, id: &str, kind: &str) -> Result<usize> {
     let mut fields = line.split(' ');
     ensure!(fields.next() == Some(id), "unexpected object id");
     let actual = fields.next().context("missing object type")?;
-    ensure!(actual != "missing", "missing local {kind} {id}");
-    ensure!(actual == kind, "expected {kind} {id}, found {actual}");
+    if actual == "missing" {
+        return Err(
+            std::io::Error::new(ErrorKind::NotFound, format!("missing local {kind} {id}")).into(),
+        );
+    }
+    ensure!(
+        actual == kind,
+        "expected {kind} {id}, found {}",
+        diagnostic(actual)
+    );
     Ok(fields.next().context("missing object size")?.parse()?)
 }
 
@@ -65,7 +73,7 @@ impl Operation<'_> {
                 "--end-of-options",
                 &format!("{name}^{{commit}}"),
             ])
-            .with_context(|| format!("missing local commit {name}"))?;
+            .with_context(|| format!("missing local commit {}", diagnostic(name)))?;
         check_id(&id)?;
         Ok(id)
     }
@@ -111,10 +119,11 @@ impl Operation<'_> {
                 _ => gix_object::Kind::Blob,
             };
             let actual = gix_object::compute_hash(hash_kind(id), object_kind, bytes)
-                .map_err(|e| anyhow!("{e}"))?;
+                .map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?;
             ensure!(
                 actual
-                    == gix_hash::ObjectId::from_hex(id.as_bytes()).map_err(|e| anyhow!("{e}"))?,
+                    == gix_hash::ObjectId::from_hex(id.as_bytes())
+                        .map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?,
                 "corrupt {kind} {id}"
             );
             result.push(bytes.to_vec());
@@ -131,7 +140,7 @@ impl Operation<'_> {
         let commit = self.batch(&[id.to_owned()], "commit", MAX_FILE + 128)?;
         let tree = gix_object::CommitRefIter::from_bytes(&commit[0], hash_kind(id))
             .tree_id()
-            .map_err(|e| anyhow!("{e}"))?
+            .map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?
             .to_string();
         let mut pending = vec![(String::new(), tree.clone())];
         let mut shot = Snapshot {
@@ -146,7 +155,7 @@ impl Operation<'_> {
             let trees = self.batch(&ids, "tree", MAX_OUTPUT)?;
             for ((prefix, _), data) in std::mem::take(&mut pending).into_iter().zip(trees) {
                 for entry in gix_object::TreeRefIter::from_bytes(&data, hash_kind(id)) {
-                    let entry = entry.map_err(|e| anyhow!("{e}"))?;
+                    let entry = entry.map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?;
                     let name = String::from_utf8_lossy(entry.filename);
                     let path = format!("{prefix}{name}");
                     self.charge(path.len())?;
@@ -266,7 +275,7 @@ impl Operation<'_> {
                 .push(tree::Entry {
                     filename: name.into(),
                     oid: gix_hash::ObjectId::from_hex(entry.id.as_bytes())
-                        .map_err(|e| anyhow!("{e}"))?,
+                        .map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?,
                     mode: entry
                         .mode
                         .try_into()
@@ -281,7 +290,7 @@ impl Operation<'_> {
             let mut data = Vec::new();
             tree.write_to(&mut data)?;
             let oid = gix_object::compute_hash(kind, gix_object::Kind::Tree, &data)
-                .map_err(|e| anyhow!("{e}"))?;
+                .map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?;
             if path.is_empty() {
                 return Ok(oid.to_string());
             }
@@ -337,7 +346,7 @@ impl Operation<'_> {
         let input = lines(&ids).map_err(|e| rvw_core::Error::Permanent(e.to_string()))?;
         let response = self
             .git(&["cat-file", "--batch-check"], &input, 4096)
-            .map_err(|e| rvw_core::Error::Invalid(format!("{e:#}")))?;
+            .map_err(|e| rvw_core::Error::Invalid(diagnostic(&format!("{e:#}"))))?;
         let response = String::from_utf8_lossy(&response);
         for (id, line) in ids.iter().zip(response.lines()) {
             if line == format!("{id} missing") {

@@ -155,8 +155,10 @@ Without it, git could delete the commits during garbage collection once a branch
 removed. The refs are kept for as long as the review is in your history, and deleted when it is
 removed from it. These refs are the only repository writes. Each revision has its own refs
 for the committed head, effective base and, if different, the requested base (proposed).
-A working tree has no head ref. When compared by merge base, its parent is the checkout's
-`HEAD` (proposed). A snapshot with omissions, unavailable bytes or raw filtered changes cannot satisfy the gate.
+For a working tree, the head ref protects the checkout's existing `HEAD` at capture time.
+That same commit is the parent for merge-base comparisons. Files outside its tree are
+kept in the daemon's store within the [reader limits](code-intelligence.md#reader-limits-proposed).
+A snapshot with omissions, unavailable bytes or raw filtered changes cannot satisfy the gate.
 
 ## Items
 

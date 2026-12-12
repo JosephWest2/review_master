@@ -41,6 +41,11 @@ impl Entry {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Snapshot {
     commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<String>,
+    // Verified hashes of oversized working files, for comparison only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fingerprints: BTreeMap<String, String>,
     tree: String,
     files: BTreeMap<String, Entry>,
     untracked: Vec<String>,
@@ -55,6 +60,16 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn commit(&self) -> Option<&str> {
         self.commit.as_deref()
+    }
+    pub fn checkout(&self) -> Option<&str> {
+        self.checkout.as_deref()
+    }
+    fn content_id<'a>(&'a self, path: &str, entry: &'a Entry) -> Option<&'a str> {
+        if entry.unavailable() {
+            self.fingerprints.get(path).map(String::as_str)
+        } else {
+            Some(&entry.id)
+        }
     }
     pub fn tree(&self) -> &str {
         &self.tree
@@ -84,6 +99,17 @@ impl Snapshot {
 pub trait SnapshotStore: Send + Sync {
     fn put(&self, id: &str, bytes: &[u8]) -> Result<()>;
     fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>>;
+    /// Fast path for an object previously saved by this store.
+    fn contains(&self, _id: &str) -> bool {
+        false
+    }
+    /// Optional, replaceable verification cache. Never used as a source of blobs.
+    fn verification(&self, _key: &str) -> Option<(std::time::SystemTime, Vec<u8>)> {
+        None
+    }
+    fn cache_verification(&self, _key: &str, _bytes: &[u8]) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub struct DirectoryStore(PathBuf);
@@ -99,6 +125,28 @@ impl DirectoryStore {
     }
 }
 impl SnapshotStore for DirectoryStore {
+    fn contains(&self, id: &str) -> bool {
+        self.path(id).is_ok_and(|path| path.is_file())
+    }
+    fn verification(&self, key: &str) -> Option<(std::time::SystemTime, Vec<u8>)> {
+        check_id(key).ok()?;
+        let mut data = Vec::new();
+        let file = fs::File::open(self.0.join(format!("verified-{key}"))).ok()?;
+        let modified = file.metadata().ok()?.modified().ok()?;
+        file.take(MAX_OUTPUT as u64 + 1)
+            .read_to_end(&mut data)
+            .ok()?;
+        (data.len() <= MAX_OUTPUT).then_some((modified, data))
+    }
+    fn cache_verification(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        check_id(key)?;
+        if bytes.len() <= MAX_OUTPUT {
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
+            tmp.write_all(bytes)?;
+            tmp.persist(self.0.join(format!("verified-{key}")))?;
+        }
+        Ok(())
+    }
     fn put(&self, id: &str, bytes: &[u8]) -> Result<()> {
         ensure!(bytes.len() <= MAX_OUTPUT, "snapshot object too large");
         let path = self.path(id)?;
@@ -125,6 +173,20 @@ impl SnapshotStore for DirectoryStore {
         );
         Ok(data)
     }
+}
+
+fn diagnostic(message: &str) -> String {
+    message
+        .chars()
+        .take(4096)
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 fn check_id(id: &str) -> Result<()> {
@@ -190,6 +252,8 @@ impl Reader {
             reader: self,
             deadline: Instant::now() + self.timeout,
             bytes: 0,
+            #[cfg(test)]
+            file_bytes: 0,
             blobs: BTreeMap::new(),
         }
     }
@@ -199,6 +263,8 @@ struct Operation<'a> {
     reader: &'a Reader,
     deadline: Instant,
     bytes: usize,
+    #[cfg(test)]
+    file_bytes: usize,
     blobs: BTreeMap<String, Arc<[u8]>>,
 }
 impl Operation<'_> {

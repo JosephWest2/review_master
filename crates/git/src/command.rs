@@ -133,10 +133,25 @@ impl Operation<'_> {
             .to_owned())
     }
 
-    pub(super) fn run(&mut self, mut cmd: Command, input: &[u8], limit: usize) -> Result<Vec<u8>> {
+    pub(super) fn run(&mut self, cmd: Command, input: &[u8], limit: usize) -> Result<Vec<u8>> {
+        self.run_with(cmd, input, move |output, budget| {
+            let limit = limit.min(budget);
+            let mut bytes = Vec::new();
+            output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= limit, "git output limit exceeded");
+            Ok((bytes.len(), bytes))
+        })
+    }
+
+    pub(super) fn run_with<T: Send + 'static>(
+        &mut self,
+        mut cmd: Command,
+        input: &[u8],
+        read: impl FnOnce(std::process::ChildStdout, usize) -> Result<(usize, T)> + Send + 'static,
+    ) -> Result<T> {
         self.check()?;
         ensure!(input.len() <= MAX_OUTPUT, "git input too large");
-        let limit = limit.min(MAX_BYTES - self.bytes);
+        let budget = MAX_BYTES - self.bytes;
         if input.is_empty() {
             cmd.stdin(Stdio::null());
         } else {
@@ -164,14 +179,11 @@ impl Operation<'_> {
                 let _ = errors.send(message);
             })?;
             thread::Builder::new().spawn(move || {
-                let mut bytes = Vec::new();
-                let read = output.take(limit as u64 + 1).read_to_end(&mut bytes);
-                let _ = tx.send(read.map(|_| bytes));
+                let _ = tx.send(read(output, budget));
             })?;
-            let bytes = rx
+            let (count, value) = rx
                 .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| anyhow!("git timed out"))??;
-            ensure!(bytes.len() <= limit, "git output limit exceeded");
             let message = diagnostics
                 .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| anyhow!("git timed out"))?;
@@ -183,14 +195,14 @@ impl Operation<'_> {
                     if !status.success() {
                         let message = String::from_utf8_lossy(&message)
                             .replace(self.reader.root.to_string_lossy().as_ref(), "<repository>");
-                        bail!("git exited with {status}: {}", message.trim());
+                        bail!("git exited with {status}: {}", diagnostic(message.trim()));
                     }
                     break;
                 }
                 thread::sleep(Duration::from_millis(1));
             }
-            self.charge(bytes.len())?;
-            Ok(bytes)
+            self.charge(count)?;
+            Ok(value)
         })();
         if result.is_err() {
             // Always reap, including on early output rejection and read errors.

@@ -2,6 +2,21 @@ use super::*;
 use crate::repository::path_ok;
 use std::collections::BTreeSet;
 
+// A pruned historical object cannot establish continuity. Keep validating
+// the new snapshot normally and propagate timeouts and corrupt data.
+pub(super) fn history<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 type Range = [usize; 2];
 #[derive(Default, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -332,18 +347,21 @@ impl Operation<'_> {
         let prior: BTreeMap<_, _> = existing.iter().map(|i| (&i.id, i)).collect();
         let old = previous
             .filter(|_| !items.is_empty())
-            .map(|r| self.snapshots(r))
-            .transpose()?;
+            .map(|r| history(self.snapshots(r)))
+            .transpose()?
+            .flatten();
         let old = old
             .as_ref()
-            .map(|(h, b)| Comparison::build(self, h, b.as_ref()))
-            .transpose()?;
+            .map(|(h, b)| history(Comparison::build(self, h, b.as_ref())))
+            .transpose()?
+            .flatten();
         let inherited = matches!(source, ItemSource::Inherited(_));
         let mapping = old
             .as_ref()
             .filter(|_| inherited)
-            .map(|old| Mapping::new(self, old, &view))
-            .transpose()?;
+            .map(|old| history(Mapping::new(self, old, &view)))
+            .transpose()?
+            .flatten();
         let mut used: BTreeSet<_> = items.iter().chain(existing).map(|i| i.id.clone()).collect();
         let mut next = 1;
         let mut result = ItemChanges::default();
@@ -399,10 +417,17 @@ impl Operation<'_> {
                     && old.lines == t.lines
                     && old.base_lines == t.base_lines
             });
-            if let Some(mapping) = &mapping
-                && !t.missing
-            {
-                mapping.map(self, t)?;
+            if inherited && !t.missing {
+                if let Some(mapping) = &mapping {
+                    let mut mapped = t.clone();
+                    if history(mapping.map(self, &mut mapped))?.is_some() {
+                        *t = mapped;
+                    } else {
+                        t.missing = true;
+                    }
+                } else if !t.whole() {
+                    t.missing = true;
+                }
             }
             if !t.missing && !view.validate(self, t)? {
                 ensure!(
@@ -412,10 +437,16 @@ impl Operation<'_> {
                 );
                 t.missing = true;
             }
-            if let (Some(old), Some(before)) = (&old, &before)
+            if previous.is_some()
+                && let Some(before) = &before
                 && (t.missing
                     || view.entries(&t.path).1.is_some_and(Entry::unavailable)
-                    || old.content(self, before)? != view.content(self, t)?)
+                    || match &old {
+                        Some(old) => {
+                            history(old.content(self, before))? != Some(view.content(self, t)?)
+                        }
+                        None => true,
+                    })
             {
                 result.changed.insert(id.clone());
             }

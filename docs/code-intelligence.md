@@ -78,29 +78,49 @@ promisor remotes. Git 2.45 and newer also receive `--no-lazy-fetch`.
 
 A working snapshot starts with the index, including staged blobs, sparse entries and
 submodule commit ids. The reader checks cached file metadata without refreshing the index.
-It reuses clean blob ids and reads changed files and non-ignored untracked files. A separate
-query outside the repository supplies the user's `core.excludesFile` or the default Git
-ignore file in the user's configuration directory. A plain directory uses an empty temporary
-index outside the source for ignore rules. Each directory is opened relative to its parent
-without following links. A link contributes its link text. A missing tracked path counts
+If the index changes between the tracked and untracked listings, the reader retries both
+together, up to three attempts. A separate query outside the repository supplies the user's
+`core.excludesFile` or the default Git ignore file in the user's configuration directory.
+A plain directory uses an empty temporary index outside the source for ignore rules.
+Each directory is opened relative to its parent without following links. A link contributes its link text. A missing tracked path counts
 as deleted unless it is outside the sparse checkout. An unmerged index is refused.
 
-A capture reads up to 128 MiB of working file content, 16 MiB per tracked or plain file
-and 1 MiB per untracked file. Clean indexed content costs none of that budget. A file
-that does not fit stays present with its mode and size and a `Large` notice. Its bytes
-are not saved. Only the first 1,000 eligible untracked paths are included. Nested
-repositories and worktrees are skipped. The omission report gives the count and the
-first 32 paths. Names must be relative UTF-8 paths of at most 4,096 bytes without empty,
-dot, parent or Git metadata components. Invalid entries are skipped individually and
-reported with replacement characters for undecodable bytes. Backslashes are ordinary
-characters on Unix.
+A metadata change alone does not mean the file changed. The reader hashes tracked files
+in fixed-size chunks whenever their metadata needs checking, even above the storage limit.
+It keeps verified ids in a replaceable cache in the daemon's store, keyed by checkout, path,
+file metadata, index id and conversion rules. Both the index and the cache require file
+timestamps older than the record. A timestamp in the same tick could hide an edit, so the
+reader checks the bytes again. If verification runs out of time the capture fails.
 
-The snapshot limit is 100,000 entries. Git output and manifest reads have a separate
-128 MiB aggregate budget, with at most 32 MiB per listing or manifest and 16 MiB per
+A capture can store up to 128 MiB of distinct working content, 16 MiB per tracked or plain
+file and 1 MiB per untracked file. Checking a file costs none of that allowance. A file
+that does not fit stays present with its mode, size and a `Large` notice. A verified hash
+can still establish equality with another version. Two unknown hashes cannot.
+
+Only the first 1,000 eligible untracked paths are included. The reader counts the remaining
+names as Git emits them, without retaining the listing. Nested repositories and worktrees
+are skipped. The omission report gives the count and the first 32 paths. Names must be
+relative UTF-8 paths of at most 4,096 bytes without empty, dot, parent or Git metadata
+components. Invalid entries are skipped individually and reported with replacement
+characters for undecodable bytes. Backslashes are ordinary characters on Unix.
+
+The snapshot limit is 100,000 entries. Buffered Git output and manifest reads have a separate
+128 MiB aggregate budget, with at most 32 MiB per buffered listing or manifest and 16 MiB per
 decoded tree or commit. These limits and timeouts can still stop an operation.
-The daemon stores changed blobs and manifests by content id behind `SnapshotStore`.
-Existing objects are reused. Index-only blobs remain in the repository and may become
-unavailable if Git later prunes them. Reclaiming unreachable daemon objects is still open.
+
+A working revision records the checkout's `HEAD` at capture time. The daemon reuses blobs
+from that commit's tree. It saves other captured content, including staged blobs, sparse
+index entries and intent-to-add files, with the manifest in its own `SnapshotStore`.
+A plain directory or unborn branch has no checkout commit, so all captured bytes go into
+the store. Reclaiming unreachable daemon objects is still open.
+
+After the review transaction commits, the daemon pins that checkout commit along with the
+revision's other commits. It writes no uncommitted content to Git. A failed pin is visible
+as `pin_failed` while retries are pending. If Git pruned the commit between capture and
+pinning, or the repository is gone, the revision reports `pin_abandoned` and retries stop.
+When an older revision has lost content, a new revision keeps the affected items unread
+and marks ranges it cannot map as missing. A thread without a recoverable anchor stays
+on its original revision.
 
 The explorer compares path, mode and content id first. Exact renames need no file reads.
 For remaining candidates it compares common byte spans at a 50% threshold, up to 1,024
