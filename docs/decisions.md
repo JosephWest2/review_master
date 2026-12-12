@@ -30,6 +30,7 @@ here. The table gives the state of each.
 | D22 | Exploring and reviewing are one system | Proposed. The question is the owner's, 2026-12-11 |
 | D23 | Changes from the outside review of 2026-12-11 | Proposed |
 | D24 | Solid code, a plain header and a curated reading list | From the owner 2026-12-11. Two placements still open |
+| D25 | One list of everything, and plain comment and question boxes | From the owner 2026-12-11. Rail or launcher still open. Dropping intents from the model is proposed |
 
 ## D1: Application shell
 
@@ -1027,9 +1028,48 @@ shown to the reader: [review-model.md](review-model.md), [mcp-api.md](mcp-api.md
 
 - Where the note sits: under the open item in the reading list, as a line above the code, or as a
   card over the empty side of the code.
-- How you move between reviews and repositories: tabs at the top of the sidebar, a list that is
-  always shown, or a list that drops from the title.
+- How you move between reviews and repositories. See [D25](#d25-one-list-of-everything-and-plain-comment-and-question-boxes).
 - Whether a changed file that is in nobody's list should be pointed out anywhere other than in the
   file explorer.
 - Whether a peek panel may still open between lines, since it shows code and not a block of text.
+
+## D25: One list of everything, and plain comment and question boxes
+
+**Status.** From the owner, 2026-12-11, in feedback on round 2 of the
+[mockups](mockups/README.md). Which of two ways to move between reviews is still open. Dropping
+intents from the stored model is proposed and waits for the owner.
+
+**Decided.**
+
+| Subject | Decision |
+| --- | --- |
+| The list | Everything is in one list, newest first by default. There are no sections for "waiting on you", for repositories or for history. |
+| Filtering | A filter, not a set of menus: by repository, and by blocking or not. Sorting can be changed. |
+| Resolved | Items that are dealt with are *resolved*. They are folded at the bottom of the list and can be unfolded. Items that are not resolved stay in the list. You can resolve an item yourself. |
+| Comment box | `c` opens a comment box. It is a comment and nothing else: no intent to pick. |
+| Question box | `q` opens a question box. A box never changes from one kind to the other. |
+| Sidebar tabs | Tried in round 2 and dropped. |
+
+**How this maps to the model.** *Resolved* is the reader's word for what
+[D21](#d21-a-queue-and-a-history-and-status-that-does-not-follow-git) calls history: a review that
+is responded to, withdrawn or closed. Resolving an item yourself is closing it. The queue is the
+list above the fold. Nothing in the stored statuses changes.
+
+**Proposed, waiting for the owner.**
+
+- The four intents (must fix, suggestion, question, note) leave the model as well as the box. A
+  comment is words for the agent, and the agent reads them. Nothing counts must-fix threads any
+  more, since [D24](#d24-solid-code-a-plain-header-and-a-curated-reading-list) removed the counter.
+- `q` asks the built-in assistant and is answered in place, as [ui.md](ui.md#asking-in-place)
+  already says. A question for the submitting agent is a comment.
+
+**Still open.**
+
+- **Rail or launcher.** Either a rail at the far left that holds the one list and can collapse, or
+  no rail and a launcher that opens from the top left and takes the whole window. The launcher has
+  room to show reviews and repositories side by side, which departs from "no sections". Both are
+  drawn in round 3.
+- **Exploring.** With the rail, a repository you are exploring is one more item in the list and
+  leaves it when you resolve it. With the launcher, exploring starts from the repository list and
+  is not an item among the reviews.
 
