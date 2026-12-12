@@ -31,6 +31,12 @@ carry questions, decisions and, through plugins, things like images and 3D model
 Technology choices are marked *proposed* in [docs/decisions.md](docs/decisions.md) until a
 measurement settles them.
 
+## Trying the scaffold
+
+On Linux or macOS with GNU Make, rustup and Node 22.12+ with npm, run `make build` at the
+repository root. Run `target/release/rvw serve` to serve the client at <http://127.0.0.1:4810/>.
+Stop it with `target/release/rvw stop`. The binary includes the client. See [AGENTS.md](AGENTS.md#development) for checks and layout.
+
 ## Documents
 
 Start with the overview. It takes about ten minutes and links to everything else.

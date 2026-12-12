@@ -17,12 +17,44 @@ for behaviour. Start with `docs/overview.md`.
   document.
 - Behaviour comes with tests, and the checks named in the issue pass before a pull request is
   opened. Measurements that an issue asks for go in the pull request as numbers.
-- Layout: a Cargo workspace under `crates/`, and the web client under `client/` (TypeScript,
-  SolidJS, Vite). The scaffold issue records the exact commands to build, test and lint here.
 - Nothing may need a compiler, a language server or another toolchain at run time. See
   `docs/zero-setup.md`.
 - Keep machine names, user names and home directory paths out of commits, issues and pull
   requests.
+
+## Development
+
+Run these commands at the repository root on Linux or macOS. Use GNU Make, rustup and
+Node 22.12+ with npm. `rust-toolchain.toml` pins Rust 1.95.0 with rustfmt and Clippy. Make
+installs the locked client dependencies and rebuilds changed assets before Cargo embeds them.
+Run `make client` before using Cargo or rust-analyzer directly, including after client edits.
+
+| Command | Result |
+| --- | --- |
+| `make build` | Builds the release workspace. Copy just `target/release/rvw` to run it. |
+| `make test` | Runs all workspace tests, including a CLI smoke test with a temporary home and empty PATH. |
+| `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints and TypeScript types. Warnings fail the checks. |
+| `make notices` | Generates `THIRD-PARTY-NOTICES.txt` for host Rust dependencies and production npm packages. |
+
+CI runs all four commands on Linux and macOS. Keep both lockfiles in version control.
+
+Run `target/release/rvw serve` in the foreground and open `http://127.0.0.1:4810/`. Bare
+`target/release/rvw` starts the daemon in the background. Help and version work offline.
+Use `target/release/rvw stop` to stop either kind. Running the rebuilt binary replaces an
+older daemon or a different build of the same version. A newer daemon stays up. Set
+`RVW_PORT` to change the port, for example `RVW_PORT=4811 target/release/rvw serve`.
+There is one daemon per data directory. Tests use temporary homes and OS-assigned ports
+(`RVW_PORT=0`), so other checkouts and a running daemon can share the machine.
+Detached stderr goes to `daemon.log` in the data directory (1 MiB limit).
+
+A GET never changes state. Keep all HTTP routes behind the shared loopback request checks.
+
+The Cargo workspace is rooted here. `crates/rvw` owns command dispatch, per-user files and
+daemon startup. `crates/server` owns the loopback HTTP service and embeds `client/dist`.
+`crates/core` (`rvw-core`) is for the review model and store, `crates/git` for repository reads and
+snapshots, and `crates/intelligence` for parsing and navigation. The TypeScript and SolidJS
+client starts at `client/src/index.tsx`. For client-only work, `npm --prefix client run dev`
+starts Vite after the first build.
 
 ## The design
 

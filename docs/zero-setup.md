@@ -42,7 +42,25 @@ by hand.
 
 ### The daemon's lifecycle
 
-A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
+The MVP starts the daemon directly. Bare `rvw` and commands that need the daemon start it
+detached and wait until it is listening. `rvw serve` runs it in the foreground. Help and version
+run locally even when startup would fail. `rvw stop` shuts down either kind and succeeds if
+nothing is running. SIGINT and SIGTERM also request an orderly shutdown.
+
+A startup lock serialises concurrent commands. A private Unix socket carries the daemon's
+semantic version, executable hash, listening port and shutdown requests. A newer command
+replaces an older daemon. At the same version a changed executable or a different requested
+port also triggers replacement. A command reuses a matching or newer daemon, and an explicit
+`rvw serve` reports that it is already running in that case.
+
+The default address is `http://127.0.0.1:4810`. The client is at `/` and `GET /health` returns
+`ok`. Set `RVW_PORT` to select a port. If it is occupied, the command reports the conflict.
+Tests explicitly request port zero to let the OS choose a free port. Each user has a private
+`review-master` directory under XDG data home on Linux or Application Support on macOS. It
+holds the lock, socket and a random 32-byte agent token stored as hex with mode `0600`.
+The detached daemon writes stderr to `daemon.log`, starting over when it reaches 1 MiB.
+
+**Later, with a service manager.** A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
 might be killed when the agent's session ends. So the daemon is a per-user service (a systemd user
 unit, a launchd agent) with socket activation: the system starts it on the first connection, in the
 user's own environment. If no service manager is available, the shim starts it detached, under a
@@ -56,7 +74,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | **Languages** | Every file's language is detected from its name, extension and first line. Grammars and queries for all supported languages are compiled into the binary. | `.gitattributes` overrides are honoured. |
 | **Navigation** | Go-to-definition, go-to-implementation, find-references and outlines come from the built-in parser tier for every language at the Navigate level or above ([the list](code-intelligence.md#languages)). The rest are highlighted. No toolchain is used. | More precision from a precise index. One that already exists in the project is used automatically. Where a language tool and a built project are already on the machine, building one is offered in one click. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there). |
 | **Repositories** | A repository is registered the first time an agent submits a review for it, or the first time you open it with `rvw`. | Restrict the daemon to listed directories. |
-| **The daemon** | `rvw install` registers it as a per-user service that the system starts when something connects. A fixed default port. If the port is taken, it says so clearly and does not move, because moving would break links. | Change the port. Run it by hand. |
+| **The daemon** | The MVP starts it on demand at a fixed default port and reports conflicts to keep links stable. Service registration with `rvw install` comes later. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |
 | **The browser** | `rvw install` opens the UI once, which pairs the browser with the daemon. Links work from then on. | |
 | **Exploring** | `rvw .` opens the current directory, the way `code .` does, with nothing prepared and no agent involved. It works on any directory, in a git repository or not. | |

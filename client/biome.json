@@ -1,0 +1,4 @@
+{
+  "files": { "includes": ["**", "!!dist", "!!package-lock.json"] },
+  "formatter": { "indentStyle": "space" }
+}

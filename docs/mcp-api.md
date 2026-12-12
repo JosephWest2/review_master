@@ -228,7 +228,7 @@ note shown and the file revealed in the explorer.
 Four things make a link dependable:
 
 - **The port is fixed.** If it is taken, the daemon says so and does not start on another one,
-  because a moved port would break every link already pasted. The port can be changed in settings.
+  because a moved port would break every link already pasted. The MVP uses `RVW_PORT` until the port setting is available.
 - **The browser is paired once.** The link carries no secret. The browser holds a session cookie
   that it gets the first time the UI is opened through `rvw open`, which `rvw install` does as its
   last step. The browser session is separate from the token agents use, and requests are checked
@@ -579,6 +579,7 @@ The command people will type most is the shortest one: `rvw .` in a project dire
 | --- | --- |
 | `rvw install` | Adds the MCP server to the agent clients found on the machine, sets the daemon up to start on demand, and pairs the browser. The only setup step. |
 | `rvw serve` | Runs the daemon in the foreground. Normally it is started on demand. |
+| `rvw stop` | Stops the daemon if it is running. |
 | `rvw mcp` | Runs the stdio MCP shim |
 | `rvw <path>` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
 | `rvw` | With no arguments, opens the UI on the queue |
@@ -609,7 +610,7 @@ The command is `rvw`. `rvm` was considered and rejected because it is Ruby Versi
 | Settings history and undo, the settings schema, `rvw guidance show` | No | Yes |
 | Attaching an index | No | Yes |
 | The gate | No. It is run by a hook or a script | Yes |
-| Installing, running the daemon, opening the UI | No. These are done by a person or a script, and are not part of what an agent is offered | Yes |
+| Installing, starting or stopping the daemon, opening the UI | No. These are done by a person or a script, and are not part of what an agent is offered | Yes |
 
 Both interfaces are generated from one table of operations, so that they cannot drift apart.
 
