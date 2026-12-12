@@ -34,7 +34,7 @@ here. The table gives the state of each.
 | D26 | A right panel that can be put away | From the owner 2026-12-11. What goes where is still open |
 | D27 | Questions are answered where they are asked | From the owner 2026-12-11. The second key is proposed |
 | D28 | Model, effort and selectors are set in the assistant panel | From the owner 2026-12-11. Setting names proposed |
-| D29 | A compact comparison control that agents can set | From the owner 2026-12-11. The form of the control is proposed |
+| D29 | A compact comparison control that agents can set | From the owner 2026-12-11. Two separate pickers |
 
 ## D1: Application shell
 
@@ -1158,7 +1158,7 @@ does not let the model be chosen per request shows what it is using and offers n
 
 ## D29: A compact comparison control that agents can set
 
-**Status.** From the owner, 2026-12-11. The form of the control is proposed.
+**Status.** From the owner, 2026-12-11. The wording between the pickers ("vs") is proposed.
 
 **From the owner.**
 
@@ -1167,10 +1167,14 @@ does not let the model be chosen per request shows what it is using and offers n
   far too much room. It should say which commit you are on and which it is compared with in a
   small space. Icons were considered by the owner and set aside as likely to confuse.
 
-**Proposed form.** One control: `main -> sessions-to-db`. The right-hand name is what you are
-looking at, the dimmer left-hand name is what it is compared with. With no comparison it shows one
-name. Names are branches or tags where they exist and short commit ids where they do not. The
-menu behind the control holds the full choices and says which are the review's.
+**Form.** Two pickers side by side with "vs" between them: `[sessions-to-db] vs [main]`. The
+first is what you are looking at, the second what it is compared with, and each is picked on its
+own. With no comparison the second reads *nothing*. Each shows only a name, a branch or tag where
+one exists and a short commit id where it does not. Each picker's menu holds the full choices,
+the commit ids, and which choice is the review's.
+
+A single merged control (`main -> sessions-to-db`) was drawn first and rejected by the owner: the
+two must be separate. What was wrong with the original was only the amount of text.
 
 **For agents.** `show` takes `at` and `compare`, so an agent can set either in the window the
 owner has open, and `rvw show --at --compare` does the same from the command line
