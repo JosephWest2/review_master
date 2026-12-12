@@ -76,6 +76,62 @@ fn viewer_reads_only_saved_files_for_a_paired_owner() {
 }
 
 #[test]
+fn javascript_bindings_in_rows_and_markdown() {
+    let h = Home::repo();
+    let source = r#"class X { [require("key")](require) { return require("val"); } } require("next");
+{ using console = open(); console.log(); } console.log();
+{ await using require = open(); require("in"); } require("out");
+function log(out = console) { out.log(1); } console.log(2);
+export { console, require } from "tools"; console.log(require("x"));"#;
+    let extensions = ["js", "jsx", "ts", "tsx"];
+    for ext in extensions {
+        fs::write(h.root.path().join(format!("repo/sample.{ext}")), source).unwrap();
+    }
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
+    for ext in extensions {
+        let page = h.owner(
+            "file_rows",
+            json!({"review_id":receipt["review_id"],"revision":1,"path":format!("sample.{ext}")}),
+        );
+        let doc = h.owner(
+            "markdown",
+            json!({"text":format!("~~~{ext}\n{source}\n~~~")}),
+        );
+        let parameter = if matches!(ext, "ts" | "tsx") {
+            "variable.parameter"
+        } else {
+            "variable"
+        };
+        // In source order, for each occurrence of require, console and out.
+        let global = "variable.builtin";
+        let loader = "function.builtin";
+        let expected: [&[&str]; 5] = [
+            &[loader, parameter, "function", loader],
+            &["variable", "variable", global],
+            &["variable", "function", loader],
+            &[parameter, global, "variable", global],
+            &["variable", "variable", global, loader],
+        ];
+        for (i, (line, want)) in source.lines().zip(expected).enumerate() {
+            let tokens = &page["rows"][i]["head"]["tokens"];
+            assert_eq!(tokens, &doc["events"][0]["tokens"][i], "{ext} {line}");
+            let classes: Vec<_> = tokens
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|token| {
+                    let start = token[0].as_u64().unwrap() as usize - 1;
+                    let end = token[1].as_u64().unwrap() as usize;
+                    matches!(&line[start..end], "require" | "console" | "out")
+                        .then(|| token[2].as_str().unwrap())
+                })
+                .collect();
+            assert_eq!(classes, want, "{ext} {line}");
+        }
+    }
+}
+
+#[test]
 fn rendered_markdown_keeps_original_source_available() {
     let h = Home::repo();
     let source = "~~~python\rdef x():\r\n    pass\n~~~\r";

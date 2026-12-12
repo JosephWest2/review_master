@@ -7,7 +7,7 @@ use tree_sitter::Node;
 
 #[derive(Default)]
 pub(super) struct Locals<'s> {
-    // None masks all guarded names where the binding is uncertain.
+    // None suppresses every guarded name in a range.
     spans: HashMap<Option<&'s str>, Vec<Range<usize>>>,
 }
 
@@ -61,14 +61,21 @@ impl<'s> Locals<'s> {
             if node.is_named() {
                 let parent = stack.last().unwrap();
                 let context = parent.child(node, cursor.field_name());
-                if let Some(scope) = context.pattern
+                if let Some(scope) = &context.pattern
                     && matches!(
                         node.kind(),
                         "identifier" | "type_identifier" | "shorthand_property_identifier_pattern"
                     )
                 {
                     let name = &source[node.byte_range()];
-                    locals.bind((!name.contains('\\')).then_some(name), scope.byte_range());
+                    locals.bind((!name.contains('\\')).then_some(name), scope.clone());
+                }
+                // Re-exported names belong to the source module. They
+                // neither refer to globals nor bind names in this file.
+                if matches!(node.kind(), "export_clause" | "namespace_export")
+                    && parent.node.child_by_field_name("source").is_some()
+                {
+                    locals.bind(None, node.byte_range());
                 }
                 if node.kind() == "with_statement"
                     && let Some(body) = node.child_by_field_name("body")
@@ -94,41 +101,64 @@ struct Context<'t> {
     node: Node<'t>,
     block: Node<'t>,
     function: Node<'t>,
-    pattern: Option<Node<'t>>,
+    pattern: Option<Range<usize>>,
 }
 
 impl<'t> Context<'t> {
     fn child(&self, node: Node<'t>, field: Option<&str>) -> Self {
         let parent = self.node;
         let pattern = match (parent.kind(), field) {
-            ("variable_declaration", _) => Some(self.function),
-            ("variable_declarator", Some("name")) => Some(self.pattern.unwrap_or(self.block)),
+            ("variable_declaration", _) => Some(self.function.byte_range()),
+            ("variable_declarator", Some("name")) => Some(
+                self.pattern
+                    .clone()
+                    .unwrap_or_else(|| self.block.byte_range()),
+            ),
             ("for_in_statement", Some("left")) => parent.child_by_field_name("kind").map(|kind| {
                 if kind.kind() == "var" {
-                    self.function
+                    self.function.byte_range()
                 } else {
-                    self.block
+                    self.block.byte_range()
                 }
             }),
-            // Parameters cover the function, including other defaults.
-            // A body-local 'var' does not cover the parameter list.
+            // TypeScript parses "using" as an anonymous token on the
+            // assignment. Only the first declarator in a list has it.
+            ("expression_statement", _) | ("for_statement", Some("initializer"))
+                if node.kind() == "sequence_expression" && starts_using_list(node) =>
+            {
+                Some(self.block.byte_range())
+            }
+            ("sequence_expression", _) if node.kind() == "assignment_expression" => {
+                self.pattern.clone()
+            }
+            ("assignment_expression", Some("left")) if has_using(parent) => {
+                Some(self.block.byte_range())
+            }
+            // Parameters cover defaults and the body, after any computed name.
             (_, Some("parameters")) | ("arrow_function" | "catch_clause", Some("parameter")) => {
-                Some(parent)
+                Some(node.start_byte()..parent.end_byte())
             }
             ("formal_parameters", _)
             | ("required_parameter" | "optional_parameter", Some("name" | "pattern"))
             | ("array_pattern" | "object_pattern" | "rest_pattern", _)
             | ("pair_pattern", Some("value"))
-            | ("assignment_pattern" | "object_assignment_pattern", Some("left")) => self.pattern,
-            ("import_clause" | "namespace_import" | "import_require_clause", _) => Some(self.block),
+            | (
+                "assignment_expression" | "assignment_pattern" | "object_assignment_pattern",
+                Some("left"),
+            ) => self.pattern.clone(),
+            ("import_clause" | "namespace_import" | "import_require_clause", _) => {
+                Some(self.block.byte_range())
+            }
             // The imported spelling is not a global reference. Only its
             // alias introduces a binding in the surrounding scope.
             ("import_specifier", Some("name")) if parent.child_by_field_name("alias").is_some() => {
-                Some(node)
+                Some(node.byte_range())
             }
-            ("import_specifier", _) => Some(self.block),
-            ("import_alias", _) if parent.named_child(0) == Some(node) => Some(self.block),
-            ("export_specifier", Some("alias")) => Some(node),
+            ("import_specifier", _) => Some(self.block.byte_range()),
+            ("import_alias", _) if parent.named_child(0) == Some(node) => {
+                Some(self.block.byte_range())
+            }
+            ("export_specifier", Some("alias")) => Some(node.byte_range()),
             (
                 "function_declaration"
                 | "generator_function_declaration"
@@ -139,8 +169,10 @@ impl<'t> Context<'t> {
                 | "internal_module"
                 | "module",
                 Some("name"),
-            ) => Some(self.block),
-            ("function_expression" | "generator_function" | "class", Some("name")) => Some(parent),
+            ) => Some(self.block.byte_range()),
+            ("function_expression" | "generator_function" | "class", Some("name")) => {
+                Some(parent.byte_range())
+            }
             _ => None,
         };
         let block = match node.kind() {
@@ -171,4 +203,22 @@ impl<'t> Context<'t> {
             function,
         }
     }
+}
+
+fn has_using(assignment: Node<'_>) -> bool {
+    assignment.child(0).is_some_and(|n| n.kind() == "using")
+}
+
+fn starts_using_list(sequence: Node<'_>) -> bool {
+    let Some(mut first) = sequence.child(0) else {
+        return false;
+    };
+    if first.kind() == "await_expression" {
+        let mut cursor = first.walk();
+        let Some(expr) = first.named_children(&mut cursor).find(|n| !n.is_extra()) else {
+            return false;
+        };
+        first = expr;
+    }
+    first.kind() == "assignment_expression" && has_using(first)
 }

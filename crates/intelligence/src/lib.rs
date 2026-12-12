@@ -7,7 +7,7 @@ pub use tree_sitter;
 use tree_sitter::{Language, ParseOptions, Parser, Query, Tree};
 
 /// Process-local caches never survive a change to the linked grammars or queries.
-pub const QUERY_VERSION: u32 = 2;
+pub const QUERY_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -123,6 +123,14 @@ impl Grammar {
         use Grammar::*;
         use tree_sitter_javascript::{HIGHLIGHT_QUERY as JS, JSX_HIGHLIGHT_QUERY as JSX};
         use tree_sitter_typescript::HIGHLIGHTS_QUERY as TS;
+        // The bundled query also captures bare identifiers in default values.
+        // Parameters use "pattern" and named tuple elements use "name".
+        let typescript = || {
+            TS.replace(
+                "(identifier) @variable.parameter",
+                "[pattern: (identifier) name: (identifier)] @variable.parameter",
+            )
+        };
         macro_rules! query {
             ($($part:expr),+) => {{
                 static QUERY: OnceLock<Query> = OnceLock::new();
@@ -131,8 +139,8 @@ impl Grammar {
         }
         match self {
             Rust => query!(tree_sitter_rust::HIGHLIGHTS_QUERY),
-            Typescript => query!(JS, TS),
-            Tsx => query!(JS, JSX, TS),
+            Typescript => query!(JS, &typescript()),
+            Tsx => query!(JS, JSX, &typescript()),
             Javascript | Jsx => query!(JS, JSX),
             Python => query!(tree_sitter_python::HIGHLIGHTS_QUERY),
             Go => query!(tree_sitter_go::HIGHLIGHTS_QUERY),

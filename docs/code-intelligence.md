@@ -233,6 +233,11 @@ JavaScript and TypeScript, including JSX and TSX, use the query's `#is-not? loca
 checks for built-ins. On the first such match the highlighter walks the same tree
 under the same deadline. Imports, parameters and declarations keep the ordinary
 token class for that name throughout their scope, including before a declaration.
+A method's parameters cover its defaults and body. Its computed name uses the
+surrounding scope. Default values are expressions. `using` and `await using` bind
+names in the enclosing block. Names in an `export … from` clause belong to the
+other module and introduce no local bindings.
+
 This check uses syntax alone. The highlighter skips guarded built-ins inside a
 `with` body, in a scope with an escaped binding name, or throughout a parse with
 errors. Each Markdown fence has its own scope.

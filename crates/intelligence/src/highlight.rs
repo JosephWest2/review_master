@@ -174,6 +174,38 @@ mod tests {
                     vec!["console"],
                 ),
                 (
+                    "export {console as require} from 'tools'; export * as document from 'ui'; console.log(require(document));",
+                    vec!["console", "require", "document"],
+                ),
+                (
+                    "const console = logger; export {console as require}; require('x');",
+                    vec!["require"],
+                ),
+                (
+                    "export default console.log(require('x'));",
+                    vec!["console", "require"],
+                ),
+                (
+                    "const o = { [console.name](x = console, console) { return console; } }; use(console);",
+                    vec!["console", "console"],
+                ),
+                (
+                    "function f(require) { class X { [require('x')](require) {} } } require('y');",
+                    vec!["require"],
+                ),
+                (
+                    "{ console = open(), require = load(); console.log(require('x')); }",
+                    vec!["console", "require", "console", "require"],
+                ),
+                (
+                    "{ using /* resource */ console = open(window), require = load(); console.log(require()); } console.log(require());",
+                    vec!["window", "console", "require"],
+                ),
+                (
+                    "async function f() { await /* ready */ using console = open(), require = load(); console.log(require()); } console.log(require());",
+                    vec!["console", "require"],
+                ),
+                (
                     "function f() { if (ok) { var module; } return module; } module.exports = f;",
                     vec!["module"],
                 ),
@@ -221,6 +253,30 @@ mod tests {
             ["console"]
         );
         assert!(builtins(Grammar::Javascript, "const [console = ; console.log(1);").is_empty());
+    }
+
+    #[test]
+    fn parameter_defaults_keep_expression_colors() {
+        for grammar in [Grammar::Typescript, Grammar::Tsx] {
+            let source = "function f(console: Log, out = console, x = value, y = require, z?: Log) {} type T = [key: number, val?: string];";
+            let styles = grammar
+                .highlight(source, Instant::now() + Duration::from_secs(3))
+                .unwrap();
+            let tokens = styles.tokens(1, source);
+            let words = |class| {
+                tokens
+                    .iter()
+                    .filter(|&&(_, _, c)| c == class)
+                    .map(|&(start, end, _)| &source[start - 1..end])
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                words("variable.parameter"),
+                ["console", "out", "x", "y", "z", "key", "val"]
+            );
+            assert_eq!(words("variable"), ["console", "value"]);
+            assert_eq!(words("function.builtin"), ["require"]);
+        }
     }
 
     #[test]
