@@ -78,24 +78,21 @@ being open.
 
 ### One viewer, with or without a diff
 
-There is one viewer and it has no modes. What it shows is set by two things, and one small
-control in its header shows both:
+There is one viewer and it has no modes. What it shows is set by two things, each with its own
+small picker in the header:
 
 ```
-src / auth / session.rs      [ main -> sessions-to-db  v ]
+src / auth / session.rs      [ sessions-to-db  v ]  vs  [ main  v ]
 ```
 
-The name on the right is what you are looking at. The name on the left, dimmer, is what it is
-compared with, and the arrow points from one to the other. With no comparison the control shows
-one name. A name is a branch or tag where there is one and a short commit id where there is not.
-The words "review head" and "review base" are not in the header: the control's menu says which
-choices are the review's, and gives the commit ids
+The first picker is what you are looking at and the second is what it is compared with. They are
+picked independently. With no comparison the second reads *nothing*. Each shows only a name: a
+branch or tag where there is one, a short commit id where there is not. The header carries no
+other words. Each picker's menu gives the commit ids and says which choice is the review's
 ([D29](decisions.md#d29-a-compact-comparison-control-that-agents-can-set)).
 
-Opening the control gives the two choices:
-
-- **Showing** is the snapshot you are looking at: a commit, a branch, or the working tree.
-- **Compared with** is what the diff is against. Its choices are:
+- **The first picker** is the snapshot you are looking at: a commit, a branch, or the working tree.
+- **The second picker** is what the diff is against. Its choices are:
   - *nothing*: the code as it is, with no diff;
   - the parent commit;
   - the point where this branch left the default branch;

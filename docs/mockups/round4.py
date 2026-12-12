@@ -218,7 +218,7 @@ aside{background:var(--panel);overflow:hidden}.left{border-right:1px solid var(-
 .pd{width:6px;height:6px;border-radius:50%;flex:none}.pd.high{background:#ff8a80}.pd.medium{background:#ffcb6b}.pd.low{background:#82aaff}
 .tr .cnt{font-size:10px;color:#ffcb6b;background:#2b2618;border-radius:99px;padding:0 6px}.tr.sel{background:#1d2740;box-shadow:inset 2px 0 var(--accent)}.tr.sel .nm{color:#fff}
 main{overflow:hidden;display:flex;flex-direction:column;min-width:0}
-.bar{display:flex;align-items:center;gap:12px;padding:0 14px;height:38px;flex:none;border-bottom:1px solid var(--line);font-size:12px;color:var(--mut)}.bar b{color:var(--fg);font-weight:500}.bar .sel{border:1px solid var(--line);padding:2px 8px;border-radius:5px;background:var(--panel)}.bar .seg{margin-left:auto}.cmp{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);padding:2px 9px;border-radius:6px;background:var(--panel);font-size:12px}.cmp .from{color:var(--mut)}.cmp .arw{color:#5b6475}.cmp b{color:var(--fg);font-weight:600}.cmp small{color:var(--mut);font-size:10px}
+.bar{display:flex;align-items:center;gap:12px;padding:0 14px;height:38px;flex:none;border-bottom:1px solid var(--line);font-size:12px;color:var(--mut)}.bar b{color:var(--fg);font-weight:500}.bar .sel{border:1px solid var(--line);padding:2px 8px;border-radius:5px;background:var(--panel)}.bar .seg{margin-left:auto}.cmp{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);padding:2px 9px;border-radius:6px;background:var(--panel);font-size:12px}.vs{color:var(--mut);font-size:11.5px;margin:0 -4px}.cmp b{color:var(--fg);font-weight:600}.cmp.off b{color:var(--mut);font-weight:400}.cmp.open{border-color:var(--accent)}.cmp small{color:var(--mut);font-size:10px}
 .codewrap{flex:1;padding:6px 0;font-size:12.5px;position:relative;overflow:hidden}
 .row{display:grid;grid-template-columns:30px 30px 20px 12px 1fr;height:20px;line-height:20px;position:relative}.m.rg{position:absolute;right:84px;top:2.5px}.ln{color:#4b5366;text-align:right;padding-right:5px;font:11px "JetBrains Mono",ui-monospace,monospace;line-height:20px}.sg{color:var(--mut);text-align:center;font-family:ui-monospace,monospace}.mk{display:grid;place-items:center}.c{white-space:nowrap}
 .row.add{background:var(--add)}.row.add .ln{background:var(--addg);color:#9bd4a8}.row.del{background:var(--del)}.row.del .ln{background:var(--delg);color:#e8a2a2}
@@ -248,7 +248,7 @@ main{overflow:hidden;display:flex;flex-direction:column;min-width:0}
 footer{display:flex;gap:16px;align-items:center;padding:0 14px;background:var(--panel);border-top:1px solid var(--line);font-size:11px;color:var(--mut)}footer .r{margin-left:auto}
 """
 FOOT = '<footer><span><kbd>c</kbd> comment</span><span><kbd>q</kbd> ask</span><span><kbd>g</kbd> definition</span><span><kbd>w</kbd> where used</span><span><kbd>x</kbd> check off and next</span><span><kbd>n</kbd> annotations</span><span><kbd>e</kbd> explorer</span><span><kbd>?</kbd> all keys</span><span class="r">Rust · revision 1 · target: <span class="mono">Session::from_row</span>, line 57</span></footer>'
-CMP = '<span class="cmp"><span class="from">main</span><span class="arw">→</span><b>sessions-to-db</b><small>▾</small></span>'
+CMP = '<span class="cmp"><b>sessions-to-db</b><small>▾</small></span><span class="vs">vs</span><span class="cmp"><b>main</b><small>▾</small></span>'
 BAR = f'<div class="bar"><b>src / auth / session.rs</b>{CMP}<div class="seg"><i class="on">Unified</i><i>Split</i><i>Changes only</i></div></div>'
 BTNS = '<span class="grow"></span><button class="btn">Request changes <kbd>r 1</kbd></button><button class="btn go">Approve <kbd>r 2</kbd></button>'
 TITLE = '<h1>Move sessions to the database</h1><span class="badge">BLOCKING</span>'
@@ -368,7 +368,7 @@ def tour():
         o.append(f'<div class="it{" cur" if cur else ""}{" read" if read else ""}"><i class="chk">{"✓" if read else ""}</i><span class="f">{i}. {f}</span><span class="r">{rng}</span></div>')
     o.append('<div class="ask">+ Add the open file</div>')
     return "".join(o)
-BAR4 = '<div class="bar"><b>src / auth / session.rs</b><span class="cmp"><b>main</b><small>▾</small></span></div>'
+BAR4 = '<div class="bar"><b>src / auth / session.rs</b><span class="cmp"><b>main</b><small>▾</small></span><span class="vs">vs</span><span class="cmp off"><b>nothing</b><small>▾</small></span></div>'
 CHAT4 = '<div class="msg me">Make me a reading list for how login works.</div><div class="msg ai"><b>Assistant</b>Done. Six files, in the order a login runs. Start with <u>login.rs</u>, where the password is checked and the session is created.</div><div class="did">Reading list written · 6 items</div><div class="msg me">Why is there no cleanup of old sessions?</div><div class="msg ai"><b>Assistant</b>There used to be a sweeper in <u>expiry.rs</u>. It was removed last week. Expired rows are now skipped on read at <u>session.rs:60</u> and never deleted.</div>'
 C4 = CSSR + PCSS + ".app{grid-template:48px 1fr 26px/280px 1fr 320px}header,footer{grid-column:1/4}"
 page("c4-exploring-with-the-assistant", C4, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}<h1>app</h1><span class="hsub">exploring · main</span><span class="grow"></span><button class="btn quiet">Resolve</button><span class="tg on"></span></header>
@@ -386,16 +386,15 @@ page("c5-c3-with-both-sides-open", C5, f"""<div class="app"><header><span class=
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 
 # C6: the comparison control open
-C6 = C5 + """.cmpmenu{top:36px;left:166px;width:372px;z-index:9;padding-bottom:6px}.cmpmenu h4{margin:0;padding:10px 14px 4px;font-size:10.5px;letter-spacing:.09em;color:var(--mut);font-weight:600}
+C6 = C5 + """.cmpmenu{top:36px;left:306px;width:340px;z-index:9;padding-bottom:6px}.cmpmenu h4{margin:0;padding:10px 14px 4px;font-size:10.5px;letter-spacing:.09em;color:var(--mut);font-weight:600}
 .cmpmenu .o{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;padding:6px 14px;font-size:12.5px}.cmpmenu .o small{color:var(--mut);font-size:11.5px}.cmpmenu .o i{width:9px;height:9px;border-radius:50%;border:1.5px solid #5b6475}.cmpmenu .o.on i{background:var(--accent);border-color:var(--accent)}.cmpmenu .o.on{background:#1a2238}
 .cmpmenu .hr{border-top:1px solid var(--line);margin:6px 0 0}"""
 def opt(on, name, sub, key=""):
     return f'<div class="o{" on" if on else ""}"><i></i><span>{name} <small>{sub}</small></span><span>{key}</span></div>'
 page("c6-comparison-control-open", C6, f"""<div class="app"><header><span class="tg l on"></span>{LBTN}{TITLE}{BTNS}<span class="tg on"></span></header>{side(False)}
-<main style="position:relative">{BAR}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
+<main style="position:relative">{BAR.replace('<span class="vs">vs</span><span class="cmp">', '<span class="vs">vs</span><span class="cmp open">')}<div class="strip"><span class="tag">HIGH · 1 OF 5</span><span class="tx">{NOTE}</span><span class="more">▾ whole note</span></div>
 <div class="codewrap">{code("gutter")}{minimap()}</div>
-<div class="pop cmpmenu" style="--ax:60px"><i class="arrow"></i>
-<h4>SHOWING</h4>{opt(True, "sessions-to-db", "4b77 · this review")}{opt(False, "Another branch, tag or commit…", "")}
-<div class="hr"></div><h4>COMPARED WITH</h4>{opt(True, "main", "9c1e · this review")}{opt(False, "The commit before", "")}{opt(False, "Nothing", "the code as it is", "<kbd>d</kbd>")}{opt(False, "Another branch, tag or commit…", "")}</div></main>
+<div class="pop cmpmenu" style="--ax:28px"><i class="arrow"></i>
+<h4>COMPARE WITH</h4>{opt(True, "main", "9c1e · this review's base")}{opt(False, "The commit before", "")}{opt(False, "Nothing", "the code as it is", "<kbd>d</kbd>")}{opt(False, "Another branch, tag or commit…", "")}</div></main>
 <aside class="panel">{chat(CHAT1)}</aside>{FOOT}</div>""")
 print("ok")
