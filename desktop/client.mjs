@@ -83,7 +83,15 @@ export async function exerciseClient(page, rvw, root, env) {
     head,
     title: "The harvest",
     mode: "blocking",
-    summary: "**Check** [link](https://example.invalid/) <img src=x>",
+    summary: `**Check** [link](https://example.invalid/) <img src=x>
+
+| Fruit | Count |
+| --- | ---: |
+| Pear | 5 |
+| Apple | 8 |
+| Fig | 3 |
+
+Count all three.`,
     items,
     options: [
       { id: "yes", label: "Request changes", go_ahead: true },
@@ -137,6 +145,19 @@ export async function exerciseClient(page, rvw, root, env) {
     .waitFor();
   assert.equal(await find(".summary img,.summary a").count(), 0);
   assert.match(await find(".summary").textContent(), /example.invalid/);
+  const table = find(".summary table");
+  const bounds = await table.locator("tr").evaluateAll((rows) =>
+    rows.map((row) => {
+      const { top, bottom } = row.getBoundingClientRect();
+      return { top, bottom };
+    }),
+  );
+  assert.equal(bounds.length, 4);
+  for (const [i, row] of bounds.entries()) {
+    assert.ok(row.bottom > row.top && (!i || row.top >= bounds[i - 1].bottom));
+  }
+  const after = await find(".summary").getByText("Count all three.").boundingBox();
+  assert.ok(after.y >= bounds.at(-1).bottom);
   for (const selector of [".summary .option", ".answers button"]) {
     const choices = await find(selector).allTextContents();
     assert.match(choices[0], /Request changes.*Allows gate/);

@@ -49,7 +49,8 @@ function build(events: Event[]) {
     switch (event.kind) {
       case "start": {
         const tag = event.start !== undefined ? "ol" : tags[event.tag];
-        const child = element(tag, event.tag);
+        // Virtual code rows, cells and reading-list items have their own layout.
+        const child = element(tag, `md-${event.tag}`);
         child.dataset.lines = event.lines.join("-");
         if (child instanceof HTMLOListElement && event.start !== undefined)
           child.start = event.start;
