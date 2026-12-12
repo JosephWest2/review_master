@@ -183,10 +183,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 const SCHEMA: i64 = 2;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn connect(path: &Path) -> Result<Connection> {
     let mut sql = Connection::open(path)?;
-    sql.busy_timeout(Duration::from_secs(5))?;
+    sql.busy_timeout(BUSY_TIMEOUT)?;
     sql.pragma_update(None, "foreign_keys", true)?;
     let tx = sql.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let found: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -237,10 +238,32 @@ fn connect(path: &Path) -> Result<Connection> {
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
     tx.commit()?;
+    // The journal mode persists in the file. Validate and migrate first.
+    prefer_wal(&sql)?;
+    // Setting synchronous also loads the schema. Do it after the immediate
+    // transaction so concurrent openers can't cache an uninitialized schema.
+    sql.pragma_update(None, "synchronous", "FULL")?;
     sql.execute_batch(
         "CREATE TEMP TABLE waiting(session TEXT PRIMARY KEY, count INTEGER NOT NULL)",
     )?;
     Ok(sql)
+}
+
+fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
+    // SQLite opens the sidecars after switching, so avoid occupied names.
+    if let Some(file) = sql.path().filter(|file| !file.is_empty())
+        && ["-wal", "-shm"].iter().all(|suffix| {
+            std::fs::symlink_metadata(format!("{file}{suffix}"))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+    {
+        // SQLite can decline WAL or fail to get the exclusive lock. Keep the
+        // existing journal without spending the startup timeout on a reader.
+        sql.busy_timeout(Duration::ZERO)?;
+        let _ = sql.pragma_update(Some("main"), "journal_mode", "WAL");
+        sql.busy_timeout(BUSY_TIMEOUT)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -290,6 +313,13 @@ fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value
 }
 
 impl Store {
+    /// Release the daemon's last handle and wait for SQLite to checkpoint and
+    /// close. The worker drops its notification sender after the connection.
+    pub async fn shutdown(mut self) {
+        drop(self.jobs);
+        while self.changed.changed().await.is_ok() {}
+    }
+
     pub async fn open(
         path: impl AsRef<Path>,
         kinds: Vec<Arc<dyn Kind>>,
@@ -890,6 +920,58 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_store_uses_full_sync_even_when_wal_is_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("store");
+        let check = |path: &Path, mode: &str| {
+            let sql = connect(path).unwrap();
+            assert_eq!(
+                sql.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                    .unwrap(),
+                mode
+            );
+            assert_eq!(
+                sql.pragma_query_value(None, "synchronous", |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                2
+            );
+            sql.execute("INSERT INTO scopes VALUES(?)", [mode]).unwrap();
+        };
+        // A successful WAL pragma would leave the next write unable to open -shm.
+        let blocked = dir.path().join("store-shm");
+        std::fs::create_dir(&blocked).unwrap();
+        check(&file, "delete");
+        std::fs::remove_dir(blocked).unwrap();
+        // A reader arriving after schema commit prevents the journal switch.
+        let writer = Connection::open(&file).unwrap();
+        let reader = Connection::open(&file).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM scopes;")
+            .unwrap();
+        prefer_wal(&writer).unwrap();
+        drop(reader);
+        writer
+            .execute("INSERT INTO scopes VALUES('busy')", [])
+            .unwrap();
+        drop(writer);
+        check(&file, "wal");
+        let sql = connect(&file).unwrap();
+        assert_eq!(
+            sql.query_row("SELECT count(*) FROM scopes", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+        // SQLite's dot-file locking VFS has no shared-memory support.
+        check(
+            Path::new(&format!(
+                "file:{}/other?vfs=unix-dotfile",
+                dir.path().display()
+            )),
+            "delete",
+        );
+    }
 
     #[tokio::test]
     async fn worker_unwinds_the_transaction_before_serving_the_next_call() {

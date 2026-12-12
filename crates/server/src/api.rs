@@ -87,6 +87,12 @@ impl Api {
         self.settings.snapshot()
     }
 
+    pub async fn shutdown(self) {
+        let store = self.store.clone();
+        drop(self);
+        store.shutdown().await;
+    }
+
     /// The private socket returns a filename. Only the browser reads the ticket.
     pub fn grant(&self, review: &str) -> Result<String> {
         anyhow::ensure!(

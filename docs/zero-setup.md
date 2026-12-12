@@ -183,6 +183,19 @@ Browser session hashes and review state live in
 `reviews.sqlite` and immutable snapshot objects under `objects` *(proposed)*.
 The detached daemon writes stderr to `daemon.log`, starting over when it reaches 1 MiB.
 
+**The review store.** The daemon has one SQLite writer. After checking the schema and
+committing any upgrade, it tries write-ahead logging (WAL) on local disk. This makes
+frequent commits such as recording browser activity cheaper. If SQLite declines the
+switch or the companion filenames are taken, the store keeps its existing journal.
+Both modes use full synchronization. Each request still waits for its commit.
+
+**Backing up or moving the store.** Run `rvw stop` first and keep the daemon stopped
+while copying the private data directory. SQLite normally merges the log into
+`reviews.sqlite` and removes `reviews.sqlite-wal` and `reviews.sqlite-shm` when the
+last connection closes. After an interruption the log can hold committed changes
+that are missing from the main file. Keep any companion files together with the
+database under their original names so SQLite can recover on the next start.
+
 **Later, with a service manager.** A daemon that the MCP shim simply spawned would inherit the agent's environment and sandbox, and
 might be killed when the agent's session ends. So the daemon is a per-user service (a systemd user
 unit, a launchd agent) with socket activation: the system starts it on the first connection, in the

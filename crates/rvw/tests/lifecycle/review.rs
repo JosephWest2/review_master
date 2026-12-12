@@ -864,6 +864,61 @@ fn malformed_stdio_lines_do_not_end_the_session() {
 }
 
 #[test]
+fn browser_activity_and_held_answers_survive_interrupted_and_clean_stops() {
+    for upgrade in [false, true] {
+        let home = Home::repo();
+        let file = home.data().join("reviews.sqlite");
+        let wal = home.data().join("reviews.sqlite-wal");
+        let shm = home.data().join("reviews.sqlite-shm");
+        if upgrade {
+            home.rvw(&["submit", "--head", "HEAD", "--title", "Earlier"]);
+            home.stop();
+            let sql = rusqlite::Connection::open(&file).unwrap();
+            sql.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        }
+        let mut daemon = Home::foreground_with(home.agent());
+        home.rvw(&["config", "set", "review.undo_ms=1500"]);
+        let review = home.rvw(&["submit", "--head", "HEAD", "--mode", "blocking"]);
+        let id = review["review_id"].as_str().unwrap();
+        home.owner(
+            "respond",
+            json!({"review_id":id,"revision":1,"option":"reject"}),
+        );
+        let sql = rusqlite::Connection::open(&file).unwrap();
+        assert_eq!(
+            sql.query_row("SELECT state FROM responses", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "held"
+        );
+        drop(sql);
+        let sessions = home.rvw(&["sessions"]);
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        assert!(wal.metadata().unwrap().len() > 32);
+        assert!(shm.exists());
+
+        let mut daemon = Home::foreground_with(home.agent());
+        assert_eq!(home.rvw(&["sessions"]), sessions);
+        let feedback = home.rvw(&["wait", id, "--response"]);
+        assert_eq!(feedback["events"].as_array().unwrap().len(), 1);
+        assert_eq!(feedback["events"][0]["option"]["id"], "reject");
+        assert_eq!(feedback["events"][0]["browser_session"], sessions[0]["id"]);
+        home.stop();
+        assert!(daemon.wait().unwrap().success());
+        assert!(!wal.exists() && !shm.exists());
+
+        assert_eq!(home.rvw(&["sessions"]), sessions);
+        assert_eq!(
+            home.rvw(&["wait", id, "--response"])["events"],
+            feedback["events"]
+        );
+        if upgrade {
+            assert_eq!(home.rvw(&["status", "rv_1"])["review"]["title"], "Earlier");
+        }
+    }
+}
+
+#[test]
 fn browser_sessions_are_independent_and_revocable() {
     let home = Home::repo();
     success(home.agent().output().unwrap());
@@ -891,7 +946,8 @@ fn browser_sessions_are_independent_and_revocable() {
     };
     check(&first, 400);
     check(&second, 400);
-    let bytes = fs::read(home.data().join("reviews.sqlite")).unwrap();
+    let mut bytes = fs::read(home.data().join("reviews.sqlite")).unwrap();
+    bytes.extend(fs::read(home.data().join("reviews.sqlite-wal")).unwrap());
     for key in [&first, &second] {
         let secret = key.split_once('.').unwrap().1;
         assert!(!bytes.windows(secret.len()).any(|s| s == secret.as_bytes()));
