@@ -49,8 +49,9 @@ The same arrangement with both sides open.
 
 [Open the page](c5-c3-with-both-sides-open.html)
 
-The second of the two pickers, open. Two small pickers replace "at review head 4b77, compared
-with review base 9c1e" in every screen of this round
+The second of the two pickers, open: a title, a search field, *None*, and the branch names. Two
+small pickers replace "at review head 4b77, compared with review base 9c1e" in every screen of
+this round
 ([D29](../decisions.md#d29-a-compact-comparison-control-that-agents-can-set)).
 
 ![Comparison control open](c6-comparison-control-open.png)

@@ -432,7 +432,7 @@ locations:
 ```
 
 `at` and `compare` each take a branch, a tag, a commit, or `"working-tree"`. `compare` also takes
-`"nothing"` to turn the diff off, and in a review `"base"` or a revision number to compare with
+`"none"` to turn the diff off, and in a review `"base"` or a revision number to compare with
 the review's base or an earlier revision. Leaving either out leaves it as it is. On the command
 line this is `rvw show --at <revision> --compare <revision>`. In a review, what is on screen can
 change this way, and check-offs and the response still belong to the review's own comparison.

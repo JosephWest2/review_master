@@ -1169,9 +1169,14 @@ does not let the model be chosen per request shows what it is using and offers n
 
 **Form.** Two pickers side by side with "vs" between them: `[sessions-to-db] vs [main]`. The
 first is what you are looking at, the second what it is compared with, and each is picked on its
-own. With no comparison the second reads *nothing*. Each shows only a name, a branch or tag where
-one exists and a short commit id where it does not. Each picker's menu holds the full choices,
-the commit ids, and which choice is the review's.
+own. With no comparison the second reads *None*. Each shows only a name.
+
+**The menu.** A first drawing of the second picker's menu listed kinds of comparison (nothing,
+the parent commit, the branch point, the review's base), each with a description and a commit id.
+The owner found it overdone. The menu is a title ("Compare with"), a search field, *None* at the
+top, and then the branch names. Proposed and not yet confirmed: the search also finds tags and
+commit ids, which is how anything that is not a branch is reached; and the first picker's menu is
+the same without *None*. Not decided: how uncommitted work is named in a list of branches.
 
 A single merged control (`main -> sessions-to-db`) was drawn first and rejected by the owner: the
 two must be separate. What was wrong with the original was only the amount of text.
