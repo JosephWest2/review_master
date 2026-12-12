@@ -1185,3 +1185,28 @@ two must be separate. What was wrong with the original was only the amount of te
 owner has open, and `rvw show --at --compare` does the same from the command line
 ([mcp-api.md](mcp-api.md#show-and-annotate)). `get_context` already reports both.
 
+## D30: Four file filters in the explorer
+
+**Status.** From the owner, 2026-12-11. The details listed last are proposed.
+
+**From the owner.**
+
+- The explorer had a switch between all files and changed files. That is replaced by a filter
+  panel that drops down.
+- It has four filters: include files matching a regular expression, exclude files matching a
+  regular expression, show changed files only, and show files that have a given text inside them.
+- There is no "all" option. All is the default, and you turn filters on.
+
+**Form.** A *Filter* button at the top of the explorer, which shows how many filters are on. The
+panel has one field each for Include, Exclude and Contains, a tick for Changed only, and *Clear*
+([ui.md](ui.md#filters), [mockup](mockups/README.md#c7-the-file-filters-open)).
+
+**Proposed, not yet confirmed.**
+
+- The filters that are on apply together.
+- Include and Exclude match the path from the root of the repository.
+- Contains takes plain text and uses the daemon's search in all files.
+- Changed only is greyed out when nothing is being compared.
+- The filters narrow the explorer only, and stay on when the file or the comparison changes.
+- `Shift-e` opens the panel.
+

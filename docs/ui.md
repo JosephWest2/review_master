@@ -34,7 +34,7 @@ describes the layout and the interactions. Visual design comes later.
 | LOW                    |  43 +       return None;                                         |[]|
 |   Cargo.lock           |  44 +   }                                                        |= |
 |------------------------|  45 +   Some(session)                                            |= |
-| FILES                  |  46     }                                                        |=o|
+| FILES         [Filter] |  46     }                                                        |=o|
 | v src                  |                                                                  |= |
 |   v auth               |                                                                  |  |
 |     > session.rs   M   |                                                                  |  |
@@ -179,8 +179,47 @@ leaving out what the ignore files leave out.
   in their priority colour. Directories show a count of changed files beneath them.
 - **Opening any file reveals it in the tree**: the tree expands to the file and scrolls it into
   view, whether you got there from the reading list, a link, or go-to-definition.
-- A toggle narrows the tree to changed files only. The whole repository is the default.
+- The tree shows everything until you narrow it. See [Filters](#filters).
 - The file finder opens any file in the snapshot by name. See [Finding things](#finding-things).
+
+### Filters
+
+A *Filter* button at the top of the explorer drops a small panel over the tree. It holds four
+filters, and each is off until you use it
+([D30](decisions.md#d30-four-file-filters-in-the-explorer)):
+
+```
+FILES                      [Filter 4]
+Include   [ ^src/                .* ]
+Exclude   [ test|\.lock$         .* ]
+Contains  [ SessionStore            ]
+[x] Changed only               Clear
+6 of 214 files
+```
+
+| Filter | What you give it | What is left in the tree |
+| --- | --- | --- |
+| **Include** | A regular expression | Files whose path matches |
+| **Exclude** | A regular expression | Files whose path does not match |
+| **Contains** | Text | Files with that text inside them |
+| **Changed only** | A tick | Files that differ in the current comparison |
+
+There is no "all" choice, because all is what you have with no filter on. A field with nothing in
+it is off. The button shows how many filters are on, also while the panel is closed, and *Clear*
+turns them all off. The tree keeps the directories that lead to a file that is left, opens them,
+and says how many files are left.
+
+The details below are proposed:
+
+- The filters that are on apply together: a file is shown when it passes every one of them.
+- Include and Exclude match the path from the root of the repository, anywhere in it unless the
+  expression is anchored. An expression that does not parse is marked, and that filter stays off.
+- Contains is the daemon's [search in all files](#finding-things) with a different result: it
+  narrows the tree, where the search lists the matching lines. It looks in the snapshot you are
+  looking at, so a deleted file never matches, and the tree fills in as files are found.
+- With no comparison, Changed only is greyed out.
+- The filters narrow the explorer only. The reading list and the file finder are not affected.
+- The filters stay as they are when you open another file or change either picker.
 
 ## Code viewer
 
@@ -540,6 +579,7 @@ the command palette lists every action with its current key.
 | Changes only / whole file | `z` |
 | Markdown: rendered / source | `m` |
 | Show the explorer and reveal the current file | `e` |
+| Filter the files in the explorer | `Shift-e` (proposed) |
 | Show or hide annotations | `n` |
 | Scroll | The wheel, `PageUp` `PageDown`, `Home` `End`, and the arrow keys (which move the target instead once a jump has set one) |
 | Select text | Drag, or double-click a word |
