@@ -1173,10 +1173,36 @@ fn unusual_tree_index_and_untracked_names_are_handled_per_entry() {
     let r = Repo::new();
     r.file("a\\b", "a");
     let odd = |name: &[u8]| r.path.join(std::ffi::OsStr::from_bytes(name));
-    fs::write(odd(b"one\xff"), "bad").unwrap();
-    r.commit();
-    fs::write(odd(b"two\xff"), "bad").unwrap();
-    for (at, count) in [("HEAD", 1), ("WORKTREE", 2)] {
+    // Some filesystems (APFS) refuse names that are not UTF-8. Such a name can
+    // still arrive in a tree made elsewhere, so there it goes in through the index
+    // and only the commit is checked.
+    let on_disk = fs::write(odd(b"one\xff"), "bad").is_ok();
+    if on_disk {
+        r.commit();
+        fs::write(odd(b"two\xff"), "bad").unwrap();
+    } else {
+        r.git(&["add", "-A"]);
+        let blob = r.git(&["rev-parse", ":a\\b"]);
+        let mut entry = format!("100644,{blob},").into_bytes();
+        entry.extend_from_slice(b"one\xff");
+        let status = Command::new("git")
+            .current_dir(&r.path)
+            .env_clear()
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["update-index", "--add", "--cacheinfo"])
+            .arg(std::ffi::OsStr::from_bytes(&entry))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        r.git(&["commit", "-qm", "example"]);
+    }
+    let cases: &[(&str, usize)] = if on_disk {
+        &[("HEAD", 1), ("WORKTREE", 2)]
+    } else {
+        &[("HEAD", 1)]
+    };
+    for &(at, count) in cases {
         let shot = r.shot(at);
         assert!(shot.files().contains_key("a\\b"));
         assert_eq!(shot.files().len(), 1);
