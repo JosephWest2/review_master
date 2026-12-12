@@ -240,7 +240,7 @@ every place Markdown appears. *(Proposed: a CommonMark parser with the GitHub ex
 - **Every rendered block knows its source lines.** The parser records where each heading,
   paragraph, list item and table row came from. That is what lets you point at a rendered
   paragraph and comment on it or ask about it: the target is the block, and the anchor is its
-  lines in the file. The `plan` kind needs the same thing.
+  lines in the file.
 - **Code blocks are highlighted** by the same grammars as code files, from the language named on
   the fence.
 - **Links go somewhere useful.** A relative link to a file in the repository opens it in the

@@ -1,7 +1,6 @@
 # Overview
 
-Review Master is a framework for a human to review what agents changed or decided. The kind of
-review designed in detail here is code, and its viewer has two uses of equal standing:
+Review Master helps you review and explore code. Both uses share the same viewer.
 
 - **Reviewing a change.** An agent submits a change and a reading list, and you read, comment and
   respond.
@@ -27,8 +26,8 @@ links to the document with the detail.
   input works in every text field.
 - Every setting lives in one registry and can be changed by an agent in conversation. Changes
   apply at once, with a notice and an undo.
-- Code is the first kind of review. The core is built so that questions, decisions and plugin-made
-  kinds use the same loop.
+- The project focuses on code. Other review types are outside its current scope
+  ([D34](decisions.md#d34-project-scope)).
 
 ## Priorities
 
@@ -142,38 +141,28 @@ the viewer through a few tools that any of them can call: one you are talking to
 window can open a commented list of files in this one, or leave notes on the code. The built-in
 assistant uses the same tools. See [assistant.md](assistant.md).
 
-**7. The review loop does not know what a diff is.** Submitting, reading in order, marking,
-commenting and answering are implemented once, in a core that is the same for every kind of review.
-Code is the first kind. Questions come next, and later kinds can be added as plugins. See
-[extensibility.md](extensibility.md).
+**7. The review store and the code snapshot layer work together.** The store keeps the
+reading list, check-offs, threads and answers. The code layer resolves commits and maps
+lines across revisions. See [extensibility.md](extensibility.md).
 
 ### Exploring and reviewing are one system
 
-Opening a repository to learn it and answering an agent's review can look like two products. They
-are one, made of two parts that are each optional.
+A repository opens in the viewer whether you are learning the code or answering a review.
+Both uses start from a snapshot. You can add a comparison to either one.
 
 ```mermaid
 flowchart LR
-    explore["Exploring: rvw ."]
-    code["A code review"]
-    question["A question"]
-    subgraph look["Something to look at"]
-        snap["A snapshot of a repository,<br/>compared with another or with nothing"]
-    end
-    subgraph ask["Something asked of you"]
-        req["Options, a mode, a status,<br/>a place in the queue"]
-    end
-    explore --> snap
-    code --> snap
-    code --> req
-    question --> req
+    explore["Exploring with rvw ."] --> snap["Code snapshot with an optional comparison"]
+    code["Opening a code review"] --> snap
+    code --> req["Reading list, response options and review status"]
+    snap --> viewer["Code viewer"]
+    req --> viewer
 ```
 
-| | Something to look at | Something asked of you |
-| --- | --- | --- |
-| Exploring, `rvw .` | Yes | No |
-| A code review | Yes | Yes |
-| A question | Not needed | Yes |
+| Activity | Snapshot | Comparison | Response |
+| --- | --- | --- | --- |
+| Explore a repository | Yes | Optional | None |
+| Read a code review | Yes | Optional | Choose from the submitted options |
 
 **Looking is the same everywhere.** There is one viewer and it has no modes
 ([ui.md](ui.md#one-viewer-with-or-without-a-diff)). Highlighting, navigation, search, the
@@ -340,31 +329,27 @@ goes ahead of it.
   to agents as it happens.
 - A built-in assistant that answers by navigating: location lists, highlights, tours, explanations.
 - Voice dictation for comments, assistant requests and answers.
-- A second kind of review, the question, so that questions in a long session do not get lost. It
-  is also the first check that the core is not tied to code.
 
 **Deliberately left out**
 
+- Standalone questions, decisions, plans and other review types. See
+  [D34](decisions.md#d34-project-scope).
 - Typing code. The viewer is read-only for you. Changes are made by agents.
 - Terminals, debuggers, extensions, source control operations.
 - Hosting. It is a local tool. It does not replace a pull request on a hosting service.
 
 **Designed for, built later**
 
-- More kinds of review: a decision the agent made, a plan or document.
 - Reviewing a pull request: opening one as a review, with its description as the summary
   ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)).
   Review Master still hosts nothing.
-- Plugins, so that users can add kinds, including ones with their own view such as a 3D model
-  viewer. See [extensibility.md](extensibility.md#plugins).
 - Under consideration, not a requirement: asking an agent for a change from inside Review Master
   and reading the result as a diff. See
   [assistant.md](assistant.md#under-consideration-asking-an-agent-to-change-code).
 
 ## Security
 
-The daemon reads source code, takes input from agents, may hold a model key and will run plugin
-views. Its defaults are conservative.
+The daemon reads source code, takes input from agents and may hold a model key.
 
 **Threat model (proposed).**
 
@@ -420,10 +405,6 @@ views. Its defaults are conservative.
 - **Settings.** An agent can change any setting, including review policy and the rubric, and the change
   applies at once. This is deliberate. Every change is shown in the UI with who made it and an undo,
   and a review records the rules it was submitted under. Keys can be set but never read back.
-- **Plugins.** Plugin views run in sandboxed frames on a separate origin, under a policy set by the
-  daemon that is meant to block network access. No plugin code runs in the daemon. Whether a frame
-  can be kept from sending data out, including by navigating itself, has to be shown by a test
-  before plugins ship.
 
 **To be specified before the daemon serves code** *(raised by an outside review, 2026-12-11)*:
 
@@ -446,9 +427,7 @@ views. Its defaults are conservative.
 | Results sent back to agents as the review proceeds | [mcp-api.md](mcp-api.md#how-feedback-reaches-the-agent) |
 | Comments on code that agents can act on | [review-model.md](review-model.md#threads-and-comments), [ui.md](ui.md#commenting) |
 | Fast, with editing out of scope | Performance budgets and Scope, above |
-| A framework for changes or decisions, not only code | [extensibility.md](extensibility.md) |
-| Posting plain questions so they do not get lost in a long session | [extensibility.md](extensibility.md#the-kinds-planned) |
-| User plugins for new kinds, such as a 3D viewer or a gameplay decision | [extensibility.md](extensibility.md#plugins) |
+| Reviewing and exploring code | [Project scope](decisions.md#d34-project-scope) |
 | An integrated AI on your own provider and key, with as little setup as possible | [assistant.md](assistant.md#providers-and-keys), [zero-setup.md](zero-setup.md#connecting-the-assistant) |
 | No key or login used unless you chose it; nothing searched for on disk | [zero-setup.md](zero-setup.md#connecting-the-assistant) |
 | Asking an agent to change code from inside the viewer, never typing it yourself (under consideration) | [assistant.md](assistant.md#under-consideration-asking-an-agent-to-change-code) |

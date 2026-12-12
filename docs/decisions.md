@@ -13,7 +13,7 @@ here. The table gives the state of each.
 | D5 | One Rust daemon | Proposed |
 | D6 | Feedback delivery | Proposed |
 | D7 | Where highlighting happens | Proposed |
-| D8 | Plugin mechanism | Proposed |
+| D8 | Plugin mechanism | Set aside by D34 |
 | D9 | Git library | Proposed |
 | D10 | Assistant runtime | Both ways to connect confirmed by the owner 2026-12-11. Per-client checks open |
 | D11 | Voice providers | Proposed |
@@ -39,6 +39,7 @@ here. The table gives the state of each.
 | D31 | A pull request can be reviewed, and its description is the summary | From the owner 2026-12-11. Planned after the MVP |
 | D32 | The sections of a reading list are free-form | Accepted 2026-12-12 for the MVP |
 | D33 | An item the owner added is the owner's | Proposed 2026-12-12 |
+| D34 | Project scope | Accepted 2026-12-12 for now. Code review and code exploration |
 
 ## D1: Application shell
 
@@ -46,10 +47,10 @@ here. The table gives the state of each.
 
 | Option | For | Against |
 | --- | --- | --- |
-| **Web client served by the daemon**, opened in a browser tab or an app-mode window | Nothing to package. Works from a second machine. Plugins can run in sandboxed frames. Fast to build and to change. | No native menus or global shortcuts. Some keys belong to the browser unless it runs in an app-mode window. |
+| **Web client served by the daemon**, opened in a browser tab or an app-mode window | Nothing to package. Works from a second machine. Fast to build and to change. | No native menus or global shortcuts. Some keys belong to the browser unless it runs in an app-mode window. |
 | **Electron** | The same engine everywhere, so one set of performance numbers. Full control of the window and keys. | Largest install and memory. A second runtime (Node) to keep secure and updated. |
 | **Tauri** | Small. The host process is Rust. | Uses the system webview. On Linux that is WebKitGTK, which is slower than Chromium and has driver-specific rendering problems. Behaviour differs per platform. |
-| **Native Rust GUI** (GPUI or similar) | Best frame times and memory. One language. | The code viewer, text selection, comment UI and accessibility are all built by hand. Pre-1.0 frameworks. No access from another machine. Plugins need a custom runtime. |
+| **Native Rust GUI** (GPUI or similar) | Best frame times and memory. One language. | The code viewer, text selection, comment UI and accessibility are all built by hand. Pre-1.0 frameworks. No access from another machine. |
 
 **Decision (the owner, 2026-12-12).** Electron, with the web client inside it, and it is part of
 the MVP. The daemon still serves the web client, and the shell is a thin window around it, so the
@@ -94,8 +95,7 @@ packaging, with signing and notarisation on macOS for anything distributed.
   later work.
 
 **What would change it.** If the client inside Electron misses the scroll, open and cold-link
-budgets in [overview.md](overview.md#performance-budgets), the native option is looked at again,
-and D8 with it.
+budgets in [overview.md](overview.md#performance-budgets), the native option is reconsidered.
 
 **State of the alternatives, at the time of writing.** Tauri's Chromium-based runtime, which would
 remove its main drawback on Linux, exists only as an alpha in its next major version. GPUI is still
@@ -279,21 +279,9 @@ diagram blocks, whose drawing library runs in the client and is loaded only when
 
 ## D8: Plugin mechanism
 
-**Question.** How do users add kinds of review?
-
-**Recommendation.** Two levels, described in [extensibility.md](extensibility.md#plugins):
-declarative kinds that are a manifest with no code, and renderer plugins that add a web bundle
-running in a sandboxed frame, on its own origin, under a content security policy that the daemon
-sets. No plugin code runs in the daemon.
-
-**Why.** Most kinds are a schema and an arrangement of standard blocks, and need no code. The ones
-that need a custom view (3D, video) need it in the UI, where a sandboxed frame contains them safely.
-
-**What would change it.** A native UI (D1) would have no frames to sandbox in, and would need
-another approach, such as plugins as separate windows or WebAssembly components.
-
-**Not decided yet.** The exact message API for renderer plugins, and how plugins are distributed and
-versioned. Both wait until the first declarative kind exists.
+**Set aside by [D34](#d34-project-scope).** The earlier proposal would have let manifests
+and custom renderers add review types. It has no implementation milestone. The existing
+interface between the store and code snapshots is described in [extensibility.md](extensibility.md).
 
 ## D9: Git library
 
@@ -499,7 +487,7 @@ technically: highlighting, navigation, search and the assistant only ever needed
 file with no comparison is a file whose rows are all unchanged.
 
 **What it rules out.** Any component that needs a base to work. The index, the row model, the
-explorer, the assistant's tools and the plugin interface for the code kind all take a snapshot and
+explorer and the assistant's tools all take a snapshot and
 an optional comparison.
 
 **Proposed form.** Two selectors in the viewer's header, *at* and *compared with*, where *compared
@@ -592,10 +580,8 @@ are. Removing it removes the step between seeing something and acting on it.
 | **`c` outside a review.** There is no agent to receive the comment. | Open, with "comments while exploring" in [roadmap.md](roadmap.md#open-questions). |
 
 **What it changes elsewhere.** [D2](#d2-code-viewer) no longer needs a caret and does need fast
-hit-testing. The optional Vim mode that was under consideration is dropped. The kind interface
-gains one duty: a kind's renderer reports the target under the pointer as an anchor, so that
-commenting and asking work the same way for kinds that are not code
-([extensibility.md](extensibility.md#what-a-kind-defines)).
+hit-testing. The optional Vim mode that was under consideration is dropped. The renderer reports
+the code under the pointer as an anchor for comments and questions.
 
 **Vim mode, for the record.** An optional mode for moving a cursor with Vim's motions was first
 added as a requirement, then held for consideration, then dropped by the owner on 2026-12-11 along
@@ -713,7 +699,7 @@ a reason and still makes a mistake is corrected by the review, which is what thi
 
 **What it covers.** The MCP tool descriptions and schemas, the CLI's help text, `get_guidelines` and the default rubric,
 error and warning messages, the prompt given to a coding agent's client when Review Master starts
-one, the guidance a plugin kind ships, this repository's own `AGENTS.md`, and anything Review
+one, this repository's own `AGENTS.md`, and anything Review
 Master writes into a repository's agent instructions.
 
 **The tests a piece of guidance has to pass.**
@@ -778,10 +764,9 @@ where you have something to say and then answer the whole, not to put a yes or n
 - **No verdict on each item.** Items are checked off as read. A check-off is a reading aid and not
   a judgement.
 
-**Why it belongs in the core.** It makes a question's choices and a code review's answers the same
-thing, so the `question` kind needs nothing the core does not already have, and a plugin kind gets
-its answers without declaring a response type. It is also what [D17](#d17-agent-facing-guidance-assumes-capable-agents)
-asks for: the agent knows what it is asking and decides what to offer.
+**Why it belongs in the core.** The answer belongs to the revision you read. The viewer,
+the agent and the gate all need to agree on the offered options and the meaning of the option
+you chose. The agent decides what to offer, as in [D17](#d17-agent-facing-guidance-assumes-capable-agents).
 
 **What was added in writing it down (proposed).**
 
@@ -798,10 +783,8 @@ asks for: the agent knows what it is asking and decides what to offer.
 - The owner's sentence began "either the agent that is submitting sets what the options are" and
   did not finish the alternative. Whether you should be able to add or change a review's options
   yourself, in the UI, is open.
-- Whether an option can ask for more than a note, for example a number or a choice of its own. A
-  kind can already carry extra data in a response, so this can wait for a case that needs it.
-- Whether more than one option may be chosen. The design is one option per response until a
-  question needs more.
+- Whether an option can ask for more than a note, for example a number or a choice of its own.
+- Whether more than one option may be chosen. A response currently selects one option.
 
 ## D19: Mechanism in the core, behaviour in configuration
 
@@ -832,7 +815,7 @@ A third example came from the owner later the same day:
 
 **Why.** A default written today encodes today's way of working. If it is compiled in, the tool
 is right until habits change and then it is in the way. If it is configuration, a person whose
-habits have moved can move the tool with them, and so can a plugin or a repository. It also
+habits have moved can move the tool with them, and so can a repository. It also
 serves [D17](#d17-agent-facing-guidance-assumes-capable-agents): guidance that a person can edit
 is guidance that gets trimmed as agents improve, without waiting for a release.
 
@@ -843,10 +826,10 @@ is guidance that gets trimmed as agents improve, without waiting for a release.
 | The tools' names and fields | Every word an agent is told: instructions, descriptions, guidelines, warnings |
 | The events and their shape | Option sets, and which is the default |
 | The stored model: reviews, revisions, items, threads, options, responses | The rubric, review policy, which paths need a blocking review |
-| The kind interface | Timings, limits, thresholds, keys, layout defaults |
+| Snapshot and anchor formats | Timings, limits, thresholds, keys, layout defaults |
 
 The test for a new piece of behaviour: if two reasonable people could want it different, or if it
-describes how people work today, it is configuration. If agents, plugins and the UI all have to
+describes how people work today, it is configuration. If agents and the UI all have to
 agree on it for anything to work, it is contract.
 
 **What it costs.**
@@ -957,9 +940,9 @@ and reviewing an agent's change looked like two separate systems, and one would 
 
 **Question.** Are they two systems? If so, can they be joined, down to one state machine?
 
-**Answer.** They are one system with two optional parts: something to look at, and something asked
-of you. A code review has both. Exploring has only the first. A question has only the second. The
-picture and the table are in [overview.md](overview.md#exploring-and-reviewing-are-one-system).
+**Answer.** Both open a code snapshot in the same viewer. A review adds a request for you to
+answer. Exploring works without a request. See the
+[diagram and table](overview.md#exploring-and-reviewing-are-one-system).
 
 Most of this was already so. The viewer has no modes ([D13](#d13-a-diff-is-a-layer)). The tools
 that drive it take a repository or a review ([D20](#d20-the-viewers-tools-are-open-to-any-agent)).
@@ -1354,3 +1337,22 @@ keeps the check-off, and takes the agent's newer note and position
 - The owner has no way yet to remove one item, and an owner's item whose file is gone from a new
   revision has no defined fate. Both are tracked in issue #22.
 
+## D34: Project scope
+
+**Decision (the owner, 2026-12-12).** For now Review Master covers **code review and
+code exploration**. Other review types are outside the project. This can be reconsidered.
+
+**Why.** Asking a standalone question, reviewing a plan or judging a design decision can
+need different ways to present the work and gather an answer. The owner would consider
+separate projects for those problems.
+
+**What stays.** You can ask about code in a comment. The planned assistant can answer
+questions about the code you are looking at. A review can offer its own response choices
+([D18](#d18-the-submission-sets-the-response-options)). The same viewer opens a repository
+with or without a review, and a comparison is optional.
+
+**What changes.** The queue holds code reviews. There is no work planned for standalone
+question cards, other submission types or review plugins. This sets aside
+[D8](#d8-plugin-mechanism) and the former question and plugin milestones. Keep the
+existing store and saved reviews readable. A new abstraction needs a use in code review
+or exploration.

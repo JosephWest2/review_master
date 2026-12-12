@@ -3,16 +3,15 @@
 This document defines the things Review Master stores and the rules that govern them. It is
 independent of the technology choices.
 
-It describes the model as it applies to a code change, which is the first kind of review. The parts
-that are the same for every kind, and how other kinds plug in, are in
-[extensibility.md](extensibility.md).
+It covers reviews of code snapshots and the lists and comments you can use while
+exploring a repository. See [D34](decisions.md#d34-project-scope).
 
 ## Vocabulary
 
 | Term | Meaning |
 | --- | --- |
-| Review | One request for a human to look at something an agent did. Has a kind, a mode, a status and one or more revisions. |
-| Kind | What is being reviewed. `code` here; `question` and others later. |
+| Review | A request to read a code snapshot or comparison. Has a kind, a mode, a status and one or more revisions. |
+| Kind | The stored value is `code`. |
 | Revision | One snapshot to read and, usually, a base to compare it with. A review gets a new revision each time the agent pushes fixes. |
 | Item | An entry in the reading list: a file, optional line ranges, a priority and a note. Each revision has its own copy of the list, and an item keeps its id across them. |
 | Check-off | Your note that you have read an item. It is not a judgement on it. |
@@ -45,7 +44,7 @@ erDiagram
 
     REVIEW {
         string id
-        string kind "code, question, ..."
+        string kind "code"
         string mode "blocking or non_blocking"
         string status "pending, responded, withdrawn, closed"
         string title
@@ -400,7 +399,7 @@ choose. By default nothing is removed.
 
 ### Status
 
-Every review, of every kind, has one of four statuses. `pending` is the queue. The other three are
+Every review has one of four statuses. `pending` is the queue. The other three are
 the history, where the status is a label on the entry. What you answered is recorded with the
 response, as the option you chose.
 
@@ -493,8 +492,8 @@ In the two lists the difference is only the label. It matters to agents, and to 
 
 **No status changes because of something that happened in git.** An earlier draft
 closed a review when the daemon found its head merged into the default branch. That is removed. A
-squash or a rebase gives the merged work new commit ids, a question or a plan has no commits, and
-uncommitted work is on no branch, so the rule would have worked for some reviews and not others.
+squash or a rebase gives the merged work new commit ids. Uncommitted work is on no branch.
+The rule would have worked for only some reviews.
 With a queue and a history it also changed nothing you would see. Two things stay that are not this
 problem. A response belongs to one revision, because that revision is what you read. And
 `rvw gate` compares a commit with what Review Master recorded when someone runs it. It reads the
@@ -683,8 +682,7 @@ Events are notifications. The stored review is the truth. If a thread is resolve
 reopened, the agent sees two events and the later one wins, and reading the review always returns
 the current state.
 
-Events are named for the core, not for code: `response.set`, not "verdict". The same events carry a
-question's answer. The envelope is shown in [extensibility.md](extensibility.md#the-core-schema).
+A delivered answer produces a `response.set` event with the chosen option and any note.
 
 ### JSON in the store
 
@@ -697,27 +695,28 @@ result. For example, a submission to the core can look like this.
 
 ```json
 {
-  "kind": "plan", "scope": "app", "agent": "writer", "mode": "blocking",
-  "title": "Rollout", "summary": "Order of steps", "follows": null,
-  "payload": {"text": "Start small."}, "options": null,
-  "items": [{"id": "intro", "priority": "high", "note": "Check order", "target": {"section": 1}}]
+  "kind": "code", "scope": "app", "agent": "author", "mode": "blocking",
+  "title": "Session expiry", "summary": "Clear expired sessions", "follows": null,
+  "payload": {"head": "HEAD"}, "options": null,
+  "items": [{"id": "intro", "priority": "high", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"}}]
 }
 ```
 
 A submission receipt contains the saved revision fields plus `review_id`, `mode` and `carried`
 (an array of item ids). The receipt can include extra warnings for the submitting agent.
 The store sets `added_by` from the caller, ignoring any attribution in the input.
+This example abbreviates the saved snapshot metadata.
 
 ```json
 {
-  "revision": 1, "title": "Rollout", "summary": "Order of steps", "notes": "",
-  "payload": {"text": "Start small."}, "rules": {}, "changed": [],
-  "items": [{"id": "intro", "priority": "high", "note": "Check order", "target": {"section": 1},
+  "revision": 1, "title": "Session expiry", "summary": "Clear expired sessions", "notes": "",
+  "payload": {"head": {"requested": "HEAD"}, "base": null, "stats": null}, "rules": {}, "changed": [],
+  "items": [{"id": "intro", "priority": "high", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"},
              "added_by": {"by": "agent", "session": "s"}}],
   "default_options": true,
   "options": [{"id": "proceed", "label": "Proceed", "go_ahead": false},
               {"id": "revise", "label": "Revise", "go_ahead": false}],
-  "warnings": [{"code": "pin_failed", "message": "Attachment storage unavailable"}]
+  "warnings": []
 }
 ```
 
@@ -727,7 +726,7 @@ A check-off belongs to the human view. The following examples show each value se
 ```json
 [
   {"type": "review", "review": "rv_1", "revision": 1},
-  {"type": "scope", "scope": "app", "kind": "plan"},
+  {"type": "scope", "scope": "app", "kind": "code"},
   {"by": "human", "assistant_drafted": true, "body": "Why?", "at": 10, "draft": false},
   {"by": "agent", "session": "s", "body": "To limit risk.", "at": 20, "draft": false},
   {"at": 15, "carried": false}
@@ -747,10 +746,10 @@ anchor, current anchor and published comments. Later events use its id.
 
 ```json
 [
-  {"seq": 6, "scope": "app", "kind": "plan", "review": "rv_1", "by": "agent", "session": "s",
+  {"seq": 6, "scope": "app", "kind": "code", "review": "rv_1", "by": "agent", "session": "s",
    "at": 20, "type": "comment.added", "thread": "th_1",
    "comment": {"by": "agent", "session": "s", "body": "To limit risk.", "at": 20, "draft": false}},
-  {"seq": 7, "scope": "app", "kind": "plan", "review": "rv_1", "by": "human",
+  {"seq": 7, "scope": "app", "kind": "code", "review": "rv_1", "by": "human",
    "at": 30, "type": "thread.state_changed", "thread": "th_1", "state": "resolved", "revision": null}
 ]
 ```
@@ -761,25 +760,14 @@ and withdrawing carry just the event type alongside the envelope.
 ```json
 [
   {"type": "review.submitted", "revision": 1, "mode": "blocking"},
-  {"type": "review.amended", "revision": 1, "title": "Revised rollout"},
+  {"type": "review.amended", "revision": 1, "title": "Revised expiry check"},
   {"type": "items.added", "revision": 1, "items": ["intro"]},
-  {"type": "reading_list.set", "title": "Rollout", "items": ["intro"]},
+  {"type": "reading_list.set", "title": "Session expiry", "items": ["intro"]},
   {"type": "items.added", "items": ["next"]},
   {"type": "reading_list.removed"},
   {"type": "items.amended", "revision": 1, "lowered": ["intro"], "removed": []},
   {"type": "thread.claimed", "thread": "th_1", "claimed_by": "s"},
   {"type": "review.mode_changed", "mode": "non_blocking"},
-  {"type": "revision.added", "revision": 2, "notes": "Updated steps", "carried": ["intro"]}
+  {"type": "revision.added", "revision": 2, "notes": "Updated cutoff", "carried": ["intro"]}
 ]
 ```
-
-## Other kinds of review
-
-The project is not called "Diff Master". The same loop (an agent submits, a human reads in priority
-order, comments, and chooses an answer that flows back) applies to other things an agent
-produces: a question, a design decision, a plan, an image or a 3D model.
-
-The review core knows about reviews, items, check-offs, threads, options, responses and events. It does
-not know what a diff is. Everything on this page that mentions files, lines, hunks or commits
-belongs to the `code` kind. [extensibility.md](extensibility.md) describes the boundary, the
-kinds that are planned, and how users can add their own.

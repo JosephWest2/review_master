@@ -25,7 +25,7 @@ reaches an agent. Each tool is also a command, listed under
   already have the code.
 - **Calls that create something accept an optional idempotency key** (`key`). Repeating a call
   with its key after a lost response returns the thing that was already created. This applies to `submit_review`,
-  `submit_revision`, `reply_to_thread`, changes to reading lists and the tools for other kinds.
+  `submit_revision`, `reply_to_thread` and changes to reading lists.
 - **State is the truth, events are notifications.** `get_review` always returns the current state.
   An agent that lost its cursor loses nothing: a wait without one starts each review from its
   beginning.
@@ -147,10 +147,6 @@ filesystem root and the home directory itself are refused.
 Two planned tools read and change settings, so that you can adjust Review Master by asking an agent:
 `find_settings` and `change_settings`. See
 [configuration.md](configuration.md#the-mcp-tools).
-
-Planned with other kinds of review, and described in
-[extensibility.md](extensibility.md#what-agents-call): `ask_question`, `record_decision`,
-`submit_plan`, `list_kinds` and a generic `submit`.
 
 Three planned tools let any agent work with the window you have open, whether or not there is a review:
 
@@ -394,7 +390,7 @@ Four things make a link dependable:
 The call returns as soon as there is a matching event the agent has not been given, or when the
 wait runs out.
 
-- `reviews` takes several ids, so an agent can wait on a code review and a question together.
+- `reviews` takes several ids, so an agent can wait on several code reviews at once.
   `session` can be given instead, meaning everything that session submitted.
 - `until` chooses what wakes the agent. `actionable` (the default) means anything the agent may
   need to act on, and anything that changes whether it should go on waiting: a thread or comment
@@ -485,8 +481,8 @@ When the response arrives, the event carries all of it.
 beside it shows a later `latest_revision` with no response, and the review is still waiting
 ([an example](review-model.md#two-revisions-step-by-step)).
 
-The `anchor` has the same three parts for every kind of review: a text `summary`, an optional
-`quote`, and `data` whose shape the kind defines.
+An `anchor` carries a text `summary`, an optional `quote` and `data` describing the location
+in the code.
 
 The caller's session is independent of the optional session being watched. The whole wait
 counts as activity for claims held by the caller.

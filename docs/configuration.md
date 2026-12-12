@@ -280,7 +280,7 @@ assistant answers, each option carrying its own piece of prompt. There are none 
 [assistant.md](assistant.md#selectors-your-own-switches-for-how-it-answers).
 
 **What is not configurable.** The mechanisms: the tools' names and fields, the events, the stored
-model of reviews, threads and responses. Those are the contract that agents, plugins and the UI
+model of reviews, threads and responses. Those are the contract that agents and the UI
 share, and they change by version, not by setting. The line between the two is in
 [D19](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration).
 
@@ -295,12 +295,6 @@ The page is small on purpose.
 - The recent change history, with who made each change and an undo.
 
 Everything else is reached by search, or by asking.
-
-## Plugins
-
-A kind added by a plugin declares its settings in its manifest. They join the registry under the
-plugin's name and get the same search, commands, tools, validation and page as built-in settings.
-See [extensibility.md](extensibility.md#plugins).
 
 ## Stability
 

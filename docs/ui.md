@@ -1,8 +1,8 @@
 # User interface
 
-The UI has one job: get you through a review quickly and with confidence. It is read-only, and it
-is not an editor: there is no text cursor. You point at code and press a key. This document
-describes the layout and the interactions. Visual design comes later.
+The same viewer opens a repository or a code review. You point at code and press a key.
+The launcher lists repositories and code reviews. Standalone questions and other kinds of
+review are outside the project for now ([D34](decisions.md#d34-project-scope)).
 
 ## Principles
 
@@ -84,7 +84,7 @@ queue. Answered, closed and withdrawn reviews are folded under **Resolved** at t
 Unfold them to see what you chose and reopen a review as you left it. You can resolve a
 review yourself by closing it. A new revision returns the review to the queue. See
 [D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes) and
-[queue and history](review-model.md#queue-and-history). A blocking review or a question
+[queue and history](review-model.md#queue-and-history). A blocking review
 triggers a desktop notification.
 
 ### One viewer, with or without a diff
@@ -523,9 +523,7 @@ A question box only ever asks the assistant
 agent that submitted the change why something was done the way it was, write a comment with `c`.
 It is answered when that agent next reads its feedback.
 
-Two things here are called a question, and they go to different places. `q` asks the built-in
-assistant and is answered now. A *question review* is an agent asking you
-([extensibility.md](extensibility.md#the-kinds-planned)).
+Questions about code stay in their conversation. Asking one leaves the review queue unchanged.
 
 ### The chat panel
 
@@ -554,7 +552,7 @@ chat instead of in a box
 ## Voice
 
 Every text field accepts dictation: the comment blurb, the question blurb, the assistant chat,
-answer boxes. Hold the voice key and speak, and the text appears as you talk. In the chat and in a
+and response notes. Hold the voice key and speak, and the text appears as you talk. In the chat and in a
 question blurb, releasing the key sends the message. With the pointer on code and no field open,
 holding the voice key asks about the target, so "show me where this is used" needs no typing and
 no other key. A speech provider is chosen automatically for the platform. See

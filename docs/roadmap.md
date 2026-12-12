@@ -1,7 +1,8 @@
 # Roadmap
 
-The order is: test the riskiest assumptions with four throwaway spikes, then build the code review
-loop in milestones that each end in something usable.
+GitHub issue #1 tracks the MVP. It brings the first three milestones together
+and measures the choices in the working product. The spike descriptions below record the
+questions those measurements should answer.
 
 ```mermaid
 flowchart LR
@@ -11,19 +12,20 @@ flowchart LR
     s4["Spike 4<br/>lifecycle"] --> m1
     m1["M1<br/>read a change"] --> m2["M2<br/>navigate and comment"]
     m2 --> m3["M3<br/>blocking reviews"]
-    m3 --> m4["M4<br/>questions"]
     m2 --> m5["M5<br/>assistant and voice"]
-    m4 --> m6["M6<br/>precision and packaging"]
+    m3 --> m6["M6<br/>precision and packaging"]
     m5 --> m6
-    m6 --> m7["M7<br/>plugins"]
 ```
 
-M5 depends only on M2. It is listed after M3 and M4 because the review loop is the product, but it
-can be built alongside them or moved ahead.
+M5 can follow M2 independently of M3. The numbers stay stable so existing references
+still work. M4 (standalone questions) and M7 (review plugins) have been taken off the
+roadmap. The project covers code review and exploration for now
+([D34](decisions.md#d34-project-scope)).
 
 ## Spikes
 
-Each spike answers a question with a measurement. The code is thrown away.
+These were originally proposed as throwaway spikes. The MVP uses the same questions
+to guide measurements of the implementation.
 
 ### Spike 1: navigation without a language server
 
@@ -158,9 +160,8 @@ A non-blocking review, end to end.
   for a confirmation. Nothing reads a tunable constant from anywhere else. The server's
   instructions, the tool descriptions and the guidelines are served from the registry from the
   start, with `rvw guidance show`.
-- The core schema and the kind interface exist from the first commit, with `code` as the only
-  implementation. Before the schema is fixed, the interface is written out on paper for `question`
-  and `plan`, to catch assumptions about code early.
+- The store handles reviews and repository reading lists. The code layer pins the
+  snapshots and prepares the items and anchors.
 
 **Done when** on a machine with no toolchains installed, an agent can submit a real 20-file change
 with no configuration beyond `rvw install`, and the owner can read it faster than in their current
@@ -209,15 +210,6 @@ built with the MVP.
 **Done when** a change goes from submission through a request for changes to a go-ahead with the agent
 waiting the whole time and no manual relay.
 
-### M4: questions
-
-- The `question` kind and `ask_question`.
-- The attachment store.
-- Whatever the core needed changing to support a second kind, changed.
-
-**Done when** an agent in a long session asks a question through Review Master and continues on the
-answer.
-
 ### M5: assistant and voice
 
 - The provider interface, with the Anthropic and OpenAI-compatible APIs.
@@ -247,13 +239,6 @@ reading it in an editor.
 - Moved-block detection, suggested changes in comments.
 - Signed installers and updates for the Electron shell.
 - Callbacks for orchestrators.
-
-### M7: plugins
-
-- Declarative kinds: manifests, the standard blocks, `list_kinds`, `submit`.
-- The `plan` kind, with text anchors and revisions, as the real test that the core is not tied to
-  code. The `decision` kind.
-- Renderer plugins and their message API, with a 3D model viewer as the first one.
 
 ## Open questions
 

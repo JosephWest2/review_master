@@ -533,12 +533,6 @@ context the assistant already gets. The daemon can already snapshot a working tr
 
 See [decisions.md](decisions.md#d14-changing-code-from-inside-review-master).
 
-## Other kinds
-
-The assistant's read tools come from the kind being reviewed. The tools above are the ones
-`code` provides. A kind added later can provide its own, and the chat panel, the location
-list and the checks stay the same. See [extensibility.md](extensibility.md).
-
 ## Open points
 
 - For each coding agent, whether its terms allow another tool to run its client this way, and

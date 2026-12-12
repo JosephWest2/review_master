@@ -1,7 +1,8 @@
 # Review Master
 
 Review Master is being built. The documents under `docs/` are the design and the source of truth
-for behaviour. Start with `docs/overview.md`.
+for behaviour. Start with `docs/overview.md`. The project covers reviewing and exploring code.
+Standalone questions, decisions, plans and other review types are out of scope for now (D34).
 
 ## Building it
 
@@ -111,13 +112,14 @@ starts Vite after the first build.
   `stateDiagram-v2` and `erDiagram`, and check every block renders before committing:
   `scripts/check-diagrams`.
 - Keep the documents consistent with each other. A change to the review model usually touches
-  `docs/review-model.md`, `docs/mcp-api.md` and `docs/extensibility.md`.
+  `docs/review-model.md`, `docs/mcp-api.md` and `docs/ui.md`.
 - The unit is a snapshot of the code, and a comparison is optional. Nothing in the viewer, the
   index or the assistant may assume a diff exists. See D13 in `docs/decisions.md`.
 - The answers a review offers are set by its submission. Do not build anything around a fixed
   pair such as accept and reject, or around a verdict on each file. See D18 in
   `docs/decisions.md`.
-- The review core must stay independent of any one kind of review. See the rules at the end of
+- Keep the existing boundary between the review store and Git when it helps with code reviews.
+  Design new interfaces around actual code review and exploration needs. See D34 and
   `docs/extensibility.md`.
 - Everything works with no configuration. A change that adds a required setting, a required
   install or a first-run question needs a default that removes it. See `docs/zero-setup.md`.
