@@ -56,7 +56,9 @@ describes the layout and the interactions. Visual design comes later.
 - **Right panel.** It can be put away, and so can the left panel. It is where you talk to the
   assistant, including asking it to write a reading list. The note for the open file and the
   summary of the whole review need a place too, in the panel or elsewhere
-  ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). It holds no list of the threads
+  ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
+  wrote, or the pull request's description when the review was opened from a pull request
+  ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)). It holds no list of the threads
   or annotations in a file. The [symbols list](#finding-things) opens here when asked for.
 - **Location list.** A panel that opens along the bottom when something produces a set of places:
   find-references, a search in all files, or the assistant.

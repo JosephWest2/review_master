@@ -350,6 +350,9 @@ goes ahead of it.
 **Designed for, built later**
 
 - More kinds of review: a decision the agent made, a plan or document.
+- Reviewing a pull request: opening one as a review, with its description as the summary
+  ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)).
+  Review Master still hosts nothing.
 - Plugins, so that users can add kinds, including ones with their own view such as a 3D model
   viewer. See [extensibility.md](extensibility.md#plugins).
 - Under consideration, not a requirement: asking an agent for a change from inside Review Master

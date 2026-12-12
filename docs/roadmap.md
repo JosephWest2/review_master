@@ -268,5 +268,5 @@ These do not block the spikes. Each needs an answer before the milestone named.
 | **Retention.** A history entry keeps its pinned commits for as long as it exists, and by default nothing is removed ([D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)). Is a default age limit wanted? | M3 |
 | **Assistant history.** Are conversations kept with the review, and for how long? | M5 |
 | **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M5 |
-| **A hosting service.** Should a review be able to mirror its threads to a pull request, and should approvals be exportable for hosted CI? | After M6 |
+| **A hosting service.** Reading a pull request into a review is wanted ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)). Should a review be able to mirror its threads to a pull request, and should approvals be exportable for hosted CI? | After M6 |
 | **Several reviewers.** The model assumes one human. Is that permanent? | M7 |
