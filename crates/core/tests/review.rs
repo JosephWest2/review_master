@@ -13,6 +13,8 @@ struct Sample {
     prepares: AtomicI64,
     entered: tokio::sync::Notify,
     pause: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    pause_items: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    number_ids: AtomicBool,
     fail_pin: AtomicBool,
     pin_calls: AtomicI64,
     pinned: tokio::sync::Notify,
@@ -92,13 +94,38 @@ impl Kind for Sample {
         source: ItemSource<'_>,
         items: &mut [Item],
     ) -> Result<ItemChanges> {
+        let pause = self.pause_items.lock().unwrap().take();
+        if let Some(pause) = pause {
+            self.entered.notify_one();
+            pause.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let existing = match source {
+            ItemSource::Addition(existing) => existing,
+            _ => &[],
+        };
+        let mut used: std::collections::BTreeSet<_> = existing
+            .iter()
+            .chain(items.iter())
+            .map(|i| i.id.clone())
+            .collect();
+        let mut next = 1;
         let mut result = ItemChanges::default();
-        for item in items {
+        for item in items.iter_mut() {
             let Some(target) = item.target.as_str() else {
                 return Err(Error::Invalid("Invalid target".into()));
             };
             if item.id.is_empty() {
-                item.id = format!("item-{target}");
+                if self.number_ids.load(Ordering::SeqCst) {
+                    loop {
+                        item.id = format!("it_{next}");
+                        next += 1;
+                        if used.insert(item.id.clone()) {
+                            break;
+                        }
+                    }
+                } else {
+                    item.id = format!("item-{target}");
+                }
             }
             if matches!(source, ItemSource::Inherited(_))
                 && let Some(new) = revision.and_then(|r| r.payload["changed"].get(&item.id))
@@ -107,7 +134,9 @@ impl Kind for Sample {
                 result.changed.insert(item.id.clone());
             }
         }
-        if revision.is_some_and(|r| r.payload == "partial") {
+        if revision.is_some_and(|r| r.payload == "partial")
+            && !items.iter().any(|i| i.target == "time.rs")
+        {
             result
                 .warnings
                 .push(json!({"code":"unlisted_changes","paths":["time.rs"]}));
@@ -2816,7 +2845,8 @@ async fn an_append_during_revision_preparation_is_mapped_and_checked_like_submit
     let mut replacement = next(id);
     replacement.items = Some(vec![]);
     let result = db.revise("s".into(), None, replacement).await.unwrap();
-    assert!(result.revision.items.is_empty());
+    assert_eq!(result.revision.items.len(), 1);
+    assert_eq!(result.revision.items[0].id, "late");
     assert_eq!(db.view(id, Some(1)).await.unwrap().revision.items.len(), 2);
 }
 
@@ -2899,14 +2929,19 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     db.check_list_item("example".into(), "a".into(), true)
         .await
         .unwrap();
+    db.check_list_item("example".into(), "b".into(), true)
+        .await
+        .unwrap();
     let mut replacement = reading_list();
     replacement.title = "New".into();
     db.set_reading_list("other".into(), None, replacement)
         .await
         .unwrap();
     let view = db.list_view("example".into()).await.unwrap();
-    assert!(view.checks.is_empty());
+    assert_eq!(json!(view.checks), json!({"b":{"at":0,"carried":false}}));
     assert_eq!(view.list.items.len(), 1);
+    assert_eq!(view.list.items[0].id, "b");
+    assert_eq!(json!(view.list.items[0].added_by), json!({"by":"human"}));
     assert_eq!(view.list.title, "New");
     db.add_items(
         Some("other".into()),
@@ -2920,8 +2955,13 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
         db.reading_list("example".into()).await.unwrap().items.len(),
         1
     );
+    assert!(matches!(
+        db.remove_reading_list("s".into(), None, "example".into())
+            .await,
+        Err(Error::Conflict(Conflict::ReaderItems))
+    ));
     for _ in 0..2 {
-        db.remove_reading_list("s".into(), Some("remove".into()), "example".into())
+        db.remove_own_reading_list(Some("remove".into()), "example".into())
             .await
             .unwrap();
     }
@@ -2948,8 +2988,8 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
             {"seq":1,"scope":"example","review":null,"kind":"sample","by":"agent","session":"s","at":0,"type":"reading_list.set","title":"Time","items":["a"]},
             {"seq":2,"scope":"example","review":null,"kind":"sample","by":"human","at":0,"type":"items.added","items":["b"]},
             {"seq":3,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"items.added","items":["c"]},
-            {"seq":4,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"reading_list.set","title":"New","items":["a"]},
-            {"seq":5,"scope":"example","review":null,"kind":"sample","by":"agent","session":"s","at":0,"type":"reading_list.removed"}
+            {"seq":4,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"reading_list.set","title":"New","items":["b"]},
+            {"seq":5,"scope":"example","review":null,"kind":"sample","by":"human","at":0,"type":"reading_list.removed"}
         ])
     );
 }
@@ -3067,4 +3107,418 @@ async fn replacement_after_a_clock_step_does_not_inherit_a_failed_delivery() {
     sql.execute_batch("DROP TRIGGER fail_due").unwrap();
     clock.advance(15_000);
     assert_eq!(db.get(id).await.unwrap().status, Status::Responded);
+}
+
+async fn list_store() -> (Store, Arc<Sample>) {
+    let kind = Arc::new(Sample::default());
+    kind.number_ids.store(true, Ordering::SeqCst);
+    let db = Store::open(":memory:", vec![kind.clone()], Settings::default())
+        .await
+        .unwrap();
+    (db, kind)
+}
+
+async fn pause_items<T: Send + 'static>(
+    kind: &Sample,
+    work: impl Future<Output = T> + Send + 'static,
+) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<T>) {
+    let (release, pause) = std::sync::mpsc::channel();
+    *kind.pause_items.lock().unwrap() = Some(pause);
+    let task = tokio::spawn(work);
+    tokio::time::timeout(Duration::from_secs(5), kind.entered.notified())
+        .await
+        .expect("item preparation did not start");
+    (release, task)
+}
+
+#[tokio::test]
+async fn addition_refuses_a_replaced_or_removed_repository_list() {
+    for action in ["replace", "remove", "recreate"] {
+        let (db, kind) = list_store().await;
+        db.set_reading_list("s".into(), None, reading_list())
+            .await
+            .unwrap();
+        let worker = db.clone();
+        let (release, task) = pause_items(&kind, async move {
+            worker
+                .add_items(None, None, repo_target(), vec![extra("late")])
+                .await
+        })
+        .await;
+        if action != "replace" {
+            db.remove_reading_list("s".into(), None, "example".into())
+                .await
+                .unwrap();
+        }
+        if action != "remove" {
+            // Even an identical replacement is a different list.
+            db.set_reading_list("other".into(), None, reading_list())
+                .await
+                .unwrap();
+        }
+        release.send(()).unwrap();
+        assert!(
+            matches!(
+                task.await.unwrap(),
+                Err(Error::Conflict(Conflict::StaleList))
+            ),
+            "{action}"
+        );
+        if action != "remove" {
+            assert_eq!(
+                db.reading_list("example".into()).await.unwrap().items.len(),
+                1
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn addition_rechecks_the_review_revision_at_commit() {
+    let (db, kind) = list_store().await;
+    let id = submit(&db, "a").await;
+    let worker = db.clone();
+    let (release, task) = pause_items(&kind, async move {
+        worker
+            .add_items(None, None, on_review(id), vec![extra("late")])
+            .await
+    })
+    .await;
+    db.revise("s".into(), None, next(id)).await.unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(Error::Conflict(Conflict::Stale(_)))
+    ));
+    assert_eq!(db.view(id, Some(1)).await.unwrap().revision.items.len(), 1);
+}
+
+#[tokio::test]
+async fn amendment_refuses_an_intervening_unread_addition() {
+    let (db, kind) = list_store().await;
+    let id = submit(&db, "a").await;
+    let worker = db.clone();
+    let (release, task) = pause_items(&kind, async move {
+        let mut edit = amendment(id);
+        edit.items = Some(vec![]);
+        worker.amend("s".into(), None, edit).await
+    })
+    .await;
+    db.add_items(None, None, on_review(id), vec![extra("late")])
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(Error::Conflict(Conflict::Stale(_)))
+    ));
+    assert_eq!(
+        db.view(id, None).await.unwrap().revision.items[1].id,
+        "late"
+    );
+    assert_eq!(
+        names(&poll(&db, id, Until::Any).await),
+        ["review.submitted", "items.added"]
+    );
+}
+
+#[tokio::test]
+async fn repository_addition_numbers_after_existing_items() {
+    let (db, _) = list_store().await;
+    let mut list = reading_list();
+    list.items[0].id.clear();
+    db.set_reading_list("s".into(), None, list).await.unwrap();
+    let added = db
+        .add_items(None, None, repo_target(), vec![extra("")])
+        .await
+        .unwrap();
+    assert_eq!(added[0].id, "it_2");
+}
+
+async fn concurrent_additions(first: &'static str, second: &str) {
+    let (db, kind) = list_store().await;
+    let id = submit(&db, "a").await;
+    let worker = db.clone();
+    let (release, task) = pause_items(&kind, async move {
+        worker
+            .add_items(
+                Some("first".into()),
+                None,
+                on_review(id),
+                vec![extra(first)],
+            )
+            .await
+    })
+    .await;
+    db.add_items(
+        Some("second".into()),
+        None,
+        on_review(id),
+        vec![extra(second)],
+    )
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+    let result = task.await.unwrap();
+    if first.is_empty() && matches!(result, Err(Error::Conflict(Conflict::Stale(_)))) {
+        db.add_items(
+            Some("first".into()),
+            None,
+            on_review(id),
+            vec![extra(first)],
+        )
+        .await
+        .unwrap();
+    } else {
+        result.unwrap();
+    }
+    let items = db.view(id, None).await.unwrap().revision.items;
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[1].id, if second.is_empty() { "it_2" } else { second });
+    assert_eq!(items[2].id, if first.is_empty() { "it_3" } else { first });
+    assert_eq!(
+        json!(items[1].added_by),
+        json!({"by":"agent","session":"second"})
+    );
+    assert_eq!(
+        json!(items[2].added_by),
+        json!({"by":"agent","session":"first"})
+    );
+}
+
+#[tokio::test]
+async fn concurrent_additions_with_generated_ids() {
+    concurrent_additions("", "").await;
+}
+
+#[tokio::test]
+async fn concurrent_additions_with_distinct_explicit_ids() {
+    concurrent_additions("one", "two").await;
+}
+
+fn reader_pair() -> Vec<Item> {
+    let mut other = extra("other");
+    other.target = json!("context.rs");
+    vec![extra("mine"), other]
+}
+
+fn replacement_items() -> Vec<Item> {
+    let mut same_target = extra("agent-id");
+    same_target.note = "Follow the new call site".into();
+    vec![same_target]
+}
+
+fn assert_reader_items(items: &[Item]) {
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].id, "mine");
+    assert_eq!(items[0].note, "Follow the new call site");
+    assert_eq!(items[1].id, "other");
+    for item in items {
+        assert_eq!(json!(item.added_by), json!({"by":"human"}));
+    }
+}
+
+#[tokio::test]
+async fn explicit_review_lists_keep_reader_targets_and_progress() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    db.add_items(None, None, on_review(id), reader_pair())
+        .await
+        .unwrap();
+    for item in ["mine", "other"] {
+        db.check(id, 1, item.into(), true).await.unwrap();
+    }
+    let mut edit = amendment(id);
+    let mut stolen = extra("mine");
+    stolen.target = json!("unrelated.rs");
+    edit.items = Some(vec![stolen]);
+    assert!(matches!(
+        db.amend("s".into(), None, edit.clone()).await,
+        Err(Error::Conflict(Conflict::ReaderItems))
+    ));
+    edit.items = Some(replacement_items());
+    let result = db.amend("s".into(), None, edit).await.unwrap();
+    assert_reader_items(&result.revision.items);
+    assert_eq!(db.view(id, None).await.unwrap().checks.len(), 2);
+
+    let mut revision = next(id);
+    let mut replacement = replacement_items();
+    replacement[0].note = "Updated on revision two".into();
+    revision.items = Some(replacement);
+    let result = db.revise("s".into(), None, revision).await.unwrap();
+    assert_eq!(result.revision.items.len(), 2);
+    assert_eq!(result.revision.items[0].note, "Updated on revision two");
+    assert!(
+        result
+            .revision
+            .items
+            .iter()
+            .all(|i| matches!(i.added_by, Some(Author::Human { .. })))
+    );
+    assert_eq!(result.carried, ["mine", "other"]);
+
+    // Even with an explicit empty list the kind maps reader targets. Only
+    // a content change resets a surviving check-off.
+    let mut revision = next(id);
+    revision.items = Some(vec![]);
+    revision.payload = json!({"identity":"new","changed":{"other":"moved.rs"}});
+    let result = db.revise("s".into(), None, revision).await.unwrap();
+    assert_eq!(result.revision.items[1].target, "moved.rs");
+    assert_eq!(result.carried, ["mine"]);
+}
+
+#[tokio::test]
+async fn explicit_repository_list_keeps_reader_targets_and_progress() {
+    let db = Clock::default().memory().await;
+    let mut list = reading_list();
+    list.items[0].target = json!("old.rs");
+    db.set_reading_list("s".into(), None, list.clone())
+        .await
+        .unwrap();
+    db.add_items(None, None, repo_target(), reader_pair())
+        .await
+        .unwrap();
+    for item in ["a", "mine", "other"] {
+        db.check_list_item("example".into(), item.into(), true)
+            .await
+            .unwrap();
+    }
+    list.items = replacement_items();
+    let result = db.set_reading_list("s".into(), None, list).await.unwrap();
+    assert_reader_items(&result.items);
+    let view = db.list_view("example".into()).await.unwrap();
+    assert_eq!(view.checks.keys().collect::<Vec<_>>(), ["mine", "other"]);
+}
+
+#[tokio::test]
+async fn explicit_replacements_refuse_intervening_reader_additions() {
+    let (db, kind) = list_store().await;
+    let id = submit(&db, "a").await;
+    let worker = db.clone();
+    let (release, task) = pause_items(&kind, async move {
+        let mut revision = next(id);
+        revision.items = Some(vec![]);
+        worker.revise("s".into(), None, revision).await
+    })
+    .await;
+    db.add_items(None, None, on_review(id), reader_pair())
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(Error::Conflict(Conflict::Stale(_)))
+    ));
+
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    let worker = db.clone();
+    let (release, task) = pause_items(&kind, async move {
+        worker
+            .set_reading_list("s".into(), None, reading_list())
+            .await
+    })
+    .await;
+    db.add_items(None, None, repo_target(), reader_pair())
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(Error::Conflict(Conflict::StaleList))
+    ));
+    assert_eq!(
+        db.list_view("example".into())
+            .await
+            .unwrap()
+            .list
+            .items
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn reader_keys_replay_separately_from_agent_sessions() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    let key = Some("key".to_owned());
+    for _ in 0..2 {
+        let items = db
+            .add_items(None, key.clone(), on_review(id), vec![extra("mine")])
+            .await
+            .unwrap();
+        assert_eq!(json!(items[0].added_by), json!({"by":"human"}));
+        db.add_items(
+            Some("human".into()),
+            key.clone(),
+            on_review(id),
+            vec![extra("agent")],
+        )
+        .await
+        .unwrap();
+    }
+    assert!(matches!(
+        db.add_items(None, key.clone(), on_review(id), vec![extra("other")])
+            .await,
+        Err(Error::KeyConflict)
+    ));
+    assert!(matches!(
+        db.add_items(Some(String::new()), key, on_review(id), vec![extra("mine")])
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(
+        names(&poll(&db, id, Until::Any).await),
+        ["review.submitted", "items.added", "items.added"]
+    );
+}
+
+#[tokio::test]
+async fn amendments_replace_saved_coverage_advice_without_losing_pin_warnings() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let kind = Arc::new(Sample::default());
+    kind.fail_pin.store(true, Ordering::SeqCst);
+    let db = Store::open(
+        file.path(),
+        vec![kind],
+        Settings {
+            clock: Arc::new(|| 0),
+            ..Settings::default()
+        },
+    )
+    .await
+    .unwrap();
+    let id = submit(&db, "partial").await;
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    let saved = || {
+        sql.query_row(
+            "SELECT json_extract(document,'$.warnings') FROM revisions WHERE review=? AND number=1",
+            [id],
+            |row| row.get::<_, Value>(0),
+        )
+        .unwrap()
+    };
+    let mut edit = amendment(id);
+    edit.items = Some(vec![]);
+    let warned = db
+        .amend("s".into(), Some("edit".into()), edit.clone())
+        .await
+        .unwrap();
+    let warnings = warned.revision.warnings;
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(warnings[0]["code"], "pin_failed");
+    assert_eq!(warnings[1]["code"], "unlisted_changes");
+    assert_eq!(saved(), json!(warnings));
+    let mut covered = amendment(id);
+    covered.items = Some(vec![extra("clock")]);
+    let result = db.amend("s".into(), None, covered).await.unwrap();
+    assert_eq!(result.revision.warnings, [warnings[0].clone()]);
+    assert_eq!(saved(), json!([warnings[0]]));
+    let replay = db
+        .amend("s".into(), Some("edit".into()), edit)
+        .await
+        .unwrap();
+    assert_eq!(replay.revision.warnings, warnings);
 }

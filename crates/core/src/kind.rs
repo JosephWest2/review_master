@@ -25,6 +25,9 @@ pub struct Prepared {
 /// can still reuse ids, so the kind compares their contents for check-offs.
 pub enum ItemSource<'a> {
     New,
+    /// Existing list, including standalone items. Reserve its ids when
+    /// assigning new ones. Only the additions appear in the mutable slice.
+    Addition(&'a [Item]),
     Replacement(&'a Revision),
     Inherited(&'a Revision),
 }
@@ -33,7 +36,7 @@ pub enum ItemSource<'a> {
 pub struct ItemChanges {
     /// Stable ids whose content changed, whether previously read or unread.
     pub changed: BTreeSet<String>,
-    /// Advice for the submitting agent only, never stored in a revision.
+    /// Advice for the submitting agent only, omitted from shared views.
     pub warnings: Vec<Value>,
 }
 

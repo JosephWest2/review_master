@@ -97,6 +97,10 @@ pub enum Precondition {
 pub enum Conflict {
     #[error("The review changed during the operation")]
     Stale(Box<Summary>),
+    #[error("The repository reading list changed during the operation")]
+    StaleList,
+    #[error("Only the reader can remove their own items")]
+    ReaderItems,
     #[error("Review has ended")]
     Ended,
     #[error("That revision already has an answer")]
@@ -347,6 +351,21 @@ impl Call {
         key: Option<String>,
         input: &impl Serialize,
     ) -> Result<Self> {
+        Self::with_caller(Some(session), tool, key, input)
+    }
+
+    fn with_caller(
+        session: Option<String>,
+        tool: &'static str,
+        key: Option<String>,
+        input: &impl Serialize,
+    ) -> Result<Self> {
+        // The empty session is reserved for the reader's keys. It never
+        // participates in agent claims or heartbeats.
+        if session.as_ref().is_some_and(|s| s.trim().is_empty()) {
+            return Err(Error::Invalid("A session is required".into()));
+        }
+        let session = session.unwrap_or_default();
         if key.as_ref().is_some_and(|k| k.trim().is_empty()) {
             return Err(Error::Invalid(
                 "Omit the key or give it a nonempty name".into(),
@@ -366,17 +385,27 @@ impl Call {
     }
 
     fn author(&self) -> Author {
+        if self.session.is_empty() {
+            return Author::Human {
+                assistant_drafted: false,
+            };
+        }
         Author::Agent {
             session: self.session.clone(),
         }
     }
 
     fn actor(&self) -> String {
+        if self.session.is_empty() {
+            return "human".into();
+        }
         format!("agent:{}", self.session)
     }
 
     fn replay<T: DeserializeOwned>(&self, db: &Db) -> Result<Option<T>> {
-        db.touch(&self.session)?;
+        if !self.session.is_empty() {
+            db.touch(&self.session)?;
+        }
         let Some(key) = &self.key else {
             return Ok(None);
         };
@@ -636,6 +665,57 @@ mod tests {
                 db.deliveries.insert(42, Backoff::default());
                 db.expire()?;
                 assert_eq!(db.next_deadline()?, None);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_claim_expiry_schedules_a_future_wakeup() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        store
+            .dispatch(|db| {
+                db.sql.execute_batch(
+                    "INSERT INTO threads(scope,kind,intent,state,original,claimed_by,expires)
+                     VALUES('x','x','x','x','x','s',0);
+                     CREATE TRIGGER fail_expiry BEFORE UPDATE OF claimed_by ON threads
+                     BEGIN SELECT RAISE(ABORT,'fault'); END;",
+                )?;
+                db.expire()?;
+                assert!(db.claim_retry.next > db.now);
+                assert_eq!(db.next_deadline()?, Some(db.claim_retry.next));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn timer_error_runs_effects_before_the_next_job() {
+        let store = Store::open(":memory:", vec![], Settings::default())
+            .await
+            .unwrap();
+        let reply = store
+            .dispatch(|db| {
+                // Fail the deadline query after the job. An unregistered kind
+                // makes cleanup finish synchronously in the same worker turn.
+                db.sql.execute_batch(
+                    "INSERT INTO removed VALUES(42,'s','gone','scope');
+                     DROP TABLE responses;",
+                )?;
+                Ok(db.enqueue_cleanup(42))
+            })
+            .await
+            .unwrap();
+        store
+            .dispatch(move |_| {
+                assert_eq!(
+                    reply.borrow().as_ref().unwrap()["code"],
+                    "cleanup_abandoned"
+                );
                 Ok(())
             })
             .await

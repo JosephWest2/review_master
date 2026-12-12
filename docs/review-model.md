@@ -185,10 +185,18 @@ You can add items yourself in the viewer or with your own tools. The submitting 
 other agent session can do the same with [`add_items`](mcp-api.md#add_items) or `rvw add-items`.
 An addition names the latest revision and appends to its list. Each item records who added it.
 You can still add to a review after answering it, up to withdrawal or closure. Adding items leaves
-the answer and status alone and lets a revision already in preparation continue.
+the answer and status alone.
 
-The code kind can check coverage to warn the submitting agent in the submission result. A file
-item covers the whole file, including a mode change, rename, binary change or empty file. A
+*(Proposed.)* Only you can remove an item you added. When an agent amends a list or supplies
+one for a new revision, it replaces the items agents added. Your items stay on the list with
+their check-offs. If the agent names the same target, the list shows one entry at the agent's
+chosen position, with the new note and priority. It keeps your id and shows you as the author.
+Your other items follow in their previous order. Check-offs still follow the content when the
+subject changes.
+
+The code kind can check coverage on submission, revision and amendment. An amendment with
+a list replaces the advice saved for that revision. Only the caller sees it in the result.
+A file item covers the whole file, including a mode change, rename, binary change or empty file. A
 range covers only the changed lines inside it. A single line inside a large addition leaves the
 other lines uncovered. An unchanged file or range is valid context. Coverage creates no items,
 reader warnings or counts.
@@ -200,10 +208,14 @@ titled reading list without submitting a review. Like a standalone thread, the l
 events belong to the repository. It has the same items and private check-offs as a review list.
 It has no status, response, queue entry or history entry.
 
-Each repository has room for one current list. You or any agent can add to it. An agent can
-replace the title and all items together, starting with every item unread, or remove the list.
-Both operations discard the old check-offs and keep past events. A missing list must be set
-before anyone can append to it.
+Each repository has room for one current list. You or any agent can add to it. A missing
+list must be set before anyone can append to it. An addition prepared for a list that has
+since been replaced or removed fails as stale.
+
+*(Proposed.)* The same ownership rule applies here. An agent can replace the title and the
+items agents added. Those items start unread. Yours keep their check-offs. You can remove
+the whole list, and an agent can remove it if it has no items of yours. Removal discards the
+list and its check-offs. Past events remain available.
 
 ## Priorities and the rubric
 
@@ -573,8 +585,10 @@ Your work carries forward by content, not by position:
 
 - **Items.** Each revision has its own copy. Omitting the list carries forward every item,
   including additions made while the revision was being prepared. The kind maps ranges to
-  the new head. An explicit list replaces the whole list, even if empty. Items that keep their
-  ids keep their authors. The earlier revision keeps its list as it was.
+  the new head. An explicit list replaces the agents' items, even if empty, and keeps
+  [your additions](#who-chooses-the-list) *(proposed)*. If an addition arrives while the
+  agent's replacement is being prepared, the caller gets a stale result and can try again.
+  Items that keep their ids keep their authors. The earlier revision keeps its list as it was.
 - **Check-offs.** A check-off carries over when everything the item pointed at is the same in the
   new revision. For changed lines that means the same removed lines and the same added lines, and
   for a change to a file as a whole it means the same change. For lines that were not changed (a

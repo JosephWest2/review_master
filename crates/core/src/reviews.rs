@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::ControlFlow::{Break, Continue},
 };
 
@@ -123,8 +123,8 @@ impl Store {
                     ],
                 )?;
                 attribute(&mut revision.items, &[], &call.author());
+                revision.warnings = warnings;
                 db.insert_revision(id, &revision, &storage)?;
-                revision.warnings.extend(warnings);
                 db.event(
                     id,
                     &call.actor(),
@@ -289,6 +289,7 @@ impl Store {
         let (base, prepared) = if let Some(mut items) = input.items {
             let author = call.author();
             blocking(move || {
+                merge_reader_items(&mut items, &reader_items(&base.revision.items))?;
                 let changes = base.kind.prepare_items(
                     &base.review.scope,
                     Some(&base.revision),
@@ -312,6 +313,9 @@ impl Store {
                 return Err(Conflict::Stale(Box::new(review)).into());
             }
             let mut revision = db.revision(id, n)?;
+            if prepared.is_some() && revision.items != base.revision.items {
+                return Err(Conflict::Stale(Box::new(review)).into());
+            }
             let mut fields = json!({"revision":n});
             if let Some(title) = input.title.filter(|t| *t != revision.title) {
                 fields["title"] = json!(title);
@@ -320,6 +324,10 @@ impl Store {
             if let Some(summary) = input.summary.filter(|s| *s != revision.summary) {
                 fields["summary"] = json!(summary);
                 revision.summary = summary;
+            }
+            if let Some((_, changes)) = &prepared {
+                retain_resource_warnings(&mut revision);
+                revision.warnings.extend_from_slice(&changes.warnings);
             }
             let prepared = prepared.filter(|(items, _)| *items != revision.items);
             if fields.get("title").is_some() || fields.get("summary").is_some() {
@@ -582,7 +590,8 @@ impl Store {
     pub async fn get_review(&self, id: Id) -> Result<AgentReview> {
         self.run(move |db| {
             let review = db.summary(id)?;
-            let (revision, pin_pending) = db.revision_status(id, review.latest_revision)?;
+            let (mut revision, pin_pending) = db.revision_status(id, review.latest_revision)?;
+            retain_resource_warnings(&mut revision);
             let threads = db.review_threads(id, revision.number, false)?;
             Ok(AgentReview {
                 pin_pending,
@@ -612,7 +621,8 @@ impl Store {
         self.run(move |db| {
             let entry = db.entry(id)?;
             let n = number.unwrap_or(entry.review.latest_revision);
-            let (revision, pin_pending) = db.revision_status(id, n)?;
+            let (mut revision, pin_pending) = db.revision_status(id, n)?;
+            retain_resource_warnings(&mut revision);
             Ok(View {
                 pin_pending,
                 entry,
@@ -696,6 +706,48 @@ impl Store {
     }
 }
 
+// Kind advice belongs to the submitting caller. Pin status is shared.
+fn retain_resource_warnings(revision: &mut Revision) {
+    revision
+        .warnings
+        .retain(|w| w["code"] == "pin_failed" || w["code"] == "pin_abandoned");
+}
+
+pub(super) fn reader_items(items: &[Item]) -> Vec<Item> {
+    items
+        .iter()
+        .filter(|i| matches!(i.added_by, Some(Author::Human { .. })))
+        .cloned()
+        .collect()
+}
+
+// Match on the target in the destination snapshot. The agent supplies the
+// new note and priority, while the reader keeps the id and its check-off.
+pub(super) fn merge_reader_items(items: &mut Vec<Item>, keep: &[Item]) -> Result<()> {
+    if keep.is_empty() {
+        return Ok(());
+    }
+    let by_id: BTreeMap<_, _> = keep.iter().map(|i| (&i.id, &i.target)).collect();
+    let by_target: HashMap<_, _> = keep.iter().map(|i| (&i.target, &i.id)).collect();
+    for item in items.iter() {
+        if let Some(target) = by_id.get(&item.id)
+            && **target != item.target
+        {
+            return Err(Conflict::ReaderItems.into());
+        }
+    }
+    let mut matched = BTreeSet::new();
+    items.retain_mut(|item| {
+        let Some(&id) = by_target.get(&item.target) else {
+            return true;
+        };
+        item.id.clone_from(id);
+        matched.insert(id)
+    });
+    items.extend(keep.iter().filter(|i| !matched.contains(&i.id)).cloned());
+    Ok(())
+}
+
 pub(super) fn submitted_items(items: &[Item]) -> Result<()> {
     let mut ids = BTreeSet::new();
     if items
@@ -743,6 +795,23 @@ enum RevisionCommit {
 impl RevisionPlan {
     fn prepare_list(mut self, replacement: Option<Vec<Item>>) -> Result<(Self, Vec<Value>)> {
         let mut items = replacement.unwrap_or_else(|| self.base.revision.items.clone());
+        let mut mapped_changes = BTreeSet::new();
+        if !self.inherit {
+            let mut keep = reader_items(&self.base.revision.items);
+            if !keep.is_empty() {
+                mapped_changes = self
+                    .base
+                    .kind
+                    .prepare_items(
+                        &self.base.review.scope,
+                        Some(&self.revision),
+                        ItemSource::Inherited(&self.base.revision),
+                        &mut keep,
+                    )?
+                    .changed;
+                merge_reader_items(&mut items, &keep)?;
+            }
+        }
         let changes = self.base.kind.prepare_items(
             &self.base.review.scope,
             Some(&self.revision),
@@ -757,6 +826,7 @@ impl RevisionPlan {
         attribute(&mut items, &self.base.revision.items, &self.call.author());
         self.revision.items = items;
         self.revision.changed = changes.changed;
+        self.revision.changed.extend(mapped_changes);
         Ok((self, changes.warnings))
     }
 
@@ -768,8 +838,10 @@ impl RevisionPlan {
         let id = review.id;
         // Only appends can change this list without changing generation.
         // Re-map the inherited list without resolving the subject again.
-        if self.inherit && review.items.read + review.items.unread > self.base.revision.items.len()
-        {
+        if review.items.read + review.items.unread > self.base.revision.items.len() {
+            if !self.inherit {
+                return Err(Conflict::Stale(Box::new(review)).into());
+            }
             self.base.revision = db.revision(id, review.latest_revision)?;
             self.revision.items.clear();
             self.revision.changed.clear();
@@ -793,6 +865,7 @@ impl RevisionPlan {
                 json!({"mode":mode,"cause":call.session}),
             )?;
         }
+        revision.warnings = warnings;
         db.insert_revision(id, &revision, &storage)?;
         let mut carried = vec![];
         let checks = db.checks(id, review.latest_revision)?;
@@ -818,7 +891,6 @@ impl RevisionPlan {
             json!({"revision":number,"notes":revision.notes,"carried":carried}),
         )?;
         db.move_threads(&review, number, &call.session, &addresses, mapped)?;
-        revision.warnings.extend(warnings);
         call.save(
             db,
             Some(id),
@@ -839,7 +911,7 @@ struct Storage {
 }
 
 impl Db {
-    fn generation(&self, id: Id) -> Result<i64> {
+    pub(super) fn generation(&self, id: Id) -> Result<i64> {
         Ok(self
             .sql
             .query_row("SELECT generation FROM reviews WHERE id=?", [id], |r| {

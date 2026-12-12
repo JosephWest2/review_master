@@ -225,7 +225,10 @@ available in the viewer regardless of the list.
 The submitting session, another agent or the reader's own tools can append to the current
 revision, even after a response. The viewer offers the same action. The operation returns the
 added items with ids and `added_by` and emits `items.added`. It leaves status and responses
-alone. A stale revision, withdrawn review or closed review refuses additions.
+alone. A stale revision, withdrawn review or closed review refuses additions. If the repository
+list was replaced or removed during preparation, the call fails as stale. Concurrent additions
+with distinct ids can both land. If they pick the same id, the later commit fails as stale.
+Retrying without an id lets the kind choose one from the current list.
 
 ```json
 {
@@ -247,11 +250,25 @@ the list leaves it in the file explorer. To append while exploring, pass `repo` 
 }
 ```
 
+### Replacing items *(proposed)*
+
+An agent's explicit `items` in `amend_review`, `submit_revision` or `set_reading_list` replaces
+the items agents added. Only the reader can remove their own additions. A matching target
+appears once, in the agent's position with the agent's new note and priority. It keeps the
+reader's id, `added_by` and check-off. Other reader additions follow in their existing order.
+On a new revision, a change to the content still resets the check-off. An addition that lands
+while a replacement is being prepared makes that replacement stale.
+
+An `amend_review` that supplies items returns fresh coverage advice, including any
+`unlisted_changes`. This replaces the advice saved for that revision. A keyed retry still
+returns the original receipt.
+
 ### Repository reading lists
 
 Ask an agent to make a reading list while exploring a repository. It calls `set_reading_list`
 with a title and items. This writes the repository's one current list without opening a review.
-Replacing a list resets its check-offs. Both writing and replacing emit `reading_list.set`.
+Replacing a list resets check-offs for agent items and keeps the reader's additions as
+[described above](#replacing-items-proposed). Both writing and replacing emit `reading_list.set`.
 
 ```json
 {
@@ -265,7 +282,8 @@ Replacing a list resets its check-offs. Both writing and replacing emit `reading
 Both `set_reading_list` and `get_reading_list` return the list. The following argument works for
 `get_reading_list` and `remove_reading_list`. Removing discards the list and its check-offs,
 emits `reading_list.removed` and leaves earlier events available. Reading or adding to a missing
-list reports that there is no list. Check-offs are private and emit no events.
+list reports that there is no list. When the list contains reader additions, only the reader
+can remove it *(proposed)*. Check-offs are private and emit no events.
 
 ```json
 {"repo": "."}
@@ -427,7 +445,9 @@ refused, with the name of the session that holds it.
 
 **Keys and callers** *(proposed)*. A `key` is optional. Without one, each call runs independently,
 even with identical input. A supplied key must be nonempty and is remembered per session and
-per tool. Repeating a call with the same key and the same content returns the first result. The same key with different
+per tool. The reader's own list calls can use keys without an agent session. Their keys are
+separate from every agent's and scoped per tool. Repeating a call with the same key and the
+same content returns the first result. The same key with different
 content is refused, since it means two different calls were given one name. The session is a name
 the agent's client carries, from its environment or `--session`, and not the MCP connection. So an
 agent keeps its claims and its keys across a reconnect, and when it moves between tool calls and
@@ -448,7 +468,8 @@ then reports the removal, so a delayed retry cannot recreate the review.
 ```
 
 `base` is optional and only needed after a rebase. `items` is optional: without it, the existing
-items, including later additions, carry onto the new head. An explicit list replaces them all.
+items, including later additions, carry onto the new head. An explicit list
+[keeps the reader's additions](#replacing-items-proposed) even when the agent sends `[]` *(proposed)*.
 `addresses` moves the listed threads to *addressed* and ties them to this revision.
 The response has the same shape as `submit_review` and lists which check-offs
 carried over.

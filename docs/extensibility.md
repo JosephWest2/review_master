@@ -195,7 +195,10 @@ Each kind supplies its own option sets and schemas. The store checks item ids an
 the review being followed, addressed threads and option names before asking the kind to prepare
 anything. The kind resolves the subject in `prepare`. In `prepare_items` it validates targets,
 assigns ids and reports changes. The slice has exactly the items supplied or carried forward.
-A standalone list has a scope and no revision. Advice about coverage goes only in the receipt.
+A standalone list has a scope and no revision. For additions, `ItemSource::Addition` gives
+the kind the existing items so it can avoid their ids. For an explicit new revision list,
+the kind first maps reader additions to the new subject. It then checks the combined list
+and returns coverage advice for the caller's receipt. Shared views omit that advice.
 It also validates anchors and response data. The store calls `options` on its worker and
 `validate_response` inside the write transaction. Both must be cheap and avoid repository access.
 Guidance and rendering belong at the edges.
@@ -205,7 +208,8 @@ read the repository and write content-addressed objects. The store can discard t
 without cleanup. It reserves a fresh review id separately, so even a rolled-back submission
 leaves a gap. A short transaction checks that the review is still open and that the revision,
 mode, amendments and set of anchors still match what the kind used. An append during preparation
-only requires mapping the inherited list again. An explicit replacement wins as submitted.
+requires mapping an inherited list again. An explicit replacement instead fails as stale.
+The core checks the latest repository list event before committing an addition or replacement.
 
 After committing, the store calls `pin` with the scope, review id and revision. This is where
 a kind can name resources after a review. After a removal commits, `cleanup` releases the review's
