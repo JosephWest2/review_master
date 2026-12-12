@@ -45,6 +45,9 @@ jobs:
           cargo test --locked -p rvw-git
       - run: make build
       - run: make notices
+      - name: Install X11 test tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
       - name: Test the packaged desktop application
         env:
           DEBUG: pw:browser
