@@ -49,6 +49,14 @@ The same arrangement with both sides open.
 
 [Open the page](c5-c3-with-both-sides-open.html)
 
+The comparison control, open. One control replaces "at review head 4b77, compared with review
+base 9c1e" in every screen of this round
+([D29](../decisions.md#d29-a-compact-comparison-control-that-agents-can-set)).
+
+![Comparison control open](c6-comparison-control-open.png)
+
+[Open the page](c6-comparison-control-open.html)
+
 ### C4. Exploring, with the assistant
 
 The assistant has just written the reading list.

@@ -34,6 +34,7 @@ here. The table gives the state of each.
 | D26 | A right panel that can be put away | From the owner 2026-12-11. What goes where is still open |
 | D27 | Questions are answered where they are asked | From the owner 2026-12-11. The second key is proposed |
 | D28 | Model, effort and selectors are set in the assistant panel | From the owner 2026-12-11. Setting names proposed |
+| D29 | A compact comparison control that agents can set | From the owner 2026-12-11. The form of the control is proposed |
 
 ## D1: Application shell
 
@@ -1154,4 +1155,24 @@ be changed by an agent or from the command line ([D12](#d12-settings)).
 
 **Limits.** Effort only applies where the connection has such a setting. A wrapped client that
 does not let the model be chosen per request shows what it is using and offers no picker.
+
+## D29: A compact comparison control that agents can set
+
+**Status.** From the owner, 2026-12-11. The form of the control is proposed.
+
+**From the owner.**
+
+- An agent must be able to change what the viewer is showing and what it is compared with.
+- The header spelled it out ("at review head 4b77, compared with review base 9c1e"), which takes
+  far too much room. It should say which commit you are on and which it is compared with in a
+  small space. Icons were considered by the owner and set aside as likely to confuse.
+
+**Proposed form.** One control: `main -> sessions-to-db`. The right-hand name is what you are
+looking at, the dimmer left-hand name is what it is compared with. With no comparison it shows one
+name. Names are branches or tags where they exist and short commit ids where they do not. The
+menu behind the control holds the full choices and says which are the review's.
+
+**For agents.** `show` takes `at` and `compare`, so an agent can set either in the window the
+owner has open, and `rvw show --at --compare` does the same from the command line
+([mcp-api.md](mcp-api.md#show-and-annotate)). `get_context` already reports both.
 

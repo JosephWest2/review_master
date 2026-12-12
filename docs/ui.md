@@ -78,13 +78,23 @@ being open.
 
 ### One viewer, with or without a diff
 
-There is one viewer and it has no modes. What it shows is set by two things in its header:
+There is one viewer and it has no modes. What it shows is set by two things, and one small
+control in its header shows both:
 
 ```
-src / auth / session.rs      at  [ review head 4b77 ]    compared with  [ review base 9c1e  v ]
+src / auth / session.rs      [ main -> sessions-to-db  v ]
 ```
 
-- **At** is the snapshot you are looking at: a commit, a branch, or the working tree.
+The name on the right is what you are looking at. The name on the left, dimmer, is what it is
+compared with, and the arrow points from one to the other. With no comparison the control shows
+one name. A name is a branch or tag where there is one and a short commit id where there is not.
+The words "review head" and "review base" are not in the header: the control's menu says which
+choices are the review's, and gives the commit ids
+([D29](decisions.md#d29-a-compact-comparison-control-that-agents-can-set)).
+
+Opening the control gives the two choices:
+
+- **Showing** is the snapshot you are looking at: a commit, a branch, or the working tree.
 - **Compared with** is what the diff is against. Its choices are:
   - *nothing*: the code as it is, with no diff;
   - the parent commit;
@@ -108,8 +118,9 @@ Check-offs and your response always belong to that comparison, whatever is on sc
 while looking at something else is anchored to the review's head or base when its line is in one
 of them, which is the usual case. Otherwise it is attached to the file, with the line quoted.
 
-The exact form of the two selectors is open. What is fixed is that there is one viewer and that the
-comparison is optional.
+An agent can set both, in the window you have open, through `show`
+([mcp-api.md](mcp-api.md#show-and-annotate)). What is fixed is that there is one viewer and that
+the comparison is optional.
 
 *(Proposed, the rest of this section.)*
 
