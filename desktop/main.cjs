@@ -1,0 +1,158 @@
+const { app, BrowserWindow, Menu, ipcMain, shell } = require("electron");
+const { execFileSync } = require("node:child_process");
+const { mkdirSync } = require("node:fs");
+const { connect } = require("node:net");
+const { join } = require("node:path");
+const { createInterface } = require("node:readline");
+
+app.setName("Review Master");
+app.enableSandbox();
+if (process.platform === "linux") {
+  app.setDesktopName("review-master.desktop");
+  app.commandLine.appendSwitch("class", "review-master");
+}
+
+function fail() {
+  // Never print exceptions that might include pairing data.
+  console.error("Could not open Review Master. Check the daemon log and try again.");
+  app.exit(1);
+}
+
+function webURL(raw) {
+  const url = URL.parse(raw);
+  if (!url || url.username || url.password || !["http:", "https:"].includes(url.protocol)) {
+    return null;
+  }
+  return url;
+}
+
+function restrict(contents, origin) {
+  const session = contents.session;
+  session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+  session.setPermissionCheckHandler(() => false);
+  session.on("will-download", (event) => event.preventDefault());
+  session.webRequest.onBeforeRequest(({ url }, answer) => {
+    answer({ cancel: webURL(url)?.origin !== origin });
+  });
+  session.webRequest.onBeforeSendHeaders(({ requestHeaders, resourceType }, answer) => {
+    if (resourceType === "mainFrame") requestHeaders["X-Rvw-Window"] = "1";
+    answer({ requestHeaders });
+  });
+  const external = (url) => {
+    if (url && url.origin !== origin) shell.openExternal(url.href).catch(() => {});
+  };
+  contents.on("will-frame-navigate", (event) => {
+    const url = webURL(event.url);
+    if (event.isMainFrame && url?.origin === origin) return;
+    event.preventDefault();
+    if (event.isMainFrame) external(url);
+  });
+  contents.on("will-redirect", (event) => {
+    if (!event.isMainFrame || webURL(event.url)?.origin !== origin) event.preventDefault();
+  });
+  contents.setWindowOpenHandler(({ url: raw }) => {
+    const url = webURL(raw);
+    if (url?.origin === origin) contents.loadURL(url.href).catch(() => {});
+    else external(url);
+    return { action: "deny" };
+  });
+}
+
+async function pair(contents, origin, ticket) {
+  // Start on a script-free, same-origin document. Neither the URL nor the
+  // renderer command line carries the ticket. Nothing is exposed to the page.
+  const url = `${origin}/health`;
+  await contents.loadURL(url);
+  if (contents.getURL() !== url) throw Error();
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(reject, 10000);
+    ipcMain.once("paired", (event, ok) => {
+      clearTimeout(timer);
+      if (event.sender === contents && event.senderFrame === contents.mainFrame && ok) resolve();
+      else reject();
+    });
+    contents.send("pair", ticket);
+  });
+}
+
+function raise(window) {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+async function run() {
+  const rvw = join(process.resourcesPath, "rvw");
+  const data = JSON.parse(execFileSync(rvw, ["desktop"], { encoding: "utf8" }));
+  const profile = join(data, "desktop");
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+  const link = process.argv.find((arg) => arg.startsWith("http://"));
+  if (!app.requestSingleInstanceLock({ link })) {
+    app.quit();
+    return;
+  }
+
+  // Queue launches even while the first window is still pairing.
+  const initialized = Promise.withResolvers();
+  let queue = initialized.promise;
+  function show({ link, path, first = false } = {}) {
+    queue = queue.then(async ({ window, origin }) => {
+      const url = webURL(link);
+      if (
+        url?.origin === origin &&
+        /^\/r\/rv_[\da-fA-F]{1,16}(\/[a-zA-Z0-9_-]+)?$/.test(url.pathname)
+      ) {
+        path = url.pathname;
+      }
+      if (first) path ??= "/";
+      if (path) {
+        if (!path.startsWith("/") || webURL(origin + path)?.origin !== origin) throw Error();
+        await window.loadURL(origin + path);
+      }
+      raise(window);
+      return { window, origin };
+    });
+    return queue;
+  }
+  const first = show({ link, first: true });
+  app.on("second-instance", (_event, _argv, _cwd, data) => show({ link: data.link }).catch(fail));
+  app.on("activate", () => show().catch(fail));
+  app.on("window-all-closed", () => app.quit());
+
+  const socket = connect(join(data, "daemon.sock"));
+  socket.on("error", fail);
+  socket.once("close", () => app.quit());
+  const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+  socket.write("desktop\n");
+  await lines.next(); // the private socket's version greeting
+  const { origin, ticket } = JSON.parse((await lines.next()).value);
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error();
+
+  await app.whenReady();
+  Menu.setApplicationMenu(null);
+  const window = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    show: false,
+    icon: join(__dirname, "review-master.png"),
+    webPreferences: {
+      preload: join(__dirname, "preload.cjs"),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      devTools: false,
+    },
+  });
+  restrict(window.webContents, origin);
+  await pair(window.webContents, origin, ticket);
+  initialized.resolve({ window, origin });
+  await first;
+  for await (const path of lines) {
+    await show({ path });
+    socket.write("+");
+  }
+}
+
+run().catch(fail);

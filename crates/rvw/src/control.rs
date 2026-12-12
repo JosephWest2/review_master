@@ -159,11 +159,25 @@ async fn handle(
     private: mpsc::Sender<BufReader<UnixStream>>,
 ) -> Option<UnixStream> {
     // A disconnect or timeout affects only that connection.
-    timeout(TIMEOUT, async {
+    let (mut stream, line) = timeout(TIMEOUT, async {
         stream.write_all(greeting.as_bytes()).await.ok()?;
         let mut stream = BufReader::new(stream);
         let mut line = String::new();
-        (&mut stream).take(1024).read_line(&mut line).await.ok()?;
+        (&mut stream)
+            .take(16 * 1024)
+            .read_line(&mut line)
+            .await
+            .ok()?;
+        Some((stream, line))
+    })
+    .await
+    .ok()??;
+    // One of the bounded control slots belongs to the window until it closes.
+    if line == "desktop\n" {
+        let _ = api.desktop(stream).await;
+        return None;
+    }
+    timeout(TIMEOUT, async {
         match line.as_str() {
             "stop\n" => Some(stream.into_inner()),
             "http\n" => {
@@ -177,6 +191,14 @@ async fn handle(
                 let command = request.strip_suffix('\n')?;
                 let result = match command {
                     "sessions" => api.sessions().await,
+                    _ if command.starts_with("open ") => {
+                        let target = &command[5..];
+                        if api.open_window(target).await {
+                            Ok("window".to_owned())
+                        } else {
+                            api.grant(target)
+                        }
+                    }
                     "history" => api.history().await,
                     "revoke all" => api.revoke(None).await,
                     _ if command.starts_with("revoke ") => {

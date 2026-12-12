@@ -80,16 +80,16 @@ release carries its own Chromium and Node, so the download is large and memory u
 tab; Chromium's security fixes reach people only through a new release; and each platform needs
 packaging, with signing and notarisation on macOS for anything distributed.
 
-**The shell, proposed.**
+**The shell.** See [desktop pairing and handoff](zero-setup.md#desktop-window).
 
 - It has no UI of its own. It loads the web client from the daemon, and nothing in the client
   depends on it, so everything also works in a browser.
 - It starts the daemon when none is running, and pairs itself as the owner without a browser
   being involved.
-- One window. A review link, `rvw open` and `rvw .` go to that window and bring it forward. A
+- One window. A review link from a paired browser, `rvw open` and `rvw .` go to that window and bring it forward. A
   second start of the application does the same and exits.
 - The page runs sandboxed, with context isolation and no Node integration. The window only ever
-  shows the daemon's origin; any other link opens in the system browser.
+  shows the daemon's origin. HTTP and HTTPS links to other origins open in the system browser.
 - The `rvw` binary ships inside the application.
 - For the MVP it is built and run locally on Linux and macOS. Signed installers and updates are
   later work.

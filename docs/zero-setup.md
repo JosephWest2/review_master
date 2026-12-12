@@ -39,8 +39,8 @@ flowchart TB
 
 `rvw install --dry-run` shows the proposed entries and browser action without writing,
 starting the daemon or launching a browser. `rvw install` applies the plan and runs
-`rvw open`. To install by hand, register the absolute executable as a stdio server
-with the argument `mcp`, then run `rvw open`.
+`rvw open --browser`. To install by hand, register the absolute executable as a stdio server
+with the argument `mcp`, then run `rvw open --browser`.
 
 | Client | User file and override | Entry |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ receipt identifies managed entries and newly created files. Repeat installation 
 a moved command. `rvw uninstall [--dry-run]` removes managed entries, preserving custom
 servers, review data and browser sessions.
 
-**Browser access and threat model (proposed).** `rvw open [review]` asks the private
+**Browser access and threat model (proposed).** When opening a browser, `rvw open [review]` asks the private
 control socket for a single-use ticket. The daemon writes a mode `0600` HTML file in
 the mode `0700` data directory. Only its path reaches `xdg-open` or `open`. It navigates
 to the public pairing page with the ticket in a fragment. The client immediately clears
@@ -87,19 +87,19 @@ The desktop may accept the request without opening a window. Open the printed fi
 in your browser by hand if needed. A Snap or Flatpak browser may be unable to read
 the file. Use a browser with access to the data directory, keeping the file private.
 If launching fails after installation, the client changes remain in place. Run
-`rvw open` to try again or get a fresh file.
+`rvw open --browser` to try again or get a fresh file.
 Review links contain only ids. The viewer is separate work.
 
 A page on another origin cannot use the API or read reviews. The daemon checks Host,
-Origin and fetch site. Only a top-level navigation can reach the public pairing page
-across sites. Pairing and owner POSTs require the exact origin. Each pairing returns
+Origin and fetch site. Across sites the public pairing page requires a top-level navigation. Review and item
+links also require a user click for a cross-site navigation. Pairing and owner POSTs require the exact origin. Each pairing returns
 a fresh random credential, kept in origin-scoped local storage and sent only in
 `X-Rvw-Browser` on same-origin owner requests. Cookies would reach every loopback
 port. The server stores only a hash of the secret. A session expires after 30 days
 without authenticated use. `rvw sessions` lists active ids, pairing times, last use
 and expiry in Unix milliseconds. Use `rvw sessions revoke 3` or `rvw sessions revoke all`
-to invalidate one or all. Revoking all also cancels any unused ticket. Pair again with
-`rvw open`. Use `rvw sessions --history` for past sessions and the review and revision
+to invalidate one or all. Revoking all also cancels any unused ticket. Pair the browser again with
+`rvw open --browser`. Use `rvw sessions --history` for past sessions and the review and revision
 ids of their delivered responses. End times for sessions removed before auditing
 was added are unknown.
 
@@ -112,6 +112,33 @@ as you, including an agent with a shell and any code it runs, can act as you by 
 the socket or changing the store. Separate entry points prevent accidental approvals.
 The event log records when each browser paired and which session made each response.
 
+### Desktop window
+
+Starting the app runs its bundled `rvw` to find or start the daemon. The daemon reports
+its bound origin and sends a one-use ticket on a private control connection. The shell
+keeps the connection open for navigation requests and closes when the daemon exits.
+Closing the window leaves the daemon running.
+
+The shell keeps its own Chromium profile under the private data directory. An isolated
+preload checks for a valid session on a same-origin page before loading the client. On a
+fresh start without a valid session it redeems the ticket in a POST body. Its deadline
+is the same as a browser ticket's. The two can be outstanding independently. No ticket
+enters the shell's URLs. The session uses the same origin storage, idle expiry and
+`rvw sessions` controls as a browser. Revocation takes effect on the next authenticated
+request. Restart the app to pair again.
+
+A second launch raises the existing window. With the app running, `rvw open [review]`
+and `rvw .` send the destination there. Use `rvw open --browser` to pair a browser
+even while the window is open. A review or item link in a paired browser asks the daemon
+to open it in the window. The tab reports success once the window acknowledges. A
+browser without a session, or without a running window, loads the usual web client.
+Opening a link grants no access.
+
+The window accepts only the daemon origin. HTTP and HTTPS links to other origins open
+in the system browser. It denies other schemes, permissions, downloads and new windows.
+The client runs sandboxed with context isolation, no Node integration and no exposed
+desktop APIs.
+
 ### The daemon's lifecycle
 
 The MVP starts the daemon directly. Bare `rvw` and commands that need the daemon start it
@@ -123,7 +150,7 @@ A startup lock serialises concurrent commands. A private Unix socket carries the
 semantic version, executable hash, listening port and shutdown requests. CLI and
 MCP requests use HTTP over this same socket with the usual token and request checks.
 The daemon tries to raise its open-file limit and needs at least 80. It sets aside
-32 descriptors for local work, 16 for control connections, four for queued commands
+32 descriptors for local work, 16 for control connections (including the window), four for queued commands
 and by default 12 for short private requests. It budgets ten descriptors per concurrent
 Git child, allowing one child per 20 remaining descriptors, with a minimum of one and
 a maximum of 32. Half of what remains (rounded down, capped at 512 by default) is for

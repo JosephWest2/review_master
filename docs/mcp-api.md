@@ -417,12 +417,12 @@ Four things make a link dependable:
   because a moved port would break every link already pasted. An explicit `server.port` takes precedence over `RVW_PORT` at startup. The CLI
   can recover from a port conflict with `rvw config set server.port=0`.
 - **Browser sessions (proposed).** Links and the public shell contain no secret.
-  `rvw open` pairs the browser. Its session lives in storage scoped to the daemon's
+  `rvw open --browser` pairs the browser. Its session lives in storage scoped to the daemon's
   origin and expires after 30 idle days. See [pairing](zero-setup.md#installation-and-browser-pairing-proposed).
 - **Opening a link is fast from cold.** A click in a chat window opens a new browser tab, so the
   client has to start quickly every time. That has its own budget in
-  [overview.md](overview.md#performance-budgets). The Electron shell routes links into its one
-  window and brings it forward ([D1](decisions.md#d1-application-shell)); the budget still holds for a browser.
+  [overview.md](overview.md#performance-budgets). The daemon routes links from a paired browser into the running
+  desktop window and brings it forward ([D1](decisions.md#d1-application-shell)); the budget still holds for a browser.
 
 ### wait_for_feedback
 
@@ -830,7 +830,8 @@ the internal request name `gate` if needed. The check neither registers a scope 
 renews claims.
 
 The table includes planned commands. Bare `rvw` currently starts the daemon and prints
-help. Use `rvw open` for the browser. Opening arbitrary paths, the viewer operations,
+help. Use `rvw open --browser` for the browser. `rvw .` hands off the current directory
+in the URL fragment `/#explore=<percent-encoded absolute path>`. Opening arbitrary paths, the viewer operations,
 assistant and index commands are future work.
 
 | Command | Does |
@@ -844,7 +845,7 @@ assistant and index commands are future work.
 | `rvw mcp` | Runs the stdio MCP shim |
 | `rvw <path>` | Opens a directory or file in the viewer, the way `code .` does: `rvw .`, `rvw src/auth`, `rvw src/auth/session.rs:61`. Inside a git repository it opens that repository's working tree, with the explorer at the path given. A directory that is not in a repository opens too, without comparisons. |
 | `rvw` | Starts the daemon and prints help. Opening the queue is planned. |
-| `rvw open [review]` | Opens the UI or a review and pairs the browser |
+| `rvw open [--browser] [review]` | Opens the queue or review in the running window, otherwise pairs a browser. `--browser` always uses the browser. |
 | `rvw <path> --at <revision> --compare <revision>` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
 | `rvw add-items --review rv_7f3a --revision 1 --items items.json` | Adds items to a review |
@@ -886,8 +887,8 @@ Both interfaces are generated from one table of operations, so that they cannot 
 
 ## The UI's API
 
-Browser-only POSTs under `/owner/` require `X-Rvw-Browser` and an exact same-origin
-`Origin` header. They reject an Authorization header.
+Browser POSTs require an exact same-origin `Origin` header and reject an Authorization
+header. Requests under `/owner/` also require `X-Rvw-Browser`.
 `POST /pair` exchanges a single-use ticket in the body for `{"session":"…"}`.
 The client uses same-origin fetch with cookies omitted and redirects disabled.
 
@@ -912,7 +913,15 @@ Let the reader decide again after seeing the new list.
 `/owner/comment` takes `review_id`, `revision`, `intent`, `body` and an optional code
 `anchor`, and returns `thread_id`. `/owner/respond` takes `review_id`, `revision`, the
 `option` id and an optional `note`. A receipt acknowledges the held answer. Delivery
-still waits for the undo window. Review and item links serve the public bundled shell. The viewer comes later.
+still waits for the undo window.
+
+When a window is connected, a browser visiting a review or item link gets a public
+landing page. Its authenticated `POST /owner/open_link` takes a `path` like
+`/r/rv_a/it_1` and returns `{"opened":true}` after the window acknowledges the
+navigation. Only review and item paths are accepted. If the window is gone or the
+browser has no session, the page retries with `?browser` to load the regular client.
+The window marks its own navigations with `X-Rvw-Window` to skip the landing page.
+That header only selects the public page. It grants no access.
 
 The current `intent` parameter is temporary. [Issue #9](https://github.com/JosephWest2/review_master/issues/9)
 removes it for new comments. The thread example above shows the MVP format. Older threads
