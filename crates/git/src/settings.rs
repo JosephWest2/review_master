@@ -3,6 +3,9 @@ use super::*;
 use rvw_core::{Mode, OptionSets};
 use serde_json::Value;
 
+mod refs;
+pub use refs::ProjectRevision;
+
 #[derive(Clone)]
 pub struct Budgets {
     pub timeout_ms: usize,
@@ -118,40 +121,52 @@ impl Reader {
 
     pub fn project_files(&self, branch: &str) -> Result<ProjectFiles> {
         let mut op = self.operation();
-        let mut files = ProjectFiles::default();
-        let explicit = format!("refs/heads/{branch}");
-        let names = if branch.is_empty() {
-            vec![
-                "refs/remotes/origin/HEAD",
-                "refs/heads/main",
-                "refs/heads/master",
-            ]
-        } else {
-            vec![explicit.as_str()]
-        };
+        let names = refs::candidates(branch);
         let mut args = vec![
             "for-each-ref",
             "--format=%(refname) %(objectname) %(symref)",
         ];
-        args.extend_from_slice(&names);
+        args.extend(names.iter().map(String::as_str));
         let refs = op.text(&args)?;
         let Some((name, id, target)) = names.iter().find_map(|name| {
             refs.lines().find_map(|line| {
                 let mut fields = line.split_whitespace();
-                (fields.next()? == *name).then(|| (*name, fields.next(), fields.next()))
+                (fields.next()? == name).then(|| (name.as_str(), fields.next(), fields.next()))
             })
         }) else {
-            if !branch.is_empty() {
-                files
-                    .errors
-                    .push(("repository.default_branch", "configured branch is missing"));
-            }
-            return Ok(files);
+            return Ok(ProjectFiles::missing(branch));
         };
-        let id = id.context("Missing default branch commit")?;
+        op.settings_tree(
+            target.unwrap_or(name),
+            id.context("Missing default branch commit")?,
+        )
+    }
+
+    pub fn recorded_project_files(
+        &self,
+        branch: &str,
+        revision: &ProjectRevision,
+    ) -> Result<ProjectFiles> {
+        match revision {
+            ProjectRevision::At { branch, commit } => {
+                // Revalidate a reopened bare directory before reading objects.
+                self.settings_scope()?;
+                self.operation().settings_tree(branch, commit)
+            }
+            ProjectRevision::Missing => Ok(ProjectFiles::missing(branch)),
+            ProjectRevision::Unavailable => anyhow::bail!("settings revision unavailable"),
+        }
+    }
+}
+
+impl Operation<'_> {
+    fn settings_tree(&mut self, branch: &str, id: &str) -> Result<ProjectFiles> {
         check_id(id)?;
-        files.branch = Some(target.unwrap_or(name).into());
-        files.commit = Some(id.into());
+        let mut files = ProjectFiles {
+            branch: Some(branch.into()),
+            commit: Some(id.into()),
+            ..Default::default()
+        };
         let paths = [
             ".review-master/config.toml",
             ".review-master/rubric.md",
@@ -159,10 +174,11 @@ impl Reader {
         ];
         let mut args = vec!["ls-tree", "-lz", id, "--"];
         args.extend(paths);
-        let listing = match op.git(&args, &[], 4096) {
+        let listing = match self.git(&args, &[], 4096) {
             Ok(listing) => String::from_utf8(listing)?,
             Err(e) if exhausted(&e) => return Err(e),
             Err(_) => {
+                files.unavailable = true;
                 files
                     .errors
                     .push((".review-master", "Git could not read the settings tree"));
@@ -203,9 +219,12 @@ impl Reader {
                 continue;
             }
             // Allow room for the batch header even at the exact size limit.
-            match op.batch(&[id], "blob", LIMIT + 128) {
+            match self.batch(&[id], "blob", LIMIT + 128) {
                 Err(e) if exhausted(&e) => return Err(e),
-                Err(_) => files.errors.push((path, "cannot read Git blob")),
+                Err(_) => {
+                    files.unavailable = true;
+                    files.errors.push((path, "cannot read Git blob"));
+                }
                 Ok(mut blobs) => match String::from_utf8(blobs.remove(0)) {
                     Err(_) => files.errors.push((path, "file is not UTF-8")),
                     Ok(text) if text.len() > LIMIT => {
@@ -223,10 +242,23 @@ impl Reader {
 
 #[derive(Default)]
 pub struct ProjectFiles {
+    pub unavailable: bool,
     pub branch: Option<String>,
     pub commit: Option<String>,
     /// None when we could not inspect a tree. A rejected entry is still present.
     pub config: Option<bool>,
     pub contents: BTreeMap<&'static str, String>,
     pub errors: Vec<(&'static str, &'static str)>,
+}
+
+impl ProjectFiles {
+    fn missing(branch: &str) -> Self {
+        let mut files = Self::default();
+        if !branch.is_empty() {
+            files
+                .errors
+                .push(("repository.default_branch", "configured branch is missing"));
+        }
+        files
+    }
 }

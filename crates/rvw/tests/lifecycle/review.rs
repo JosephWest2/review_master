@@ -2147,6 +2147,146 @@ fn settings_scoped_file_edits_audit_both_branches() {
     }
 }
 
+fn hold_settings_read(root: &Path) {
+    let wrapper = root.join("git");
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  *for-each-ref*|*ls-tree*) if [ -f hold ]; then
+    if [ ! -f once ] || [ ! -f reads ]; then
+      echo started >> reads
+      while [ -f hold ]; do /bin/sleep 0.02; done
+    fi
+  fi ;;
+esac
+exec '{}' "$@"
+"#,
+            git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn settings_scoped_file_edit_keeps_the_commits_used_at_application() {
+    let h = Home::repo();
+    h.git(&["branch", "topic"]);
+    h.project("review.require_blocking=true");
+    h.git(&["update-ref", "refs/remotes/origin/trunk", "main"]);
+    h.git(&["switch", "-q", "topic"]);
+    h.git(&["branch", "-f", "main", "topic"]);
+    h.git(&["pack-refs", "--all"]);
+    h.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/trunk",
+    ]);
+    let root = h.root.path();
+    let repo = root.join("repo").canonicalize().unwrap();
+    hold_settings_read(root);
+    fs::create_dir_all(h.config_file().parent().unwrap()).unwrap();
+    success(
+        h.agent()
+            .env("PATH", root)
+            .args(["config", "log"])
+            .output()
+            .unwrap(),
+    );
+    fs::write(repo.join("once"), "").unwrap();
+    fs::write(repo.join("hold"), "").unwrap();
+    fs::write(
+        h.config_file(),
+        format!(
+            "[repo.{repo:?}]\nrepository.default_branch='topic'\nreview.require_blocking=false\n"
+        ),
+    )
+    .unwrap();
+    h.rvw(&["config", "get", "server.waits"]);
+    let start = Instant::now();
+    while !repo.join("reads").exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let submitted = h.rvw(&["submit", "--head", "HEAD", "--mode", "non_blocking"]);
+    assert_eq!(submitted["mode"], "non_blocking");
+    let undo = h.rvw(&["config", "undo"]);
+    assert_eq!(undo["changes"][1]["before"], false);
+    assert_eq!(undo["changes"][1]["after"], true);
+
+    // Both sides move while the original comparison is still outstanding.
+    h.project("review.require_blocking=true\nunknown.key=1");
+    h.git(&["update-ref", "refs/remotes/origin/trunk", "main"]);
+    fs::remove_file(repo.join("hold")).unwrap();
+    let log = h.rvw(&["config", "log"]);
+    let edit = &log["events"][0];
+    assert_eq!(edit["by"], "file");
+    assert_eq!(edit["id"], undo["undo_of"]);
+    assert!(edit.get("revisions").is_none());
+    assert_eq!(edit["changes"][1]["before"], true);
+    assert_eq!(edit["changes"][1]["after"], false);
+    let notices = h.owner("settings_events", json!({"after":0}));
+    assert_eq!(notices["events"], log["events"]);
+}
+
+#[test]
+fn settings_history_keeps_missing_branches_and_marks_lost_commits() {
+    let h = Home::repo();
+    h.project("review.require_blocking=true\nlater.key=1");
+    h.git(&["switch", "-qc", "topic"]);
+    h.project("review.require_blocking=false");
+    h.git(&["switch", "-q", "main"]);
+    let root = h.root.path();
+    let repo = root.join("repo").canonicalize().unwrap();
+    hold_settings_read(root);
+    // The old branch is inherited from the global layer. The new one
+    // does not exist yet, so its absence is also part of the comparison.
+    success(
+        h.agent()
+            .env("PATH", root)
+            .args(["config", "set", "repository.default_branch=topic"])
+            .output()
+            .unwrap(),
+    );
+    fs::write(repo.join("hold"), "").unwrap();
+    fs::write(h.config_file(), format!(
+        "repository.default_branch='topic'\n[repo.{repo:?}]\nrepository.default_branch='missing'\nreview.require_blocking=false\n"
+    )).unwrap();
+    h.rvw(&["config", "get", "server.waits"]);
+    let start = Instant::now();
+    while !repo.join("reads").exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.git(&["branch", "-f", "topic", "main"]);
+    h.git(&["branch", "missing", "main"]);
+    h.git(&["reflog", "expire", "--expire=now", "--all"]);
+    h.git(&["prune"]);
+    fs::remove_file(repo.join("hold")).unwrap();
+    let log = h.rvw(&["config", "log"]);
+    let edit = &log["events"][1];
+    let policy = &edit["changes"][1];
+    assert_eq!(policy["history_unavailable"], json!(["before"]));
+    assert_eq!(policy["before"], Value::Null);
+    assert_eq!(policy["after"], false);
+    assert_eq!(policy["new"], false);
+    let notices = h.owner("settings_events", json!({"after":log["events"][0]["id"]}));
+    assert_eq!(notices["events"][0], *edit);
+    let warnings = notices["events"][1]["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0]["repository"]["key"],
+        "repository.default_branch"
+    );
+    assert_eq!(h.rvw(&["config", "undo"])["undo_of"], edit["id"]);
+}
+
 #[test]
 fn settings_scoped_file_edit_does_not_wait_for_git_at_startup() {
     let h = Home::repo();
@@ -2160,28 +2300,7 @@ fn settings_scoped_file_edit_does_not_wait_for_git_at_startup() {
     // Only the edited checkout stalls. The second repo must remain usable.
     let root = h.root.path();
     let repo = root.join("repo").canonicalize().unwrap();
-    let wrapper = root.join("git");
-    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|dir| dir.join("git"))
-        .find(|path| path.is_file())
-        .unwrap();
-    fs::write(
-        &wrapper,
-        format!(
-            r#"#!/bin/sh
-case "$*" in
-  *for-each-ref*) if [ -f hold ]; then
-    echo started >> reads
-    while [ -f hold ]; do /bin/sleep 0.02; done
-  fi ;;
-esac
-exec '{}' "$@"
-"#,
-            git.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    hold_settings_read(root);
     fs::write(repo.join("hold"), "").unwrap();
     let global = "server.waits=0\nserver.wait_ms=600\nserver.retry_ms=150\n";
     let file = format!(
@@ -2222,6 +2341,9 @@ exec '{}' "$@"
     assert_eq!(notices["events"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read_to_string(repo.join("reads")).unwrap(), "started\n");
     h.stop();
+    // The saved comparisons must survive branch movement while offline.
+    h.git(&["switch", "-q", "topic"]);
+    h.project("review.require_blocking=true\nlater.key=1");
     fs::remove_file(repo.join("hold")).unwrap();
     let log = h.rvw(&["config", "log"]);
     let events = log["events"].as_array().unwrap();
@@ -2284,6 +2406,12 @@ fn settings_file_with_unavailable_checkout_still_applies() {
             .iter()
             .any(|e| e["name"] == "settings.warning" && e["repo"] == json!(root))
     );
+    let log = h.rvw(&["config", "log"]);
+    let read = &log["events"][0]["changes"][1];
+    assert_eq!(read["key"], "review.require_read");
+    assert_eq!(read["history_unavailable"], json!(["before"]));
+    assert_eq!(read["before"], Value::Null);
+    assert_eq!(read["after"], true);
     h.rvw(&["config", "set", "viewer.default_layout=split"]);
     h.stop();
     assert_eq!(

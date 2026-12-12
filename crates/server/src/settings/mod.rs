@@ -5,7 +5,7 @@ use crate::operations::{self, Action, Operation};
 use layers::{Project, User, View};
 use registry::*;
 use rvw_core::{Error, Result, Settings, Store};
-use rvw_git::{Budgets, Code, Configuration, Policy, Reader};
+use rvw_git::{Budgets, Code, Configuration, Policy, ProjectRevision, Reader};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -141,6 +141,27 @@ struct Pending {
 }
 type Writer<'a> = tokio::sync::MutexGuard<'a, Pending>;
 
+type Revisions = BTreeMap<String, [ProjectRevision; 2]>;
+
+enum Source {
+    File(Revisions),
+    Caller(String),
+}
+
+fn capture_revisions(code: &Code, old: &User, next: &User, scopes: BTreeSet<String>) -> Revisions {
+    let mut revisions = Revisions::new();
+    for scope in scopes {
+        let before = View::new(old, &scope).value(BRANCH);
+        let after = View::new(next, &scope).value(BRANCH);
+        let pair = code
+            .reader(&scope)
+            .and_then(|r| r.project_revisions(before.as_str().unwrap(), after.as_str().unwrap()))
+            .unwrap_or_default();
+        revisions.insert(scope, pair);
+    }
+    revisions
+}
+
 fn apply_changes(user: &mut User, changes: &[Value]) {
     for c in changes {
         put(
@@ -173,15 +194,25 @@ fn at<'a>(user: &'a User, scope: &str, key: &str) -> &'a Value {
 fn compare(change: &mut Value, old: &User, next: &User, projects: &[(&Project, &Project)]) {
     let scope = change["scope"].as_str().unwrap();
     let key = change["key"].as_str().unwrap();
+    let pair = projects.iter().find(|(p, _)| p.scope == scope);
     let effective = |user: &User, project: Option<&Project>| {
         let view = project.map_or_else(|| View::new(user, scope), |p| View::project(user, p));
-        view.public_value(key).0
+        view.history_value(key)
     };
-    let pair = projects.iter().find(|(p, _)| p.scope == scope);
     let before = effective(old, pair.map(|p| p.0));
     let after = effective(next, pair.map(|p| p.1));
-    change["before"] = before;
-    change["after"] = after;
+    let mut unavailable = Vec::new();
+    if before.is_none() {
+        unavailable.push("before");
+    }
+    if after.is_none() {
+        unavailable.push("after");
+    }
+    change["before"] = before.unwrap_or_default();
+    change["after"] = after.unwrap_or_default();
+    if !unavailable.is_empty() {
+        change["history_unavailable"] = json!(unavailable);
+    }
 }
 
 impl Manager {
@@ -309,15 +340,44 @@ impl Manager {
         Ok(file)
     }
 
-    async fn refresh<'a>(&'a self, lock: Writer<'a>) -> Result<Writer<'a>> {
-        let old = self.snapshot().0;
-        let file = self.read_file(&old).await?;
-        if old == file {
-            return Ok(lock);
+    async fn refresh<'a>(&'a self, mut lock: Writer<'a>) -> Result<Writer<'a>> {
+        loop {
+            let Snapshot(old, versions) = self.snapshot();
+            let file = self.read_file(&old).await?;
+            if old == file {
+                return Ok(lock);
+            }
+            let scopes = old
+                .0
+                .keys()
+                .chain(file.0.keys())
+                .filter(|s| !s.is_empty() && old.0.get(*s) != file.0.get(*s))
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            let (file, revisions) = if scopes.is_empty() {
+                (file, Revisions::new())
+            } else {
+                // Even local ref metadata can be slow. Recheck both inputs
+                // after releasing the writer, before recording the batch.
+                drop(lock);
+                let code = self.code.clone();
+                let (old, file, captured) = tokio::task::spawn_blocking(move || {
+                    let revisions = capture_revisions(&code, &old, &file, scopes);
+                    (old, file, revisions)
+                })
+                .await
+                .map_err(|_| Error::Panic)?;
+                lock = self.writer.lock().await;
+                if self.current.read().unwrap().1 != versions || self.read_file(&old).await? != file
+                {
+                    continue;
+                }
+                (file, captured)
+            };
+            self.commit(lock, Source::File(revisions), file, None, &[], None)
+                .await?;
+            lock = self.writer.lock().await;
         }
-        self.commit(lock, "file".into(), file, None, &[], None)
-            .await?;
-        Ok(self.writer.lock().await)
     }
 
     // Apply the file before serving requests. Only the historical comparison
@@ -342,7 +402,11 @@ impl Manager {
                         .map(str::to_owned)
                 })
                 .collect();
-            let (next, projects) = self.project_changes(old.clone(), user, scopes).await?;
+            // Older pending batches have no evidence. Never resolve them at today's tips.
+            let revisions = serde_json::from_value(event["revisions"].take()).unwrap_or_default();
+            let (next, projects) = self
+                .project_changes(old.clone(), user, scopes, Some(revisions))
+                .await?;
             user = next;
             let pairs = projects.iter().map(|(a, b)| (a, b)).collect::<Vec<_>>();
             for change in event["changes"].as_array_mut().unwrap() {
@@ -373,6 +437,7 @@ impl Manager {
         old: User,
         next: User,
         scopes: BTreeSet<String>,
+        revisions: Option<Revisions>,
     ) -> Result<(User, Vec<(Project, Project)>)> {
         let code = self.code.clone();
         // Runtime shutdown drops the waiting future. Finish at most the
@@ -385,7 +450,9 @@ impl Manager {
                     return Err(Error::Stopped);
                 }
                 // A repository may have been removed since the change.
-                if matches!(rvw_git::repository_exists(Path::new(&scope)), Ok(false)) {
+                if revisions.is_none()
+                    && matches!(rvw_git::repository_exists(Path::new(&scope)), Ok(false))
+                {
                     continue;
                 }
                 let pair = code
@@ -398,6 +465,14 @@ impl Manager {
                         }
                     })
                     .and_then(|reader| {
+                        if let Some(revisions) = &revisions {
+                            let missing = Default::default();
+                            let [before, after] = revisions.get(&scope).unwrap_or(&missing);
+                            return Ok((
+                                Project::historical(&reader, &scope, &old, before)?,
+                                Project::historical(&reader, &scope, &next, after)?,
+                            ));
+                        }
                         Ok((
                             Project::load(&reader, &old)?,
                             Project::load(&reader, &next)?,
@@ -407,7 +482,8 @@ impl Manager {
                     Ok(projects_for_scope) => projects.push(projects_for_scope),
                     Err(Error::Descriptors) => return Err(Error::Descriptors),
                     Err(_) => {
-                        let missing = Project::unavailable(scope);
+                        let mut missing = Project::unavailable(scope);
+                        missing.history_unavailable = revisions.is_some();
                         projects.push((missing.clone(), missing));
                     }
                 }
@@ -432,7 +508,9 @@ impl Manager {
             warnings.extend_from_slice(&after.warnings);
         }
         let pairs = projects.iter().map(|(a, b)| (a, b)).collect::<Vec<_>>();
-        let mut result = self.commit(lock, by, next, None, &pairs, id).await?;
+        let mut result = self
+            .commit(lock, Source::Caller(by), next, None, &pairs, id)
+            .await?;
         if !warnings.is_empty() {
             result["warnings"] = json!(warnings);
         }
@@ -442,12 +520,16 @@ impl Manager {
     async fn commit(
         &self,
         mut lock: Writer<'_>,
-        by: String,
+        source: Source,
         mut next: User,
         secret: Option<String>,
         projects: &[(&Project, &Project)],
         undo: Option<i64>,
     ) -> Result<Value> {
+        let (by, revisions) = match source {
+            Source::File(revisions) => ("file".into(), Some(revisions)),
+            Source::Caller(by) => (by, None),
+        };
         let old = self.snapshot().0;
         let address = View::new(&next, "").value(ADDRESS);
         let replacing = secret.is_some();
@@ -460,7 +542,7 @@ impl Manager {
         next.validate()?;
 
         let mut changes = vec![];
-        let mut pending = false;
+        let pending = revisions.as_ref().is_some_and(|r| !r.is_empty());
         let mut restart = false;
         let mut keyring = false;
         let mut write = false;
@@ -482,9 +564,7 @@ impl Manager {
             write |= !d.secret;
             let mut change = json!({"scope":scope,"key":key,"old":previous,"new":new,
                 "restart":d.restart});
-            if by == "file" && !scope.is_empty() {
-                pending = true;
-            } else {
+            if !pending || scope.is_empty() {
                 compare(&mut change, &old, &next, projects);
             }
             changes.push(change);
@@ -549,6 +629,7 @@ impl Manager {
         let mut data = json!({"changes":changes,"restart":restart,"undo_of":undo});
         if pending {
             data["pending"] = json!(true);
+            data["revisions"] = json!(revisions);
         }
         let id = self
             .store
@@ -626,10 +707,12 @@ impl Manager {
             let (target, next, scopes) = self.undo_plan(id, old.clone()).await?;
             id = Some(target);
             if scopes.is_empty() {
-                return self.commit(lock, by, next, None, &[], id).await;
+                return self
+                    .commit(lock, Source::Caller(by), next, None, &[], id)
+                    .await;
             }
             drop(lock);
-            let (next, projects) = self.project_changes(old, next, scopes).await?;
+            let (next, projects) = self.project_changes(old, next, scopes, None).await?;
             let lock = self.refresh(self.writer.lock().await).await?;
             // Recheck conflicts for the original id and preserve intervening writes.
             if self.current.read().unwrap().1 != versions {
@@ -793,8 +876,15 @@ impl Manager {
                 }
                 self.report_warnings(projects.map(|(_, after)| after))
                     .await?;
-                self.commit(lock, by, next, secret, projects.as_slice(), None)
-                    .await?
+                self.commit(
+                    lock,
+                    Source::Caller(by),
+                    next,
+                    secret,
+                    projects.as_slice(),
+                    None,
+                )
+                .await?
             }
             Find | GetSetting | SettingsList => {
                 let words = input["query"].as_str().unwrap_or("").to_lowercase();

@@ -5,7 +5,7 @@ mod diff;
 mod repository;
 mod settings;
 pub use command::{exhausted, limit_children};
-pub use settings::{Budgets, Configuration, Policy, ProjectFiles};
+pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
 pub use code::{Code, SymbolResolver};
 pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};

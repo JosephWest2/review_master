@@ -247,13 +247,21 @@ comments. Long or multiline guidance is saved in Markdown files beside the TOML 
 referenced as `{ markdown = "name.md" }`. Keys
 are not kept in this file. They are in the system keyring.
 
-When a hand edit changes repository overrides, the daemon saves the batch and applies
-it before looking up the two branches for the log. This lets the daemon start and
-other repositories accept submissions while Git is busy. One background task reads
-the affected repositories in turn. The change keeps its original id and time.
-`rvw config log` waits for the comparisons, and the notice stream delivers changes
-in order once their comparisons are ready. After a restart the daemon resumes any
-unfinished comparisons without applying the changes again.
+When a hand edit changes repository overrides, the daemon records the commits
+selected by the old and new settings as it applies the edit. For edits made while
+the daemon was stopped, this happens at startup. A missing branch stays missing
+for that comparison. One background task reads the settings at those commits so
+startup and submissions in other repositories can proceed while Git is busy.
+The change keeps its original id and time. `rvw config log` waits for comparisons,
+and the notice stream delivers changes in order once their comparisons are ready.
+After a restart the daemon resumes unfinished comparisons with the same commits.
+
+If the daemon cannot establish a historical value, the change lists the affected
+fields (`before`, `after` or both) in `history_unavailable` and sets them to null.
+This can happen when Git has pruned an object, the repository uses reftable, or an
+older daemon left a comparison without commit ids. The stored `old` and `new`
+overrides still support undo. Only the selected commit for the new settings
+supplies repository warnings for the edit.
 
 ## What agents are told is configuration too
 

@@ -444,7 +444,7 @@ impl Store {
     ) -> Result<()> {
         self.run(move |db| {
             let updated = db.sql.execute(
-                "UPDATE events SET data=json_remove(json_set(data,'$.changes',json(?)),'$.pending')
+                "UPDATE events SET data=json_remove(json_set(data,'$.changes',json(?)),'$.pending','$.revisions')
                  WHERE seq=? AND name='settings.changed' AND data->>'pending'=1",
                 params![changes, id],
             )?;

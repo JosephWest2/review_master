@@ -155,6 +155,7 @@ pub struct Project {
     pub scope: String,
     pub values: Values,
     pub warnings: Vec<Value>,
+    pub(super) history_unavailable: bool,
     branch: Option<String>,
     commit: Option<String>,
     pub(super) requested: String,
@@ -194,18 +195,58 @@ impl Project {
     }
 
     pub(super) fn read(reader: &Reader, scope: String, branch: &str, user: &User) -> Result<Self> {
-        let mut p = Project {
-            scope,
-            requested: branch.into(),
-            ..Self::default()
-        };
         let files = match reader.project_files(branch) {
             Ok(f) => f,
             Err(e) if rvw_git::exhausted(&e) => return Err(Error::Descriptors),
             Err(_) => {
+                let mut p = Project {
+                    scope,
+                    requested: branch.into(),
+                    ..Self::default()
+                };
                 p.warn(".review-master", "Git could not read the settings tree");
                 return Ok(p);
             }
+        };
+        Self::from_files(scope, branch, user, files)
+    }
+
+    pub(super) fn historical(
+        reader: &Reader,
+        scope: &str,
+        user: &User,
+        revision: &ProjectRevision,
+    ) -> Result<Self> {
+        let branch = View::new(user, scope).value(BRANCH);
+        let branch = branch.as_str().unwrap();
+        match reader.recorded_project_files(branch, revision) {
+            Ok(files) if !files.unavailable => Self::from_files(scope.into(), branch, user, files),
+            Err(e) if rvw_git::exhausted(&e) => Err(Error::Descriptors),
+            _ => {
+                let mut p = Project {
+                    scope: scope.into(),
+                    history_unavailable: true,
+                    ..Self::default()
+                };
+                p.warn(
+                    ".review-master",
+                    "Historical repository settings are unavailable",
+                );
+                Ok(p)
+            }
+        }
+    }
+
+    fn from_files(
+        scope: String,
+        branch: &str,
+        user: &User,
+        files: rvw_git::ProjectFiles,
+    ) -> Result<Self> {
+        let mut p = Project {
+            scope,
+            requested: branch.into(),
+            ..Self::default()
         };
         p.branch = files.branch;
         p.commit = files.commit;
@@ -426,6 +467,23 @@ impl<'a> View<'a> {
             )
         })
     }
+
+    // An absent historical value differs from a known but withheld value.
+    pub(super) fn history_value(&self, key: &str) -> Option<Value> {
+        if self.project.is_some_and(|p| p.history_unavailable)
+            && declaration(key).is_ok_and(|d| d.repository_file)
+        {
+            let (local, _) = self.local(key)?;
+            if key == PATHS
+                || (matches!(key, "review.require_blocking" | "review.require_read")
+                    && local != true)
+            {
+                return None;
+            }
+        }
+        Some(self.public_value(key).0)
+    }
+
     // This is also the boundary for before/after values in durable history.
     pub fn public_value(&self, key: &str) -> (Value, &'static str) {
         let (value, source) = self.resolve(key);
