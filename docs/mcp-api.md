@@ -23,8 +23,8 @@ reaches an agent. Each tool is also a command, listed under
   really costs in each client is measured in spike 3 and not assumed.
 - **Results are compact.** A tool returns ids, counts and warnings, not file contents. Agents
   already have the code.
-- **Every call that creates something takes an idempotency key** (`key`). Repeating a call after a
-  lost response returns the thing that was already created. This applies to `submit_review`,
+- **Calls that create something accept an optional idempotency key** (`key`). Repeating a call
+  with its key after a lost response returns the thing that was already created. This applies to `submit_review`,
   `submit_revision`, `reply_to_thread` and the tools for other kinds.
 - **State is the truth, events are notifications.** `get_review` always returns the current state.
   An agent that lost its cursor loses nothing: a wait without one starts each review from its
@@ -253,8 +253,9 @@ wait runs out.
   `session` can be given instead, meaning everything that session submitted.
 - `until` chooses what wakes the agent. `actionable` (the default) means anything the agent may
   need to act on, and anything that changes whether it should go on waiting: a thread or comment
-  from you, a response, the review being closed or withdrawn, and a change of mode. It skips the
-  agent's own actions and `review.opened`. `response` wakes only on a response or the end of the
+  from you (including resolving or reopening a thread), a response, the review being closed or
+  withdrawn, a change of mode and activity from other sessions. It skips the calling session's
+  own actions and `review.opened`. `response` wakes only on a response or the end of the
   review. `any` wakes on everything.
 - Events that arrive close together are returned together. A result carries at most 100. When
   there are more it says `more: true`, and calling again at once returns the rest.
@@ -277,9 +278,9 @@ wait, and the rule for an agent is one line: pass back the cursor from your last
 - A cursor does not expire. Events are kept as long as their review is. A review that was removed
   from the history is reported as `removed`.
 - A page advances each position only to the last matching event returned for that target.
-  Switching filters starts there. Positions outside this wait stay in the cursor. A repository
-  position tracks its standalone threads. Removal is reported once per cursor, even on a
-  session wait.
+  Switching filters starts there. Positions outside this wait stay in the cursor *(proposed)*.
+  A repository position tracks its standalone threads. Removal is reported once per cursor,
+  even on a session wait.
 - The state returned beside the events is read in the same step as they are, so the two never
   disagree.
 
@@ -309,18 +310,22 @@ wait, and the rule for an agent is one line: pass back the cursor from your last
   "reviews": {
     "rv_7f3a": {
       "status": "pending", "mode": "blocking", "latest_revision": 1, "response": null,
-      "items": { "read": 2, "unread": 4 }, "open_threads": 1
+      "items": { "read": 2, "unread": 4, "unread_unlisted": 3 }, "open_threads": 1
     }
   },
   "timed_out": false
 }
 ```
 
-When the response arrives, the event carries all of it:
+The examples show the fields needed here. Events also carry the scope, kind, actor and time.
+The [stored examples](review-model.md#json-in-the-store) show the common fields in full.
+When the response arrives, the event carries all of it.
 
 ```json
 {
   "seq": 1051,
+  "scope": "app", "kind": "code", "by": "human",
+  "at": 25000, "answered_at": 10000,
   "type": "response.set",
   "review": "rv_7f3a",
   "revision": 1,
@@ -335,6 +340,9 @@ beside it shows a later `latest_revision` with no response, and the review is st
 
 The `anchor` has the same three parts for every kind of review: a text `summary`, an optional
 `quote`, and `data` whose shape the kind defines.
+
+The caller's session is independent of the optional session being watched. The whole wait
+counts as activity for claims held by the caller.
 
 **Presence.** The daemon records when an agent last waited on a review. The UI shows it: *agent
 waiting*, *last heard from 3 minutes ago*, or *no agent is listening*. You can tell whether your
@@ -363,8 +371,9 @@ Claiming a thread tells other agents working in the repository that it is taken.
 when its session goes quiet. A reply to a thread that another session has claimed since is
 refused, with the name of the session that holds it.
 
-**Keys and callers** *(proposed)*. A `key` is remembered per session and per tool. Repeating a call
-with the same key and the same content returns the first result. The same key with different
+**Keys and callers** *(proposed)*. A `key` is optional. Without one, each call runs independently,
+even with identical input. A supplied key must be nonempty and is remembered per session and
+per tool. Repeating a call with the same key and the same content returns the first result. The same key with different
 content is refused, since it means two different calls were given one name. The session is a name
 the agent's client carries, from its environment or `--session`, and not the MCP connection. So an
 agent keeps its claims and its keys across a reconnect, and when it moves between tool calls and

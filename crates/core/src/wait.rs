@@ -19,10 +19,12 @@ pub enum Until {
     Any,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub struct Feedback {
     pub events: Vec<Event>,
+    #[serde(with = "summaries")]
     pub reviews: BTreeMap<Id, Summary>,
+    #[serde(with = "review_id::list")]
     pub removed: Vec<Id>,
     pub cursor: Option<String>,
     pub timed_out: bool,
@@ -56,37 +58,107 @@ impl Cursor {
     }
 }
 
+mod summaries {
+    use super::*;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        reviews: &BTreeMap<Id, Summary>,
+        s: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        reviews
+            .iter()
+            .map(|(&id, v)| (review_id::format(id), v))
+            .collect::<BTreeMap<_, _>>()
+            .serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<BTreeMap<Id, Summary>, D::Error> {
+        Ok(BTreeMap::<String, Summary>::deserialize(d)?
+            .into_values()
+            .map(|s| (s.id, s))
+            .collect())
+    }
+}
+
+// Count overlapping waits separately. Dropping a cancelled future also
+// unregisters the session, even if its initial query is still in flight.
+struct Waiting {
+    jobs: mpsc::Sender<Job>,
+    session: String,
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let session = self.session.clone();
+        let _ = self.jobs.send(Box::new(move |db| {
+            let result = db.transaction(|db| {
+                db.sql.execute(
+                    "UPDATE waiting SET count=count-1 WHERE session=?",
+                    [&session],
+                )?;
+                db.sql.execute("DELETE FROM waiting WHERE count=0", [])?;
+                db.touch(&session)
+            });
+            if let Err(error) = result {
+                eprintln!("Failed to end feedback wait: {error}");
+            }
+        }));
+    }
+}
+
 impl Store {
     /// Subscribe before taking the snapshot. A commit during or just after the
     /// query makes changed() immediately ready, including for concurrent waiters.
     pub async fn wait(
         &self,
+        session: String,
         watch: Watch,
         cursor: Option<String>,
         until: Until,
         timeout: Duration,
     ) -> Result<Feedback> {
+        let jobs = self.jobs.clone();
+        let actor = format!("agent:{session}");
+        let _waiting = self.run(move |db| {
+            db.touch(&session)?;
+            db.sql.execute("INSERT INTO waiting VALUES(?,1) ON CONFLICT(session) DO UPDATE SET count=count+1", [&session])?;
+            Ok(Waiting { jobs, session })
+        }).await?;
         let mut changed = self.changed.clone();
         let deadline = Instant::now() + timeout;
         loop {
             changed.borrow_and_update();
             let target = watch.clone();
             let raw = cursor.clone();
-            let result = self.run(move |db| db.feedback(target, raw, until)).await?;
+            let caller = actor.clone();
+            let result = self
+                .run(move |db| db.feedback(target, raw, until, &caller))
+                .await?;
             if !result.timed_out || Instant::now() >= deadline {
                 return Ok(result);
             }
             match timeout_at(deadline, changed.changed()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => return Err(Error::Stopped),
-                Err(_) => return self.run(move |db| db.feedback(watch, cursor, until)).await,
+                Err(_) => {
+                    return self
+                        .run(move |db| db.feedback(watch, cursor, until, &actor))
+                        .await;
+                }
             }
         }
     }
 }
 
 impl Db {
-    fn feedback(&self, watch: Watch, raw: Option<String>, until: Until) -> Result<Feedback> {
+    fn feedback(
+        &self,
+        watch: Watch,
+        raw: Option<String>,
+        until: Until,
+        actor: &str,
+    ) -> Result<Feedback> {
         let mut cursor = Cursor::parse(raw.as_deref())?;
         let mut reviews = BTreeMap::new();
         let mut removed = vec![];
@@ -128,10 +200,7 @@ impl Db {
         let filter = match until {
             Until::Any => "1",
             Until::Response => "name IN ('response.set','review.closed','review.withdrawn')",
-            Until::Actionable => {
-                "name IN ('response.set','review.closed','review.withdrawn','review.mode_changed','thread.created')
-                OR (name='comment.added' AND json_type(data,'$.comment.by.Human') IS NOT NULL)"
-            }
+            Until::Actionable => "actor<>?4 AND name<>'review.opened'",
         };
         let query = format!(
             "WITH selected AS (
@@ -140,14 +209,23 @@ impl Db {
             SELECT seq,scope,review,kind,actor,at,name,data FROM selected WHERE {filter} ORDER BY seq LIMIT 101"
         );
         let mut stmt = self.sql.prepare_cached(&query)?;
+        let bindings = params![json!(positions), scope, after, actor];
+        let count = stmt.parameter_count();
         let mut events = stmt
-            .query_map(params![json!(positions), scope, after], |r| {
+            .query_map(&bindings[..count], |r| {
+                let actor: String = r.get(4)?;
+                let session = actor.strip_prefix("agent:").map(str::to_owned);
                 Ok(Event {
                     seq: r.get(0)?,
                     scope: r.get(1)?,
                     review: r.get(2)?,
                     kind: r.get(3)?,
-                    by: r.get(4)?,
+                    by: if session.is_some() {
+                        "agent".into()
+                    } else {
+                        actor
+                    },
+                    session,
                     at: r.get(5)?,
                     name: r.get(6)?,
                     data: r.get(7)?,

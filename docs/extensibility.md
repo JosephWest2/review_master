@@ -69,8 +69,8 @@ The table rows are the interface the core calls a kind through. In full, a kind 
 
 - schemas for its payload, its item targets and its anchors, and for any data a response carries
   besides the chosen option;
-- validation of a submission, and any preparation it needs (for code: resolving and pinning commits,
-  computing the diff);
+- validation and preparation of a submission, such as resolving commits and computing the diff,
+  followed by pinning once the store has saved the revision;
 - the completeness rule, which may add items;
 - the default options, for a submission that names none;
 - carry-forward of items, check-offs and threads to a new revision;
@@ -188,10 +188,26 @@ code review, and can wait on both at once.
 
 ### Trying the store interface on two other kinds
 
-The daemon supplies the store with a kind. Its preparation step checks the payload and item
-targets, fills gaps in the list and reports which previous items changed. The kind also validates
-anchors and response data. It can supply an opaque identity for the gate. Leaving it out keeps
-the review out of that query. The kind supplies schemas for callers. Guidance and rendering belong at the edges.
+Each kind supplies its own option sets and schemas. The store checks item ids and priorities,
+the review being followed, addressed threads and option names before asking the kind to prepare
+anything. The kind validates the payload and targets, fills gaps in the list and reports changes.
+It also validates anchors and response data. Guidance and rendering belong at the edges.
+
+Preparation and anchor mapping run outside the store thread with no transaction open. They may
+read the repository and write content-addressed objects. The store can discard their results
+without cleanup. It reserves a fresh review id separately, so even a rolled-back submission
+leaves a gap. A short transaction checks that the review is still open and that the revision,
+mode, reading list and set of anchors still match what the kind used.
+
+After committing, the store calls `pin` with the scope, review id and revision. This is where
+a kind can name resources after a review. Failure adds a `pin_failed` warning to the saved
+revision and receipt. After committing a removal the store calls `cleanup` with the scope and
+review id. Both operations can run again, including after partial work or a crash just after
+commit. The store retries unfinished operations on open or when asked through `retry_effects`.
+Cleanup works even if pinning never started.
+
+The gate considers any review whose kind supplies the requested identity in the named scope
+*(proposed)*. A kind that supplies no identity stays out of that query.
 
 | Store operation | Question | Plan |
 | --- | --- | --- |
@@ -201,7 +217,8 @@ the review out of that query. The kind supplies schemas for callers. Guidance an
 | Anchor | The question itself, summarised by its title | A paragraph id and text span, with a quote and a heading for the summary |
 | Move an anchor | No revisions | Find the span in the new paragraph, or report it outdated. The original quote stays. |
 | Response data | No extra data | No extra data |
-| Gate and cleanup | No identity or resources | No identity. Release any attachments when the entry is removed. |
+| Pin | Nothing to retain | Retain attachments under the review id and revision number |
+| Gate and cleanup | No identity or resources | No identity. Release any attachments after removal. |
 
 ## The kinds planned
 

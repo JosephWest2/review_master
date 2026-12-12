@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Store {
     pub async fn hold_comments(&self, id: Id, hold: bool) -> Result<()> {
@@ -16,7 +17,7 @@ impl Store {
     pub async fn publish(&self, id: Id) -> Result<()> {
         self.run(move |db| {
             if db.summary(id)?.status == Status::Withdrawn {
-                return Err(Error::Ended);
+                return Err(Conflict::Ended.into());
             }
             db.publish(id)
         })
@@ -31,27 +32,73 @@ impl Store {
         body: String,
         assistant_drafted: bool,
     ) -> Result<Id> {
-        self.run(move |db| {
-            let (scope, kind, id, n, revision) = match target {
-                Target::Review(id, n) => {
+        if body.trim().is_empty() {
+            return Err(Error::Invalid("A comment needs a body".into()));
+        }
+        let (scope, kind, id, revisions) = self
+            .run(move |db| match target {
+                Target::Review {
+                    review: id,
+                    revision: n,
+                } => {
                     let review = db.active(id)?;
-                    (review.scope, review.kind, Some(id), Some(n), Some(db.revision(id, n)?))
+                    let mut revisions = vec![db.revision(id, n)?];
+                    for number in n + 1..=review.latest_revision {
+                        revisions.push(db.revision(id, number)?);
+                    }
+                    Ok((review.scope, db.kind(&review.kind)?, Some(id), revisions))
                 }
-                Target::Scope { scope, kind } => (scope, kind, None, None, None),
-            };
-            let original = db.kind(&kind)?.anchor(&scope, revision.as_ref(), anchor)?;
-            db.sql.execute(
-                "INSERT INTO threads(scope,kind,review,revision,intent,state,original) VALUES(?,?,?,?,?,?,?)",
-                params![scope, kind, id, n, json!(intent), json!(State::Open), json!(original)],
-            )?;
-            let thread = db.sql.last_insert_rowid();
-            if let (Some(id), Some(from)) = (id, revision) {
-                for number in from.number + 1..=db.summary(id)?.latest_revision {
-                    let mapped = db.kind(&kind)?.remap(&scope, &from, &db.revision(id, number)?, &original)?;
-                    db.map_anchor(thread, number, mapped)?;
+                Target::Scope { scope, kind } => Ok((scope, db.kind(&kind)?, None, vec![])),
+            })
+            .await?;
+        let (scope, name, original, n, mapped) = blocking(move || {
+            let original = kind.anchor(&scope, revisions.first(), anchor)?;
+            let mut mapped = vec![];
+            if let Some(from) = revisions.first() {
+                for to in revisions.iter().skip(1) {
+                    mapped.push((to.number, kind.remap(&scope, from, to, &original)?));
                 }
             }
-            db.add_comment(thread, Author::Human { assistant_drafted }, body, db.holding(id)?)?;
+            Ok((
+                scope,
+                kind.name().to_string(),
+                original,
+                revisions.first().map(|r| r.number),
+                mapped,
+            ))
+        })
+        .await?;
+        self.run(move |db| {
+            if let (Some(id), Some(n)) = (id, n) {
+                let review = db.active(id)?;
+                if review.latest_revision != mapped.last().map_or(n, |(n, _)| *n) {
+                    return Err(Conflict::Stale(Box::new(review)).into());
+                }
+                db.bump_generation(id)?;
+            }
+            db.sql.execute(
+                "INSERT INTO threads(scope,kind,review,revision,intent,state,original)
+                 VALUES(?,?,?,?,?,?,?)",
+                params![
+                    scope,
+                    name,
+                    id,
+                    n,
+                    json!(intent),
+                    json!(State::Open),
+                    json!(original)
+                ],
+            )?;
+            let thread = db.sql.last_insert_rowid();
+            for (number, anchor) in mapped {
+                db.map_anchor(thread, number, anchor)?;
+            }
+            db.add_comment(
+                thread,
+                Author::Human { assistant_drafted },
+                body,
+                db.holding(id)?,
+            )?;
             Ok(thread)
         })
         .await
@@ -88,35 +135,68 @@ impl Store {
         .await
     }
 
-    pub async fn reply(&self, session: String, key: String, input: Reply) -> Result<Thread> {
-        self.keyed(session, "reply_to_thread", key, input, |t: &Thread| t.review, |db, session, input| {
+    pub async fn reply(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: Reply,
+    ) -> Result<Thread> {
+        let call = Call::new(session, "reply_to_thread", key, &input)?;
+        self.run(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            let session = call.session.as_str();
             let id = input.thread;
             let t = db.thread(id, None, false)?;
+            if let Some(review) = t.review {
+                db.active(review)?;
+            }
             t.available(session)?;
             if input.claim && t.claimed_by.is_none() {
                 if t.state != State::Open {
-                    return Err(Error::Invalid("Only open threads can be claimed".into()));
+                    return Err(Conflict::ThreadNotOpen.into());
                 }
-                db.sql.execute("UPDATE threads SET claimed_by=?,expires=? WHERE id=?", params![session, db.now + i64::from(db.settings.claim_ms), id])?;
-                db.thread_event(id, session, "thread.claimed", json!({"thread":id,"claimed_by":session}))?;
+                db.sql.execute(
+                    "UPDATE threads SET claimed_by=?,expires=? WHERE id=?",
+                    params![session, db.now + i64::from(db.settings.claim_ms), id],
+                )?;
+                db.thread_event(
+                    id,
+                    &call.actor(),
+                    "thread.claimed",
+                    json!({"thread":thread_id::format(id),"claimed_by":session}),
+                )?;
             }
             if let Some(body) = input.body {
-                db.add_comment(id, Author::Agent { session: session.into() }, body, false)?;
+                db.add_comment(
+                    id,
+                    Author::Agent {
+                        session: session.into(),
+                    },
+                    body,
+                    false,
+                )?;
                 if let Some(review) = t.review {
                     db.sql.execute(
-                        "UPDATE reviews SET new_activity=1 WHERE id=? AND
-                        (ended IS NOT NULL OR EXISTS(SELECT 1 FROM responses WHERE review=? AND revision=reviews.latest))",
+                        "UPDATE reviews SET new_activity=1 WHERE id=? AND EXISTS(
+                            SELECT 1 FROM responses WHERE review=? AND revision=reviews.latest)",
                         params![review, review],
                     )?;
                 }
             }
             if let Some(state) = input.state {
-                if !matches!(state, State::Addressed | State::Declined) || t.state != State::Open {
-                    return Err(Error::Invalid("Agents can address or decline an open thread".into()));
+                if !matches!(state, State::Addressed | State::Declined) {
+                    return Err(Error::Invalid(
+                        "Agents can address or decline an open thread".into(),
+                    ));
                 }
-                db.transition(&t, state, None, session)?;
+                if t.state != State::Open {
+                    return Err(Conflict::ThreadNotOpen.into());
+                }
+                db.transition(&t, state, None, &call.actor())?;
             }
-            db.thread(id, None, false)
+            call.save(db, t.review, db.thread(id, None, false)?)
         })
         .await
     }
@@ -131,10 +211,14 @@ impl Store {
         self.run(move |db| {
             let mut stmt = db.sql.prepare(
                 "SELECT id FROM threads t WHERE scope=? AND state=?
-                AND (claimed_by IS NULL OR claimed_by=?) AND EXISTS(SELECT 1 FROM comments WHERE thread=t.id AND NOT draft)
+                AND (claimed_by IS NULL OR claimed_by=?)
+                AND NOT EXISTS(SELECT 1 FROM reviews WHERE id=t.review AND ended IS NOT NULL)
+                AND EXISTS(SELECT 1 FROM comments WHERE thread=t.id AND NOT draft)
                 ORDER BY id",
             )?;
-            stmt.query_map(params![scope, json!(State::Open), session], |r| r.get(0))?.map(|id| db.thread(id?, None, false)).collect()
+            stmt.query_map(params![scope, json!(State::Open), session], |r| r.get(0))?
+                .map(|id| db.thread(id?, None, false))
+                .collect()
         })
         .await
     }
@@ -229,32 +313,69 @@ impl Db {
         Ok(())
     }
 
+    fn check_addresses(&self, review: Id, addresses: &[Id], session: &str) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        for &id in addresses {
+            if !seen.insert(id) {
+                return Err(Error::Invalid("Duplicate addressed thread".into()));
+            }
+            let thread = self.thread(id, None, false)?;
+            if thread.review != Some(review) {
+                return Err(Error::Missing("thread in this review"));
+            }
+            if thread.state != State::Open {
+                return Err(Conflict::ThreadNotOpen.into());
+            }
+            thread.available(session)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn remap_inputs(
+        &self,
+        review: &Summary,
+        addresses: &[Id],
+        session: &str,
+    ) -> Result<Vec<(Id, Arc<Revision>, Anchor)>> {
+        self.check_addresses(review.id, addresses, session)?;
+        let mut revisions = BTreeMap::new();
+        let mut stmt = self
+            .sql
+            .prepare("SELECT id,revision,original FROM threads WHERE review=? ORDER BY id")?;
+        let mut rows = stmt.query([review.id])?;
+        let mut inputs = vec![];
+        while let Some(row) = rows.next()? {
+            let n = row.get(1)?;
+            if let std::collections::btree_map::Entry::Vacant(e) = revisions.entry(n) {
+                e.insert(Arc::new(self.revision(review.id, n)?));
+            }
+            inputs.push((row.get(0)?, revisions[&n].clone(), from_value(row.get(2)?)?));
+        }
+        Ok(inputs)
+    }
+
     pub(super) fn move_threads(
         &self,
         review: &Summary,
-        to: &Revision,
+        number: u32,
         session: &str,
         addresses: &[Id],
+        mapped: BTreeMap<Id, Option<Anchor>>,
     ) -> Result<()> {
-        let kind = self.kind(&review.kind)?;
-        let mut outstanding = addresses.to_vec();
-        for mut thread in self.review_threads(review.id, review.latest_revision, true)? {
-            let from = self.revision(
-                review.id,
-                thread.revision.ok_or(Error::Missing("revision"))?,
-            )?;
-            let mapped = kind.remap(&review.scope, &from, to, &thread.original)?;
-            let changed = mapped.is_none();
-            self.map_anchor(thread.id, to.number, mapped)?;
-            if let Some(index) = outstanding.iter().position(|&id| id == thread.id) {
-                if thread.comments.iter().all(|c| c.draft) || thread.state != State::Open {
-                    return Err(Error::Missing("open thread"));
-                }
-                thread.available(session)?;
-                self.transition(&thread, State::Addressed, Some(to.number), session)?;
+        self.check_addresses(review.id, addresses, session)?;
+        for (id, anchor) in mapped {
+            let mut thread = self.thread(id, Some(review.latest_revision), true)?;
+            let changed = anchor.is_none();
+            self.map_anchor(id, number, anchor)?;
+            if addresses.contains(&id) {
+                self.transition(
+                    &thread,
+                    State::Addressed,
+                    Some(number),
+                    &format!("agent:{session}"),
+                )?;
                 thread.state = State::Addressed;
-                thread.addressed_in = Some(to.number);
-                outstanding.swap_remove(index);
+                thread.addressed_in = Some(number);
             }
             if self.settings.auto_resolve
                 && changed
@@ -264,15 +385,12 @@ impl Db {
                 self.transition(&thread, State::Resolved, thread.addressed_in, "system")?;
             }
         }
-        if !outstanding.is_empty() {
-            return Err(Error::Missing("open thread in this review"));
-        }
         Ok(())
     }
 
     fn transition(&self, t: &Thread, state: State, revision: Option<u32>, by: &str) -> Result<()> {
         if state == t.state {
-            return Err(Error::Invalid("Thread already in that state".into()));
+            return Err(Conflict::Unchanged.into());
         }
         let addressed_in = if state == State::Resolved {
             revision.or(t.addressed_in)
@@ -287,11 +405,15 @@ impl Db {
             t.id,
             by,
             "thread.state_changed",
-            json!({"thread":t.id,"state":state,"revision":revision}),
+            json!({"thread":thread_id::format(t.id),"state":state,"revision":revision}),
         )
     }
 
     pub(super) fn expire_claims(&self) -> Result<()> {
+        if self.settings.claim_ms > 0 {
+            self.sql.execute("UPDATE threads SET expires=? WHERE expires<=? AND claimed_by IN (SELECT session FROM waiting)",
+                params![self.now + i64::from(self.settings.claim_ms), self.now])?;
+        }
         let mut stmt = self.sql.prepare_cached(
             "UPDATE threads SET claimed_by=NULL,expires=NULL WHERE expires<=? RETURNING id",
         )?;
@@ -303,7 +425,7 @@ impl Db {
                 id,
                 "system",
                 "thread.claimed",
-                json!({"thread":id,"claimed_by":null}),
+                json!({"thread":thread_id::format(id),"claimed_by":null}),
             )?;
         }
         Ok(())
@@ -352,8 +474,8 @@ impl Db {
             draft: false,
         };
         let by = match &comment.by {
-            Author::Human { .. } => "human",
-            Author::Agent { session } => session,
+            Author::Human { .. } => "human".to_string(),
+            Author::Agent { session } => format!("agent:{session}"),
         };
         let first: bool = self.sql.query_row(
             "SELECT count(*)=1 FROM comments WHERE thread=? AND NOT draft",
@@ -363,16 +485,16 @@ impl Db {
         if first {
             self.thread_event(
                 id,
-                by,
+                &by,
                 "thread.created",
                 json!({"thread":self.thread(id,None,false)?}),
             )
         } else {
             self.thread_event(
                 id,
-                by,
+                &by,
                 "comment.added",
-                json!({"thread":id,"comment":comment}),
+                json!({"thread":thread_id::format(id),"comment":comment}),
             )
         }
     }

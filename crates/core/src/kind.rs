@@ -6,7 +6,6 @@ use crate::{Anchor, Error, Id, Item, OptionSets, Result, Revision};
 /// Incoming targets and payloads are untrusted. Only the kind knows their shape.
 pub struct Prepare<'a> {
     pub scope: &'a str,
-    pub review: Id,
     pub number: u32,
     /// None on an amendment. Keep the same snapshot and rules.
     pub payload: Option<Value>,
@@ -38,12 +37,25 @@ pub struct Schemas {
     pub response: Value,
 }
 
+/// The store checks the session, mode, follows, submitted item ids, priorities,
+/// addressed threads and option sets before preparation. Options are a cheap
+/// configuration lookup. The kind validates opaque targets and payloads.
+///
+/// prepare, anchor and remap run away from SQLite with no transaction open.
+/// Calls can overlap, fail or be discarded if the review changes. They may
+/// read a repository and write content-addressed objects. They must leave no
+/// other effects behind and must never name resources after a review.
+///
+/// A short transaction checks the snapshot again and saves the revision.
+/// Only after commit does pin receive the review id. A failed pin leaves the
+/// revision in place with a warning. Cleanup follows committed removal.
+/// Both run off the store thread and must tolerate repeats, partial work and
+/// a crash between commit and either call. The store retries unfinished work
+/// on open. Cleanup must also work if pin never ran. Ids are never recycled.
 pub trait Kind: Send + Sync + 'static {
     fn name(&self) -> &str;
     fn schemas(&self) -> Schemas;
-    fn options(&self, _scope: &str) -> OptionSets {
-        OptionSets::default()
-    }
+    fn options(&self, scope: &str) -> OptionSets;
 
     /// Validate and prepare the subject, assign stable ids and complete the list.
     fn prepare(&self, request: Prepare<'_>) -> Result<Prepared>;
@@ -70,8 +82,13 @@ pub trait Kind: Send + Sync + 'static {
         }
     }
 
-    /// Release resources for a removed history entry. Must tolerate retries.
-    fn cleanup(&self, _scope: &str, _review: Id, _revisions: &[Revision]) -> Result<()> {
+    /// Retain the committed subject under this review and revision number.
+    fn pin(&self, _scope: &str, _review: Id, _revision: &Revision) -> Result<()> {
+        Ok(())
+    }
+
+    /// Release all resources named for this review.
+    fn cleanup(&self, _scope: &str, _review: Id) -> Result<()> {
         Ok(())
     }
 }
