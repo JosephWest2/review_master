@@ -86,12 +86,8 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
             .any(|c| c["key"] == SECRET && c["old"] == true && c["new"].is_null())
     );
     assert!(!json!(log).to_string().contains("old-key"));
-    let store = manager.store.clone();
     drop(manager);
-    let restarted =
-        Manager::open_with_vault(dir.path().into(), store, Default::default(), vault.clone())
-            .await
-            .unwrap();
+    let restarted = manager_with_vault(dir.path(), vault.clone()).await;
     check(&restarted);
     restarted
         .execute(Action::Undo, "command_line".into(), None, json!({}))
@@ -124,17 +120,13 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
     );
     // A normal hand edit while stopped also detaches on startup. This time
     // the watcher can finish the deletion without an explicit retry.
-    let store = restarted.store.clone();
     drop(restarted);
     std::fs::write(
         dir.path().join("config.toml"),
         "assistant.address='https://third.invalid'",
     )
     .unwrap();
-    let reopened =
-        Manager::open_with_vault(dir.path().into(), store, Default::default(), vault.clone())
-            .await
-            .unwrap();
+    let reopened = manager_with_vault(dir.path(), vault.clone()).await;
     assert!(at(&reopened.snapshot().0, "", SECRET).is_null());
     tokio::time::timeout(Duration::from_secs(3), async {
         while vault.credential.lock().unwrap().is_some() {
@@ -146,15 +138,16 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
 }
 
 async fn manager_with_vault(dir: &Path, vault: Arc<dyn Vault>) -> Arc<Manager> {
-    Arc::new(Manager {
-        current: Default::default(),
-        writer: Default::default(),
-        dir: dir.into(),
-        store: Store::open(":memory:", vec![], Settings::default())
-            .await
-            .unwrap(),
-        keyring: vault,
-    })
+    let objects = Arc::new(rvw_git::DirectoryStore::new(dir.join("objects")).unwrap());
+    Manager::open_with_vault(
+        dir.into(),
+        dir.join("reviews.sqlite"),
+        Arc::new(Code::new(objects)),
+        Default::default(),
+        vault,
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

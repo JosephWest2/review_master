@@ -1616,6 +1616,69 @@ fn settings_repository_cannot_set_user_controls() {
 }
 
 #[test]
+fn settings_restart_preserves_claims_and_applies_offline_edits_once() {
+    for (saved, edited) in [(600_000_i64, 3_600_000), (3_600_000, 600_000)] {
+        let h = Home::repo();
+        h.rvw(&["config", "set", &format!("review.claim_ms={saved}")]);
+        let review = h.rvw(&["submit", "--head", "HEAD"]);
+        let thread = h.owner(
+            "comment",
+            json!({
+                "review_id": review["review_id"], "revision": 1, "intent": "must_fix",
+                "body": "Update", "anchor": {"path":"f","lines":[1,1]}
+            }),
+        );
+        h.rvw(&["reply", thread["thread_id"].as_str().unwrap(), "--claim"]);
+        let deadline = || {
+            rusqlite::Connection::open(h.data().join("reviews.sqlite"))
+                .unwrap()
+                .query_row(
+                    "SELECT expires FROM threads WHERE claimed_by='author'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let original = deadline();
+        for (file, timeout) in [
+            ("[bad".to_owned(), saved),
+            (format!("review.claim_ms={edited}"), edited),
+        ] {
+            for _ in 0..2 {
+                h.stop();
+                fs::write(h.config_file(), &file).unwrap();
+                // Reading as the claimant would renew the deadline.
+                let config = h.rvw(&["--session", "observer", "config", "get", "review.claim_ms"]);
+                assert_eq!(config["settings"][0]["value"], timeout);
+                assert_eq!(config["file_error"].is_string(), timeout == saved);
+                assert_eq!(deadline(), original + timeout - saved);
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_restart_keeps_saved_wait_slots_with_invalid_toml() {
+    let h = Home::repo();
+    h.rvw(&[
+        "config",
+        "set",
+        "server.waits=0",
+        "server.retry_ms=150",
+        "server.wait_ms=600",
+    ]);
+    h.stop();
+    fs::write(h.config_file(), "[bad").unwrap();
+    let config = h.rvw(&["config", "get", "server.waits"]);
+    assert_eq!(config["settings"][0]["value"], 0);
+    assert!(config["file_error"].is_string());
+    assert_eq!(
+        h.rvw(&["wait", "--watch-session", "other"])["retry_after_ms"],
+        150
+    );
+}
+
+#[test]
 fn settings_wait_backoff_for_both_clients() {
     let h = Home::repo();
     h.rvw(&["config", "set", "server.waits=0", "server.retry_ms=150"]);
@@ -2032,6 +2095,40 @@ fn settings_branch_batch_uses_the_project_on_each_side() {
         "repository.default_branch",
     ]);
     assert_eq!(unset["warnings"], main["warnings"]);
+}
+
+#[test]
+fn settings_undo_restores_branch_policy_and_warnings() {
+    let h = Home::repo();
+    h.git(&["branch", "topic"]);
+    h.project("review.require_blocking=true\nunknown.key=1");
+    let topic = h.rvw(&[
+        "config",
+        "set",
+        "--repo",
+        ".",
+        "repository.default_branch=topic",
+        "review.require_blocking=false",
+    ]);
+    h.rvw(&["config", "set", "review.undo_ms=123"]);
+    let undo = h.rvw(&["config", "undo", &topic["id"].to_string()]);
+    let policy = &undo["changes"][1];
+    assert_eq!(policy["key"], "review.require_blocking");
+    assert_eq!(policy["before"], false);
+    assert_eq!(policy["after"], true);
+    assert_eq!(undo["warnings"][0]["repository"]["key"], "unknown.key");
+    h.stop();
+    let log = h.rvw(&["config", "log"]);
+    assert_eq!(log["events"][2]["changes"], undo["changes"]);
+    let events = h.owner("settings_events", json!({"after":topic["id"]}));
+    assert!(
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "settings.warning" && e["warnings"] == undo["warnings"])
+    );
+    assert_eq!(h.rvw(&["guidelines"])["policy"]["require_blocking"], true);
 }
 
 #[test]

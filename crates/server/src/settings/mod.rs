@@ -5,7 +5,7 @@ use crate::operations::{self, Action, Operation};
 use layers::{Project, User, View};
 use registry::*;
 use rvw_core::{Error, Result, Settings, Store};
-use rvw_git::{Budgets, Configuration, Policy, Reader};
+use rvw_git::{Budgets, Code, Configuration, Policy, Reader};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -86,7 +86,8 @@ pub struct Manager {
     // One writer covers file reloads, compare-and-undo and the durable event.
     writer: tokio::sync::Mutex<Pending>,
     keyring: Arc<dyn Vault>,
-    store: Store,
+    pub(crate) store: Store,
+    code: Arc<Code>,
 }
 
 pub struct Live(pub Arc<RwLock<Snapshot>>);
@@ -171,24 +172,20 @@ fn at<'a>(user: &'a User, scope: &str, key: &str) -> &'a Value {
 impl Manager {
     pub async fn open(
         dir: PathBuf,
-        store: Store,
+        database: PathBuf,
+        code: Arc<Code>,
         current: Arc<RwLock<Snapshot>>,
     ) -> Result<Arc<Self>> {
         let keyring = Arc::new(Keyring(
             blake3::hash(dir.as_os_str().as_encoded_bytes()).to_string(),
         ));
-        Self::open_with_vault(dir, store, current, keyring).await
+        Self::open_with_vault(dir, database, code, current, keyring).await
     }
 
-    async fn open_with_vault(
-        dir: PathBuf,
-        store: Store,
-        current: Arc<RwLock<Snapshot>>,
-        keyring: Arc<dyn Vault>,
-    ) -> Result<Arc<Self>> {
+    fn restore(events: Vec<Value>) -> (Snapshot, Pending) {
         let mut saved = Snapshot::default();
         let mut pending = Pending::default();
-        for event in store.settings_changes().await? {
+        for event in events {
             saved.record(&event["changes"], event["id"].as_i64().unwrap());
             let changes = event["changes"].as_array().unwrap();
             apply_changes(&mut saved.0, changes);
@@ -200,18 +197,33 @@ impl Manager {
                 };
             }
         }
-        *current.write().unwrap() = saved;
+        (saved, pending)
+    }
+
+    async fn open_with_vault(
+        dir: PathBuf,
+        database: PathBuf,
+        code: Arc<Code>,
+        current: Arc<RwLock<Snapshot>>,
+        keyring: Arc<dyn Vault>,
+    ) -> Result<Arc<Self>> {
+        let live = current.clone();
+        let (store, pending) =
+            Store::open_with_settings(database, vec![code.clone()], move |events| {
+                let (saved, pending) = Self::restore(events);
+                let runtime = saved.runtime();
+                *live.write().unwrap() = saved;
+                (runtime, pending)
+            })
+            .await?;
         let manager = Arc::new(Self {
             dir,
             store,
+            code,
             current,
             writer: tokio::sync::Mutex::new(pending),
             keyring,
         });
-        manager
-            .store
-            .update_settings(manager.snapshot().runtime())
-            .await?;
         let _ = manager.reload().await;
         let weak = Arc::downgrade(&manager);
         tokio::spawn(async move {
@@ -262,7 +274,7 @@ impl Manager {
         let old = self.snapshot().0;
         put(&mut file, "", SECRET, at(&old, "", SECRET).clone());
         if old != file {
-            self.commit(lock, "file".into(), file, None, None, None)
+            self.commit(lock, "file".into(), file, None, &[], None)
                 .await?;
             return Ok(self.writer.lock().await);
         }
@@ -274,7 +286,7 @@ impl Manager {
         by: String,
         mut next: User,
         secret: Option<String>,
-        projects: Option<(&Project, &Project)>,
+        projects: &[(&Project, &Project)],
         undo: Option<i64>,
     ) -> Result<Value> {
         let old = self.snapshot().0;
@@ -309,17 +321,16 @@ impl Manager {
             keyring |= d.secret;
             write |= !d.secret;
             let effective = |u: &User, project: Option<&Project>| {
-                let view = if let Some(p) = project
-                    && p.scope == *scope
-                {
+                let view = if let Some(p) = project {
                     View::project(u, p)
                 } else {
                     View::new(u, scope)
                 };
                 view.public_value(key).0
             };
-            let before = effective(&old, projects.map(|(before, _)| before));
-            let after = effective(&next, projects.map(|(_, after)| after));
+            let pair = projects.iter().find(|(p, _)| p.scope == *scope);
+            let before = effective(&old, pair.map(|p| p.0));
+            let after = effective(&next, pair.map(|p| p.1));
             changes.push(json!({"scope":scope,"key":key,"old":previous,"new":new,
                 "before":before,"after":after,"restart":d.restart}));
         }
@@ -405,16 +416,23 @@ impl Manager {
             .map_err(|_| Error::Panic)?
     }
 
-    async fn undo(&self, lock: Writer<'_>, by: String, id: Option<i64>) -> Result<Value> {
+    async fn undo_plan(
+        &self,
+        id: Option<i64>,
+        mut next: User,
+    ) -> Result<(i64, User, BTreeSet<String>)> {
         let log = self.store.settings_changes().await?;
         let index = log
             .iter()
             .rposition(|e| id.is_none_or(|n| e["id"] == n))
             .ok_or_else(|| invalid("No such settings change"))?;
-        let mut next = self.snapshot().0;
+        let mut scopes = BTreeSet::new();
         for change in log[index]["changes"].as_array().unwrap() {
             let key = change["key"].as_str().unwrap();
             let scope = change["scope"].as_str().unwrap();
+            if !scope.is_empty() {
+                scopes.insert(scope.to_owned());
+            }
             if let Some(later) = log[index + 1..].iter().find(|e| {
                 e["changes"].as_array().unwrap().iter().any(|c| {
                     (c["key"] == key || (key == ADDRESS && c["key"] == SECRET))
@@ -437,8 +455,60 @@ impl Manager {
                 },
             );
         }
-        self.commit(lock, by, next, None, None, log[index]["id"].as_i64())
+        Ok((log[index]["id"].as_i64().unwrap(), next, scopes))
+    }
+
+    async fn undo(&self, by: String, mut id: Option<i64>) -> Result<Value> {
+        loop {
+            let lock = self.refresh(self.writer.lock().await).await?;
+            let Snapshot(old, versions) = self.snapshot();
+            let (target, next, scopes) = self.undo_plan(id, old.clone()).await?;
+            id = Some(target);
+            if scopes.is_empty() {
+                return self.commit(lock, by, next, None, &[], id).await;
+            }
+            drop(lock);
+            let code = self.code.clone();
+            let (next, projects) = tokio::task::spawn_blocking(move || {
+                let mut projects = Vec::new();
+                for scope in scopes {
+                    // A repository may have been removed since the change.
+                    if !Path::new(&scope).join(".git").try_exists()? {
+                        continue;
+                    }
+                    let reader = code.reader(&scope).map_err(|e| {
+                        if rvw_git::exhausted(&e) {
+                            Error::Descriptors
+                        } else {
+                            invalid("Cannot open repository")
+                        }
+                    })?;
+                    let before = Project::load(&reader, &old)?;
+                    let after = Project::load(&reader, &next)?;
+                    projects.push((before, after));
+                }
+                Ok::<_, Error>((next, projects))
+            })
             .await
+            .map_err(|_| Error::Panic)??;
+
+            let lock = self.refresh(self.writer.lock().await).await?;
+            // Recheck conflicts for the original id and preserve intervening writes.
+            if self.current.read().unwrap().1 != versions {
+                continue;
+            }
+            let mut warnings = Vec::new();
+            for (_, after) in &projects {
+                self.report_warnings(Some(after)).await?;
+                warnings.extend_from_slice(&after.warnings);
+            }
+            let pairs = projects.iter().map(|(a, b)| (a, b)).collect::<Vec<_>>();
+            let mut result = self.commit(lock, by, next, None, &pairs, id).await?;
+            if !warnings.is_empty() {
+                result["warnings"] = json!(warnings);
+            }
+            return Ok(result);
+        }
     }
 
     pub async fn execute(
@@ -508,10 +578,7 @@ impl Manager {
                 json!({"instructions":snapshot.instructions(),"tools":operations::OPERATIONS.iter().filter(|o|o.mcp()).map(|o|(o.name,snapshot.description(o))).collect::<BTreeMap<_,_>>(),"guidelines":view.guidelines()?})
             }
             Log => json!({"events":self.store.settings_changes().await?}),
-            Undo => {
-                let lock = self.refresh(self.writer.lock().await).await?;
-                return self.undo(lock, by, input["id"].as_i64()).await;
-            }
+            Undo => return self.undo(by, input["id"].as_i64()).await,
             Change | Unset => {
                 if action == Unset {
                     input["changes"] = json!([{"key":input["setting"]}])
@@ -598,7 +665,8 @@ impl Manager {
                 }
                 self.report_warnings(projects.map(|(_, after)| after))
                     .await?;
-                self.commit(lock, by, next, secret, projects, None).await?
+                self.commit(lock, by, next, secret, projects.as_slice(), None)
+                    .await?
             }
             Find | GetSetting | SettingsList => {
                 let words = input["query"].as_str().unwrap_or("").to_lowercase();

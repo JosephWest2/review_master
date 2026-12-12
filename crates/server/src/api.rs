@@ -57,18 +57,16 @@ impl Api {
     ) -> Result<Self> {
         anyhow::ensure!(agent.len() == 64, "Invalid daemon credentials");
 
-        let current = Arc::new(std::sync::RwLock::new(
-            settings::Snapshot::read(&config).unwrap_or_default(),
-        ));
+        let current = Arc::new(std::sync::RwLock::default());
         let live = Arc::new(settings::Live(current.clone()));
         let objects =
             Arc::new(DirectoryStore::new(dir.join("objects"))?.with_configuration(live.clone()));
         let code = Arc::new(Code::new(objects).with_configuration(live));
-        let runtime = current.read().unwrap().runtime();
-        let store = Store::open(dir.join("reviews.sqlite"), vec![code.clone()], runtime).await?;
-        let settings = settings::Manager::open(config, store.clone(), current).await?;
+        let settings =
+            settings::Manager::open(config, dir.join("reviews.sqlite"), code.clone(), current)
+                .await?;
         Ok(Self {
-            store,
+            store: settings.store.clone(),
             settings,
             code,
             agent: agent.into(),
@@ -77,6 +75,10 @@ impl Api {
             wait_limit: None,
             grant: Default::default(),
         })
+    }
+
+    pub fn settings(&self) -> settings::Snapshot {
+        self.settings.snapshot()
     }
 
     /// The private socket returns a filename. Only the browser reads the ticket.
@@ -483,6 +485,7 @@ mod tests {
             listener,
             api,
             Limits {
+                short: 4,
                 public: 1,
                 waits: 0,
             },
@@ -515,6 +518,7 @@ mod tests {
             listener,
             api.clone(),
             Limits {
+                short: 4,
                 public: 16,
                 waits: 16,
             },
@@ -565,6 +569,7 @@ mod tests {
             listener,
             api,
             Limits {
+                short: 4,
                 public: 16,
                 waits: 16,
             },

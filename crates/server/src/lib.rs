@@ -115,6 +115,7 @@ pub use rvw_git::limit_children;
 pub struct Limits {
     pub public: usize,
     pub waits: usize,
+    pub short: usize,
 }
 
 pub async fn serve(
@@ -128,7 +129,6 @@ pub async fn serve(
     let origin = format!("http://{authority}");
     let forbidden = format!("Use {origin}/ from the same origin or open it directly.\n");
     let settings = api.settings.clone();
-    let short = settings.snapshot().number("server.short_commands");
     let app = api::routes(api)
         .route("/health", get(async || "ok\n"))
         .fallback(get(asset))
@@ -233,7 +233,7 @@ pub async fn serve(
             _ = &mut shutdown => break,
             _ = connections.join_next(), if !connections.is_empty() => {},
             _ = commands.join_next(), if !commands.is_empty() => {},
-            Some(stream) = private.recv(), if commands.len()<limits.waits + short => {
+            Some(stream) = private.recv(), if commands.len()<limits.waits + limits.short => {
                 commands.spawn(connection(stream,private_app.clone(),drain.clone(),Some(Duration::from_millis(settings.snapshot().number("server.private_read_ms") as u64))));
             }
             (stream,_) = retry.accept(|| listener.accept()) => {

@@ -262,12 +262,39 @@ struct Db {
     panic_on_expire: Cell<bool>,
 }
 
+fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value>> {
+    let mut query = sql.prepare(
+        "SELECT seq,actor,at,data,name FROM events
+         WHERE seq>? AND (name='settings.changed' OR (? AND name='settings.warning')) ORDER BY seq",
+    )?;
+    let rows = query.query_map(params![after, notices], |row| {
+        let mut data: Value = row.get(3)?;
+        data["id"] = json!(row.get::<_, Id>(0)?);
+        data["by"] = json!(row.get::<_, String>(1)?);
+        data["at"] = json!(row.get::<_, Time>(2)?);
+        data["name"] = json!(row.get::<_, String>(4)?);
+        Ok(data)
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 impl Store {
     pub async fn open(
         path: impl AsRef<Path>,
         kinds: Vec<Arc<dyn Kind>>,
         settings: Settings,
     ) -> Result<Self> {
+        let (store, ()) = Self::open_with_settings(path, kinds, move |_| (settings, ())).await?;
+        Ok(store)
+    }
+
+    /// Restore the settings that produced the stored deadlines before starting
+    /// timers or pending effects. Only subsequent edits should move deadlines.
+    pub async fn open_with_settings<T: Send + 'static>(
+        path: impl AsRef<Path>,
+        kinds: Vec<Arc<dyn Kind>>,
+        restore: impl FnOnce(Vec<Value>) -> (Settings, T) + Send + 'static,
+    ) -> Result<(Self, T)> {
         let path = path.as_ref().to_owned();
         let (jobs, rx) = mpsc::channel::<Job>();
         let jobs = Arc::new(jobs);
@@ -277,9 +304,10 @@ impl Store {
         std::thread::Builder::new()
             .name("review-store".into())
             .spawn(move || {
-                let init = || -> Result<Db> {
+                let init = || -> Result<(Db, T)> {
                     let sql = connect(&path)?;
-                    Ok(Db {
+                    let (settings, restored) = restore(read_settings(&sql, 0, false)?);
+                    let db = Db {
                         effects: effects::Queue::load(&sql, callbacks, settings.effect_timeout_ms)?,
                         sql,
                         kinds,
@@ -292,20 +320,21 @@ impl Store {
                         changed: Cell::new(false),
                         #[cfg(test)]
                         panic_on_expire: Cell::new(false),
-                    })
+                    };
+                    Ok((db, restored))
                 };
-                let mut db = match init() {
-                    Ok(db) => db,
+                let (mut db, restored) = match init() {
+                    Ok(pair) => pair,
                     Err(error) => {
                         let _ = ready.send(Err(error));
                         return;
                     }
                 };
-                let _ = ready.send(Ok(()));
+                let _ = ready.send(Ok(restored));
                 db.serve(rx);
             })?;
-        start.await.map_err(|_| Error::Stopped)??;
-        Ok(Self { jobs, changed })
+        let restored = start.await.map_err(|_| Error::Stopped)??;
+        Ok((Self { jobs, changed }, restored))
     }
 
     async fn dispatch<T: Send + 'static>(
@@ -422,21 +451,7 @@ impl Store {
         loop {
             changed.borrow_and_update();
             let events = self
-                .run(move |db| {
-                    let mut query = db.sql.prepare(
-                        "SELECT seq,actor,at,data,name FROM events
-                     WHERE seq>? AND (name='settings.changed' OR (? AND name='settings.warning')) ORDER BY seq",
-                    )?;
-                    let rows = query.query_map(params![after, notices], |row| {
-                        let mut data: Value = row.get(3)?;
-                        data["id"] = json!(row.get::<_, Id>(0)?);
-                        data["by"] = json!(row.get::<_, String>(1)?);
-                        data["at"] = json!(row.get::<_, Time>(2)?);
-                        data["name"] = json!(row.get::<_,String>(4)?);
-                        Ok(data)
-                    })?;
-                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-                })
+                .run(move |db| read_settings(&db.sql, after, notices))
                 .await?;
             if !events.is_empty()
                 || wait.is_zero()
