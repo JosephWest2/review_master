@@ -73,6 +73,7 @@ export function query(
 // The first page can begin anywhere, including at the end of the file.
 // Offsets are display rows, so never infer a page boundary from a line number.
 export class Rows {
+  static readonly pageSize = 384;
   private offsets = {
     head: new Map<number, number>(),
     base: new Map<number, number>(),
@@ -94,7 +95,7 @@ export class Rows {
     const page = request<Page>("file_rows", {
       ...this.input,
       offset,
-      limit: offset === undefined ? 96 : 384,
+      limit: offset === undefined ? 96 : Rows.pageSize,
       marks: offset === undefined,
     });
     return page.then((value) => {

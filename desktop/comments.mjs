@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { selectionFiles } from "./selections.mjs";
 
 // Runs in the packaged application's disposable installation, in CI on
 // both platforms. The reader uses paired access. The author uses the CLI.
@@ -27,7 +28,7 @@ export function fixture(root, env, rvw) {
   const path = "labels 🍐.txt";
   const common = "\t🍐 e\u0301 日本語 result\r\n";
   const removed = `old ${"column ".repeat(55)}end`;
-  function commit(line) {
+  function commit(side, line) {
     writeFileSync(
       join(repo, path),
       common +
@@ -36,11 +37,17 @@ export function fixture(root, env, rvw) {
         "\n" +
         Array.from({ length: 5000 }, (_, i) => `label ${i}\n`).join(""),
     );
+    const files = selectionFiles(side);
+    for (const [name, lines] of Object.entries(files)) {
+      writeFileSync(join(repo, name), `${lines.join("\n")}\n`);
+      git("add", "--", name);
+    }
     git("add", "--", path);
     git("commit", "-qm", "Update labels");
+    return Object.keys(files);
   }
-  commit(removed);
-  commit("new value");
+  commit("base", removed);
+  const paths = commit("head", "new value");
   const agent = (op, body) =>
     JSON.parse(
       execFileSync(rvw, [op, "--json", "--input", "-"], {
@@ -56,7 +63,7 @@ export function fixture(root, env, rvw) {
     title: "Read labels",
     summary: "Check the new label.",
     mode: "non_blocking",
-    items: [{ path }],
+    items: [path, ...paths].map((path) => ({ path })),
   });
   return { agent, review, path, common, removed };
 }

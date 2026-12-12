@@ -4,7 +4,7 @@ import {
   request,
   type Side,
 } from "../api";
-import { ordered, type Viewer } from "../viewer/target";
+import { selectedRange, type Viewer } from "../viewer/target";
 
 export type Anchor = {
   path: string;
@@ -37,41 +37,29 @@ export interface Thread {
   intent?: string; // Legacy display only.
 }
 
-export function commentTarget(viewer: Viewer) {
+export function commentTarget(viewer: Viewer, selection = viewer.selected()) {
   const target = viewer.target();
-  if (!target) throw Error("Point at a line or jump to one first.");
-  const { side, path, selection, cell, row } = target;
-  const anchor: NonNullable<Anchor> = {
-    path,
-    side,
-    lines: [cell.line, cell.line],
-  };
-  if (selection) {
-    const { data, page } = viewer.rows;
-    const [a, b] = ordered(selection);
-    const at = (i: number) => data.get(i)?.[side];
-    const first =
-      at(a.row)?.line ?? (a.row === 0 && selection.whole ? 1 : undefined);
-    let last =
-      at(b.row)?.line ??
-      (selection.whole && b.row === Number(page?.total) - 1
-        ? page?.[side].lines
-        : undefined);
-    if (!selection.whole) {
-      let end = b.column - 1;
-      if (!end) {
-        let i = b.row - 1;
-        while (i >= a.row && data.has(i) && !at(i)) i--;
-        const previous = at(i);
-        if (!previous) throw Error("The selection is still loading.");
-        last = previous.line;
-        end = Array.from(previous.text).length + 1;
-      }
-      anchor.columns = [a.column, end];
-    }
-    if (!first || !last) throw Error("The selection is still loading.");
-    anchor.lines = [first, last];
+  const page = viewer.rows.page;
+  if (selection && page) {
+    // A whole-line selection can end in a gap where there is no point
+    // target. Keep the blurb by the focus, on the original side.
+    const row = target?.row ?? selection.focus.row;
+    return selectedRange(viewer.rows, selection).then((range) => {
+      if (!range) throw Error("No source lines selected on this side.");
+      const { side, lines, columns } = range;
+      const path = side === "base" ? (page.previous ?? page.path) : page.path;
+      const anchor: Anchor = {
+        path,
+        side,
+        lines,
+        columns,
+      };
+      return { anchor, row };
+    });
   }
+  if (!target) throw Error("Point at a line or jump to one first.");
+  const { side, path, cell, row } = target;
+  const anchor: Anchor = { path, side, lines: [cell.line, cell.line] };
   return { anchor, row };
 }
 

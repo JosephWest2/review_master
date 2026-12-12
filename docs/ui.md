@@ -533,9 +533,14 @@ Click a shared marker repeatedly to cycle through the places it covers.
 Go to line offers both sides in a comparison. While a jump loads, the previous
 line is no longer a comment target. Wait for the destination to light up.
 
-Source selections use the side where the drag started. They span the contiguous
-range on that side, including any context hidden by Changes only. In a comparison
-with a previous revision the left side is that revision's head. A comment there
+Dragging or extending a selection with Shift keeps the side where the selection
+started. Copy and comment use the first and last selected lines on that side,
+skipping gaps at either end and including any context hidden between them by
+Changes only. Select all stops at the outermost lines shown on that side.
+Escape clears the selection and returns the target to the active row.
+Jumping to a deletion targets the removed line even in split view.
+
+In a comparison with a previous revision the left side is that revision's head. A comment there
 belongs to that earlier revision. Rendered Markdown block targeting is still
 proposed. Switch to Source to comment on lines.
 

@@ -154,12 +154,25 @@ export function feedback(
     }
     show({ destination: dest, anchor }, row);
   }
-  function comment() {
+  async function comment() {
     const v = viewer();
     if (!v) return;
+    const selection = v.selected();
     try {
-      const { anchor, row } = commentTarget(v);
-      create(anchor, row);
+      const result = commentTarget(v, selection);
+      if (!(result instanceof Promise)) {
+        create(result.anchor, result.row);
+        return;
+      }
+      const { anchor, row } = await result;
+      // The selection may have been cleared or replaced while loading.
+      if (
+        viewer() === v &&
+        v.selected() === selection &&
+        !open() &&
+        !document.querySelector("dialog[open]")
+      )
+        create(anchor, row);
     } catch (e) {
       fail(e);
     }

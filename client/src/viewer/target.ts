@@ -1,4 +1,4 @@
-import type { Side } from "../api";
+import type { Interval, Side } from "../api";
 import type { Command } from "../commands";
 import type { Position } from "../navigation";
 import type { Marker } from "./markers";
@@ -29,6 +29,7 @@ export interface Viewer {
   markers(marks: Marker[]): void;
   commands(): Command[];
   target(): CodeTarget | undefined;
+  selected(): Selection | undefined;
   position(): Position | undefined;
   jump(row: number, side?: Side): void;
   focus(): void;
@@ -50,61 +51,101 @@ export function units(text: string, column: number) {
   return index;
 }
 
+function continuous(rows: Rows, side: Side, line: number) {
+  return new Rows({
+    ...rows.input,
+    changes_only: false,
+    lines: undefined,
+    base_lines: undefined,
+    [side === "base" ? "base_lines" : "lines"]: [[line, line]],
+  });
+}
+
+// Resolve display bounds to the first and last source cells on the chosen
+// side. A gap has no cell, while an unloaded row has no data at all.
+// Only copy needs the intervening pages. Comments use the source line numbers.
+export async function selectedRange(rows: Rows, selection: Selection) {
+  const [a, b] = ordered(selection);
+  const side = selection.pendingSide
+    ? await selection.pendingSide
+    : selection.anchor.side;
+  const whole = selection.whole;
+  // Ending at column one selects through the previous line ending.
+  const end = !whole && b.column === 1 ? b.row - 1 : b.row;
+  async function edge(row: number, direction: 1 | -1) {
+    for (; row >= a.row && row <= end; row += direction) {
+      if (!rows.data.has(row)) {
+        // Rows load forwards. Scan a page at a time even when walking back.
+        const from =
+          direction === 1 ? row : Math.max(a.row, row + 1 - Rows.pageSize);
+        await rows.ensure(from, row + 1);
+      }
+      const cell = rows.data.get(row)?.[side];
+      if (cell) return { row, cell };
+    }
+  }
+  const [first, last] = await Promise.all([edge(a.row, 1), edge(end, -1)]);
+  if (!first || !last) return;
+  // At the start of a hunk, the preceding source line can be hidden.
+  // Its final scalar boundary represents the complete line ending.
+  let final = last.cell;
+  if (end !== b.row && rows.input.changes_only) {
+    await rows.ensure(b.row, b.row + 1);
+    const next = rows.data.get(b.row)?.[side];
+    if (next && next.line > final.line + 1) {
+      const source = continuous(rows, side, next.line - 1);
+      const previous = (await source.ready).rows[0]?.[side];
+      if (previous?.line !== next.line - 1)
+        throw Error("Cannot locate the end of the selection.");
+      final = previous;
+    }
+  }
+  const lines: Interval = [first.cell.line, final.line];
+  const columns: Interval | undefined = whole
+    ? undefined
+    : [
+        first.row === a.row ? a.column : 1,
+        last.row === b.row ? b.column - 1 : Array.from(final.text).length + 1,
+      ];
+  return {
+    side,
+    lines,
+    columns,
+    start: first.row,
+    end: last.row,
+    ending: whole || last.row !== b.row,
+  };
+}
+
 export async function selectedText(
   rows: Rows,
   selection: Selection,
 ): Promise<string> {
-  const [first, last] = ordered(selection);
-  const side = (await selection.pendingSide) ?? selection.anchor.side;
-  await rows.ensure(first.row, last.row + 1);
-  // Changes only hides context between hunks. Map the two endpoints back
-  // to the continuous layout on the same side before copying that span.
-  if (rows.input.changes_only && first.row < last.row) {
-    let a = first.row,
-      b = last.row;
-    while (a <= b && !rows.data.get(a)?.[side]) a++;
-    while (b >= a && !rows.data.get(b)?.[side]) b--;
-    const start = rows.data.get(a)?.[side],
-      end = rows.data.get(b)?.[side];
-    if (!start || !end) return "";
-    const source = new Rows({
-      ...rows.input,
-      changes_only: false,
-      lines: undefined,
-      base_lines: undefined,
-      [side === "base" ? "base_lines" : "lines"]: [[start.line, start.line]],
-    });
-    const page = await source.ready;
-    const final = await source.locate(side, end.line);
+  const range = await selectedRange(rows, selection);
+  if (!range) return "";
+  const { side, lines, columns } = range;
+  let { start, end } = range;
+  // Recover context hidden between hunks in the continuous layout.
+  if (rows.input.changes_only && lines[0] < lines[1]) {
+    rows = continuous(rows, side, lines[0]);
+    start = (await rows.ready).offset;
+    const final = await rows.locate(side, lines[1]);
     if (final === undefined)
       throw Error("Cannot locate the end of the selection.");
-    const text = await selectedText(source, {
-      anchor: {
-        row: page.offset,
-        side,
-        column: a === first.row ? first.column : 1,
-      },
-      focus: {
-        row: final,
-        side,
-        column: b === last.row ? last.column : Array.from(end.text).length + 1,
-      },
-      whole: selection.whole,
-    });
-    return text + (!selection.whole && b !== last.row ? end.ending : "");
+    end = final;
   }
+  await rows.ensure(start, end + 1);
   let text = "";
-  for (let i = first.row; i <= last.row; i++) {
+  for (let i = start; i <= end; i++) {
     const cell = rows.data.get(i)?.[side];
     if (!cell) continue;
-    const from =
-      !selection.whole && i === first.row ? units(cell.text, first.column) : 0;
+    const from = columns && i === start ? units(cell.text, columns[0]) : 0;
     const to =
-      !selection.whole && i === last.row
-        ? units(cell.text, last.column)
+      columns && i === end
+        ? units(cell.text, columns[1] + 1)
         : cell.text.length;
     text += cell.text.slice(from, to);
-    if (selection.whole || i !== last.row) text += cell.ending;
+    if (i !== end || range.ending) text += cell.ending;
   }
   return text;
 }

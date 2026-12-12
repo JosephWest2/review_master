@@ -52,6 +52,7 @@ export function renderCode(
   let fetching = false,
     frame = 0;
   let pinned = true;
+  let chooseSide = false;
   let nameTarget = false;
   let origin: typeof pointer;
   const rail = strip(marks, page, jump);
@@ -93,7 +94,7 @@ export function renderCode(
       };
   }
   function selected() {
-    if (!selection || selection.pendingSide) return;
+    if (!selection || selection.pendingSide || !lines.has(active)) return;
     const [first, last] = ordered(selection);
     if (
       visible(active) &&
@@ -124,8 +125,12 @@ export function renderCode(
   }
   function announce() {
     const data = rows.data.get(active);
-    // Don't infer a new side from a pending row or a blank split cell.
-    if (data && !selection && !split) side = data.head ? "head" : "base";
+    // A change jump has no explicit side and may land on a pure deletion.
+    // Wait for its row, preserving explicit split choices and Shift anchors.
+    if (data && !selection && (!split || (pinned && chooseSide))) {
+      side = data.head ? "head" : "base";
+      chooseSide = false;
+    }
     const node = lines.get(active);
     const spoken = data?.[side] ? side : data?.head ? "head" : "base";
     const cell = data?.[spoken];
@@ -267,7 +272,7 @@ export function renderCode(
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
     let pendingSide = selection?.pendingSide;
-    if (!split && !selection) {
+    if ((!split || (pinned && chooseSide)) && !selection) {
       const row = active;
       const data = rows.data.get(row);
       if (data) anchor.side = data.head ? "head" : "base";
@@ -297,7 +302,7 @@ export function renderCode(
       announce();
     }, options.fail);
   }
-  function jump(row: number, which: Side = "head", extend = false) {
+  function jump(row: number, which?: Side, extend = false) {
     pinned = true;
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
@@ -306,7 +311,8 @@ export function renderCode(
       selectLines(anchor, to);
     } else selection = undefined;
     active = to;
-    side = selection?.anchor.side ?? which;
+    chooseSide = which === undefined;
+    side = selection?.anchor.side ?? which ?? "head";
     column = 1;
     const start = heights.top(active);
     if (
@@ -549,6 +555,7 @@ export function renderCode(
         enabled: !!selection,
         run: () => {
           selection = undefined;
+          announce();
           shade(rows, lines);
         },
       },
@@ -606,6 +613,7 @@ export function renderCode(
     jump,
     focus,
     target,
+    selected,
     position,
     change,
     destroy() {

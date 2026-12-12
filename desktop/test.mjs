@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { browserSelections } from "./selections.mjs";
 
 const mac = process.platform === "darwin";
 const flags = ["--password-store=basic", "--use-mock-keychain"];
@@ -304,6 +305,7 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   app = null;
 
   // With the window closed the link and the CLI work in the browser alone.
+  await browserSelections(tab, submission);
   await browserComments(tab, submission);
   const browserStart = performance.now();
   await tab.goto(review);

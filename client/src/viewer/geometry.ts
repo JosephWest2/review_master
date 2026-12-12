@@ -2,7 +2,7 @@ import type { Side } from "../api";
 import type { Row } from "./rows";
 import type { Point } from "./target";
 
-type Boundary = { node: Node; offset: number; column: number };
+type Boundary = { node: Node; offset: number; column: number; index: number };
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 // Measure shaping only for visible text. Cache offsets relative to the
@@ -39,44 +39,53 @@ function geometry(
     start = 0,
     column = 1;
   const points: Boundary[] = [];
+  const starts = new Map<Node, number>();
   for (const { index, segment } of graphemes.segment(text)) {
     while (node && index >= start + (node.textContent?.length ?? 0)) {
       start += node.textContent?.length ?? 0;
       node = nodes.nextNode();
     }
     if (!node) break;
-    points.push({ node, offset: index - start, column });
+    starts.set(node, start);
+    points.push({ node, offset: index - start, column, index });
     column += Array.from(segment).length;
   }
-  const bounds = new Map<number, { x: number; y: number; width: number }>();
+  // Let the shaper locate the nearest caret. Visual x can run backwards
+  // within a line. Only the logical offsets are ordered.
   return (x: number, y: number, box: DOMRect, boundary: boolean) => {
+    const clientX = box.left + x - source.scrollLeft;
+    const clientY = box.top + y;
+    const caret = document.caretPositionFromPoint(
+      Math.max(box.left + 1, Math.min(clientX, box.right - 1)),
+      Math.max(box.top + 1, Math.min(clientY, box.bottom - 1)),
+    );
+    if (!caret) return x <= 0 ? 1 : column;
+    const start = starts.get(caret.offsetNode);
+    if (start === undefined) return x <= 0 ? 1 : column;
+    const offset = start + caret.offset;
     let lo = 0,
       hi = points.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      let pos = bounds.get(mid);
-      if (!pos) {
-        const a = points[mid],
-          b = points[mid + 1];
-        range.setStart(a.node, a.offset);
-        if (b) range.setEnd(b.node, b.offset);
-        else range.setEnd(source, source.childNodes.length);
-        const r = range.getClientRects()[0];
-        if (!r) return column;
-        pos = {
-          x: r.left - box.left + source.scrollLeft,
-          width: r.width,
-          y: r.top + r.height / 2 - box.top,
-        };
-        bounds.set(mid, pos);
-      }
-      if (
-        y >= pos.y + height / 2 ||
-        (y >= pos.y - height / 2 &&
-          x >= pos.x + (boundary ? 0.5 : 1) * pos.width)
-      )
-        lo = mid + 1;
+      if (points[mid].index < offset) lo = mid + 1;
       else hi = mid;
+    }
+    // A drag needs the caret. Pointing and double-click need the glyph
+    // under the pointer, which may be just before that caret.
+    if (!boundary && lo) {
+      const a = points[lo - 1],
+        b = points[lo];
+      range.setStart(a.node, a.offset);
+      if (b) range.setEnd(b.node, b.offset);
+      else range.setEnd(source, source.childNodes.length);
+      for (const rect of range.getClientRects()) {
+        if (
+          clientX >= rect.left &&
+          clientX < rect.right &&
+          Math.abs(clientY - rect.top - rect.height / 2) < height / 2
+        )
+          return a.column;
+      }
     }
     return points[lo]?.column ?? column;
   };
