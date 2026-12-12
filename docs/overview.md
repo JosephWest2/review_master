@@ -42,7 +42,9 @@ correctness. The fifth applies to everything agents read:
    needs and little else.
 4. **Good defaults, then full configurability.** Options exist and none is required. Every setting
    can be changed by asking an agent, through the CLI or MCP, so behaviour is adjusted in
-   conversation and not by hunting through menus. See [configuration.md](configuration.md).
+   conversation and not by hunting through menus. This reaches further than preferences: the
+   answers a review can offer and the guidance agents are given are configuration too, so the
+   tool can follow how people come to use it. See [configuration.md](configuration.md).
 5. **Written for capable agents.** Guidance and interfaces for agents assume agents that are
    capable and trustworthy, and becoming more so. They state goals and reasons, not procedures,
    and they carry a rule only for a problem that keeps happening. Guidance written out of fear
@@ -366,6 +368,7 @@ to contain a hostile one. That limit is stated where it matters, in
 | No text cursor: point at code and press `c` to comment or `q` to ask the assistant, which answers at once and can move the view | [ui.md](ui.md#pointing-not-a-cursor), [assistant.md](assistant.md#asking-in-place), [decisions.md](decisions.md#d15-pointing-not-a-cursor) |
 | Search in the file, search in all files, find a file by name, and a symbols list for the file | [ui.md](ui.md#finding-things) |
 | The answers a review offers are set by the submission, not fixed as accept or reject. Items are checked off as read, not judged | [review-model.md](review-model.md#responding), [decisions.md](decisions.md#d18-the-submission-sets-the-response-options) |
+| Built like a shell: fixed mechanisms, with option sets and the guidance given to agents configurable by the person using it | [configuration.md](configuration.md#what-agents-are-told-is-configuration-too), [decisions.md](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration) |
 | Guidance and interfaces for agents that stay right as agents get better: goals and reasons, not rules written out of fear | [mcp-api.md](mcp-api.md#written-for-capable-agents), [decisions.md](decisions.md#d17-agent-facing-guidance-assumes-capable-agents) |
 | Viewing and exploring a code base, not editing it | [ui.md](ui.md#one-viewer-with-or-without-a-diff) |
 | Exploring an unfamiliar code base, in a way that works well with an LLM | [assistant.md](assistant.md#exploring-a-code-base-you-do-not-know) |

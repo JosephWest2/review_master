@@ -103,6 +103,7 @@ agents are changing things.
 | `rvw config unset <key>` | Returns a setting to its default |
 | `rvw config list --modified` | Shows only what differs from the defaults |
 | `rvw config schema --json` | Prints the whole registry, for tools |
+| `rvw guidance show [--repo <path>]` | Prints exactly what an agent is told: the server's instructions, the tool descriptions and the guidelines |
 | `rvw config log`, `rvw config undo [id]` | Shows the change history; reverts the most recent change, or the one named |
 
 ### The MCP tools
@@ -188,6 +189,76 @@ repository and take the same settings.
 You can edit it by hand or keep it in version control. The daemon notices edits and applies them
 without a restart. An edit that fails validation is reported and the previous value is kept. Keys
 are not kept in this file. They are in the system keyring.
+
+## What agents are told is configuration too
+
+Review Master is built like a shell: a small set of fixed mechanisms, and around them behaviour
+that is data you can change. How people work with agents is changing quickly, and the way this
+tool is used a year from now will not be the way it is designed today. So the parts most likely to
+change are not compiled in. Two of them matter most.
+
+**The option sets.** The answers a review can offer
+([review-model.md](review-model.md#responding)) come from named sets that are settings. The MCP
+server gives the sets to the agent as starting points, and the agent uses one by name, adapts one,
+or sends options of its own. They are examples and defaults, not a closed list.
+
+```toml
+[options.sets.approve_or_reject]
+options = [
+  { id = "approve", label = "Approve", go_ahead = true },
+  { id = "reject", label = "Request changes" },
+]
+
+[options.sets.seen]
+options = [{ id = "seen", label = "Seen" }]
+
+[options.sets.ship_behind_flag]
+description = "For risky changes: offer shipping dark as a middle path."
+options = [
+  { id = "ship", label = "Ship", go_ahead = true },
+  { id = "flag", label = "Ship behind a flag", go_ahead = true },
+  { id = "hold", label = "Hold" },
+]
+
+[options.default]
+blocking = "approve_or_reject"
+non_blocking = "seen"
+```
+
+The first two sets and the defaults are built in. The third is one a person added. Adding a set,
+changing a label or changing which set is the default is an ordinary settings change.
+
+**The guidance.** Everything Review Master says to an agent is text held in the registry, with a
+built-in default:
+
+| Text | Where the agent meets it |
+| --- | --- |
+| The server's instructions | Given to the client when the MCP server connects. A short account of what Review Master is for and when to use it. |
+| Each tool's description | In the agent's tool list |
+| The guidelines | Returned by `get_guidelines`: the rubric, the suggested note length, the option sets, and how the loop is meant to go |
+| The wording of warnings | In tool results |
+
+You can add to any of these or replace it. "Tell agents to always offer a *Seen* option on
+documentation changes" is a sentence added to the guidelines. Someone who works differently can
+rewrite the whole account of when to submit a review. Long texts are kept as markdown files in
+your config directory, so they are comfortable to edit, and `rvw guidance show` prints exactly
+what an agent is told, for you or for one repository, so there is never a question about it.
+
+A repository can carry its own guidance and option sets under `.review-master/`, read from the
+default branch like its rubric.
+
+Two notes on how this behaves:
+
+- A client reads the server's instructions and the tool descriptions when it connects, so a change
+  to those reaches sessions started afterwards. The guidelines are read when asked for, so a change
+  to them is seen at once.
+- Replacing a default text means later improvements to the default do not reach you. The settings
+  page shows which texts differ from the defaults, and each can be reset.
+
+**What is not configurable.** The mechanisms: the tools' names and fields, the events, the stored
+model of reviews, threads and responses. Those are the contract that agents, plugins and the UI
+share, and they change by version, not by setting. The line between the two is in
+[D19](decisions.md#d19-mechanism-in-the-core-behaviour-in-configuration).
 
 ## The settings page
 

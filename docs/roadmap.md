@@ -101,7 +101,9 @@ A non-blocking review, end to end.
   view, the file explorer with reveal. A desktop notification when a review arrives.
 - The settings registry exists from the first commit, with `rvw config`, `find_settings` and
   `change_settings`, and with the change notice and its undo, since the notice is what stands in
-  for a confirmation. Nothing reads a tunable constant from anywhere else.
+  for a confirmation. Nothing reads a tunable constant from anywhere else. The server's
+  instructions, the tool descriptions and the guidelines are served from the registry from the
+  start, with `rvw guidance show`.
 - The core schema and the kind interface exist from the first commit, with `code` as the only
   implementation. Before the schema is fixed, the interface is written out on paper for `question`
   and `plan`, to catch assumptions about code early.
@@ -137,7 +139,8 @@ in each candidate.
 
 ### M3: blocking reviews
 
-- Check-offs and the unread counts. Response options set by the submission, with their defaults.
+- Check-offs and the unread counts. Response options set by the submission, with the named option
+  sets and their defaults.
   Responses with the undo window, live feedback and held drafts.
 - Revisions: `submit_revision`, carrying items, check-offs and threads forward by content, interdiff.
 - `amend_review`, `withdraw_review`, `rvw gate`.

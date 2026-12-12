@@ -20,6 +20,9 @@ is no code yet. Start with `docs/overview.md`.
   `docs/extensibility.md`.
 - Everything works with no configuration. A change that adds a required setting, a required
   install or a first-run question needs a default that removes it. See `docs/zero-setup.md`.
+- Keep mechanism and behaviour apart. Mechanisms (tools, events, the stored model) are fixed and
+  few. What agents are told, what answers a review offers and what the defaults are belong in
+  configuration, where a person can change them. See D19 in `docs/decisions.md`.
 - Every setting is declared in the settings registry, so that it can be found and changed by an
   agent. Do not design a behaviour that is tunable only through the UI or only through a file. See
   `docs/configuration.md`.

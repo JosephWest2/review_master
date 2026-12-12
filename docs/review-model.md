@@ -270,9 +270,12 @@ option, the note and the threads together.
 know that much, for `rvw gate` and for closing a review once its work is merged. It gives an option
 no other meaning. What *Rethink* leads to is between you and the agent.
 
-**Defaults.** An agent that sends no options gets a default set, so the common cases need no
-thought: *Approve* (go ahead) and *Request changes* for a blocking review, and *Seen* for a
-non-blocking one. A repository can set its own defaults.
+**Defaults and examples.** The daemon keeps named option sets, and gives them to agents as
+starting points. An agent can use a set by name, change it, or send options of its own. An agent
+that sends nothing gets the default set, so the common cases need no thought: *Approve* (go
+ahead) and *Request changes* for a blocking review, and *Seen* for a non-blocking one. The sets,
+and which is the default, are settings that you or a repository can change
+([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)).
 
 **Nothing has to be checked off first.** Every option is available from the start. Beside the
 options the header shows what you have not read, what the agent did not list, and how many must-fix

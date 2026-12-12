@@ -17,6 +17,10 @@ document lists the tools and shows how feedback reaches an agent. Names and fiel
   An agent that lost its cursor loses nothing.
 - **Plain tool calls only.** The design does not depend on server-to-client notifications, sampling
   or any optional MCP feature, because client support for those varies.
+- **The words are configuration, the interface is not.** The server's instructions, every tool
+  description, the guidelines and the option sets offered to agents are texts in the settings
+  registry, with defaults, and a person can change any of them. The tools' names and fields are
+  fixed. See [configuration.md](configuration.md#what-agents-are-told-is-configuration-too).
 
 ## Written for capable agents
 
@@ -78,7 +82,7 @@ and `session` fields in `submit_review` are labels for the UI on top of that.
 
 | Tool | Purpose |
 | --- | --- |
-| `get_guidelines` | Returns the priority rubric, the suggested note length and the review policy for a repository. Worth reading once per repository. Not required before submitting. |
+| `get_guidelines` | Returns the priority rubric, the suggested note length, the option sets on offer and the review policy for a repository. Worth reading once per repository. Not required before submitting. |
 | `submit_review` | Submits a code change for review |
 | `amend_review` | Changes the title, summary or items of a review that has no response yet |
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
@@ -151,7 +155,7 @@ viewer with the same tools the built-in assistant uses. See
 | `base`, `head` | Any git revision, resolved to commit ids on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
-| `options` | Optional. The answers this review offers: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says it lets the work proceed. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
+| `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says it lets the work proceed. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
 | `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. |
 | `follows` | Optional. The id of an earlier review that this one follows up on. |
@@ -339,7 +343,7 @@ sequenceDiagram
     participant H as Human
 
     A->>D: get_guidelines(repo)
-    D-->>A: rubric and limits
+    D-->>A: rubric and option sets
     A->>D: submit_review(mode: blocking)
     D-->>A: review id, links, cursor
     A->>H: "Review ready" with the links
@@ -390,7 +394,9 @@ sequenceDiagram
 ### What the agent is told to do
 
 The tool descriptions carry the workflow, so it does not depend on each repository's agent
-instructions. They are short, and each point comes with its reason
+instructions. What follows is the default text, which a person can change or replace
+([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)). The points are
+short, and each comes with its reason
 ([Written for capable agents](#written-for-capable-agents)):
 
 - The guidelines hold this repository's rubric, which the owner may have changed. They are worth

@@ -24,6 +24,7 @@ here. The table gives the state of each.
 | D16 | Who answers a question | Under consideration |
 | D17 | Agent-facing guidance assumes capable agents | Accepted 2026-12-11 |
 | D18 | The submission sets the response options | Working design, from the owner 2026-12-11 (additions proposed) |
+| D19 | Mechanism in the core, behaviour in configuration | Working design, from the owner 2026-12-11 (additions proposed) |
 
 ## D1: Application shell
 
@@ -687,3 +688,54 @@ asks for: the agent knows what it is asking and decides what to offer.
   kind can already carry extra data in a response, so this can wait for a case that needs it.
 - Whether more than one option may be chosen. A question can allow it with `pick`. Nothing else
   uses it yet.
+
+## D19: Mechanism in the core, behaviour in configuration
+
+**Status.** Raised by the owner on 2026-12-11 and adopted as the working design. The owner had no
+second concrete example in mind beyond the two below, and the particulars are proposed.
+
+**Question.** Software and the way people use agents are both changing quickly. What should be
+fixed in Review Master, and what should a person be able to change?
+
+**Decision.** Build it like a shell. A small set of mechanisms is fixed. The behaviour around them
+is data, with good defaults, that the person using the tool can change. The owner's two examples:
+
+- **Option sets.** The MCP server offers the agent sets of answers a review might have, such as
+  accept and reject, or seen. They are default examples and not a closed list, and a person can
+  change what is offered ([D18](#d18-the-submission-sets-the-response-options)).
+- **Guidance.** The instructions that tell an agent how and when to use Review Master (the
+  server's instructions, the tool descriptions, the guidelines) can be changed by the person
+  using it.
+
+**Why.** A default written today encodes today's way of working. If it is compiled in, the tool
+is right until habits change and then it is in the way. If it is configuration, a person whose
+habits have moved can move the tool with them, and so can a plugin or a repository. It also
+serves [D17](#d17-agent-facing-guidance-assumes-capable-agents): guidance that a person can edit
+is guidance that gets trimmed as agents improve, without waiting for a release.
+
+**Where the line is (proposed).**
+
+| Fixed: the contract | Configuration: the behaviour |
+| --- | --- |
+| The tools' names and fields | Every word an agent is told: instructions, descriptions, guidelines, warnings |
+| The events and their shape | Option sets, and which is the default |
+| The stored model: reviews, revisions, items, threads, options, responses | The rubric, review policy, which paths need a blocking review |
+| The kind interface | Timings, limits, thresholds, keys, layout defaults |
+
+The test for a new piece of behaviour: if two reasonable people could want it different, or if it
+describes how people work today, it is configuration. If agents, plugins and the UI all have to
+agree on it for anything to work, it is contract.
+
+**What it costs.**
+
+- **More to get right in the defaults.** Most people never change anything, so the defaults carry
+  the product. Configurability is not a substitute for them, which is already a priority
+  ([overview.md](overview.md#priorities)).
+- **Replaced text stops improving.** Someone who replaces the default guidance no longer gets
+  better defaults. The settings page shows what differs, and a reset is one action.
+- **Support.** "What is my agent being told?" has to have an exact answer. `rvw guidance show`
+  prints it.
+
+**Left open.** Whether guidance should be composed from named parts that can be switched on and
+off, or is simply text to edit. It starts as text. Further examples of behaviour that should move
+out of the core are expected to come from use.

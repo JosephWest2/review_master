@@ -23,6 +23,10 @@ options, responses and events, and delivers feedback. It does not know what a di
 
 A **kind** supplies everything specific to one type of subject.
 
+Kinds are one of two ways the tool bends. The other is configuration: the option sets a review
+can offer and everything agents are told are data that a person can change, with no plugin
+([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)).
+
 ```mermaid
 flowchart TB
     subgraph core["Review core: the same for every kind"]
