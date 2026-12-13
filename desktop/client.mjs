@@ -199,32 +199,43 @@ Count all three.`,
   await find(".code.split:not(.wrap) .word").first().waitFor();
   await press("s");
   await find(".code:focus:not(.split) .row").first().waitFor();
-  // Change the target in the gap between pressing X and committing the
-  // check. The old target cannot mark its replacement read or advance.
-  let stale;
-  await page.route(
-    "**/owner/check_item",
-    async (route) => {
-      stale = route.request().postDataJSON();
-      agent("amend", {
-        review_id,
-        revision: 1,
-        items: [{ ...items[0], path: "keep" }, ...items.slice(1)],
-      });
-      await route.continue();
-    },
-    { times: 1 },
-  );
-  const rejected = page.waitForResponse((r) => r.url().endsWith("/check_item"), { timeout: 15000 });
+  // Playwright can miss the route and response after a layout change. Hold
+  // the viewer's next check at fetch until the CLI has replaced its target.
+  const check = await page.evaluateHandle(() => {
+    const original = window.fetch;
+    const gate = Promise.withResolvers();
+    const pending = { release: gate.resolve };
+    window.fetch = async (url, init) => {
+      if (url !== "/owner/check_item") return original(url, init);
+      window.fetch = original;
+      pending.body = JSON.parse(init.body);
+      await gate.promise;
+      const response = await original(url, init);
+      pending.status = response.status;
+      return response;
+    };
+    return pending;
+  });
+  const deadline = performance.now() + 15000;
+  const remaining = () => ({ timeout: Math.max(1, deadline - performance.now()) });
   await press("x");
-  assert.equal((await rejected).status(), 409);
-  assert.deepEqual(stale, {
+  const stale = await page.waitForFunction((pending) => pending.body, check, remaining());
+  assert.deepEqual(await stale.jsonValue(), {
     review_id,
     revision: 1,
     item: "pick",
     target: { path: "src/plan.rs" },
     read: true,
   });
+  agent("amend", {
+    review_id,
+    revision: 1,
+    items: [{ ...items[0], path: "keep" }, ...items.slice(1)],
+  });
+  await check.evaluate((pending) => pending.release());
+  const status = await page.waitForFunction((pending) => pending.status, check, remaining());
+  assert.equal(await status.jsonValue(), 409);
+  await check.dispose();
   await find('[data-item="pick"]').filter({ hasText: "keep" }).waitFor();
   assert.equal(await find(".item.current").count(), 0);
   assert.equal(await find(".items input:checked").count(), 0);
