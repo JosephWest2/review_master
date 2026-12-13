@@ -150,7 +150,7 @@ fn recover_conditions(
     deadline: Instant,
 ) -> Result<(Option<Tree>, Bindings), Limit> {
     let mut bindings = Bindings::default();
-    if tree.root_node().has_error()
+    if (tree.root_node().has_error() || source.contains("[["))
         && source.contains("typedef")
         && (source.contains("noexcept") || source.contains("->"))
         && let Some((text, parsed)) = callback_typedefs(source, tree, deadline, &mut bindings)?
@@ -161,72 +161,122 @@ fn recover_conditions(
     conditions(source, tree, deadline, bindings)
 }
 
-// A typedef can end at ')' in the C++ grammar. Its suffix may even
-// parse as a second function declaring a parameter inside sizeof.
-// Retry all such declarations together, keeping byte positions intact.
+// The C++ grammar can split a callback typedef at ')' or read names
+// inside sizeof as declarations. Work by statement, since a typedef can
+// introduce several callbacks and the damaged tree can lose any of them.
 fn callback_typedefs(
     source: &str,
     tree: &Tree,
     deadline: Instant,
     bindings: &mut Bindings,
 ) -> Result<Option<(String, Tree)>, Limit> {
+    #[derive(Default)]
     struct Candidate {
-        keyword: std::ops::Range<usize>,
+        keyword: usize,
         first: usize,
-        suffix: std::ops::Range<usize>,
+        end: usize,
+        params_end: Option<usize>,
+        owners: Vec<std::ops::Range<usize>>,
     }
-    let mut pending = None;
+    let mut current = None;
     let mut broken = HashMap::new();
-    let mut keyword = None;
-    let mut start = None;
-    let mut suffix = None;
-    cpp_tokens(tree, deadline, |token, parents| {
-        if let Some(pos) = keyword.take() {
-            start = Some((pos, token.start_byte()));
+    let mut depth = 0;
+    let mut open = None;
+    let mut close = None;
+    let mut previous = "";
+    cpp_tokens(tree, deadline, |token, _| {
+        let pos = token.start_byte();
+        let kind = token.kind();
+        // A leading attribute can turn the keyword into a type name.
+        if kind == "typedef" || (is_name(kind) && &source[token.byte_range()] == "typedef") {
+            current = Some(Candidate {
+                keyword: pos,
+                ..Default::default()
+            });
+            depth = 0;
+            open = None;
+            close = None;
+            return;
         }
-        if token.kind() == "typedef" {
-            keyword = Some(token.byte_range());
+        let Some(candidate) = &mut current else {
+            return;
+        };
+        if candidate.first == 0 {
+            candidate.first = pos;
         }
-        if let Some((params, keyword, first)) = pending.take()
-            && matches!(&source[token.byte_range()], "noexcept" | "->")
+        // Comments are extras. Include a simple template-id in an owner
+        // such as (api::Reader<long>::*F).
+        if !is_name(kind)
+            && !matches!(
+                kind,
+                "::" | ":"
+                    | "*"
+                    | "<"
+                    | ">"
+                    | ">>"
+                    | "long"
+                    | "short"
+                    | "signed"
+                    | "unsigned"
+                    | "number_literal"
+                    | "template"
+            )
         {
-            suffix = Some((params, keyword, first, token.start_byte()));
+            open = None;
         }
-        if token.kind() == ";"
-            && let Some((params, keyword, first, from)) = suffix.take()
-        {
-            broken.insert(
-                params,
-                Candidate {
-                    keyword,
-                    first,
-                    suffix: from..token.start_byte(),
-                },
-            );
+        match kind {
+            "{" | "}" => current = None,
+            ";" => {
+                if let Some(mut candidate) = current.take()
+                    && let Some(end) = candidate.params_end
+                {
+                    candidate.end = token.end_byte();
+                    broken.insert(end, candidate);
+                }
+            }
+            "(" => {
+                depth += 1;
+                open = (depth == 1).then_some(token.end_byte());
+                close = None;
+            }
+            ")" => {
+                depth -= 1;
+                close = (depth == 0).then_some(token.end_byte());
+                open = None;
+            }
+            "*" => {
+                // (Reader::*F) is also unrecognized in field declarations.
+                // Retry as (*F) without moving the alias or its parameters.
+                if let Some(start) = open.take()
+                    && matches!(previous, "::" | ":")
+                {
+                    candidate.owners.push(start..pos);
+                }
+                close = None;
+            }
+            _ if close.is_some() => match &source[token.byte_range()] {
+                "const" | "volatile" | "&" | "&&" => {}
+                "noexcept" | "->" => {
+                    // Keep the first suffix even when other callbacks follow.
+                    candidate.params_end = candidate.params_end.or(close.take());
+                }
+                _ => close = None,
+            },
+            _ => {}
         }
-        if token.kind() == ")"
-            && let [outer @ .., decl, params] = parents
-            && params.kind() == "parameter_list"
-            && decl.kind() == "function_declarator"
-            && decl.end_byte() == params.end_byte()
-            && let Some(def) = outer
-                .iter()
-                .rev()
-                .take(2)
-                .find(|p| p.kind() == "type_definition" && p.has_error())
-            && let Some((pos, first)) = &start
-            && pos.start == def.start_byte()
-        {
-            pending = Some((range(*params), pos.clone(), *first));
-        }
+        previous = kind;
     })?;
     if broken.is_empty() {
         return Ok(None);
     }
-    let mut text = source.to_owned();
+    let mut bytes = source.as_bytes().to_vec();
     for candidate in broken.values() {
-        text.replace_range(candidate.keyword.clone(), "       ");
+        blank(&mut bytes[candidate.keyword..candidate.keyword + "typedef".len()]);
+        for owner in &candidate.owners {
+            blank(&mut bytes[owner.clone()]);
+        }
     }
+    let text = String::from_utf8(bytes).unwrap();
     let parsed = Grammar::Cpp.parse(&text, deadline)?;
     cpp_tokens(&parsed, deadline, |token, parents| {
         if token.kind() == ")"
@@ -236,11 +286,16 @@ fn callback_typedefs(
             && matches!(statement.kind(), "declaration" | "field_declaration")
             && !statement.has_error()
             && decl.end_byte() > params.end_byte()
-            && let Some(candidate) = broken.get(&range(*params))
-            && candidate.first == statement.start_byte()
+            && let Some(candidate) = broken.get(&params.end_byte())
+            && candidate.end == statement.end_byte()
+            && (candidate.first == statement.start_byte()
+                || (statement.start_byte() < candidate.keyword
+                    && statement
+                        .child_by_field_name("type")
+                        .is_some_and(|ty| ty.start_byte() == candidate.first)))
         {
-            bindings.typedefs.insert(candidate.first);
-            broken.remove(&range(*params));
+            bindings.typedefs.insert(statement.start_byte());
+            broken.remove(&params.end_byte());
         }
     })?;
     if broken.is_empty() {
@@ -248,9 +303,9 @@ fn callback_typedefs(
     }
     // Keep the alias but omit an unverified suffix from navigation.
     let mut bytes = text.into_bytes();
-    for candidate in broken.into_values() {
-        bytes[candidate.keyword].copy_from_slice(b"typedef");
-        blank(&mut bytes[candidate.suffix]);
+    for (end, candidate) in broken {
+        bytes[candidate.keyword..end].copy_from_slice(&source.as_bytes()[candidate.keyword..end]);
+        blank(&mut bytes[end..candidate.end - 1]);
     }
     let text = String::from_utf8(bytes).unwrap();
     let parsed = Grammar::Cpp.parse(&text, deadline)?;

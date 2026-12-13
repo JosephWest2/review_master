@@ -206,7 +206,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | "ref_pattern"
                 | "mut_pattern"
                 | "reference_declarator" => true,
-                "structured_binding_declarator" | "variadic_declarator" if g == Grammar::Cpp => {
+                "attributed_declarator"
+                | "structured_binding_declarator"
+                | "variadic_declarator"
+                    if g == Grammar::Cpp =>
+                {
                     true
                 }
                 "list_splat_pattern"

@@ -540,6 +540,7 @@ impl<'a> Aliases<'a> {
             if !matches!(
                 n.kind(),
                 "pointer_declarator"
+                    | "attributed_declarator"
                     | "reference_declarator"
                     | "parenthesized_declarator"
                     | "function_declarator"

@@ -511,12 +511,15 @@ the `noexcept` expression and the trailing return type. In a function
 returning a function pointer, the returned type can also use those
 names. A callback's own parameters go out of scope at the end of its
 declarator.
-If the parser cuts a callback `typedef` short, navigation reads the
-declaration again without `typedef`, including inside a class or struct.
-When the declaration and parameter list line up, the second parse supplies
-both definitions and uses. The name still declares a type alias and all
-source positions stay the same. Navigation omits an unverified suffix so
-a use in `noexcept` cannot be mistaken for a new parameter.
+When the parser cuts a callback `typedef` short, navigation retries the
+whole declaration without `typedef`. In a member pointer such as
+`(Reader::*F)` the retry also leaves out `Reader::`. This can omit a
+reference to the owner. Each callback in a comma-separated declaration
+has its own parameters, including in `const & noexcept(...)` and in the
+trailing return type. Navigation checks that the parameter list and
+statement end at the same source positions in the new parse. The names
+still declare type aliases. Navigation omits an unverified suffix so a
+use in `noexcept` cannot be mistaken for a new parameter.
 In `template<int (*F)(int Number)>`, the body can use
 `F`, while the callback's `Number` leaves an outer type of that name
 visible. If `api` in `using api::Number` is itself

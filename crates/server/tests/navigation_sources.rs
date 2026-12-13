@@ -1941,6 +1941,114 @@ fn nested_callback_typedefs_keep_separate_parameters_and_aliases() {
 }
 
 #[test]
+fn qualified_template_callbacks_keep_their_parameter_positions() {
+    let source = "namespace api {
+template<class T> struct Reader {
+    long value;
+    typedef auto (api::Reader<long>::*F)(int value) const
+        noexcept(sizeof(value) == sizeof(int))
+        -> decltype(value);
+    long read() const {return value;}
+};
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, expected) in [(5, 4), (6, 4), (7, 3)] {
+        assert_scoped(&index, source, line, "value", expected);
+    }
+}
+
+#[test]
+fn attributes_do_not_hide_callback_aliases() {
+    for decl in [
+        "[[maybe_unused]] typedef auto (*F)(int value)",
+        "typedef auto (*F [[maybe_unused]])(int value)",
+        "[[maybe_unused]] typedef auto (Reader::*F)(int value) const",
+        "typedef auto (Reader:: /* owner */ *F)(int value) const",
+    ] {
+        let source = format!(
+            "struct Reader {{
+    long value;
+    {decl}
+        noexcept(sizeof(value) == sizeof(int))
+        -> decltype(value);
+    using Alias = F;
+    long read() const {{return value;}}
+}};"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for (line, expected) in [(4, 3), (5, 3), (7, 2)] {
+            assert_scoped(&index, &source, line, "value", expected);
+        }
+        let answer = index.lookup("run.h", 6, 19);
+        let Answer::Jump { target, .. } = &answer else {
+            panic!("{source} got {answer:?}")
+        };
+        assert_eq!(
+            target.kind,
+            Some(rvw_intelligence::navigation::Kind::Type),
+            "{source}"
+        );
+        assert_eq!(target.span.line, 3);
+    }
+}
+
+#[test]
+fn sibling_callback_typedefs_keep_their_own_parameters_and_type_names() {
+    for second in ["(*F)", "(Reader::*F)", "F"] {
+        let source = format!(
+            "struct Reader {{
+    long value;
+    typedef auto (*A)(double value)
+        -> decltype(value),
+        {second}(int value)
+        noexcept(sizeof(value) == sizeof(int))
+        -> decltype(value);
+    long read() const {{return value;}}
+    using First = A;
+    using Second = F;
+}};"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for (line, expected) in [(4, 3), (6, 5), (7, 5), (8, 2)] {
+            assert_scoped(&index, &source, line, "value", expected);
+        }
+        for (line, column, expected) in [(9, 19, 3), (10, 20, 5)] {
+            let answer = index.lookup("run.h", line, column);
+            let Answer::Jump { target, .. } = &answer else {
+                panic!("{source} at {line}:{column} got {answer:?}")
+            };
+            assert_eq!(target.kind, Some(rvw_intelligence::navigation::Kind::Type));
+            assert_eq!(target.span.line, expected);
+        }
+    }
+}
+
+#[test]
+fn qualified_member_function_types_keep_their_local_parameters() {
+    for name in ["F", "(Reader::*F)", "(api::Reader::*F)"] {
+        for qualifier in ["", "const", "volatile", "&", "&&", "const /* note */ &"] {
+            let source = format!(
+                "namespace api {{
+struct Reader {{
+    long value;
+    typedef auto {name}(int value) {qualifier}
+        noexcept(sizeof(value) == sizeof(int))
+        -> decltype(value);
+    using Check = F;
+    long read(){{return value;}}
+}};
+}}"
+            );
+            let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+            for (line, expected) in [(5, 4), (6, 4), (8, 3)] {
+                assert_scoped(&index, &source, line, "value", expected);
+            }
+            assert_scoped(&index, &source, 7, "F", 4);
+        }
+    }
+}
+
+#[test]
 fn unverified_typedef_suffix_does_not_introduce_a_parameter() {
     let source = "struct Reader {
     long value;
