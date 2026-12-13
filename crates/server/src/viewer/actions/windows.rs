@@ -95,9 +95,9 @@ impl Windows {
         Ok(entries
             .values()
             .filter(matching)
-            // A killed renderer cannot send pagehide. After missed polls
-            // stop routing new calls there, but retain its replay queue.
-            .filter(|w| w.browser.is_none() || w.seen.elapsed() < Duration::from_secs(5))
+            // A failed launch or killed renderer may never send close.
+            // Keep its replay queue, but stop routing new calls there.
+            .filter(|w| w.seen.elapsed() < Duration::from_secs(5))
             .max_by_key(|w| w.used)
             .cloned())
     }
@@ -180,7 +180,9 @@ impl Api {
         let windows = &self.viewer.actions;
         if action == "viewer_close" {
             let mut entries = windows.entries();
-            if entries.get(&id).is_some_and(|w| w.browser == Some(browser)) {
+            if entries.get(&id).is_some_and(|w| {
+                w.browser.is_none() || (input["opening"] != true && w.browser == Some(browser))
+            }) {
                 entries.remove(&id);
             }
             return Ok(json!({}));
@@ -312,6 +314,23 @@ mod tests {
             Window::new("repo".into(), json!({"review_id":"rv_1","revision":1})).unwrap();
         live.browser = Some(1);
         live.used -= Duration::from_secs(10);
+        let mut opening = Window::new("repo".into(), json!({"exploration_id":"new"})).unwrap();
+        opening.seen -= Duration::from_secs(8);
+        windows
+            .entries()
+            .insert(opening.id.clone(), opening.clone());
+        assert!(
+            windows
+                .select("repo", &Value::Null, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            windows
+                .select("repo", &Value::Null, Some(&opening.id))
+                .unwrap()
+                .is_some()
+        );
         let mut lost = Window::new("repo".into(), json!({"exploration_id":"old"})).unwrap();
         lost.browser = Some(2);
         lost.seen -= Duration::from_secs(8);

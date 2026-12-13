@@ -14,6 +14,7 @@ import {
   request,
   type Side,
   type Target,
+  transient,
 } from "./api";
 import type { ExplorerActions, Filters } from "./Explorer";
 import type { Location, Locations } from "./locations";
@@ -95,7 +96,8 @@ export function agents(
   fail: (e: unknown) => void,
 ) {
   const requested = /^#view=(vw_[a-f0-9]{32})$/.exec(location.hash)?.[1];
-  const view = requested ?? `vw_${crypto.randomUUID().replaceAll("-", "")}`;
+  const newView = () => `vw_${crypto.randomUUID().replaceAll("-", "")}`;
+  let view = requested ?? newView();
   const [epoch, setEpoch] = createSignal<number>();
   const [reconnect, setReconnect] = createSignal(0);
   const [sets, setSets] = createSignal<Notes[]>([]);
@@ -127,10 +129,30 @@ export function agents(
     scheduled = settling = 0;
   }
   let reports = new AbortController();
+  let registering = !!requested;
+  let registrationPending = false;
+  let failures = 0;
+  let retryRegistration = 0;
+  let failedSnapshot: Comparison | undefined;
+  function abandon() {
+    // Retire the failed launch. A later manual open in this tab gets a
+    // fresh handle, independent of the abandoned queue and its close.
+    request("viewer_close", { view, opening: !report }).catch(() => {});
+    view = newView();
+    failedSnapshot = snapshot();
+    registering = false;
+  }
   let missed = false;
   let pendingActivity = false;
   async function send(force = false) {
     cancel();
+    if (retryRegistration || snapshot() === failedSnapshot) return;
+    if (registering && registrationPending) {
+      // One registration attempt at a time, even if a poll or another
+      // render asks for a report before this one returns.
+      missed = true;
+      return;
+    }
     const used = active;
     active = false;
     const { signal } = reports;
@@ -155,12 +177,32 @@ export function agents(
       context: current,
       active: pendingActivity,
     };
+    registrationPending = registering;
     try {
       await request("viewer_state", data, signal);
+      if (registering && missed) schedule();
+      registering = false;
       if (report === data.report) pendingActivity = false;
     } catch (error) {
       if (report === data.report && !signal.aborted) {
+        registrationPending = false;
         lastContext = undefined;
+        if (registering) {
+          // Retry with live context, including any intervening reader choice.
+          if (transient(error) && failures < 3) {
+            retryRegistration = window.setTimeout(
+              () => {
+                retryRegistration = 0;
+                flush();
+              },
+              250 * 2 ** failures++,
+            );
+          } else {
+            abandon();
+            fail(error);
+          }
+          return;
+        }
         missed = true;
       }
       throw error;
@@ -222,6 +264,9 @@ export function agents(
     );
     const close = () => {
       reports.abort();
+      registrationPending = false;
+      clearTimeout(retryRegistration);
+      retryRegistration = 0;
       cancel();
       active = pendingActivity = missed = false;
       lastContext = undefined;
@@ -251,9 +296,6 @@ export function agents(
       close();
     });
   });
-  function start() {
-    if (requested) return request<Comparison>("viewer_start", { view });
-  }
   // The reader may choose a file before the opening command arrives or retries.
   let openingJumpCancelled = false;
   function cancelOpeningJump() {
@@ -299,6 +341,12 @@ export function agents(
     retry: boolean,
     registered: boolean,
   ) {
+    if (registered && registering) {
+      registering = false;
+      missed ||= !!retryRegistration;
+      clearTimeout(retryRegistration);
+      retryRegistration = 0;
+    }
     if (action && action.seq > ack) {
       await show(action);
       ack = action.seq;
@@ -485,9 +533,12 @@ export function agents(
     </Show>
   );
   return {
-    view,
+    get view() {
+      return view;
+    },
     epoch,
-    start,
+    requested,
+    abandon,
     cancelOpeningJump,
     receive,
     marks,

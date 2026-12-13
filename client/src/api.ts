@@ -11,6 +11,13 @@ export class OwnerError extends Error {
   }
 }
 
+export function transient(error: unknown) {
+  return (
+    error instanceof TypeError ||
+    (error instanceof OwnerError && error.status >= 500)
+  );
+}
+
 export async function request<T>(
   action: string,
   input: object = {},

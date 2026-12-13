@@ -725,6 +725,88 @@ async function openingDelivery(browser, root, env, agent, mcp) {
   }
 }
 
+// Fail requests before the first command can arrive, with healthy event polls.
+async function startupRecovery(browser, env, agent, mcp, repo, path) {
+  for (const endpoint of [
+    "get_exploration",
+    "get_review",
+    "viewer_start",
+    "viewer_state",
+    "persistent load",
+    "persistent registration",
+  ]) {
+    const { review_id } = agent("submit", {
+      repo,
+      head: "HEAD",
+      base: "HEAD~1",
+      mode: "non_blocking",
+      items: [{ path }],
+    });
+    const first = agent("show", {
+      review_id,
+      ...(endpoint === "get_exploration" ? { compare: "none" } : {}),
+      locations: [{ path, lines: [9, 9], quote: "label 5\n", reason: "Read five" }],
+      files: { include: "labels" },
+    });
+    assert.equal(first.opening, true);
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    const persistent = endpoint.startsWith("persistent");
+    const action =
+      endpoint === "persistent registration"
+        ? "viewer_state"
+        : persistent
+          ? "get_review"
+          : endpoint;
+    let attempts = 0;
+    try {
+      await page.route(`**/owner/${action}`, (route) => {
+        if (++attempts <= 3 || persistent) return route.abort("connectionreset");
+        return route.continue();
+      });
+      const file = readFileSync(join(env.HOME, "launch"), "utf8");
+      const ready = persistent
+        ? page.waitForResponse((r) => r.url().endsWith("/owner/viewer_close") && r.ok())
+        : reported(page, "label 5");
+      await Promise.all([ready, page.goto(pathToFileURL(file).href, { waitUntil: "commit" })]);
+      if (persistent) {
+        assert.equal(attempts, 4, endpoint);
+        await page.locator(".messages").getByText("Failed to fetch").waitFor();
+      } else {
+        assert.ok(attempts >= 4, endpoint);
+        await page.locator(".agentBanner").getByText("Read five").waitFor();
+      }
+      const settled = !persistent && reported(page, "label 7");
+      const next = mcp("show", {
+        review_id,
+        locations: [{ path, lines: [11, 11], quote: "label 7\n", reason: "Read seven" }],
+        files: { exclude: "never" },
+      });
+      assert.equal(next.locations[0].status, "found");
+      assert.equal(next.opening, persistent);
+      if (persistent) {
+        assert.notEqual(next.view, first.view);
+        continue;
+      }
+      assert.equal(next.view, first.view);
+      await settled;
+      await page.locator(".agentBanner").getByText("Read seven").waitFor();
+      await page
+        .locator(".row.active .source")
+        .filter({ hasText: /^label 7$/ })
+        .waitFor();
+      for (const c of [agent("context", { review_id }), mcp("get_context", { review_id })]) {
+        assert.equal(c.target.text, "label 7");
+        assert.equal(c.target.line, 11);
+        assert.deepEqual(c.files, { include: "labels", exclude: "never" });
+      }
+    } finally {
+      await page.close();
+      agent("withdraw", { review_id });
+    }
+  }
+}
+
 // A review normally opens at the submission. Here the first show picked a
 // different comparison and later shows were queued before the first ack.
 async function openingComparison(browser, env, agent, mcp, repo, path) {
@@ -1060,6 +1142,7 @@ export async function viewerWindows(browser, first, root, env, rvw, { agent, pat
   } finally {
     await second.close();
   }
+  await startupRecovery(browser, env, agent, mcp, repo, path);
   await openingComparison(browser, env, agent, mcp, repo, path);
 }
 

@@ -35,12 +35,14 @@ export async function stream(
   while (!signal.aborted) {
     try {
       const started = performance.now();
+      const view = session.view;
       const data: Update = await request<Update>(
         "events",
-        { version, after, view: session.view, annotations: session.epoch() },
+        { version, after, view, annotations: session.epoch() },
         signal,
       );
       if (signal.aborted) return;
+      if (view !== session.view) continue;
       await session.receive(
         data.show,
         data.annotations,

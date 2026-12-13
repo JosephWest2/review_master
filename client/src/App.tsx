@@ -20,9 +20,9 @@ import {
   type Entry,
   type Inbox,
   type Item,
-  OwnerError,
   removeItem,
   request,
+  transient,
   type View,
 } from "./api";
 import { Code, markdown, openRows } from "./Code";
@@ -332,22 +332,50 @@ export function App() {
   let interrupted: { seq: number; id: number; failures: number } | undefined;
   async function open(
     route: Partial<Place>,
-    mode?: "replace" | "restore" | { show: number },
+    mode?: "replace" | "restore" | "startup" | { show: number },
   ) {
     const restore = mode === "restore";
-    const replace = restore || mode === "replace";
+    const startup = mode === "startup";
+    const replace = restore || startup || mode === "replace";
     const seq = typeof mode === "object" ? mode.show : undefined;
     const retry = interrupted?.seq === seq ? interrupted : undefined;
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
     const id = ++navigation;
-    if (!route.review_id && !route.exploration_id) {
-      setLauncher(true);
-      return;
+    // Before registration there is no show for the event stream to replay.
+    // Retry only the failed read, keeping the same navigation and snapshot.
+    async function read<T>(load: () => Promise<T>): Promise<T> {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await load();
+        } catch (error) {
+          if (
+            !startup ||
+            !transient(error) ||
+            attempt >= 3 ||
+            navigation !== id
+          )
+            throw error;
+          await new Promise((resolve) =>
+            setTimeout(resolve, 250 * 2 ** attempt),
+          );
+          if (navigation !== id) throw error;
+        }
+      }
     }
     try {
+      if (startup && session.requested) {
+        route = await read(() =>
+          request<Comparison>("viewer_start", { view: session.view }),
+        );
+        if (navigation !== id) return;
+      }
+      if (!route.review_id && !route.exploration_id) {
+        setLauncher(true);
+        return;
+      }
       let observed = refreshId;
-      let { view: data, shot: exploration } = await loadView(route);
+      let { view: data, shot: exploration } = await read(() => loadView(route));
       if (navigation !== id) return;
       let layoutSetting: string | undefined;
       const repo = data.entry?.review.scope ?? exploration?.repo;
@@ -399,7 +427,9 @@ export function App() {
       // Keep the selected revision and include any newer notices and list edits.
       while (observed !== refreshId) {
         observed = refreshId;
-        ({ view: data, shot: exploration } = await loadView(snapshot));
+        ({ view: data, shot: exploration } = await read(() =>
+          loadView(snapshot),
+        ));
         if (navigation !== id) return;
       }
       const revision = data.revision;
@@ -476,15 +506,11 @@ export function App() {
         // Leave the show unacknowledged. The event stream backs off and
         // redelivers it. Bound attempts if only this load keeps failing.
         const failures = (retry?.failures ?? 0) + 1;
-        if (
-          seq !== undefined &&
-          failures <= 3 &&
-          (error instanceof TypeError ||
-            (error instanceof OwnerError && error.status >= 500))
-        ) {
+        if (seq !== undefined && failures <= 3 && transient(error)) {
           interrupted = { seq, id, failures };
           throw error;
         }
+        if (startup && session.requested) session.abandon();
         fail(error);
         if (!view()) setLauncher(true);
       }
@@ -910,10 +936,9 @@ export function App() {
     window.addEventListener("popstate", back);
     const controller = new AbortController();
     stream(controller.signal, refresh, setting, setOffline, session);
-    const start = session.start();
-    if (start) start.then((route) => open(route, "replace")).catch(fail);
-    else open(history.state ?? link(), "replace");
+    open(history.state ?? link(), "startup");
     onCleanup(() => {
+      navigation++;
       controller.abort();
       narrow.removeEventListener("change", resize);
       document.removeEventListener("keydown", key);

@@ -627,6 +627,13 @@ outside the requested repository or review gives an error. A call without a hand
 matching window if necessary. The result then has `opening: true` and a handle that works
 while the window loads. The file and pointer details arrive when the window reports them.
 
+While a window opens, the viewer retries a failed launch request, snapshot read or
+initial registration up to three times for connection and server errors. The delays are
+250 ms, 500 ms and one second. Navigation supersedes a pending read. If startup still
+fails, the viewer reports the error and closes the handle so another call can open a
+fresh window. If that close is lost, a window that has not registered within five seconds
+drops out of automatic routing. Its handle still works for up to a minute from launch.
+
 The daemon keeps shows in order until the window acknowledges them. A window opened
 by `show` starts on the comparison used to check its locations. It can display the first
 file while a checked location loads. In a new or existing window, choosing a file during
