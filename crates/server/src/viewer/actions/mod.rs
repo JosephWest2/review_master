@@ -223,8 +223,9 @@ impl Api {
         let windows = &self.viewer.actions;
         // Serialize producers so successive picker/filter patches compose
         // even before a renderer has acknowledged the first one.
-        let _write = windows.writer.lock().await;
-        let existing = windows.select(&repo, review_id, v["view"].as_str())?;
+        let (_write, existing) = windows
+            .reserve(&repo, review_id, v["view"].as_str())
+            .await?;
         let opening = existing.is_none();
         let window = if let Some(w) = existing {
             w

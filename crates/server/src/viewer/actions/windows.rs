@@ -6,6 +6,8 @@ use std::{
 };
 use tokio::sync::watch;
 
+const ROUTING_AGE: Duration = Duration::from_secs(5);
+
 fn empty_context(shot: Value) -> Value {
     json!({"snapshot":shot,"files":{},"file":null,"note":null,"visible":null,"selection":null,"target":null})
 }
@@ -25,6 +27,7 @@ pub(super) struct Window {
     pub context: Value,
     repo: String,
     browser: Option<i64>,
+    launching: bool,
     used: Instant,
     seen: Instant,
     reported: u64,
@@ -41,6 +44,7 @@ impl Window {
             repo,
             context: empty_context(shot),
             browser: None,
+            launching: true,
             used: Instant::now(),
             seen: Instant::now(),
             reported: 0,
@@ -52,7 +56,7 @@ impl Window {
 
 pub(in crate::viewer) struct Windows {
     entries: Mutex<HashMap<String, Window>>,
-    pub writer: tokio::sync::Mutex<()>,
+    writer: tokio::sync::Mutex<()>,
     wake: watch::Sender<u64>,
 }
 impl Default for Windows {
@@ -72,12 +76,31 @@ impl Windows {
         });
         entries
     }
-    pub(super) fn select(
+    // A concurrent call must not queue a move behind an opener that can
+    // still fail. Release the writer while waiting and recheck reader focus.
+    pub(super) async fn reserve(
         &self,
         repo: &str,
         review: &Value,
         id: Option<&str>,
-    ) -> Result<Option<Window>> {
+    ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Option<Window>)> {
+        let mut wake = self.wake.subscribe();
+        loop {
+            let writer = self.writer.lock().await;
+            let selected = self.select(repo, review, id)?;
+            let Some(w) = selected.as_ref().filter(|w| w.launching) else {
+                return Ok((writer, selected));
+            };
+            let remaining = ROUTING_AGE.saturating_sub(w.seen.elapsed());
+            if id.is_some() && remaining.is_zero() {
+                return Ok((writer, selected));
+            }
+            drop(writer);
+            let _ = tokio::time::timeout(remaining, wake.changed()).await;
+        }
+    }
+
+    fn select(&self, repo: &str, review: &Value, id: Option<&str>) -> Result<Option<Window>> {
         let entries = self.entries();
         let matching = |w: &&Window| {
             w.repo == repo && (review.is_null() || w.context["snapshot"]["review_id"] == *review)
@@ -97,7 +120,7 @@ impl Windows {
             .filter(matching)
             // A failed launch or killed renderer may never send close.
             // Keep its replay queue, but stop routing new calls there.
-            .filter(|w| w.seen.elapsed() < Duration::from_secs(5))
+            .filter(|w| w.seen.elapsed() < ROUTING_AGE)
             .max_by_key(|w| w.used)
             .cloned())
     }
@@ -159,6 +182,23 @@ impl Windows {
 }
 
 impl Api {
+    /// Only the private launcher reports an outcome. Registration wins
+    /// even if the system opener subsequently exits with an error.
+    pub fn finish_launch(&self, id: &str, success: bool) {
+        let windows = &self.viewer.actions;
+        let mut entries = windows.entries();
+        if let Some(w) = entries.get_mut(id)
+            && w.launching
+        {
+            if success {
+                w.launching = false;
+            } else {
+                entries.remove(id);
+            }
+            windows.wake.send_modify(|_| {});
+        }
+    }
+
     pub(crate) async fn viewer_owner(
         &self,
         browser: i64,
@@ -184,6 +224,7 @@ impl Api {
                 w.browser.is_none() || (input["opening"] != true && w.browser == Some(browser))
             }) {
                 entries.remove(&id);
+                windows.wake.send_modify(|_| {});
             }
             return Ok(json!({}));
         }
@@ -230,6 +271,7 @@ impl Api {
             if w.browser != Some(browser) {
                 windows.wake.send_modify(|_| {});
             }
+            w.launching = false;
             w.browser = Some(browser);
             w.seen = Instant::now();
             if input["active"] == true {
@@ -306,6 +348,31 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_move_rechecks_focus_after_a_failed_launch() {
+        let windows = Windows::default();
+        let opening = Window::new("repo".into(), json!({"exploration_id":"new"})).unwrap();
+        let id = opening.id.clone();
+        windows.entries().insert(id.clone(), opening);
+        let wait = windows.reserve("repo", &Value::Null, None);
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("selected an unconfirmed launch"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(windows.writer.try_lock().is_ok());
+        let mut reader = Window::new("repo".into(), json!({"exploration_id":"reader"})).unwrap();
+        reader.browser = Some(1);
+        reader.launching = false;
+        windows.entries().insert(reader.id.clone(), reader.clone());
+        windows.entries().remove(&id);
+        windows.wake.send_modify(|_| {});
+        let (_writer, selected) = wait.await.unwrap();
+        assert_eq!(selected.unwrap().id, reader.id);
+        assert!(windows.select("repo", &Value::Null, Some(&id)).is_err());
+    }
 
     #[test]
     fn missed_polls_preserve_replay_without_taking_new_calls() {

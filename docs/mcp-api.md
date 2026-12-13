@@ -627,6 +627,12 @@ outside the requested repository or review gives an error. A call without a hand
 matching window if necessary. The result then has `opening: true` and a handle that works
 while the window loads. The file and pointer details arrive when the window reports them.
 
+If the system opener fails, the CLI or MCP call returns its error. The daemon retires
+that handle immediately unless the viewer has already registered. A concurrent call
+waits for the launch result or registration, then checks which window the reader is
+using again. If the launch result is lost, automatic routing waits at most five seconds
+from the initial request before choosing another window.
+
 While a window opens, the viewer retries a failed launch request, snapshot read or
 initial registration up to three times for connection and server errors. The delays are
 250 ms, 500 ms and one second. Navigation supersedes a pending read. If startup still

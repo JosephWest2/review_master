@@ -251,3 +251,136 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
     h.rvw(&["annotate", "--view", &view, "--set", "first", "--clear"]);
     assert_eq!(h.owner("viewer_notes", json!({"snapshot":shot})), json!([]));
 }
+
+fn launch_fixture(script: &str) -> Home {
+    let h = Home::repo();
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let path = h.root.path().join(opener);
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    success(h.agent().output().unwrap());
+    h
+}
+
+fn launch_handle(root: &Path) -> String {
+    let page = fs::read_to_string(root.join("ready")).unwrap();
+    page.split_once("/view=")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn failed_launch_allows_immediate_retry_through_cli_and_mcp() {
+    for name in ["get_context", "show", "annotate"] {
+        let h = launch_fixture(
+            r#"
+if [ ! -f "$HOME/ready" ]; then
+    /bin/cp "$1" "$HOME/ready"
+    exit 4
+fi
+echo launched >> "$HOME/attempts""#,
+        );
+        let root = h.root.path();
+        let mut cmd = h.agent();
+        cmd.env("PATH", root);
+        let mut mcp = Mcp::spawn(cmd);
+        let repo = root.join("repo");
+        let show = json!({"repo":repo,"locations":[{"path":"f","lines":[1,1],"quote":"after"}]});
+        let cli = |args: &[&str]| h.agent().env("PATH", root).args(args).output().unwrap();
+        if name == "get_context" {
+            let out = cli(&["context"]);
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("exit status: 4"));
+        } else {
+            let args = if name == "show" {
+                show.clone()
+            } else {
+                json!({"repo":repo,"set":"notes","notes":[{"path":"f","lines":[1,1],"quote":"after","body":"note"}]})
+            };
+            mcp.send("tools/call", json!({"name":name,"arguments":args}));
+            let error = mcp.receive();
+            assert_eq!(error["isError"], true, "{error}");
+            assert!(error.to_string().contains("exit status: 4"), "{error}");
+        }
+        let failed = launch_handle(root);
+        let retry = if name == "get_context" {
+            mcp.send("tools/call", json!({"name":"show","arguments":show}));
+            mcp.receive()["structuredContent"].clone()
+        } else {
+            parse(&success(cli(&[
+                "show",
+                "--locations",
+                &show["locations"].to_string(),
+            ])))
+        };
+        assert_eq!(retry["opening"], true, "{retry}");
+        assert_eq!(retry["locations"][0]["status"], "found");
+        assert_ne!(retry["view"], failed);
+        let stale = cli(&["context", "--view", &failed]);
+        assert!(!stale.status.success());
+        assert_eq!(
+            parse(&String::from_utf8(stale.stdout).unwrap())["error"]["code"],
+            "invalid"
+        );
+        // A successful launch remains eligible even before registration.
+        assert_eq!(parse(&success(cli(&["context"])))["view"], retry["view"]);
+        assert_eq!(
+            fs::read_to_string(root.join("attempts")).unwrap(),
+            "launched\n"
+        );
+    }
+}
+
+#[test]
+fn registration_before_failed_launch_preserves_the_readers_window() {
+    let h = launch_fixture(
+        r#"
+# Pass the pairing page to the test before returning an opener error.
+/bin/cp "$1" "$HOME/page"
+/bin/mv "$HOME/page" "$HOME/ready"
+i=0
+while [ ! -f "$HOME/release" ] && [ "$i" -lt 200 ]; do
+    /bin/sleep 0.05
+    i=$((i+1))
+done
+exit 4"#,
+    );
+    let root = h.root.path();
+    let child = h
+        .agent()
+        .env("PATH", root)
+        .arg("context")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !root.join("ready").exists() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let view = launch_handle(root);
+    let shot = h.owner("viewer_start", json!({"view":view}));
+    h.owner(
+        "viewer_state",
+        json!({"view":view,"report":1,"ack":0,"active":true,
+        "context":{"snapshot":shot,"files":{"include":"f"},"file":"f"}}),
+    );
+    fs::write(root.join("release"), "").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("exit status: 4"));
+    let context = parse(&success(
+        h.agent().env("PATH", root).arg("context").output().unwrap(),
+    ));
+    assert_eq!(context["view"], view);
+    assert_eq!(context["file"], "f");
+    assert_eq!(context["files"]["include"], "f");
+}

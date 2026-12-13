@@ -137,8 +137,10 @@ struct Mcp {
 use std::process::{ChildStdin, ChildStdout};
 impl Mcp {
     fn new(home: &Home) -> Self {
-        let mut child = home
-            .agent()
+        Self::spawn(home.agent())
+    }
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command
             .arg("mcp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
