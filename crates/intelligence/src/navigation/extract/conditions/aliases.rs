@@ -72,11 +72,17 @@ fn class(kind: &str) -> bool {
 // lasts through the entire control statement, including any else branch.
 fn scope(parents: &[Node<'_>]) -> Option<usize> {
     let mut parameter = false;
-    for n in parents.iter().rev().take(256) {
+    let mut outer = parents.iter().rev().copied().take(256);
+    while let Some(n) = outer.next() {
         match n.kind() {
             "parameter_declaration"
             | "optional_parameter_declaration"
-            | "variadic_parameter_declaration" => parameter = true,
+            | "variadic_parameter_declaration" => {
+                if let Some(list) = cpp_prototype(outer.clone()) {
+                    return Some(list.id());
+                }
+                parameter = true;
+            }
             "template_template_parameter_declaration" if parameter => return Some(n.id()),
             "declaration" | "field_declaration" if parameter => return Some(n.id()),
             "compound_statement"

@@ -630,6 +630,12 @@ impl<'t, 's> Site<'_, 't, 's> {
             scope = range(handler);
         } else if kind == Parameter
             && g == Grammar::Cpp
+            && let Some(list) = cpp_prototype(outer.iter().rev().map(|e| e.node))
+        {
+            scope = range(list);
+            local = true;
+        } else if kind == Parameter
+            && g == Grammar::Cpp
             && outer
                 .last()
                 .is_some_and(|e| e.node.kind() == "template_parameter_list")

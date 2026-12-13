@@ -502,7 +502,10 @@ hides a function named `Number` in the namespace named by `d`. With
 `template<auto Number>`, the value parameter hides a namespace type.
 A class template's inline methods see class members before the class
 template parameters. Names declared inside a template-template parameter
-stay inside its parameter list. If `api` in `using api::Number` is itself
+stay inside its parameter list. The same rule applies to a callback's
+parameter names. In `template<int (*F)(int Number)>`, the body can use
+`F`, while the callback's `Number` leaves an outer type of that name
+visible. If `api` in `using api::Number` is itself
 a template parameter, navigation keeps both interpretations instead of
 following an outer namespace named `api`. The definition's owner also
 determines where a local namespace directive contributes. Navigation

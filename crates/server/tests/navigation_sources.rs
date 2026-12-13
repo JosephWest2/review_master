@@ -1512,6 +1512,8 @@ fn function_template_parameters_hide_outer_condition_names() {
         ("class Number", "int& Number(int&);", "&next", 5),
         ("auto Number", "using Number = int;", "7", 3),
         ("int& (*Number)(int&)", "using Number = int;", "7", 3),
+        ("int (*F)(int Number)", "using Number = int;", "&next", 5),
+        ("int (&F)(int Number)", "using Number = int;", "&next", 5),
     ] {
         for (declaration, owner) in [
             ("template<P> int run(int*);", "detail"),
@@ -1549,6 +1551,68 @@ int {owner}::run(int *value) {{
             }
         }
     }
+}
+
+#[test]
+fn callback_parameters_expire_before_the_enclosing_function_body() {
+    for callback in [
+        "int (*f)(int Number)",
+        "int (&f)(int Number)",
+        "int (*f)(int (*g)(int Number))",
+        "int (*f)(int Number) = nullptr",
+    ] {
+        let source = format!(
+            "using Number = int;
+int run(int *value, {callback}) {{
+    int next = 9;
+    if (Number (*value) = &next)
+        return *value;
+    return *value;
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        assert_scoped(&index, &source, 4, "value", 4);
+        assert_scoped(&index, &source, 5, "value", 4);
+        assert_scoped(&index, &source, 6, "value", 2);
+    }
+}
+
+#[test]
+fn prototype_names_do_not_escape_local_or_returned_function_types() {
+    for (function, local) in [
+        ("int run(int *value)", "using Fn = int (*)(int Number);"),
+        ("int run(int *value)", "typedef int Fn(int Number);"),
+        ("int run(int *value)", "int (*f)(int Number);"),
+        ("int (*run(int *value))(int Number)", ""),
+        ("auto run(int *value) -> int (*)(int Number)", ""),
+    ] {
+        let source = format!(
+            "using Number = int;
+{function} {{
+    {local}
+    int next = 9;
+    if (Number (*value) = &next)
+        *value = 1;
+    *value = 2;
+    return 0;
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        assert_scoped(&index, &source, 6, "value", 5);
+        assert_scoped(&index, &source, 7, "value", 2);
+    }
+}
+
+#[test]
+fn a_callback_argument_cannot_shadow_a_value_in_the_enclosing_body() {
+    let source = "namespace detail {
+int run(int value,
+        int (*callback)(int value)) {
+    return value;
+}
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    assert_scoped(&index, source, 4, "value", 2);
 }
 
 #[test]

@@ -7,6 +7,41 @@ use crate::{
 };
 use std::time::Instant;
 
+// Only the parameters of the definition itself extend into its body.
+// In `int run(int (*f)(int n))`, f belongs to run, but n belongs to
+// the callback's prototype. A returned function type has its own list too.
+fn cpp_prototype<'t>(mut outer: impl Iterator<Item = Node<'t>>) -> Option<Node<'t>> {
+    let list = outer.next().filter(|n| n.kind() == "parameter_list")?;
+    for (i, node) in outer.take(256).enumerate() {
+        match node.kind() {
+            "function_definition" | "lambda_expression" | "catch_clause" => return None,
+            "function_declarator" if i == 0 => {
+                // In `int (*run(int n))(int m)`, the outer list declares m.
+                let mut name = node.child_by_field_name("declarator");
+                while let Some(paren) = name.filter(|n| n.kind() == "parenthesized_declarator") {
+                    name = paren
+                        .named_children(&mut paren.walk())
+                        .find(|n| !n.is_extra());
+                }
+                if name.is_some_and(|n| {
+                    matches!(n.kind(), "pointer_declarator" | "reference_declarator")
+                }) {
+                    break;
+                }
+            }
+            "function_declarator"
+            | "abstract_function_declarator"
+            | "pointer_declarator"
+            | "reference_declarator"
+            | "parenthesized_declarator"
+            | "array_declarator"
+            | "attributed_declarator" => {}
+            _ => break,
+        }
+    }
+    Some(list)
+}
+
 // The C++ grammar only accepts '=' in an init-capture. On a broken parse,
 // try [x(expr)] and [x{expr}] as [x=expr ], keeping every source offset.
 // Inside braces even [&x=expr] can parse as a subscript designator. The
