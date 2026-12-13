@@ -479,6 +479,57 @@ fn for_condition_shadows_after_initializer_through_update() {
 }
 
 #[test]
+fn for_condition_declarations_can_parse_cleanly_as_arithmetic() {
+    for (declaration, access, conversion) in [
+        ("Node *node = next", "->", ""),
+        (
+            "Node &node = *next",
+            ".",
+            "explicit operator bool() const { return cost != 0; }",
+        ),
+    ] {
+        let source = format!(
+            "struct Node {{ int cost; Node *next; {conversion} }};
+inline int run(Node *node, Node *next) {{
+    int total = 0;
+    for (; {declaration}; next = node{access}next) {{
+        total += node{access}cost;
+    }}
+    return total + node->cost;
+}}"
+        );
+        for path in ["run.h", "run.hpp", "run.cpp"] {
+            let (index, stats) = build(&[(path, source.as_bytes())], Budgets::default());
+            assert_eq!(stats.skipped, 0);
+            for (line, expected) in [(4, 4), (5, 4), (7, 2)] {
+                let column = source.lines().nth(line - 1).unwrap().rfind("node").unwrap() + 1;
+                let answer = index.lookup(path, line as u32, column as u32);
+                assert!(
+                    matches!(&answer, Answer::Jump { target, badge: Badge::Scoped, .. }
+                        if target.path == path && target.span.line == expected),
+                    "{path} {source} at {line}:{column} got {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn for_condition_assignment_preserves_the_enclosing_name() {
+    let header = "static inline int run(int value, int next) {
+    for (; value = next; value = 0) {
+        return value;
+    }
+    return value;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_eq!(index.symbols("run.h").unwrap().grammar(), Grammar::C);
+    for line in [2, 3, 5] {
+        assert_scoped(&index, header, line, "value", 1);
+    }
+}
+
+#[test]
 fn header_pointer_condition_can_look_like_c_multiplication() {
     let header = "inline int run(int value, int *ptr) {
     if (int *value = ptr)

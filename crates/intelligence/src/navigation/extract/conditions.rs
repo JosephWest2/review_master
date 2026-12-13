@@ -24,6 +24,7 @@ struct Header {
     start: usize,
     is_for: bool,
     semis: usize,
+    condition_initializer: bool,
     last: usize,
     update: Option<std::ops::Range<usize>>,
     equal: Option<usize>,
@@ -55,12 +56,17 @@ pub(super) fn recover(
     let mut stack: Vec<Option<Box<Header>>> = Vec::new();
     let mut previous = [("", 0); 4];
     let mut headers = HashMap::new();
-    let broken = tree.root_node().has_error();
     cpp_tokens(tree, deadline, |token, _| {
         let pos = token.start_byte();
         let kind = token.kind();
         let (prev, start) = previous[3];
         if let Some(Some(header)) = stack.last_mut() {
+            // Both grammars can parse `Node *node = next` as arithmetic
+            // without an error. Probe a possible initializer between the
+            // two semicolons, even when the rest of the file parsed cleanly.
+            if header.is_for && header.semis == 1 && matches!(kind, "=" | "{") {
+                header.condition_initializer = true;
+            }
             match kind {
                 ";" => {
                     header.semis += 1;
@@ -98,7 +104,7 @@ pub(super) fn recover(
                 if let Some(Some(mut header)) = stack.pop()
                     && kind == ")"
                 {
-                    if header.is_for && header.semis == 2 && broken {
+                    if header.condition_initializer && header.semis == 2 {
                         header.update = Some(header.last..pos);
                     }
                     if header.update.is_some() || header.equal.is_some() || header.parens.is_some()

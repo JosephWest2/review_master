@@ -475,8 +475,10 @@ In C++, a name declared in an `if`, `switch`, `while` or `for` condition
 is visible through the end of the statement, including an `else` branch or
 loop update. An initializer before the condition still sees the enclosing name.
 The parser lacks declarations in ordinary `for` conditions, so navigation
-checks those headers as `if (init; condition)` and keeps the original loop
-scope and source positions.
+checks a possible initializer between the two semicolons as
+`if (init; condition)` and keeps the original loop scope and source positions.
+This check also runs when the parser reads `Node *node = next` as arithmetic
+without reporting an error. Only a declaration introduces a new name.
 In a range-based `for`, the initializer's locals last through the loop. The
 iteration variable or structured binding is visible in the body. The range
 expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
