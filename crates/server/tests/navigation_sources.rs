@@ -1,5 +1,8 @@
 use rvw_git::{Budgets, DirectoryStore, Reader};
-use rvw_intelligence::navigation::{Answer, Badge, Index};
+use rvw_intelligence::{
+    Grammar,
+    navigation::{Answer, Badge, Index},
+};
 use rvw_server::navigation::{Blobs, Stats};
 use std::{
     fs,
@@ -7,6 +10,10 @@ use std::{
 };
 
 fn build(files: &[(&str, &[u8])], budgets: Budgets) -> (Index, Stats) {
+    build_with(&mut Blobs::default(), files, budgets)
+}
+
+fn build_with(blobs: &mut Blobs, files: &[(&str, &[u8])], budgets: Budgets) -> (Index, Stats) {
     let root = tempfile::tempdir().unwrap();
     let objects = tempfile::tempdir().unwrap();
     for (path, bytes) in files {
@@ -22,7 +29,7 @@ fn build(files: &[(&str, &[u8])], budgets: Budgets) -> (Index, Stats) {
     .with_budgets(budgets);
     let shot = reader.snapshot("WORKTREE").unwrap();
     let index = RwLock::new(Index::default());
-    let stats = Blobs::default()
+    let stats = blobs
         .build(&reader, &shot, &Default::default(), &index, || false)
         .unwrap();
     (index.into_inner().unwrap(), stats)
@@ -144,4 +151,145 @@ fn a_readable_first_line_can_identify_unreadable_source() {
     );
     assert_eq!(stats.skipped, 2);
     assert!(index.incomplete);
+}
+
+#[test]
+fn header_init_captures_shadow_only_inside_the_lambda() {
+    for capture in [
+        "&value(other)",
+        "&value = other",
+        "value(other)",
+        "value = other",
+        "value{other}",
+    ] {
+        let header = format!(
+            "#pragma once
+inline int run(int value,
+               int other) {{
+    auto f{{[{capture}] {{
+        return value;
+    }}}};
+    return f() + value;
+}}"
+        );
+        let mut files = vec![("run.h", header.as_bytes())];
+        for paired in [false, true] {
+            if paired {
+                files.push((
+                    "main.cpp",
+                    b"#include \"run.h\"\nint main() { return run(4, 20); }",
+                ));
+            }
+            let (index, stats) = build(&files, Budgets::default());
+            assert_eq!(stats.skipped, 0);
+            assert!(!index.incomplete);
+            for (line, name, expected) in [(5, "value", 4), (4, "other", 3), (7, "value", 2)] {
+                assert_scoped(&index, &header, line, name, expected);
+            }
+        }
+    }
+}
+
+fn assert_scoped(index: &Index, header: &str, line: usize, name: &str, expected: u32) {
+    let column = header.lines().nth(line - 1).unwrap().rfind(name).unwrap() + 1;
+    let answer = index.lookup("run.h", line as u32, column as u32);
+    let Answer::Jump {
+        target,
+        badge: Badge::Scoped,
+        ..
+    } = &answer
+    else {
+        panic!("{header} at {line}:{column} got {answer:?}");
+    };
+    assert_eq!(
+        (target.path, target.span.line),
+        ("run.h", expected),
+        "{header} at {line}:{column} got {answer:?}"
+    );
+}
+
+#[test]
+fn header_nested_captures_use_the_enclosing_binding_in_each_initializer() {
+    let header = "struct Runner {
+    int run(int value) {
+        auto outer = [value = value + 1]() {
+            auto inner = [&value(value)] {
+                return value;
+            };
+            return inner() + value;
+        };
+        return outer() + value;
+    }
+};";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    for (line, expected) in [(3, 2), (4, 3), (5, 4), (7, 3), (9, 2)] {
+        assert_scoped(&index, header, line, "value", expected);
+    }
+}
+
+#[test]
+fn c_header_designators_and_quoted_lambdas_preserve_c_bindings() {
+    let header = r#"/* namespace example { template <class T> } */
+static const char text[] = "[&value(other)] { return value; }";
+static inline int run(int class, int (*apply)(int)) {
+    int items[3] = { [1] = (int){class} };
+    return apply(items[1]) + class;
+}"#;
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_eq!(index.symbols("run.h").unwrap().grammar(), Grammar::C);
+    for (line, name, expected) in [
+        (4, "class", 3),
+        (5, "apply", 3),
+        (5, "items", 4),
+        (5, "class", 3),
+    ] {
+        assert_scoped(&index, header, line, name, expected);
+    }
+}
+
+#[test]
+fn header_grammar_is_independent_of_cached_source_suffixes() {
+    let mut blobs = Blobs::default();
+    let lambda = b"inline int f(int x) { return [x = x + 1] { return x; }(); }";
+    let array = b"int items[3] = { [1] = 2 };";
+    let (sources, _) = build_with(
+        &mut blobs,
+        &[("a.c", lambda), ("b.cpp", array)],
+        Budgets::default(),
+    );
+    let headers: &[(&str, &[u8])] = &[("a.h", lambda), ("b.h", array)];
+    let (first, _) = build_with(&mut blobs, headers, Budgets::default());
+    let (second, _) = build_with(&mut blobs, headers, Budgets::default());
+    for (path, grammar) in [("a.h", Grammar::Cpp), ("b.h", Grammar::C)] {
+        let facts = first.symbols(path).unwrap();
+        assert_eq!(facts.grammar(), grammar);
+        assert!(std::ptr::eq(facts, second.symbols(path).unwrap()));
+    }
+    assert_eq!(sources.symbols("a.c").unwrap().grammar(), Grammar::C);
+    assert_eq!(sources.symbols("b.cpp").unwrap().grammar(), Grammar::Cpp);
+}
+
+#[test]
+fn damaged_header_capture_keeps_both_possible_bindings() {
+    let header = "int run(int value) {
+    auto f = [value{value +}] {
+        return value;
+    };
+    return value;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    let answer = index.lookup("run.h", 3, 16);
+    let Answer::Matches {
+        badge: Badge::BestMatches,
+        targets,
+        ..
+    } = answer
+    else {
+        panic!("expected both bindings, got {answer:?}");
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert_scoped(&index, header, 5, "value", 1);
 }

@@ -10,9 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+// A shared header chooses its grammar from the blob. The same bytes
+// under .c or .cpp must still use the language fixed by that suffix.
+type Cache = HashMap<(String, Option<Grammar>), Weak<Symbols>>;
+
 #[derive(Default)]
 pub struct Blobs {
-    parsed: HashMap<(String, Grammar), Weak<Symbols>>,
+    parsed: Cache,
 }
 
 // Estimated retained bytes per side, including the reverse index.
@@ -40,12 +44,7 @@ pub struct Stats {
     pub estimated_bytes: usize,
 }
 type Parsed = Option<Arc<Symbols>>;
-fn parse(
-    path: &str,
-    bytes: Option<&[u8]>,
-    cached: &HashMap<(String, Grammar), Weak<Symbols>>,
-    id: &str,
-) -> Result<Parsed, ()> {
+fn parse(path: &str, bytes: Option<&[u8]>, cached: &Cache, id: &str) -> Result<Parsed, ()> {
     // A path or a readable first line can identify source even when the
     // reader omitted the blob or the rest of it isn't usable text.
     let first_line = bytes
@@ -58,23 +57,21 @@ fn parse(
     let bytes = bytes.filter(|b| !b.contains(&0)).ok_or(())?;
     let src = std::str::from_utf8(bytes).map_err(|_| ())?;
 
-    // A .h file is shared by C and C++. Prefer the C++ grammar when
-    // the source contains C++ declarations that C would recover as errors.
-    let grammar = if grammar == Grammar::C
-        && path.ends_with(".h")
-        && (src.contains("template <") || src.contains("template<") || src.contains("namespace "))
-    {
-        Grammar::Cpp
-    } else {
-        grammar
-    };
-    if let Some(symbols) = cached.get(&(id.into(), grammar)).and_then(Weak::upgrade) {
+    let language = cache_language(path, grammar);
+    if let Some(symbols) = cached.get(&(id.into(), language)).and_then(Weak::upgrade) {
         return Ok(Some(symbols));
     }
-    grammar
-        .symbols(src, Instant::now() + Duration::from_millis(500))
-        .map(|s| Some(Arc::new(s)))
-        .map_err(|_| ())
+    let deadline = Instant::now() + Duration::from_millis(500);
+    match language {
+        Some(grammar) => grammar.symbols(src, deadline),
+        None => Grammar::header_symbols(src, deadline),
+    }
+    .map(|s| Some(Arc::new(s)))
+    .map_err(|_| ())
+}
+
+fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
+    (!path.ends_with(".h")).then_some(grammar)
 }
 
 impl Blobs {
@@ -193,8 +190,10 @@ impl Blobs {
                     stats.limited = true;
                     return Ok(stats);
                 }
-                self.parsed
-                    .insert((id.into(), symbols.grammar()), Arc::downgrade(&symbols));
+                self.parsed.insert(
+                    (id.into(), cache_language(path, symbols.grammar())),
+                    Arc::downgrade(&symbols),
+                );
                 index
                     .write()
                     .unwrap()

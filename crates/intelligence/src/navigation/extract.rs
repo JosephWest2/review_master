@@ -15,6 +15,9 @@ fn cpp_direct_captures(
     tree: &Tree,
     deadline: Instant,
 ) -> Result<Option<Tree>, Limit> {
+    if !tree.root_node().has_error() || !source.contains('[') {
+        return Ok(None);
+    }
     // Track delimiters in parser tokens, so comments and strings cannot end
     // an initializer. Recovery can split a list across unrelated nodes,
     // including intact designators and names parsed as types. Decide by
@@ -169,6 +172,40 @@ impl Grammar {
         self.extract(source, &tree, deadline)
     }
 
+    /// Try likely C++ declarations first to avoid parsing large templates
+    /// as broken C. For ordinary array-heavy headers, prefer a clean C parse.
+    /// Text alone never selects C++: confirm syntax after capture recovery.
+    pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
+        let c = if source.contains("template") || source.contains("namespace") {
+            None
+        } else {
+            let tree = Grammar::C.parse(source, deadline)?;
+            if !tree.root_node().has_error() || !source.contains('[') || !source.contains('{') {
+                return Grammar::C.extract(source, &tree, deadline);
+            }
+            Some(tree)
+        };
+        let cpp = Grammar::Cpp.parse(source, deadline)?;
+        let recovered = cpp_direct_captures(source, &cpp, deadline)?;
+        let tree = recovered.as_ref().unwrap_or(&cpp);
+        let mut found = false;
+        cpp_tokens(tree, deadline, |node, parents| {
+            found |= matches!(
+                (node.kind(), parents.last().map(Node::kind)),
+                ("[", Some("lambda_capture_specifier"))
+                    | ("namespace", Some("namespace_definition"))
+                    | ("template", Some("template_declaration"))
+            );
+        })?;
+        if found {
+            Grammar::Cpp.extract_tree(source, &cpp, recovered, deadline)
+        } else if let Some(tree) = c {
+            Grammar::C.extract(source, &tree, deadline)
+        } else {
+            Grammar::C.symbols(source, deadline)
+        }
+    }
+
     /// The tree must be the parse of this exact source and grammar.
     pub fn extract(self, source: &str, tree: &Tree, deadline: Instant) -> Result<Symbols, Limit> {
         // Macro arguments are opaque token trees. For parenthesized invocations
@@ -177,13 +214,23 @@ impl Grammar {
         // punctuation with a space preserves every position, including Unicode.
         let alternate = if self == Grammar::Rust && source.contains('|') && source.contains("!(") {
             imports::closure_arguments(source, tree, deadline)
-        } else if self == Grammar::Cpp && tree.root_node().has_error() && source.contains('[') {
+        } else if self == Grammar::Cpp {
             cpp_direct_captures(source, tree, deadline)?
         } else if self == Grammar::CSharp && tree.root_node().has_error() {
             csharp::extension_blocks(source, tree, deadline)?
         } else {
             None
         };
+        self.extract_tree(source, tree, alternate, deadline)
+    }
+
+    fn extract_tree(
+        self,
+        source: &str,
+        tree: &Tree,
+        alternate: Option<Tree>,
+        deadline: Instant,
+    ) -> Result<Symbols, Limit> {
         let tree = alternate.as_ref().unwrap_or(tree);
         let mut out = Symbols {
             grammar: self,
