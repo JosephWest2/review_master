@@ -31,6 +31,7 @@ pub(super) struct Window {
     used: Instant,
     seen: Instant,
     reported: u64,
+    visit: u64,
     last: u64,
     queue: VecDeque<Arc<Value>>,
 }
@@ -48,6 +49,7 @@ impl Window {
             used: Instant::now(),
             seen: Instant::now(),
             reported: 0,
+            visit: 0,
             last: 0,
             queue: VecDeque::new(),
         })
@@ -147,7 +149,7 @@ impl Windows {
             .get_mut(&id)
             .ok_or_else(|| invalid("Window closed"))?;
         if let Some(mut command) = command {
-            if w.context["snapshot"] != window.context["snapshot"] {
+            if w.visit != window.visit || w.context["snapshot"] != window.context["snapshot"] {
                 return Err(invalid("Window moved. Check its context again"));
             }
             if w.queue.len() >= 32 {
@@ -162,6 +164,7 @@ impl Windows {
             }
             w.last += 1;
             command["seq"] = json!(w.last);
+            command["visit"] = json!(w.visit);
             // A window opened by get_context has no opening command.
             command["opening"] = json!(opening);
             w.queue.push_back(Arc::new(command));
@@ -256,6 +259,7 @@ impl Api {
             None => self.subject(shot).await?.0,
         };
         let report: u64 = decode(input["report"].take())?;
+        let visit = decode::<Option<u64>>(input["visit"].take())?.unwrap_or_default();
         let ack: u64 = decode(input["ack"].take())?;
         if !context["files"].is_object() {
             return Err(invalid("Expected filters"));
@@ -291,13 +295,15 @@ impl Api {
             if stayed && let Some(next) = w.queue.front_mut() {
                 Arc::make_mut(next)["from"] = shot.clone();
             }
-            // An explicit navigation wins over commands in flight for an old snapshot.
-            if w.queue
-                .front()
-                .is_some_and(|first| first["from"] != *shot && first["snapshot"] != *shot)
+            // A round trip can land on the same snapshot between reports.
+            if visit != w.visit
+                || w.queue
+                    .front()
+                    .is_some_and(|first| first["from"] != *shot && first["snapshot"] != *shot)
             {
                 w.queue.clear();
             }
+            w.visit = visit;
             if w.queue.is_empty() {
                 w.context = context;
                 w.repo = repo;
@@ -375,6 +381,21 @@ mod tests {
         let (_writer, selected) = wait.await.unwrap();
         assert_eq!(selected.unwrap().id, reader.id);
         assert!(windows.select("repo", &Value::Null, Some(&id)).is_err());
+    }
+
+    #[test]
+    fn show_checked_during_an_earlier_visit_cannot_be_published() {
+        let windows = Windows::default();
+        let shot = json!({"review_id":"rv_1","revision":2});
+        let selected = Window::new("repo".into(), shot.clone()).unwrap();
+        let mut returned = selected.clone();
+        returned.visit = 2;
+        windows.entries().insert(returned.id.clone(), returned);
+        assert!(
+            windows
+                .publish(selected, false, Some(json!({})), shot, json!({}))
+                .is_err()
+        );
     }
 
     #[test]
