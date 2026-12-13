@@ -172,15 +172,17 @@ fn callback_typedefs(
 ) -> Result<Option<(String, Tree)>, Limit> {
     #[derive(Default)]
     struct Candidate {
+        depth: i32,
         keyword: usize,
         first: usize,
         end: usize,
         params_end: Option<usize>,
         owners: Vec<std::ops::Range<usize>>,
     }
-    let mut current = None;
+    let mut current: Option<Candidate> = None;
+    let mut suspended = Vec::new();
+    let mut bodies = HashSet::new();
     let mut broken = HashMap::new();
-    let mut depth = 0;
     let mut braces = 0;
     let mut open = None;
     let mut close = None;
@@ -188,15 +190,29 @@ fn callback_typedefs(
     cpp_tokens(tree, deadline, |token, _| {
         let pos = token.start_byte();
         let kind = token.kind();
-        // An initializer or lambda can occur inside a parameter, noexcept
-        // or trailing return type. Its semicolons and nested declarations
-        // belong to the expression, not to the enclosing typedef.
-        if braces != 0 {
-            match kind {
-                "{" => braces += 1,
-                "}" => braces -= 1,
-                _ => {}
+        // Suspend only declarations that span this brace. A lambda body
+        // can contain independent typedefs, each with its own semicolon.
+        if kind == "{" || kind == "}" {
+            if kind == "{" {
+                if let Some(candidate) = current.take()
+                    && (candidate.depth > 0 || candidate.params_end.is_some())
+                {
+                    suspended.push((braces, pos, candidate));
+                }
+                braces += 1;
+            } else {
+                current = None;
+                braces -= 1;
+                if suspended.last().is_some_and(|(level, ..)| *level == braces) {
+                    current = suspended.pop().map(|(_, start, candidate)| {
+                        bodies.insert(start..token.end_byte());
+                        candidate
+                    });
+                }
             }
+            open = None;
+            close = None;
+            previous = kind;
             return;
         }
         // A leading attribute can turn the keyword into a type name.
@@ -205,7 +221,6 @@ fn callback_typedefs(
                 keyword: pos,
                 ..Default::default()
             });
-            depth = 0;
             open = None;
             close = None;
             return;
@@ -237,11 +252,6 @@ fn callback_typedefs(
             open = None;
         }
         match kind {
-            "{" if depth > 0 || candidate.params_end.is_some() => {
-                braces = 1;
-                close = None;
-            }
-            "{" | "}" => current = None,
             ";" => {
                 if let Some(mut candidate) = current.take()
                     && let Some(end) = candidate.params_end
@@ -251,13 +261,13 @@ fn callback_typedefs(
                 }
             }
             "(" => {
-                depth += 1;
-                open = (depth == 1).then_some(token.end_byte());
+                candidate.depth += 1;
+                open = (candidate.depth == 1).then_some(token.end_byte());
                 close = None;
             }
             ")" => {
-                depth -= 1;
-                close = (depth == 0).then_some(token.end_byte());
+                candidate.depth -= 1;
+                close = (candidate.depth == 0).then_some(token.end_byte());
                 open = None;
             }
             "*" => {
@@ -300,10 +310,10 @@ fn callback_typedefs(
             && params.kind() == "parameter_list"
             && decl.kind() == "function_declarator"
             && matches!(statement.kind(), "declaration" | "field_declaration")
-            && !statement.has_error()
             && decl.end_byte() > params.end_byte()
             && let Some(candidate) = broken.get(&params.end_byte())
             && candidate.end == statement.end_byte()
+            && intact_callback(*statement, &bodies, deadline)
             && (candidate.first == statement.start_byte()
                 || (statement.start_byte() < candidate.keyword
                     && statement
@@ -319,13 +329,62 @@ fn callback_typedefs(
     }
     // Keep the alias but omit an unverified suffix from navigation.
     let mut bytes = text.into_bytes();
+    // The prefix can itself contain a verified typedef. Undo only the
+    // edits belonging to failed statements, then omit their suffixes in
+    // source order so overlapping failures cannot restore each other.
+    let mut suffixes = Vec::new();
     for (end, candidate) in broken {
-        bytes[candidate.keyword..end].copy_from_slice(&source.as_bytes()[candidate.keyword..end]);
-        blank(&mut bytes[end..candidate.end - 1]);
+        let keyword = candidate.keyword..candidate.keyword + "typedef".len();
+        bytes[keyword.clone()].copy_from_slice(&source.as_bytes()[keyword]);
+        for owner in candidate.owners {
+            bytes[owner.clone()].copy_from_slice(&source.as_bytes()[owner]);
+        }
+        suffixes.push(end..candidate.end - 1);
+    }
+    suffixes.sort_unstable_by_key(|range| range.start);
+    let mut omitted_until = 0;
+    for range in suffixes {
+        if range.end > omitted_until {
+            blank(&mut bytes[range.start.max(omitted_until)..range.end]);
+            omitted_until = range.end;
+        }
     }
     let text = String::from_utf8(bytes).unwrap();
     let parsed = Grammar::Cpp.parse(&text, deadline)?;
     Ok(Some((text, parsed)))
+}
+
+// Errors propagate to every ancestor. A lambda body is a separate scope
+// when both braces match the original tokens. Check its own declarations
+// independently, while still rejecting errors anywhere in the declarator.
+fn intact_callback(
+    statement: Node<'_>,
+    bodies: &HashSet<std::ops::Range<usize>>,
+    deadline: Instant,
+) -> bool {
+    if !statement.has_error() {
+        return true;
+    }
+    let mut cursor = statement.walk();
+    loop {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        let node = cursor.node();
+        if node.has_error()
+            && !(node.kind() == "compound_statement" && bodies.contains(&node.byte_range()))
+        {
+            if node.is_error() || node.is_missing() || !cursor.goto_first_child() {
+                return false;
+            }
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return true;
+            }
+        }
+    }
 }
 
 fn conditions(

@@ -2119,3 +2119,143 @@ fn braced_expressions_stay_inside_the_callback_declaration() {
         assert_scoped(&index, &source, 6, "F", 3);
     }
 }
+
+#[test]
+fn callback_typedef_inside_a_lambda_has_its_own_parameter_scope() {
+    for path in ["example.h", "example.cpp"] {
+        for outer in ["[]", "[](long value)"] {
+            let source = format!(
+                "long value;
+typedef decltype({outer} {{
+    typedef auto (*F)(int value)
+        noexcept(sizeof(value) == sizeof(int)) -> decltype(value);
+    F cb = nullptr;
+    return cb;
+}}) Maker;"
+            );
+            let (index, _) = build(&[(path, source.as_bytes())], Budgets::default());
+            for (line, col, expected) in [(4, 25, (3, 27)), (4, 60, (3, 27)), (5, 5, (3, 20))] {
+                let answer = index.lookup(path, line, col);
+                let Answer::Jump {
+                    target,
+                    badge: Badge::Scoped,
+                } = &answer
+                else {
+                    panic!("{source} at {line}:{col} got {answer:?}");
+                };
+                assert_eq!(
+                    (target.span.line, target.span.columns[0]),
+                    expected,
+                    "{answer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_callbacks_resume_each_enclosing_declaration() {
+    let source = "long value;
+typedef auto (*Outer)(int value)
+    -> decltype([] {
+        typedef auto (*Middle)(short value)
+            -> decltype([] {
+                typedef auto (*Inner)(int value)
+                    noexcept(sizeof(value) > 0)
+                    -> decltype(int{value});
+                Inner i = nullptr;
+                return 1;
+            }() + value);
+        typedef auto (*Next)(double value)
+            -> decltype(value);
+        Middle m = nullptr;
+        Next n = nullptr;
+        return 2;
+    }() + value);
+Outer o = nullptr;
+long read() { return value; }";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, goal) in [(7, 6), (8, 6), (11, 4), (13, 12), (17, 2), (19, 1)] {
+        assert_scoped(&index, source, line, "value", goal);
+    }
+    for (line, name, goal) in [
+        (9, "Inner", 6),
+        (14, "Middle", 4),
+        (15, "Next", 12),
+        (18, "Outer", 2),
+    ] {
+        assert_scoped(&index, source, line, name, goal);
+    }
+}
+
+#[test]
+fn damaged_nested_callback_does_not_hide_its_sibling_or_enclosing_parameter() {
+    let source = "long value;
+typedef auto (*Outer)(int value)
+    -> decltype([] {
+        typedef auto (*Bad)(short value)
+            noexcept(sizeof(value) == ) -> decltype(value);
+        typedef auto (*Good)(double value)
+            -> decltype(value);
+        Good g = nullptr;
+        return 2;
+    }() + value);
+Outer o = nullptr;";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (pos, _) in source.lines().nth(4).unwrap().match_indices("value") {
+        let answer = index.lookup("run.h", 5, pos as u32 + 1);
+        assert!(!matches!(answer, Answer::Jump { .. }), "{answer:?}");
+    }
+    assert_scoped(&index, source, 7, "value", 6);
+    assert_scoped(&index, source, 8, "Good", 6);
+    assert_scoped(&index, source, 10, "value", 2);
+    assert_scoped(&index, source, 11, "Outer", 2);
+}
+
+#[test]
+fn errors_inside_a_lambda_do_not_truncate_its_enclosing_callback() {
+    // The grammar reports an error on the type arguments to __is_same.
+    let source = "long value;
+typedef auto (*Maker)(long value)
+    noexcept(sizeof(value)>0) -> decltype([] {
+        typedef auto (*F)(double value)
+            -> decltype(double{value}),
+            (*G)(int value)
+            -> decltype(int{value});
+        F x = nullptr;
+        G y = nullptr;
+        static_assert(__is_same(decltype(x(1)), double));
+        return 0L;
+    }() + value);
+using Check = Maker;";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, goal) in [(3, 2), (5, 4), (7, 6), (12, 2)] {
+        assert_scoped(&index, source, line, "value", goal);
+    }
+    assert_scoped(&index, source, 8, "F", 4);
+    assert_scoped(&index, source, 9, "G", 6);
+    assert_scoped(&index, source, 13, "Maker", 2);
+}
+
+#[test]
+fn omitting_a_failed_suffix_preserves_callbacks_in_the_parameter_list() {
+    let source = "long value;
+typedef auto (*Outer)(decltype([] {
+    typedef auto (*Inner)(short value)
+        noexcept(sizeof(value) > 0)
+        -> decltype(value);
+    Inner i = nullptr;
+    return 1;
+}()) value)
+    noexcept(sizeof(value) == ) -> decltype(value);
+long read() { return value; }";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    assert_scoped(&index, source, 4, "value", 3);
+    assert_scoped(&index, source, 5, "value", 3);
+    assert_scoped(&index, source, 6, "Inner", 3);
+    for (pos, _) in source.lines().nth(8).unwrap().match_indices("value") {
+        let answer = index.lookup("run.h", 9, pos as u32 + 1);
+        assert!(!matches!(answer, Answer::Jump { .. }), "{answer:?}");
+    }
+    assert_scoped(&index, source, 10, "value", 1);
+}

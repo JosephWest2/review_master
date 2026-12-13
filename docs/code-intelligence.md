@@ -514,6 +514,10 @@ declarator.
 When the parser cuts a callback `typedef` short, navigation retries the
 whole declaration without `typedef`. An initializer such as
 `decltype(int{value})` or a nested lambda still belongs to the callback.
+A lambda inside a typedef can declare callbacks of its own. Their parameters
+stay within their respective declarators, and the enclosing callback's
+parameters are visible again after the lambda. If a nested suffix fails
+to parse, navigation retries the enclosing declaration without that suffix.
 In a member pointer such as
 `(Reader::*F)` the retry also leaves out `Reader::`. This can omit a
 reference to the owner. Each callback in a comma-separated declaration
