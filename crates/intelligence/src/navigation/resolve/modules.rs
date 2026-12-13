@@ -19,7 +19,8 @@ impl Index {
     ) -> Option<Answer<'a>> {
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
-            (i.global || i.visible_at(n))
+            !i.commonjs
+                && (i.global || i.visible_at(n))
                 && (i.alias == "*" || i.alias == receiver.unwrap_or(&n.name))
         });
         self.resolve_imports(f, n, receiver, imports, Vec::new())

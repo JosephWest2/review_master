@@ -482,11 +482,79 @@ def outer():
 }
 
 #[test]
+fn javascript_named_expressions_are_private_and_declarations_remain_visible() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for keyword in ["function", "function*", "async function", "async function*"] {
+            jumps(
+                p,
+                &format!(
+                    "function read() {{ return 7; }}
+function run() {{
+    const stream = {keyword} read(next = §read) {{
+        return () => §read();
+    }};
+    const other = {keyword} read(
+        read
+    ) {{ return §read(); }};
+    return [§read(), §stream(), §declared()];
+    {keyword} declared() {{}}
+}}"
+                ),
+                &[(p, 3), (p, 3), (p, 7), (p, 1), (p, 3), (p, 10)],
+            );
+        }
+    }
+}
+
+#[test]
+fn javascript_require_needs_an_initialized_and_unambiguous_receiver() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for src in [
+            "function f(api, flag) { api.§read(); if (flag) { var api = require('./dep'); } }",
+            "function f(custom) { if (!custom) { var api = require('./dep'); }
+             else { api = custom; return api.§read(); } }",
+            "function f(flag) { if (flag) var api = require('./dep'); api.§read(); }",
+            "function f(x) { switch(x) { case 0: var api = require('./dep'); break;
+             default: api.§read(); } }",
+            "let api = require('./dep'); api = other; api.§read();",
+            "var api = require('./dep'); var api = other; api.§read();",
+            "let api = require('./dep'); ({api} = other); api.§read();",
+            "let api = require('./dep'); for (api of items) api.§read();",
+            "let api = require('./dep'); const get = () => api.§read(); api = other; get();",
+            "let api = require('./dep'); function change() { api = other; } change(); api.§read();",
+            "function f(api) { run(); var api = require('./dep'); function run() { api.§read(); } }",
+            "let api = require('./dep'); api ||= other; api.§read();",
+            "let api = require('./dep'); [api] = items; api.§read();",
+            "let api = require('./dep'); (api) = other; api.§read();",
+            "const api = require('./dep'); $api.§read();",
+            "function f(require) { const api = require('./dep'); api.§read(); }",
+            "const api = require('./dep'); { const api = other; api.§read(); }",
+            "import * as api from './dep'; function f() { api.§read(); var api = require('./other'); }",
+            "const api = require('./dep'); const f = function* api() { api.§read(); };",
+        ] {
+            let (before, _) = src.split_once('§').unwrap();
+            let line = before.lines().count() as u32;
+            let col = before.lines().last().unwrap().len() as u32 + 1;
+            let index = with_files(&[
+                (p, &src.replace('§', "")),
+                ("dep.js", "exports.read = function() {};"),
+                ("other.js", "exports.read = function() {};"),
+            ]);
+            let answer = index.lookup(p, line, col);
+            assert!(
+                matches!(answer, Answer::Matches { .. }),
+                "{p} {src}: {answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn javascript_require_follows_the_variable_scope() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         let src = "function load(flag) {
     const get = () => api.read();
-    if (flag) { var api = require('./inner'); }
+    if (flag) { var api = require('./inner'); api.read(); }
     return get();
 }
 function other(flag) {
@@ -496,14 +564,32 @@ function other(flag) {
         case true: const api = require('./inner'); break;
     }
     return get();
-}";
+}
+import * as api from './outer';
+function nested() { let api = require('./inner'); return api.read(); }
+function stable() {
+    var api = require('./inner');
+    function shadow(api) { api = other; }
+    return api.read();
+}
+api.read();
+export const client = require('./inner');
+client.read();";
         let index = with_files(&[
             (p, src),
             ("inner.js", "export function read() {}"),
             ("outer.js", "export function read() {}"),
         ]);
-        for (line, path) in [(2, "inner.js"), (8, "outer.js")] {
-            let answer = index.lookup(p, line, 27);
+        assert!(matches!(index.lookup(p, 2, 27), Answer::Matches { .. }));
+        for (line, col, path) in [
+            (3, 51, "inner.js"),
+            (8, 27, "outer.js"),
+            (15, 62, "inner.js"),
+            (19, 16, "inner.js"),
+            (21, 5, "outer.js"),
+            (23, 8, "inner.js"),
+        ] {
+            let answer = index.lookup(p, line, col);
             assert!(
                 matches!(&answer, Answer::Jump { target, .. } if target.path == path),
                 "{p} {line}: {answer:?}"

@@ -234,8 +234,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         let k = p.kind();
         let g = self.grammar;
         let outer = &self.ancestors[..i];
-        let js_variable = resolve::family(g) == Grammar::Typescript
-            && matches!(k, "variable_declarator" | "for_in_statement");
+        let js = resolve::family(g) == Grammar::Typescript;
+        let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");
+        let private_name = js && matches!(k, "function_expression" | "generator_function");
         let owner = outer
             .iter()
             .rev()
@@ -247,7 +248,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut scoped = false;
         let mut class = None;
         for (depth, e) in outer.iter().enumerate().rev() {
-            if js_variable {
+            if js_variable || private_name {
                 break;
             }
             let block = e.node.kind();
@@ -258,6 +259,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                     || matches!(g, Grammar::Python | Grammar::Php)
                 {
                     scope = scope_range(g, e.node);
+                    // A parameter can shadow an expression's private name.
+                    if js
+                        && kind == Parameter
+                        && let Some(params) = e.node.child_by_field_name("parameters")
+                    {
+                        scope.start = params.start_byte() as u32;
+                    }
                 }
                 local = true;
                 break;
@@ -308,7 +316,12 @@ impl<'t, 's> Site<'_, 't, 's> {
             out.record_deletion(n, class?, scope, p.end_byte() as u32);
             return None;
         }
-        if js_variable {
+        if private_name {
+            // The expression binds its own name outside its parameters and
+            // body. A declaration, by contrast, binds in its enclosing scope.
+            scope = range(p);
+            local = true;
+        } else if js_variable {
             scope = javascript_scope(p, outer.iter().rev().map(|e| e.node))?;
             local = scope.end != u32::MAX;
         } else if g != Grammar::Python
@@ -385,7 +398,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         if pattern_scope.is_some() {
             class = None;
             local = true;
-        } else if owner.is_some() && !inside_fn && !js_variable {
+        } else if owner.is_some() && !inside_fn && !js_variable && !private_name {
             if kind == Function {
                 kind = Method
             }

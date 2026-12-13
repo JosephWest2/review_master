@@ -496,7 +496,17 @@ throughout its block. A closure written before that declaration can use the bind
 when it runs. The cases of a `switch` share a block. The expression that selects
 the case runs outside it. A `var` in a branch or loop belongs to the whole function
 body, excluding parameter defaults, or to the surrounding script, module or
-class static block.
+class static block. A named function or generator expression binds its name only
+inside the expression. Its parameter defaults and body can use that name, and
+parameters and local declarations can shadow it.
+
+For `api.read()`, hoisting `var api` says where to find the variable. Following
+`read` into a CommonJS module also needs a literal `require` initializer for
+that exact binding. Navigation uses it after the initializer within the same
+block or switch clause. It lists candidates before initialization, across
+branches, or when another declaration or assignment could change the value.
+That includes assignments in closures. A shadowed `require` supplies no module
+evidence.
 
 Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
 constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of

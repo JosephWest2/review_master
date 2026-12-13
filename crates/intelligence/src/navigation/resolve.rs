@@ -51,6 +51,17 @@ impl File {
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
         self.symbols.definitions.get(name).into_iter().flatten()
     }
+    fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
+        if d.kind != Kind::Variable {
+            return None;
+        }
+        let byte = self.symbols.names[d.pos as usize].byte;
+        self.symbols
+            .imports
+            .iter()
+            .find(|i| i.commonjs && i.byte == byte && i.alias == alias && i.visible_at(n))
+    }
+
     fn owner(&self, n: &Occurrence) -> Option<&str> {
         self.symbols
             .containers
@@ -151,7 +162,11 @@ impl Index {
                 }
                 hint = Some(owner)
             } else {
-                let receiver = receiver.trim_start_matches('$');
+                let receiver = if family(g) == Typescript {
+                    receiver
+                } else {
+                    receiver.trim_start_matches('$')
+                };
                 let class = f.class_lookup(n, receiver);
                 let bound = f
                     .named(receiver)
@@ -168,18 +183,22 @@ impl Index {
                     {
                         return result;
                     }
-                } else if (bound.is_none()
-                    || family(g) == Typescript
-                        && bound.is_some_and(|d| {
-                            d.kind == Kind::Variable
-                                && f.symbols.imports.iter().any(|i| {
-                                    i.alias == receiver
-                                        && i.name.is_empty()
-                                        && i.line == f.symbols.names[d.pos as usize].span.line
-                                })
-                        }))
-                    && !receiver.is_empty()
+                } else if family(g) == Typescript
+                    && let Some(binding) = bound
                 {
+                    if let Some(i) = f.require_binding(binding, receiver, n)
+                        && i.name.is_empty()
+                        && let Some(result) = self.resolve_imports(
+                            f,
+                            n,
+                            Some(receiver),
+                            std::iter::once((f, i)),
+                            Vec::new(),
+                        )
+                    {
+                        return result;
+                    }
+                } else if bound.is_none() && !receiver.is_empty() {
                     if g != CSharp
                         && let Some(result) = self.imported(f, n, Some(receiver))
                     {
@@ -260,17 +279,10 @@ impl Index {
         let shared = matches!(g, Go | Java | Php);
         if family(g) == Typescript
             && scoped.len() == 1
-            && scoped[0].1.kind == Kind::Variable
-            && f.symbols.imports.iter().any(|i| {
-                i.alias == name
-                    && i.line == f.symbols.names[scoped[0].1.pos as usize].span.line
-                    && !i.module.starts_with('.')
-            })
+            && let Some(i) = f.require_binding(scoped[0].1, name, n)
+            && !i.module.starts_with('.')
         {
-            if let Some(result) = self.imported(f, n, None) {
-                return Some(result);
-            }
-            scoped.clear();
+            return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
         }
         let conditional = scoped
             .iter()

@@ -60,6 +60,8 @@ impl Grammar {
         // particular, don't search from the root for each identifier's parent.
         let mut cursor = tree.walk();
         let mut stack = Vec::new();
+        let check_writes = out.imports.iter().any(|i| i.commonjs);
+        let mut writes = Vec::new();
         let mut pool = HashMap::new();
         let mut count = 0;
         let mut last = 0;
@@ -124,6 +126,9 @@ impl Grammar {
                         grammar: self,
                     };
                     site.usage(&mut n, &mut pool);
+                    if check_writes && site.javascript_write() {
+                        writes.push(out.names.len());
+                    }
                     if let Some(mut def) = site.binding(&n, &mut pool, &mut out) {
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);
@@ -138,6 +143,9 @@ impl Grammar {
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
+                    if check_writes {
+                        out.check_requires(writes, deadline)?;
+                    }
                     return Ok(out);
                 }
                 stack.pop();
@@ -157,7 +165,7 @@ fn range(node: Node<'_>) -> std::ops::Range<u32> {
 // A switch's case clauses share one lexical environment. Its discriminant
 // runs outside that environment. A var ignores both switch and loop blocks,
 // but is unavailable in the enclosing function's parameter defaults.
-pub(super) fn javascript_scope<'t>(
+fn javascript_scope<'t>(
     declaration: Node<'t>,
     mut ancestors: impl Iterator<Item = Node<'t>>,
 ) -> Option<std::ops::Range<u32>> {
@@ -186,6 +194,56 @@ pub(super) fn javascript_scope<'t>(
     }
     Some(0..u32::MAX)
 }
+
+impl Symbols {
+    fn check_requires(&mut self, writes: Vec<usize>, deadline: Instant) -> Result<(), Limit> {
+        let definitions = |name: &str| self.definitions.get(name).into_iter().flatten();
+        let mut reassigned = HashSet::new();
+        let mut shadowed_loader = self
+            .imports
+            .iter()
+            .any(|i| !i.commonjs && i.alias == "require");
+        // Resolve writes after collecting all declarations. A nested parameter
+        // or local can shadow a module binding even before its declaration.
+        for (count, pos) in writes.into_iter().enumerate() {
+            if count % 128 == 0 && Instant::now() >= deadline {
+                return Err(Limit::Timeout);
+            }
+            let n = &self.names[pos];
+            if let Some(d) = definitions(&n.name)
+                .filter(|d| matches!(d.kind, Kind::Variable | Kind::Parameter) && d.visible_at(n))
+                .min_by_key(|d| d.scope.len())
+            {
+                reassigned.insert(d.pos);
+            } else if &*n.name == "require" {
+                shadowed_loader = true;
+            }
+        }
+        self.imports.retain(|i| {
+            if !i.commonjs {
+                return true;
+            }
+            if shadowed_loader || definitions("require").any(|d| d.scope.contains(&i.byte)) {
+                return false;
+            }
+            let Some(binding) =
+                definitions(&i.alias).find(|d| self.names[d.pos as usize].byte == i.byte)
+            else {
+                return false;
+            };
+            // A second declaration can also initialize a var. A same-named
+            // parameter can supply its initial value to a hoisted function.
+            !reassigned.contains(&binding.pos)
+                && !definitions(&i.alias).any(|d| {
+                    d.pos != binding.pos
+                        && (d.scope == binding.scope
+                            || d.kind == Kind::Parameter && d.scope.end == binding.scope.end)
+                })
+        });
+        Ok(())
+    }
+}
+
 // Python parameters, locals and imports belong to the body. Defaults and
 // annotations in the header are evaluated in the surrounding scope.
 pub(super) fn scope_range(g: Grammar, node: Node<'_>) -> std::ops::Range<u32> {
@@ -299,6 +357,34 @@ struct Site<'a, 't, 's> {
     grammar: Grammar,
 }
 impl<'t, 's> Site<'_, 't, 's> {
+    fn javascript_write(&self) -> bool {
+        let mut field = self.field;
+        for edge in self.ancestors.iter().rev() {
+            match (edge.node.kind(), field) {
+                ("assignment_expression" | "augmented_assignment_expression", "left")
+                | ("update_expression", "argument") => return true,
+                ("for_in_statement", "left") => {
+                    return edge.node.child_by_field_name("kind").is_none();
+                }
+                ("pair_pattern", "value")
+                | ("assignment_pattern" | "object_assignment_pattern", "left")
+                | (
+                    "object_pattern"
+                    | "array_pattern"
+                    | "rest_pattern"
+                    | "parenthesized_expression"
+                    | "non_null_expression"
+                    | "as_expression"
+                    | "type_assertion",
+                    _,
+                ) => {}
+                _ => return false,
+            }
+            field = edge.field;
+        }
+        false
+    }
+
     // A method's defaults run in the class body, but the method itself
     // does not close over that body. Only a comprehension's first iterable
     // runs in the surrounding scope.

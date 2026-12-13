@@ -94,17 +94,31 @@ impl Symbols {
             let mut class = None;
             let mut parent = node.parent();
             if k == "variable_declarator" {
-                // A CommonJS binding follows the declaration, including var
-                // hoisting and the lexical boundary around switch cases.
-                if !field("value").is_some_and(|v| v.starts_with("require(")) {
+                // Hoisting makes the name visible, not the value. Only later
+                // code in the same statement list has passed the initializer.
+                if !field("value").is_some_and(|v| v.starts_with("require("))
+                    || node
+                        .child_by_field_name("name")
+                        .is_none_or(|n| n.kind() != "identifier")
+                {
                     continue;
                 }
-                let Some(region) =
-                    extract::javascript_scope(node, std::iter::successors(parent, |p| p.parent()))
-                else {
+                let mut list = parent.and_then(|decl| decl.parent());
+                if let Some(export) = list.filter(|n| n.kind() == "export_statement") {
+                    list = export.parent();
+                }
+                let Some(list) = list else { continue };
+                if !matches!(
+                    list.kind(),
+                    "program"
+                        | "statement_block"
+                        | "switch_case"
+                        | "switch_default"
+                        | "for_statement"
+                ) {
                     continue;
-                };
-                scope = region;
+                }
+                scope = node.end_byte() as u32..list.end_byte() as u32;
                 parent = None;
             }
             while let Some(p) = parent {
@@ -153,6 +167,7 @@ impl Symbols {
                         byte: node.start_byte() as u32,
                         statement: text.chars().take(240).collect(),
                         global,
+                        commonjs: k == "variable_declarator",
                         local,
                         class,
                         scope: scope.clone(),

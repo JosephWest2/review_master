@@ -117,6 +117,7 @@ struct Import {
     byte: u32,
     statement: String,
     global: bool,
+    commonjs: bool,
     local: bool,
     // Beyond a conditional class import's suite, lookup might still reach
     // an outer binding.
