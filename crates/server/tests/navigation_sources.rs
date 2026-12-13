@@ -900,18 +900,124 @@ namespace lib {
     }
 }";
     let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
-    let answer = index.lookup("run.h", 6, 21);
-    assert!(
-        matches!(
-            answer,
-            Answer::Matches {
-                badge: Badge::BestMatches,
-                ..
-            }
-        ),
-        "{answer:?}"
-    );
+    assert_scoped(&index, source, 5, "value", 4);
+    assert_scoped(&index, source, 6, "value", 4);
     assert_scoped(&index, source, 7, "value", 4);
+}
+
+#[test]
+fn condition_lookup_follows_namespace_parents_and_reopenings() {
+    for (before, opening) in [
+        ("", "namespace detail { namespace { int& Number(int&); }"),
+        (
+            "namespace detail { int& Number(int&); }",
+            "namespace detail::reader {",
+        ),
+        (
+            "namespace detail::reader { int& Number(int&); }",
+            "namespace detail { namespace reader {",
+        ),
+        (
+            "namespace detail { namespace { int& Number(int&); } }",
+            "namespace detail::reader::impl {",
+        ),
+        (
+            "namespace detail::inline api { int& Number(int&); }",
+            "namespace detail::reader {",
+        ),
+        (
+            "namespace detail { namespace api {} using namespace api; namespace api { int& Number(int&); } }",
+            "namespace detail::reader {",
+        ),
+        (
+            "namespace detail::api { int& Number(int&); } namespace detail { namespace impl = api; }",
+            "namespace detail::reader { using namespace impl;",
+        ),
+        (
+            "namespace detail::api { int& Number(int&); } namespace detail::reader { using namespace api; }",
+            "namespace detail::reader {",
+        ),
+    ] {
+        let close = "}".repeat(opening.matches('{').count() - opening.matches('}').count());
+        let source = format!(
+            "struct Number {{}};
+{before}
+{opening}
+int run(int *value) {{
+    if (Number(*value) = 7)
+        return *value;
+    return *value;
+}}
+{close}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for line in [5, 6, 7] {
+            assert_scoped(&index, &source, line, "value", 4);
+        }
+    }
+}
+
+#[test]
+fn condition_lookup_respects_nearer_types_and_declaration_order() {
+    for (before, local, after) in [
+        (
+            "namespace detail { namespace { using Number = int; } }",
+            "",
+            "",
+        ),
+        (
+            "namespace detail { using Number = int; }",
+            "",
+            "namespace detail::reader { int& Number(int&); }",
+        ),
+        (
+            "namespace detail { namespace { int& Number(int&); } }",
+            "using Number = int;",
+            "",
+        ),
+        (
+            "namespace other::reader { namespace { int& Number(int&); } } namespace detail { using Number = int; }",
+            "",
+            "",
+        ),
+    ] {
+        let source = format!(
+            "int& Number(int&);
+{before}
+namespace detail::reader {{ {local}
+int run(int *value, int *next) {{
+    if (Number (*value) = next)
+        return *value;
+    return *value;
+}}
+}}
+{after}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for (line, target) in [(5, 5), (6, 5), (7, 4)] {
+            assert_scoped(&index, &source, line, "value", target);
+        }
+    }
+}
+
+#[test]
+fn a_nearer_class_hides_a_namespace_in_a_using_declaration() {
+    let source = "namespace api { using Number = int; }
+namespace detail {
+    struct api { static int& Number(int&); };
+    struct Reader : api {
+        using api::Number;
+        int run(int *value) {
+            if (Number(*value) = 7)
+                return *value;
+            return *value;
+        }
+    };
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for line in [7, 8, 9] {
+        assert_scoped(&index, source, line, "value", 6);
+    }
 }
 
 #[test]
@@ -1046,7 +1152,10 @@ namespace detail {
 #[test]
 fn incomplete_directive_target_keeps_both_condition_candidates() {
     for (before, after) in [
-        ("namespace api {}", "namespace api { int& Number(int&); }"),
+        (
+            "namespace api {}",
+            "namespace api { using namespace unknown; }",
+        ),
         (
             "namespace impl { int& Number(int&); } namespace api { using namespace impl; }",
             "",
@@ -1083,6 +1192,10 @@ fn condition_lookup_observes_the_end_of_a_function_macro() {
         "#undef Number",
         "# undef  Number // end",
         "#undef Number /* end */",
+        "#undef Number//end",
+        "#undef Number// now unused /*",
+        "#undef Number/**/",
+        "#undef/**/Number//ok",
     ] {
         let source = format!(
             "using Number = int;

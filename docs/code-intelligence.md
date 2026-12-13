@@ -489,9 +489,12 @@ a `using` declaration, a base class or an out-of-line method, navigation
 checks simple qualifiers with a unique owner in the file. A local
 `using namespace` applies from the directive to the end of its block.
 Names from that namespace participate at the nearest namespace enclosing
-both, after closer declarations. Navigation follows simple namespace aliases
-and inline namespaces in the file. A missing, reopened or indirectly imported
-namespace can leave both interpretations possible. When it cannot
+both, after closer declarations. Navigation follows namespace aliases in the
+file and checks each parent of a compact definition such as `namespace a::b`.
+Reopening a namespace sees its earlier declarations and directives. Inline
+and unnamed namespaces make their names visible in the enclosing namespace.
+A missing or indirectly imported namespace can leave both interpretations
+possible. When it cannot
 tell whether the condition declares a name, it offers candidates for that
 name. A callable named `Number` hides the alias within its scope. For example,
 a callable declared in an `if` initializer stops hiding the alias when the
