@@ -754,3 +754,178 @@ int run(int value, int *ptr) {
     assert_scoped(&index, source, 5, "value", 4);
     assert_scoped(&index, source, 6, "value", 2);
 }
+
+#[test]
+fn condition_lookup_sees_the_complete_class() {
+    for (before, after) in [
+        ("int& Number(int&);", ""),
+        ("", "int& Number(int& v) { return v; }"),
+        ("", "int& (*Number)(int&);"),
+        ("Fn Number;", ""),
+        ("", "template<class T> int& Number(T& v) { return v; }"),
+    ] {
+        for (start, end) in [("if (", ")"), ("for (; ", "; )")] {
+            let source = format!(
+                "using Number = int;
+struct Fn {{ int& operator()(int&); }};
+struct Reader {{
+    {before}
+    int run(int *value) {{
+        {start}Number(*value) = 7{end}
+            return *value;
+        return *value;
+    }}
+    {after}
+}};"
+            );
+            let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+            for line in [6, 7, 8] {
+                assert_scoped(&index, &source, line, "value", 5);
+            }
+        }
+    }
+}
+
+#[test]
+fn imported_callable_expires_with_its_block() {
+    let source = "using Number = int;
+namespace lib { int& Number(int& v) { return v; } }
+int run(int *value, int *next) {
+    {
+        using lib::Number;
+        for (; Number(*value) = 7; )
+            return *value;
+    }
+    if (Number (*value) = next)
+        return *value;
+    return *value;
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, expected) in [(6, 3), (7, 3), (10, 9), (11, 3)] {
+        assert_scoped(&index, source, line, "value", expected);
+    }
+}
+
+#[test]
+fn qualified_condition_lookup_distinguishes_types_from_values() {
+    for (outer, member, rhs, expected) in [
+        ("int& Number(int&);", "using Number = int;", "next", 5),
+        ("using Number = int;", "static int& Number(int&);", "7", 4),
+    ] {
+        for (owner, method, local) in [
+            (
+                "struct Reader : Base { int run(int*, int*); };",
+                "Reader::run",
+                "",
+            ),
+            (
+                "struct Reader : Base { using Base::Number; int run(int*, int*); };",
+                "Reader::run",
+                "",
+            ),
+            (
+                "struct Reader : Base { struct Inner { int run(int*, int*); }; };",
+                "Reader::Inner::run",
+                "",
+            ),
+            ("", "run", "using lib::Number;"),
+        ] {
+            let source = format!(
+                "{outer}
+struct Base {{ {member} }}; namespace lib {{ {member} }}
+{owner}
+int {method}(int *value, int *next) {{ {local}
+    while (Number(*value) = {rhs})
+        return *value;
+    return *value;
+}}"
+            );
+            let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+            assert_scoped(&index, &source, 6, "value", expected);
+            assert_scoped(&index, &source, 7, "value", 4);
+        }
+    }
+}
+
+#[test]
+fn unresolved_condition_keeps_both_candidates_through_loop_update() {
+    for (base, local) in [(": External", ""), ("", "using external::Number;")] {
+        let source = format!(
+            "using Number = int;
+struct Reader {base} {{
+    int run(int *value) {{ {local}
+        for (; Number(*value) = source();
+             ++*value)
+            return *value;
+        return *value;
+    }}
+}};"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for line in [4, 5, 6] {
+            let column = source.lines().nth(line - 1).unwrap().find("value").unwrap() + 1;
+            let answer = index.lookup("run.h", line as u32, column as u32);
+            assert!(
+                matches!(&answer, Answer::Matches { badge: Badge::BestMatches, targets, .. }
+                if targets.len() == 2 && [3, 4].iter().all(|line| targets.iter().any(|t| t.span.line == *line))),
+                "{source} at {line} got {answer:?}"
+            );
+        }
+        assert_scoped(&index, &source, 7, "value", 3);
+    }
+}
+
+#[test]
+fn later_macro_does_not_hide_an_earlier_alias() {
+    let source = "using Number = int;
+int run(int *value, int *next) {
+    if (Number (*value) = next)
+        return *value;
+    return *value;
+}
+#define Number(x) (x)";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    assert_scoped(&index, source, 4, "value", 3);
+}
+
+#[test]
+fn a_reopened_namespace_can_hide_an_outer_alias() {
+    let source = "using Number = int;
+namespace lib { int& Number(int&); }
+namespace lib {
+    int run(int *value) {
+        if (Number(*value) = 7)
+            return *value;
+        return *value;
+    }
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    let answer = index.lookup("run.h", 6, 21);
+    assert!(
+        matches!(
+            answer,
+            Answer::Matches {
+                badge: Badge::BestMatches,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    assert_scoped(&index, source, 7, "value", 4);
+}
+
+#[test]
+fn a_later_member_alias_hides_an_outer_function() {
+    let source = "int& Number(int&);
+struct Reader {
+    int run(int *value, int *next) {
+        if (Number(*value) = next)
+            return *value;
+        return *value;
+    }
+    using Number = int;
+};";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    assert_scoped(&index, source, 5, "value", 4);
+    assert_scoped(&index, source, 6, "value", 3);
+}

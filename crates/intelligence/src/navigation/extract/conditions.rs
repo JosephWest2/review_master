@@ -1,4 +1,6 @@
+mod aliases;
 use super::*;
+use aliases::{Aliases, Evidence};
 
 // The C parser accepts T *x = p and T &x = y as binary expressions,
 // int (x) = y as assignment to a call, and T *(x){p} as multiplication
@@ -30,6 +32,8 @@ pub(super) fn possible(tree: &Tree, deadline: Instant) -> Result<bool, Limit> {
 #[derive(Default)]
 struct Header {
     start: usize,
+    type_pos: usize,
+    uncertain: bool,
     is_for: bool,
     semis: usize,
     condition_initializer: bool,
@@ -54,133 +58,19 @@ fn declarator_name(mut node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-// Keep evidence for aliases local to their scope. A parameter, local or
-// function-like macro with the same name can instead make T(x) a call.
 #[derive(Default)]
-struct Aliases<'a> {
-    scopes: HashMap<&'a str, Vec<(usize, bool)>>,
-    macros: HashSet<&'a str>,
-}
-
-// A callable in an init-statement hides the type through that statement
-// only. A parameter in a prototype expires with the declaration itself.
-fn shadow_end(parents: &[Node<'_>]) -> Option<usize> {
-    let mut parameter = false;
-    for n in parents.iter().rev().take(256) {
-        match n.kind() {
-            "parameter_declaration" | "optional_parameter_declaration" => parameter = true,
-            "declaration" if parameter => return Some(n.end_byte()),
-            "compound_statement"
-            | "function_definition"
-            | "lambda_expression"
-            | "catch_clause"
-            | "if_statement"
-            | "switch_statement"
-            | "while_statement"
-            | "for_statement"
-            | "for_range_loop"
-            | "namespace_definition"
-            | "field_declaration_list"
-            | "template_declaration"
-            | "translation_unit" => return Some(n.end_byte()),
-            _ => {}
-        }
-    }
-    None
-}
-
-impl<'a> Aliases<'a> {
-    fn record(&mut self, token: Node<'_>, parents: &[Node<'_>], source: &'a str) {
-        let Some(parent) = parents.last() else { return };
-        if !matches!(token.kind(), "identifier" | "type_identifier") {
-            return;
-        }
-        let text = &source[token.byte_range()];
-        match (token.kind(), parent.kind()) {
-            ("type_identifier", _) => {
-                // A typedef may have several declarators, including pointers.
-                let mut ancestors = parents.iter().rev().take(256).skip_while(|n| {
-                    matches!(
-                        n.kind(),
-                        "pointer_declarator" | "reference_declarator" | "parenthesized_declarator"
-                    )
-                });
-                let (Some(decl), Some(owner)) = (ancestors.next(), ancestors.next()) else {
-                    return;
-                };
-                if (decl.kind() == "type_definition"
-                    && decl.child_by_field_name("type") != Some(token))
-                    || (decl.kind() == "alias_declaration"
-                        && decl.child_by_field_name("name") == Some(token))
-                {
-                    self.scopes
-                        .entry(text)
-                        .or_default()
-                        .push((owner.end_byte(), true));
-                }
-            }
-            ("identifier", "preproc_function_def")
-                if parent.child_by_field_name("name") == Some(token) =>
-            {
-                self.macros.insert(text);
-            }
-            ("identifier", "lambda_capture_initializer")
-                if parent.child_by_field_name("left") != Some(token) => {}
-            (
-                "identifier",
-                "function_declarator"
-                | "parameter_declaration"
-                | "optional_parameter_declaration"
-                | "init_declarator"
-                | "declaration"
-                | "pointer_declarator"
-                | "reference_declarator"
-                | "parenthesized_declarator"
-                | "structured_binding_declarator"
-                | "lambda_capture_initializer"
-                | "for_range_loop",
-            ) if let Some(entries) = self.scopes.get_mut(text)
-                && let Some(end) = shadow_end(parents) =>
-            {
-                entries.push((end, false));
-            }
-            _ => {}
-        }
-    }
-
-    fn known(&mut self, text: &str, pos: usize) -> bool {
-        if self.macros.contains(text) {
-            return false;
-        }
-        let Some(entries) = self.scopes.get_mut(text) else {
-            // The grammar also calls library names like size_t primitive.
-            // Only trust actual type keywords without a declaration.
-            return matches!(
-                text,
-                "int"
-                    | "char"
-                    | "float"
-                    | "double"
-                    | "bool"
-                    | "wchar_t"
-                    | "char8_t"
-                    | "char16_t"
-                    | "char32_t"
-            );
-        };
-        while entries.last().is_some_and(|(end, _)| *end <= pos) {
-            entries.pop();
-        }
-        entries.last().is_some_and(|(_, ty)| *ty)
-    }
+pub(super) struct Bindings {
+    pub loops: HashMap<usize, u32>,
+    pub uncertain: HashSet<u32>,
 }
 
 // T(*x) = p can be a call returning an lvalue, and T *(x){p} can
-// multiply a compound literal. Only try removing grouping after a known
-// type at the start of the condition. Leave the declaration to the parser.
+// multiply a compound literal. Record grouping first, then check
+// the leading name once all class members are available.
 #[derive(Default)]
 struct Grouping {
     active: bool,
+    type_pos: usize,
     parens: Vec<usize>,
 }
 
@@ -214,8 +104,8 @@ pub(super) fn recover(
     source: &str,
     tree: &Tree,
     deadline: Instant,
-) -> Result<(Option<Tree>, HashMap<usize, u32>), Limit> {
-    let mut bindings = HashMap::new();
+) -> Result<(Option<Tree>, Bindings), Limit> {
+    let mut bindings = Bindings::default();
     let fallback = || cpp_direct_captures(source, tree, deadline);
     if !source.contains(['=', '*', '&']) && !source.contains("for") {
         return Ok((fallback()?, bindings));
@@ -244,14 +134,15 @@ pub(super) fn recover(
                 }
                 "{" if prev == "=" => header.equal = Some(start),
                 "=" | "{" if prev == ")" && group.active => {
+                    header.type_pos = group.type_pos;
                     header.parens = std::mem::take(&mut group.parens);
                 }
                 _ => {}
             }
             if matches!(prev, "(" | ";") && (!header.is_for || header.semis == 1) {
                 group = Grouping {
-                    active: matches!(kind, "primitive_type" | "identifier" | "type_identifier")
-                        && aliases.known(&source[token.byte_range()], pos),
+                    active: matches!(kind, "primitive_type" | "identifier" | "type_identifier"),
+                    type_pos: pos,
                     parens: Vec::new(),
                 };
             }
@@ -286,6 +177,25 @@ pub(super) fn recover(
         }
         previous = (kind, pos);
     })?;
+    let groups: HashMap<_, _> = headers
+        .values()
+        .filter(|h| !h.parens.is_empty())
+        .map(|h| (h.type_pos, h.start))
+        .collect();
+    if !groups.is_empty() {
+        cpp_tokens(tree, deadline, |token, parents| {
+            let Some(start) = groups.get(&token.start_byte()) else {
+                return;
+            };
+            let header = headers.get_mut(start).unwrap();
+            match aliases.evidence(source, token, parents) {
+                Evidence::Value => header.parens.clear(),
+                Evidence::Unknown => header.uncertain = true,
+                Evidence::Type => {}
+            }
+        })?;
+        headers.retain(|_, h| h.update.is_some() || h.equal.is_some() || !h.parens.is_empty());
+    }
     if headers.is_empty() {
         return Ok((fallback()?, bindings));
     }
@@ -335,7 +245,7 @@ pub(super) fn recover(
         // Keep the real for statement, including the update and body.
         // Extract its condition as an expression and supply the declarator's
         // position explicitly so ordinary assignments never bind a new name.
-        if h.update.is_none() {
+        if h.update.is_none() && !h.uncertain {
             return;
         }
         let Some(declarator) = decl.child_by_field_name("declarator") else {
@@ -344,6 +254,12 @@ pub(super) fn recover(
         let Some(name) = declarator_name(declarator) else {
             return;
         };
+        if h.uncertain {
+            bindings.uncertain.insert(name.start_byte() as u32);
+            if h.update.is_none() {
+                return;
+            }
+        }
         blank(&mut rewritten[decl.start_byte()..name.start_byte()]);
         blank(&mut rewritten[name.end_byte()..declarator.end_byte()]);
         if let Some(value) = decl.child_by_field_name("value")
@@ -352,7 +268,9 @@ pub(super) fn recover(
             rewritten[value.start_byte()] = b'(';
             rewritten[value.end_byte() - 1] = b')';
         }
-        bindings.insert(stmt.start_byte(), name.start_byte() as u32);
+        bindings
+            .loops
+            .insert(stmt.start_byte(), name.start_byte() as u32);
     })?;
     if rewritten == source.as_bytes() {
         return Ok((fallback()?, bindings));

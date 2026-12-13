@@ -194,7 +194,8 @@ impl Grammar {
         // Prefer a clean alternative to C error recovery, even for a
         // condition declaration with no brackets or namespace keywords.
         let clean_cpp = !tree.root_node().has_error();
-        if !bindings.is_empty()
+        if !bindings.loops.is_empty()
+            || !bindings.uncertain.is_empty()
             || c.as_ref().is_some_and(|t| t.root_node().has_error()) && clean_cpp
         {
             return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
@@ -257,7 +258,7 @@ impl Grammar {
         } else {
             None
         };
-        self.extract_tree(source, tree, alternate, HashMap::new(), deadline)
+        self.extract_tree(source, tree, alternate, Default::default(), deadline)
     }
 
     fn extract_tree(
@@ -265,7 +266,7 @@ impl Grammar {
         source: &str,
         tree: &Tree,
         alternate: Option<Tree>,
-        loops: HashMap<usize, u32>,
+        conditions: conditions::Bindings,
         deadline: Instant,
     ) -> Result<Symbols, Limit> {
         let tree = alternate.as_ref().unwrap_or(tree);
@@ -319,7 +320,7 @@ impl Grammar {
                 }
             }
             if kind == "for_statement"
-                && let Some(&name) = loops.get(&node.start_byte())
+                && let Some(&name) = conditions.loops.get(&node.start_byte())
             {
                 binding_scopes.insert(name, range(node));
             }
@@ -459,6 +460,9 @@ impl Grammar {
                         if def.js_member && site.field == "key" {
                             // The literal declares the property at this position.
                             n.receiver = None;
+                        }
+                        if conditions.uncertain.contains(&n.byte) {
+                            def.uncertain_from = n.byte;
                         }
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);

@@ -481,11 +481,14 @@ This check also runs when the parser reads `Node *node = next` as arithmetic
 without reporting an error. For `int (*value) = ptr` and similar conditions,
 navigation checks the declarator through comments and parentheses. When
 the same spelling could assign to a call, as in `Number(*value) = ptr`,
-navigation only removes grouping if it sees a built-in type or a visible
-type alias in the file. A callable named `Number` hides the alias within its
-scope. A callable declared in an `if` initializer, for example, stops hiding
-the alias when the `if` and its optional `else` end. Only a declaration
-introduces a new name.
+navigation checks whether `Number` names a type or a value. A method sees
+members declared anywhere in its class, including below the method. For
+a `using` declaration, a base class or an out-of-line method, navigation
+checks simple qualifiers with a unique owner in the file. When it cannot
+tell whether the condition declares a name, it offers candidates for that
+name. A callable named `Number` hides the alias within its scope. For example,
+a callable declared in an `if` initializer stops hiding the alias when the
+`if` and its optional `else` end. Only a declaration introduces a new name.
 In a range-based `for`, the initializer's locals last through the loop. The
 iteration variable or structured binding is visible in the body. The range
 expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
