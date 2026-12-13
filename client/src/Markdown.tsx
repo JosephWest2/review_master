@@ -98,7 +98,7 @@ function build(events: MarkdownEvent[]) {
   return root;
 }
 export function Markdown(props: {
-  text: string;
+  text?: string;
   line?: number;
   document?: boolean;
   events?: MarkdownEvent[];
@@ -113,24 +113,22 @@ export function Markdown(props: {
     onCleanup(() => abort.abort());
     setError("");
     host.replaceChildren();
-    if (!text) return;
     if (props.events) {
-      host.append(build(props.events));
+      const doc = build(props.events);
+      host.replaceChildren(doc);
+      if (line) {
+        const current = Array.from(doc.children).find(
+          (node) =>
+            Number((node as HTMLElement).dataset.lines?.split("-")[1]) >= line,
+        );
+        current?.scrollIntoView({ block: "start" });
+      }
       return;
     }
+    if (!text) return;
     request<{ events: MarkdownEvent[] }>("markdown", { text }, abort.signal)
       .then(({ events }) => {
-        if (abort.signal.aborted) return;
-        const doc = build(events);
-        host.replaceChildren(doc);
-        if (line) {
-          const current = Array.from(doc.children).find(
-            (node) =>
-              Number((node as HTMLElement).dataset.lines?.split("-")[1]) >=
-              line,
-          );
-          current?.scrollIntoView({ block: "start" });
-        }
+        if (!abort.signal.aborted) host.replaceChildren(build(events));
       })
       .catch((err) => {
         if (!abort.signal.aborted) setError(String(err));

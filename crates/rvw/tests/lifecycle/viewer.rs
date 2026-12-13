@@ -134,7 +134,7 @@ export { console, require } from "tools"; console.log(require("x"));"#;
 #[test]
 fn rendered_markdown_keeps_original_source_available() {
     let h = Home::repo();
-    let source = "~~~python\rdef x():\r\n    pass\n~~~\r";
+    let source = "~~~python\rdef x():\r\n    pass\n~~~\r# 梨 🍐\n\n[link](guide.md) <img src=x>";
     fs::write(h.root.path().join("repo/notes.md"), source).unwrap();
     let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
     let doc = h.owner("markdown", json!({"text":source}));
@@ -149,6 +149,63 @@ fn rendered_markdown_keeps_original_source_available() {
         copy.push_str(row["head"]["ending"].as_str().unwrap());
     }
     assert_eq!(copy, source);
+    let mut input =
+        json!({"review_id":receipt["review_id"],"revision":1,"path":"notes.md","side":"head"});
+    fs::write(h.root.path().join("repo/notes.md"), "later").unwrap();
+    assert_eq!(h.owner("markdown", input.clone()), doc);
+    input["side"] = json!("base");
+    h.owner_status("markdown", input.clone(), 400);
+    input["base_revision"] = json!(1);
+    assert_eq!(h.owner("markdown", input), doc);
+}
+
+#[test]
+fn markdown_uses_the_selected_side_and_respects_row_omissions() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let before = "# Before\r\n\nSame\n";
+    let after = "# After\n\nSame\n";
+    fs::write(repo.join("changed.md"), before).unwrap();
+    fs::write(repo.join("gone.md"), "# Gone").unwrap();
+    fs::write(repo.join("old.md"), "# Renamed").unwrap();
+    fs::write(repo.join("binary.md"), b"\0omitted").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "before"]);
+    fs::write(repo.join("changed.md"), after).unwrap();
+    fs::remove_file(repo.join("gone.md")).unwrap();
+    fs::rename(repo.join("old.md"), repo.join("new.md")).unwrap();
+    fs::write(repo.join("binary.md"), "# head alone").unwrap();
+    fs::write(repo.join("invalid.md"), b"# \xff").unwrap();
+    fs::write(repo.join("large.md"), vec![b'a'; (1 << 20) + 1]).unwrap();
+    fs::write(repo.join("empty.md"), "").unwrap();
+    symlink("changed.md", repo.join("link.md")).unwrap();
+    h.rvw(&["list"]);
+    let shot = h.owner("explore", json!({"path":repo,"compare":"HEAD"}));
+    let input = |path: &str, side: &str| json!({"exploration_id":shot["exploration_id"],"path":path,"side":side});
+    fs::write(repo.join("changed.md"), "later").unwrap();
+    for (path, side, text) in [
+        ("changed.md", "head", after),
+        ("changed.md", "base", before),
+        ("gone.md", "base", "# Gone"),
+        ("new.md", "base", "# Renamed"),
+        ("old.md", "head", "# Renamed"),
+        ("empty.md", "head", ""),
+    ] {
+        assert_eq!(
+            h.owner("markdown", input(path, side)),
+            h.owner("markdown", json!({"text":text}))
+        );
+    }
+    for path in [
+        "gone.md",
+        "invalid.md",
+        "binary.md",
+        "large.md",
+        "link.md",
+        "missing.md",
+    ] {
+        h.owner_status("markdown", input(path, "head"), 400);
+    }
 }
 
 #[test]

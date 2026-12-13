@@ -14,6 +14,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Which {
+    Base,
+    Head,
+}
+
 pub(super) struct Viewer {
     actions: actions::Windows,
     searches: Arc<tokio::sync::Semaphore>,
@@ -61,8 +68,15 @@ impl Api {
             .acquire_owned()
             .await
             .expect("viewer remains open");
-        if name == "markdown" {
-            let text: String = decode(input["text"].take())?;
+        let fields = input
+            .as_object_mut()
+            .ok_or_else(|| invalid("Expected a JSON object"))?;
+        let document = name == "markdown";
+        if document && let Some(text) = fields.remove("text") {
+            if !fields.is_empty() {
+                return Err(invalid("Send Markdown text or a saved file"));
+            }
+            let text: String = decode(text)?;
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 markdown::render(&text)
@@ -70,9 +84,6 @@ impl Api {
             .await
             .map_err(|_| invalid("Cannot render Markdown"))?;
         }
-        let fields = input
-            .as_object_mut()
-            .ok_or_else(|| invalid("Expected a JSON object"))?;
         let (scope, revision) = self.viewer_subject(fields).await?;
         let tree = name == "file_tree";
         let code = self.code.clone();
@@ -80,7 +91,9 @@ impl Api {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
-            if tree {
+            if document {
+                viewer.cache.document(&reader, &revision, decode(input)?)
+            } else if tree {
                 with_view(&reader, &revision, |view| {
                     tree::page(view, &revision, decode(input)?)
                 })

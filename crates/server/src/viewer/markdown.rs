@@ -37,10 +37,15 @@ pub(super) fn render(text: &str) -> Result<Vec<u8>> {
     })
 }
 
-pub(super) fn events(text: &str) -> Result<Vec<Value>> {
-    if text.len() > 1 << 20 {
+pub(super) fn check_size(bytes: u64) -> Result<()> {
+    if bytes > 1 << 20 {
         return Err(invalid("Markdown exceeds 1 MiB"));
     }
+    Ok(())
+}
+
+pub(super) fn events(text: &str) -> Result<Vec<Value>> {
+    check_size(text.len() as u64)?;
     // Give the parser and the line map the same CommonMark line endings.
     // Only the rendered document uses this copy.
     let normalized;
