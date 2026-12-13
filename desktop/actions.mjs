@@ -64,13 +64,11 @@ async function settledTarget(page, code) {
   page.on("request", record);
   try {
     const sweep = (steps) =>
-      code.evaluate(async (host, steps) => {
+      code.evaluate((host, steps) => {
         const rows = [...host.querySelectorAll(".source")].filter((e) =>
           /^label [0-2]$/.test(e.textContent),
         );
-        for (let i = 0; i < steps; i++) {
-          await new Promise(requestAnimationFrame);
-          const row = rows[i === steps - 1 ? 2 : i % 2];
+        const move = (row) => {
           const { left, top, height } = row.getBoundingClientRect();
           host.dispatchEvent(
             new PointerEvent("pointermove", {
@@ -80,6 +78,37 @@ async function settledTarget(page, code) {
             }),
           );
           if (!row.closest(".row.active")) throw Error("Pointer did not move the mark locally");
+        };
+        if (steps === 1) return move(rows[2]);
+
+        // A real frame can take longer than the 100 ms quiet period. Advance
+        // only the timers created during this synchronous sweep.
+        const { setTimeout, clearTimeout } = window;
+        const timers = new Set();
+        let now = 0;
+        window.setTimeout = (fn, delay = 0) => {
+          const timer = { fn, due: now + delay };
+          timers.add(timer);
+          return timer;
+        };
+        window.clearTimeout = (timer) => {
+          if (!timers.delete(timer)) clearTimeout(timer);
+        };
+        try {
+          for (let i = 0; i < steps; i++) {
+            const last = i === steps - 1;
+            move(rows[last ? 2 : i % 2]);
+            now += last ? 100 : 99;
+            for (const timer of timers) {
+              if (timer.due <= now) {
+                timers.delete(timer);
+                timer.fn();
+              }
+            }
+          }
+        } finally {
+          window.setTimeout = setTimeout;
+          window.clearTimeout = clearTimeout;
         }
       }, steps);
     await report(
