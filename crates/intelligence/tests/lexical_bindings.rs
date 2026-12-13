@@ -721,8 +721,8 @@ fn javascript_computed_keys_use_the_surrounding_this() {
     name() {}
     make() {
         class Inner {
-            name() {}
-            [this.§name()]() { return this.§name(); }
+            #name() {}
+            [this.§name()]() { return this.§#name(); }
             static [this.§name()] = 0;
         }
         return { [this.§name()]() {} };
@@ -899,6 +899,8 @@ const task = function lib() { delete lib.run; };
 lib['other'] = lib.run;
 lib.run.extra = value;
 lib['$other'] = value; Object.assign({}, lib); Object.assign(lib.cache, source);
+globalThis.Object.assign(...[{}, lib]); Reflect.set({}, 'keep', lib);
+Reflect.set(lib, 'run', replacement, other); Reflect.get(lib, 'run');
 Object.assign(lib, {['keep']: lib.run}); other.assign(lib, source);
 lib.run();";
         let index = with_files(&[
@@ -918,7 +920,7 @@ lib.run();";
         for (line, column, path) in [
             (6, 9, "inner.js"),
             (11, 20, "outer.js"),
-            (15, 5, "outer.js"),
+            (17, 5, "outer.js"),
         ] {
             let answer = index.lookup(p, line, column);
             assert!(
@@ -1053,6 +1055,12 @@ fn javascript_this_replacements_compete_only_on_the_written_receiver() {
             "Object.defineProperty(this, ('read'), {value: () => 1})",
             "Object.defineProperties(this, {read: {value: () => 1}})",
             "Reflect.defineProperty(this, 'read', {value: () => 1})",
+            "Reflect.set(this, 'read', () => 1)",
+            "globalThis.Object.assign(this, {read() {}})",
+            "globalThis['Reflect'].set(...[this, 'read', fn])",
+            "Object.assign(...[this, ...[{read() {}}]])",
+            "Reflect.set({}, 'read', fn, this)",
+            "Reflect.set(...[{}, 'read', , this])",
         ] {
             for (context, changed, original, intact, other) in
                 [("constructor()", 5, 2, 6, 3), ("static", 6, 3, 5, 2)]
@@ -1096,6 +1104,7 @@ fn javascript_class_and_prototype_writes_respect_the_receiver() {
             ),
             ("(Reader['prototype'])['read'] = () => 1", 4, 5, 3),
             ("Object.assign(Reader.prototype, {read() {}})", 4, 5, 3),
+            ("Reflect.set(...[Reader.prototype, 'read', fn])", 4, 5, 3),
             ("Reader['read'] = () => 1", 5, 4, 2),
             (
                 "Object.defineProperty(Reader, 'read', {value: () => 1})",
@@ -1159,7 +1168,7 @@ load() {{ this.read(); }}
         }
         jumps(
             p,
-            "class Base { static read = () => 1; }
+            "class Base { static read = () => 1; [key]() {} }
 class Reader extends Base {
 read() {}
 constructor() { super(); Object.assign(this, {keep() {}}); }
@@ -1182,6 +1191,12 @@ fn javascript_grouped_and_descriptor_writes_compete_with_require() {
             "((Object).defineProperty)(api, ('read'), {value: patch.read})",
             "Object['defineProperties'](api, {['read']: {value: patch.read}})",
             "Reflect.defineProperty(api, 'read', {value: patch.read})",
+            "Reflect.set(api, 'read', patch.read)",
+            "globalThis.Object.assign(api, patch)",
+            "Object.assign(...[api, patch])",
+            "Object.assign(...[], ...[(api)], {read: patch.read})",
+            "Reflect.set({}, 'read', patch.read, api)",
+            "Object.defineProperty(...[api, 'read', {value: patch.read}])",
         ] {
             let src = format!(
                 "const api = require('./dep');
@@ -1203,7 +1218,7 @@ patch.read();"
                 if ["dep.js", "patch.js"].iter().all(|path| targets.iter().any(|t| t.path == *path))),
                 "{p} {src}: {answer:?}"
             );
-            if !write.contains(", patch)") {
+            if !write.contains(", patch)") && !write.contains(", patch]") {
                 assert!(
                     matches!(index.lookup(p, 5, 5), Answer::Jump {target,..} if target.path == "dep.js")
                 );
@@ -1220,6 +1235,9 @@ fn javascript_unknown_writes_leave_private_and_other_receivers_intact() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         for write in [
             "this[key] = fn",
+            "Object.assign(...prefix, this, source)",
+            "Reflect.set(...prefix, this, key, fn)",
+            "Reflect.set(this, ...args)",
             "Object.assign(this, source)",
             "Object.defineProperty(this, key, descriptor)",
         ] {
@@ -1254,6 +1272,52 @@ static load() { this.read(); }
         );
         assert!(
             matches!(index.lookup(p, 6, 22), Answer::Jump {target,..} if target.span.line == 3)
+        );
+    }
+}
+
+#[test]
+fn javascript_computed_class_keys_can_replace_public_methods() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for member in ["[key] = () => 1;", "[key]() {}", "['re' + 'ad'] = () => 1;"] {
+            let src = format!(
+                "const key = 'read';
+class Reader {{
+read() {{}}
+{member}
+load() {{ this.read(); }}
+static read() {{}}
+static load() {{ this.read(); }}
+}}"
+            );
+            let index = index(p, &src);
+            assert!(
+                matches!(index.lookup(p, 5, 15), Answer::Matches { targets, .. }
+                if targets.iter().any(|t| t.span.line == 3)),
+                "{p} {src}"
+            );
+            assert!(
+                matches!(index.lookup(p, 7, 22), Answer::Jump { target, .. }
+                if target.span.line == 6),
+                "{p} {src}"
+            );
+        }
+    }
+}
+
+#[test]
+fn javascript_computed_base_field_can_hide_a_derived_method() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        let src = "const key = 'refresh';
+class Parent { [key] = () => 'parent'; }
+class Child extends Parent {
+refresh() { return 'child'; }
+run() { this.refresh(); }
+}";
+        assert!(
+            matches!(index(p, src).lookup(p, 5, 14), Answer::Matches { targets, .. }
+            if targets.iter().any(|t| t.span.line == 4)),
+            "{p}"
         );
     }
 }

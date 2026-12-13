@@ -162,7 +162,9 @@ impl Index {
                     let key = Some(n.name.clone());
                     let public = !name.starts_with('#');
                     let written = f.symbols.js_writes.contains(&(*identity, key.clone()))
-                        || public && f.symbols.js_writes.contains(&(*identity, None));
+                        || public
+                            && (f.symbols.js_writes.contains(&(*identity, None))
+                                || f.symbols.js_dynamic_methods.contains(identity));
                     let inherited = public
                         && !identity.is_static
                         && f.symbols.js_derived.contains(&class)

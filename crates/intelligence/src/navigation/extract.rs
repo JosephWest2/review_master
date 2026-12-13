@@ -55,6 +55,7 @@ impl Grammar {
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
+            js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
         };
@@ -68,6 +69,7 @@ impl Grammar {
         let mut stack = Vec::new();
         let js = resolve::family(self) == Grammar::Typescript;
         let mut write_keys = HashSet::new();
+        let mut call_writes = HashMap::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
         let mut count = 0;
@@ -104,6 +106,9 @@ impl Grammar {
                 {
                     out.js_derived.insert(name.start_byte() as u32);
                 }
+                if kind == "call_expression" {
+                    javascript_call_writes(node, source, &mut call_writes, &mut write_keys);
+                }
                 // Quoted and computed class keys are not identifier nodes.
                 if matches!(field, "name" | "property")
                     && matches!(kind, "string" | "computed_property_name")
@@ -114,16 +119,26 @@ impl Grammar {
                         )
                     })
                     && let Some(receiver) = site.javascript_this()
-                    && let Some(key) = javascript_key(node, source)
                 {
-                    let key = Some(key);
-                    record_class_write(&mut out.js_writes, receiver, &[key], source);
+                    let key = javascript_key(node, source);
+                    // A computed method can replace a sibling, but unlike a
+                    // field it cannot hide a method on a derived prototype.
+                    if key.is_none()
+                        && stack
+                            .last()
+                            .is_some_and(|e| e.node.kind() == "method_definition")
+                    {
+                        out.js_dynamic_methods.insert(receiver);
+                    } else {
+                        record_class_write(&mut out.js_writes, receiver, &[key], source);
+                    }
                     mark_write_keys(&mut write_keys, &[key]);
                 }
                 if kind == "this"
                     && let Some(mut receiver) = site.javascript_this()
-                    && let Some(JavascriptWrite::Members { prototype, keys }) =
-                        site.javascript_write()
+                    && let Some(JavascriptWrite::Members { prototype, keys }) = call_writes
+                        .remove(&node.id())
+                        .or_else(|| site.javascript_write())
                     && (!prototype || receiver.is_static)
                 {
                     if prototype {
@@ -184,7 +199,9 @@ impl Grammar {
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
                         && js_receivers.contains(token)
-                        && let Some(write) = site.javascript_write()
+                        && let Some(write) = call_writes
+                            .remove(&node.id())
+                            .or_else(|| site.javascript_write())
                     {
                         if let JavascriptWrite::Members { keys, .. } = &write {
                             mark_write_keys(&mut write_keys, keys);
@@ -382,6 +399,139 @@ fn javascript_literal_key(key: Node<'_>) -> Option<Node<'_>> {
         }
     }
     None
+}
+
+// Expand only literal argument spreads. An opaque spread can supply any
+// number of arguments, including none. Keep it as a marker for that uncertainty.
+fn javascript_arguments(args: Node<'_>) -> Vec<Node<'_>> {
+    let mut pending = vec![args];
+    let mut result = Vec::new();
+    while let Some(arg) = pending.pop() {
+        let list = match arg.kind() {
+            "arguments" => Some(arg),
+            "spread_element" => arg
+                .named_children(&mut arg.walk())
+                .find(|n| n.kind() != "comment")
+                .map(javascript_ungroup)
+                .filter(|n| n.kind() == "array"),
+            _ => None,
+        };
+        let Some(list) = list else {
+            result.push(arg);
+            continue;
+        };
+        let start = pending.len();
+        let mut empty = true;
+        for child in list.children(&mut list.walk()) {
+            match child.kind() {
+                "comment" => continue,
+                "," => {
+                    // An elision in a spread array still occupies a slot.
+                    if empty {
+                        pending.push(child);
+                    }
+                    empty = true;
+                }
+                _ if child.is_named() => {
+                    pending.push(child);
+                    empty = false;
+                }
+                _ => {}
+            }
+        }
+        pending[start..].reverse();
+    }
+    result
+}
+
+enum JavascriptMutator {
+    Properties,
+    Define,
+    Set,
+}
+
+fn javascript_mutator(call: Node<'_>, source: &str) -> Option<JavascriptMutator> {
+    let callee = javascript_ungroup(call.child_by_field_name("function")?);
+    let object = javascript_ungroup(callee.child_by_field_name("object")?);
+    let object = if object.kind() == "identifier" {
+        object
+    } else {
+        let global = javascript_ungroup(object.child_by_field_name("object")?);
+        if !matches!(
+            &source[global.byte_range()],
+            "globalThis" | "window" | "global" | "self"
+        ) {
+            return None;
+        }
+        javascript_property(object, source)?
+    };
+    let method = javascript_property(callee, source)?;
+    match (&source[object.byte_range()], &source[method.byte_range()]) {
+        ("Object", "assign" | "defineProperties") => Some(JavascriptMutator::Properties),
+        ("Object" | "Reflect", "defineProperty") => Some(JavascriptMutator::Define),
+        ("Reflect", "set") => Some(JavascriptMutator::Set),
+        _ => None,
+    }
+}
+
+fn javascript_write_target<'t>(arg: Node<'t>, source: &str) -> Option<(Node<'t>, bool)> {
+    let arg = javascript_ungroup(arg);
+    if matches!(arg.kind(), "identifier" | "this") {
+        return Some((arg, false));
+    }
+    let key = javascript_property(arg, source)?;
+    let object = javascript_ungroup(arg.child_by_field_name("object")?);
+    (&source[key.byte_range()] == "prototype" && matches!(object.kind(), "identifier" | "this"))
+        .then_some((object, true))
+}
+
+// Visit the call once, before its arguments. Only a direct receiver or
+// its prototype is a target, never every name inside an argument.
+fn javascript_call_writes<'t>(
+    call: Node<'t>,
+    source: &str,
+    writes: &mut HashMap<usize, JavascriptWrite<'t>>,
+    marked: &mut HashSet<usize>,
+) {
+    let Some(mutator) = javascript_mutator(call, source) else {
+        return;
+    };
+    let Some(arguments) = call.child_by_field_name("arguments") else {
+        return;
+    };
+    let args = javascript_arguments(arguments);
+    let set = matches!(mutator, JavascriptMutator::Set);
+    // The optional fourth argument of Reflect.set receives the write.
+    // With an opaque spread, a later argument can move into either slot.
+    let spread = args.iter().position(|a| a.kind() == "spread_element");
+    let explicit = set && args.len() >= 4 && spread.is_none_or(|i| i >= 4);
+    for (i, &arg) in args
+        .iter()
+        .filter(|a| a.kind() != "spread_element")
+        .take(if set { 4 } else { 1 })
+        .enumerate()
+    {
+        let uncertain = spread.is_some_and(|first| first <= i);
+        let receiver = set && (i == 3 || uncertain);
+        if !receiver && (i != 0 || explicit) {
+            continue;
+        }
+        let Some((target, prototype)) = javascript_write_target(arg, source) else {
+            continue;
+        };
+        let keys = if uncertain {
+            vec![None]
+        } else if matches!(mutator, JavascriptMutator::Properties) {
+            javascript_assign_keys(args.iter().skip(1).copied(), source)
+        } else {
+            vec![args.get(1).copied().and_then(javascript_literal_key)]
+        };
+        if receiver {
+            // The key precedes the explicit receiver in traversal order.
+            mark_write_keys(marked, &keys);
+        }
+        writes.insert(target.id(), JavascriptWrite::Members { prototype, keys });
+    }
 }
 
 // Keep known keys even beside spreads or other unknown sources. They are
@@ -714,34 +864,6 @@ impl<'t, 's> Site<'_, 't, 's> {
                 {
                     return (node.child_by_field_name("operator")?.kind() == "delete")
                         .then_some(write);
-                }
-                ("arguments", _) => {
-                    let prototype = write.prototype(self.source)?;
-                    let call = self.ancestors.get(i.checked_sub(1)?)?.node;
-                    let callee = javascript_ungroup(call.child_by_field_name("function")?);
-                    let object = javascript_ungroup(callee.child_by_field_name("object")?);
-                    let method = javascript_property(callee, self.source)?;
-                    let mut cursor = node.walk();
-                    let mut args = node
-                        .named_children(&mut cursor)
-                        .filter(|a| a.kind() != "comment");
-                    let target = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
-                    if call.kind() != "call_expression" || args.next()? != target {
-                        return None;
-                    }
-                    let keys = match (
-                        &self.source[object.byte_range()],
-                        &self.source[method.byte_range()],
-                    ) {
-                        ("Object", "assign" | "defineProperties") => {
-                            javascript_assign_keys(args, self.source)
-                        }
-                        ("Object" | "Reflect", "defineProperty") => {
-                            vec![javascript_literal_key(args.next()?)]
-                        }
-                        _ => return None,
-                    };
-                    return Some(JavascriptWrite::Members { prototype, keys });
                 }
                 ("member_expression" | "subscript_expression", "object") => {
                     write = JavascriptWrite::Members {

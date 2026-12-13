@@ -562,6 +562,10 @@ affects static calls. An instance field or a property set by a base constructor
 can also hide a method on a derived prototype. For a derived class, navigation
 lists matches when an indexed instance property could compete. It does not
 follow the base chain, so unrelated classes can contribute matches.
+A computed class key such as `[key]` can match any public name on that
+receiver. A computed instance field can also hide a derived method.
+A computed method stays on the prototype, so it does not hide a derived
+override. Literal keys such as `['read']` compete only for that name.
 
 For `api.read()`, hoisting `var api` says where to find the variable. Following
 `read` into a CommonJS module also needs a literal `require` initializer for
@@ -579,9 +583,12 @@ parenthesized targets such as `({fn: (api.read)} = source)` and
 
 For both modules and classes, navigation also checks the target and keys of
 `Object.assign`, `Object.defineProperty`, `Object.defineProperties` and
-`Reflect.defineProperty`. Parentheses and literal brackets work here too,
-as in `(Object["assign"])(api, {read: other.read})`. An unknown source,
-spread or computed key can affect every public property on that receiver.
+`Reflect.defineProperty`, as well as `Reflect.set` with its optional receiver.
+Parentheses, literal brackets and global qualifiers work here too, as in
+`(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
+spread arrays written in the call, such as `Object.assign(...[api, patch])`.
+An unknown spread can shift later arguments into a receiver position.
+An unknown source or computed key can affect every public property on that receiver.
 Navigation checks the whole file without trying to predict execution order or
 track aliases of the object.
 
