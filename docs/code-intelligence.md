@@ -603,7 +603,10 @@ For both modules and classes, navigation also checks the target and keys of
 Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.
-It follows `call`, `apply` and `Reflect.apply`. An unknown spread can fill
+This includes arrays built with `Array.of` and `concat` on a visible array.
+It follows `call`, `apply` and `Reflect.apply`. An applied object literal with
+a numeric `length` supplies arguments by index, even when the properties are
+written out of order. An unknown spread can fill
 a slot or leave it for a visible argument. Navigation checks each possible
 function and literal argument array, so an array used as `this` cannot hide
 a later write. Deeply nested wrappers that exceed the extraction limit leave
@@ -616,10 +619,17 @@ still supply unknown sources for a bound target. Navigation does not follow
 a bound function stored in a variable or infer a target hidden inside a
 variable holding an argument array.
 
+For property writes and built-in targets, navigation follows the expressions
+that can supply the object. Both branches of a conditional count, as do both
+operands of `||` and `??`. Only the right operand of `&&` can supply an object.
+For example, `Object.assign(api ?? {}, patch)` and
+`(enabled && api || {}).read = fn` both make `api.read` uncertain. The test
+of a conditional and earlier operands of a comma expression are not targets.
+
 A write through a call that returns its target counts against that target.
 For example, `Object.assign(api, {version: 2}).read = fn` changes both
 `version` and `read`. This works through nested calls, including the Object
-descriptor methods, `Object(obj)`, `seal`, `freeze`, `preventExtensions` and
+descriptor methods, `Object(obj)`, `new Object(obj)`, `seal`, `freeze`, `preventExtensions` and
 `setPrototypeOf`. The Reflect methods that return booleans end the chain.
 A dynamic method name on Object or Reflect can mean a write to any public
 key. Navigation does not infer the return value of a user-defined function.

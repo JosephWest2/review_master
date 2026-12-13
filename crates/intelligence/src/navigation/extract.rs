@@ -110,7 +110,7 @@ impl Grammar {
                 {
                     out.js_derived.insert(name.start_byte() as u32);
                 }
-                if kind == "call_expression" {
+                if matches!(kind, "call_expression" | "new_expression") {
                     javascript_call_writes(&site, &mut call_writes, &mut write_keys)?;
                 }
                 // Quoted and computed class keys are not identifier nodes.
@@ -306,7 +306,7 @@ enum JavascriptWrite<'t> {
     Binding,
     Members {
         prototype: bool,
-        keys: Vec<Option<Node<'t>>>,
+        keys: Arc<[Option<Node<'t>>]>,
     },
 }
 
@@ -319,7 +319,7 @@ impl JavascriptWrite<'_> {
             Self::Members {
                 prototype: false,
                 keys,
-            } if matches!(keys.as_slice(), [Some(key)] if &source[key.byte_range()] == "prototype") => {
+            } if matches!(keys.as_ref(), [Some(key)] if &source[key.byte_range()] == "prototype") => {
                 Some(true)
             }
             _ => None,
@@ -413,47 +413,133 @@ fn javascript_literal_key(key: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-// Expand only literal argument spreads. An opaque spread can supply any
-// number of arguments, including none. Keep it as a marker for that uncertainty.
-fn javascript_arguments(args: Node<'_>) -> Vec<Node<'_>> {
-    let mut pending = vec![args];
+// A literal array and Array.of expose the same slots. A concat chain on
+// either appends arguments, flattening each array argument by one level.
+// Collect the segments backwards so the work stack visits the base first.
+fn javascript_array_parts<'t>(
+    mut node: Node<'t>,
+    source: &str,
+    flatten: usize,
+) -> Option<Vec<(Node<'t>, usize)>> {
+    let mut parts = Vec::new();
+    while node.kind() == "call_expression" {
+        let function = javascript_value(node.child_by_field_name("function")?);
+        let object = javascript_value(function.child_by_field_name("object")?);
+        let method = javascript_property(function, source)?;
+        let args = node.child_by_field_name("arguments")?;
+        match &source[method.byte_range()] {
+            "of" if javascript_builtin(object, source) == Some("Array") => {
+                node = args;
+                break;
+            }
+            "concat" => {
+                parts.push((args, flatten + 1));
+                node = object;
+            }
+            _ => return None,
+        }
+    }
+    if !matches!(node.kind(), "arguments" | "array") {
+        return None;
+    }
+    parts.push((node, flatten));
+    Some(parts)
+}
+
+// An opaque spread can supply any number of arguments, including none.
+// Keep it as a marker for that uncertainty.
+fn javascript_arguments<'t>(args: Node<'t>, source: &str) -> Option<Vec<Node<'t>>> {
+    let mut pending = Vec::new();
     let mut result = Vec::new();
-    while let Some(arg) = pending.pop() {
-        let list = match arg.kind() {
-            "arguments" | "array" if arg == args => Some(arg),
-            "spread_element" => arg
-                .named_children(&mut arg.walk())
-                .find(|n| n.kind() != "comment")
-                .map(javascript_value)
-                .filter(|n| n.kind() == "array"),
-            _ => None,
+    let mut parts = javascript_array_parts(args, source, 0)?;
+    loop {
+        for (list, flatten) in parts.drain(..) {
+            let start = pending.len();
+            let mut empty = true;
+            for child in list.children(&mut list.walk()) {
+                match child.kind() {
+                    "comment" => continue,
+                    "," => {
+                        // An elision in a spread array still occupies a slot.
+                        if empty {
+                            pending.push((child, 0));
+                        }
+                        empty = true;
+                    }
+                    _ if child.is_named() => {
+                        pending.push((child, flatten));
+                        empty = false;
+                    }
+                    _ => {}
+                }
+            }
+            pending[start..].reverse();
+        }
+        let Some((arg, flatten)) = pending.pop() else {
+            return Some(result);
         };
-        let Some(list) = list else {
+        // A spread supplies elements to this level. A concat argument
+        // consumes one flattening step if it is itself a visible array.
+        let nested = if arg.kind() == "spread_element" {
+            arg.named_children(&mut arg.walk())
+                .find(|n| n.kind() != "comment")
+                .and_then(|n| javascript_array_parts(javascript_value(n), source, flatten))
+        } else if flatten > 0 {
+            javascript_array_parts(javascript_value(arg), source, flatten - 1)
+        } else {
+            None
+        };
+        if let Some(nested) = nested {
+            parts = nested;
+        } else {
             result.push(arg);
+        }
+    }
+}
+
+const JAVASCRIPT_CALL_BUDGET: usize = 256;
+
+// apply also accepts array-like objects. Read numeric slots in index order,
+// never source order. Bound sparse padding independently of the stated length.
+fn javascript_array_like<'t>(object: Node<'t>, source: &str) -> Option<Vec<Node<'t>>> {
+    let mut length = None;
+    let mut slots = Vec::new();
+    for entry in object.named_children(&mut object.walk()) {
+        if entry.kind() == "comment" {
+            continue;
+        }
+        let Some(mut key) = entry.child_by_field_name("key") else {
             continue;
         };
-        let start = pending.len();
-        let mut empty = true;
-        for child in list.children(&mut list.walk()) {
-            match child.kind() {
-                "comment" => continue,
-                "," => {
-                    // An elision in a spread array still occupies a slot.
-                    if empty {
-                        pending.push(child);
-                    }
-                    empty = true;
-                }
-                _ if child.is_named() => {
-                    pending.push(child);
-                    empty = false;
-                }
-                _ => {}
+        if key.kind() == "computed_property_name" {
+            key = key
+                .named_children(&mut key.walk())
+                .find(|n| n.kind() != "comment")?;
+            if !matches!(key.kind(), "number" | "string" | "template_string") {
+                continue;
             }
         }
-        pending[start..].reverse();
+        let key = javascript_literal_key(key).unwrap_or(key);
+        let value = entry.child_by_field_name("value")?;
+        let name = &source[key.byte_range()];
+        if name == "length" {
+            let value = javascript_value(value);
+            length = Some(source[value.byte_range()].parse::<usize>().ok()?);
+        } else if let Ok(index) = name.parse::<usize>() {
+            slots.push((index, value));
+        }
     }
-    result
+    // Each wrapper can consume at most three leading slots. Keep enough
+    // for every reachable receiver, including the fourth slot of Reflect.set.
+    let length = length?.min(3 * JAVASCRIPT_CALL_BUDGET + 4);
+    // The object node itself is not an argument. Use an inert token for holes.
+    let mut values = vec![object.child(0)?; length];
+    for (index, value) in slots {
+        if index < length {
+            values[index] = value;
+        }
+    }
+    Some(values)
 }
 
 // A comma expression evaluates to its last operand.
@@ -538,7 +624,13 @@ struct Invocation<'t> {
 
 impl<'t> Invocation<'t> {
     fn new(call: Node<'t>, source: &str) -> Option<Self> {
-        let function = javascript_value(call.child_by_field_name("function")?);
+        let function = if call.kind() == "new_expression" {
+            let constructor = javascript_value(call.child_by_field_name("constructor")?);
+            // new Object(obj) returns obj when it is already an object.
+            (javascript_builtin(constructor, source) == Some("Object")).then_some(constructor)?
+        } else {
+            javascript_value(call.child_by_field_name("function")?)
+        };
         // Avoid expanding arguments on ordinary calls.
         if function.kind() != "call_expression"
             && javascript_builtin(function, source) != Some("Object")
@@ -558,7 +650,7 @@ impl<'t> Invocation<'t> {
             function,
             this_arg: None,
             args: JavascriptArgs {
-                values: javascript_arguments(call.child_by_field_name("arguments")?),
+                values: javascript_arguments(call.child_by_field_name("arguments")?, source)?,
                 opaque_tail: false,
             },
             later: Vec::new(),
@@ -611,11 +703,11 @@ impl<'t> Invocation<'t> {
                     if builtin == Some("Reflect") {
                         for (function, start) in javascript_slot(args, 0) {
                             if let Some(function) = function {
-                                self.apply(function, start, pending);
+                                self.apply(function, start, source, pending);
                             }
                         }
                     } else {
-                        self.apply(function, 0, pending);
+                        self.apply(function, 0, source, pending);
                     }
                     return None;
                 }
@@ -640,15 +732,21 @@ impl<'t> Invocation<'t> {
         })
     }
 
-    fn apply(&self, function: Node<'t>, start: usize, pending: &mut Vec<Self>) {
+    fn apply(&self, function: Node<'t>, start: usize, source: &str, pending: &mut Vec<Self>) {
         let args = &self.args.values;
         for (this_arg, next) in javascript_slot(args, start) {
             for (list, _) in javascript_slot(args, next) {
                 let mut applied = JavascriptArgs::default();
-                match list {
-                    Some(n) if n.kind() == "array" => applied.values = javascript_arguments(n),
-                    Some(n) if n.kind() != "null" => applied.opaque_tail = true,
-                    _ => {}
+                if let Some(list) = list.filter(|n| n.kind() != "null") {
+                    let values = if list.kind() == "object" {
+                        javascript_array_like(list, source)
+                    } else {
+                        javascript_arguments(list, source)
+                    };
+                    match values {
+                        Some(values) => applied.values = values,
+                        None => applied.opaque_tail = true,
+                    }
                 }
                 pending.push(Self {
                     function,
@@ -661,17 +759,56 @@ impl<'t> Invocation<'t> {
     }
 }
 
-fn javascript_write_target<'t>(arg: Node<'t>, source: &str) -> Option<(Node<'t>, bool)> {
-    let arg = javascript_value(arg);
-    let prototype = javascript_property(arg, source)
-        .is_some_and(|key| &source[key.byte_range()] == "prototype");
-    let object = if prototype {
-        javascript_value(arg.child_by_field_name("object")?)
-    } else {
-        arg
-    };
-    matches!(object.kind(), "identifier" | "this" | "call_expression")
-        .then_some((object, prototype))
+// Fields whose value can become the receiver, both for a call argument
+// and for a property write. Objects are truthy, so the left operand of
+// && can decide the branch but cannot supply the resulting object.
+fn javascript_object_fields(node: Node<'_>) -> &'static [&'static str] {
+    match node.kind() {
+        "ternary_expression" => &["consequence", "alternative"],
+        "assignment_expression" => &["right"],
+        "binary_expression" | "augmented_assignment_expression" => {
+            match node.child_by_field_name("operator").map(|op| op.kind()) {
+                Some("||" | "??" | "||=" | "??=") => &["left", "right"],
+                Some("&&" | "&&=") => &["right"],
+                _ => &[],
+            }
+        }
+        _ => &[],
+    }
+}
+
+fn javascript_write_targets<'t>(
+    arg: Node<'t>,
+    source: &str,
+    budget: &mut usize,
+) -> Result<Vec<(Node<'t>, bool)>, Limit> {
+    let mut pending = vec![(arg, false)];
+    let mut targets = Vec::new();
+    while let Some((expr, prototype)) = pending.pop() {
+        let node = javascript_value(expr);
+        match node.kind() {
+            "identifier" | "this" | "call_expression" | "new_expression" => {
+                targets.push((node, prototype));
+            }
+            "member_expression" | "subscript_expression" if !prototype => {
+                if javascript_property(node, source)
+                    .is_some_and(|key| &source[key.byte_range()] == "prototype")
+                    && let Some(object) = node.child_by_field_name("object")
+                {
+                    pending.push((object, true));
+                }
+            }
+            _ => {
+                for field in javascript_object_fields(node) {
+                    *budget = budget.checked_sub(1).ok_or(Limit::Captures)?;
+                    if let Some(child) = node.child_by_field_name(field) {
+                        pending.push((child, prototype));
+                    }
+                }
+            }
+        }
+    }
+    Ok(targets)
 }
 
 type CallWrites<'t> = HashMap<usize, Vec<JavascriptWrite<'t>>>;
@@ -691,7 +828,7 @@ fn javascript_call_writes<'t>(
     let mut forwarded = HashSet::new();
     // Bound branching through nested wrappers just like other extraction
     // limits. Never publish a partial set of writes as complete evidence.
-    let mut budget = 256;
+    let mut budget = JAVASCRIPT_CALL_BUDGET;
     while let Some(invocation) = pending.pop() {
         if budget == 0 {
             return Err(Limit::Captures);
@@ -699,7 +836,15 @@ fn javascript_call_writes<'t>(
         budget -= 1;
         if let Some(call) = invocation.peel(site.source, &mut pending) {
             let outer = returned.get_or_insert_with(|| site.javascript_writes(writes));
-            javascript_record_call(call, site.source, outer, &mut forwarded, writes, marked);
+            javascript_record_call(
+                call,
+                site.source,
+                outer,
+                &mut forwarded,
+                writes,
+                marked,
+                &mut budget,
+            )?;
         }
     }
     Ok(())
@@ -716,7 +861,8 @@ fn javascript_record_call<'t>(
     forwarded: &mut HashSet<usize>,
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
-) {
+    budget: &mut usize,
+) -> Result<(), Limit> {
     let JavascriptArgs {
         values: args,
         opaque_tail,
@@ -741,24 +887,9 @@ fn javascript_record_call<'t>(
         if !receiver && ((i != 0 && !uncertain) || explicit) {
             continue;
         }
-        let Some((target, prototype)) = javascript_write_target(arg, source) else {
+        let targets = javascript_write_targets(arg, source, budget)?;
+        if targets.is_empty() {
             continue;
-        };
-        // Several wrapper paths can reach the same receiver. Forward outer
-        // writes once to avoid multiplying them at each nested call.
-        let mut pending = if returns_target && !outer.is_empty() && forwarded.insert(target.id()) {
-            outer.to_vec()
-        } else {
-            Vec::new()
-        };
-        if prototype {
-            pending.retain_mut(|write| match write {
-                JavascriptWrite::Members { prototype, .. } if !*prototype => {
-                    *prototype = true;
-                    true
-                }
-                _ => false,
-            });
         }
         // If a visible argument is the target, all spreads before it
         // were empty. Read the key or sources relative to that argument.
@@ -782,13 +913,38 @@ fn javascript_record_call<'t>(
             // The key precedes the explicit receiver in traversal order.
             mark_write_keys(marked, &keys);
         }
-        if !keys.is_empty() {
-            pending.push(JavascriptWrite::Members { prototype, keys });
-        }
-        if !pending.is_empty() {
-            writes.entry(target.id()).or_default().extend(pending);
+        // Every alternative shares the same (potentially large) source object.
+        let keys: Arc<[_]> = keys.into();
+        for (target, prototype) in targets {
+            // Several wrapper paths can reach the same receiver. Forward outer
+            // writes once to avoid multiplying them at each nested call.
+            let mut pending =
+                if returns_target && !outer.is_empty() && forwarded.insert(target.id()) {
+                    outer.to_vec()
+                } else {
+                    Vec::new()
+                };
+            if prototype {
+                pending.retain_mut(|write| match write {
+                    JavascriptWrite::Members { prototype, .. } if !*prototype => {
+                        *prototype = true;
+                        true
+                    }
+                    _ => false,
+                });
+            }
+            if !keys.is_empty() {
+                pending.push(JavascriptWrite::Members {
+                    prototype,
+                    keys: keys.clone(),
+                });
+            }
+            if !pending.is_empty() {
+                writes.entry(target.id()).or_default().extend(pending);
+            }
         }
     }
+    Ok(())
 }
 
 // Keep known keys even beside spreads or other unknown sources. They are
@@ -874,7 +1030,7 @@ impl Symbols {
                     prototype: false,
                     keys,
                 } if modules.contains(&byte) => {
-                    for key in keys {
+                    for key in keys.iter() {
                         if let Some(key) = key {
                             self.written_members
                                 .insert((d.pos, source[key.byte_range()].into()));
@@ -1116,6 +1272,7 @@ impl<'t, 's> Site<'_, 't, 's> {
     fn javascript_write(&self) -> Option<JavascriptWrite<'t>> {
         let mut field = self.field;
         let mut write = JavascriptWrite::Binding;
+        let mut needs_member = false;
         for (i, edge) in self.ancestors.iter().enumerate().rev() {
             let node = edge.node;
             match (node.kind(), field) {
@@ -1131,10 +1288,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                         .then_some(write);
                 }
                 ("member_expression" | "subscript_expression", "object") => {
+                    needs_member = false;
                     write = JavascriptWrite::Members {
                         prototype: write.prototype(self.source)?,
-                        keys: vec![javascript_property(node, self.source)],
+                        keys: Arc::from([javascript_property(node, self.source)]),
                     };
+                }
+                _ if javascript_object_fields(node).contains(&field) => {
+                    // A value can supply the receiver of a later property
+                    // write, but is not itself a destructuring target.
+                    needs_member = true;
                 }
                 ("sequence_expression", _) => {
                     let operand = self
@@ -1149,6 +1312,15 @@ impl<'t, 's> Site<'_, 't, 's> {
                         return None;
                     }
                 }
+                (
+                    "parenthesized_expression"
+                    | "non_null_expression"
+                    | "as_expression"
+                    | "satisfies_expression"
+                    | "type_assertion",
+                    _,
+                ) => {}
+                _ if needs_member => return None,
                 // With a grouped target, e.g. [(api.read)] = values,
                 // tree-sitter can recover a literal instead of a pattern.
                 // The '=' may be inside an ERROR beside the literal, or the
@@ -1166,18 +1338,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
                 ("pair_pattern" | "pair", "value")
                 | ("assignment_pattern" | "object_assignment_pattern", "left")
-                | (
-                    "object_pattern"
-                    | "array_pattern"
-                    | "rest_pattern"
-                    | "spread_element"
-                    | "parenthesized_expression"
-                    | "non_null_expression"
-                    | "as_expression"
-                    | "satisfies_expression"
-                    | "type_assertion",
-                    _,
-                ) => {}
+                | ("object_pattern" | "array_pattern" | "rest_pattern" | "spread_element", _) => {}
                 _ => return None,
             }
             field = edge.field;

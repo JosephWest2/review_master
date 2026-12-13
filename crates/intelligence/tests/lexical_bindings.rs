@@ -795,6 +795,7 @@ fn javascript_grouped_writes_and_object_assign_only_affect_the_target() {
             "[(api.read)] /* swap */ = values;",
             "({nested: {fn: (api.read)}} = source);",
             "({fn: (api.read) = other.read} = source);",
+            "({fn: (api.read) = other} = source);",
             "for ({fn: (api.read)} of values) {}",
         ] {
             let src = format!(
@@ -833,6 +834,8 @@ other.read();"
 fn javascript_member_writes_make_require_targets_uncertain() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         let typed = [
+            "Object.assign((($lib ?? {}) as any)!, other);",
+            "(flag ? ($lib satisfies object) : {}).run = replacement;",
             "($lib as any).run = replacement;",
             "$lib!.run = replacement;",
         ];
@@ -845,6 +848,7 @@ fn javascript_member_writes_make_require_targets_uncertain() {
             "Object.assign.call(...prefix, $lib, source);",
             "Object.assign.apply(null, [...prefix, $lib, source]);",
             "Object.assign(Object($lib), source);",
+            "Object.assign.apply(null, {0: $lib, 1: other, length: 2});",
             "Object.assign($lib, other);",
             "Object.assign($lib, {run: replacement});",
             "Object.assign($lib, {[key]: replacement});",
@@ -1205,6 +1209,26 @@ fn javascript_grouped_and_descriptor_writes_compete_with_require() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         let unrelated = "({ read() {} });".repeat(70);
         for write in [
+            "Object.assign.apply(null, {1: {read: patch.read}, length: 2, 0: api})",
+            "Reflect.apply(Object.assign, null, Array.of(api, patch))",
+            "Object.assign(...Array.of(api, patch))",
+            "Object.assign.apply(null, [api].concat(patch))",
+            "Object.assign.apply(null, [].concat([api], [{read: patch.read}]))",
+            "Object.assign(...Array.of(api ?? {}).concat([], {read: patch.read}))",
+            "Reflect.set.apply(null, {'0': {}, [1]: 'read', 2: patch.read, 3: api, length: 4})",
+            "Object.assign(api ?? {}, patch)",
+            "Object.assign(new Object(api), patch)",
+            "Object.assign.apply(null, [flag ? api : {}, patch])",
+            "Object.assign.bind(null, api || {})(patch)",
+            "Reflect.apply(Object.assign, null, [maybe ?? api, patch])",
+            "Reflect.set({}, 'read', patch.read, flag && api)",
+            "Object.assign((tmp = api), {read: patch.read})",
+            "Object.assign((tmp ||= api), {read: patch.read})",
+            "Object.assign(flag ? {} : (0, api), {}).read = patch.read",
+            "(flag ? Object(api) : {})['read'] = patch.read",
+            "(flag && api || {}).read = patch.read",
+            "(tmp ??= api).read = patch.read",
+            "(new globalThis.Object(api) ?? {}).read = patch.read",
             "(0, Object.assign(api, {})).read = patch.read",
             "Object.assign.apply(...prefix, [], [api, patch])",
             "Reflect.apply(Object.assign, ...prefix, [], [api, patch])",
@@ -1288,6 +1312,54 @@ patch.read();"
             }
             assert!(
                 matches!(index.lookup(p, 6, 7), Answer::Jump {target,..} if target.path == "patch.js")
+            );
+        }
+    }
+}
+
+#[test]
+fn javascript_only_objects_returned_by_the_expression_compete() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for target in ["flag ? a : b", "a || b", "a ?? b", "(flag && a) || b"] {
+            let src = format!(
+                "const a = require('./first');
+const b = require('./second');
+const flag = require('./control');
+Object.assign({target}, {{read: fn}});
+({target}).write = fn;
+Object.assign((flag, a), {{keep: fn}});
+(flag && b).keep = fn;
+Object.assign(flag.cache ?? {{}}, source);
+Object.assign.apply(null, {{1: flag, 0: {{}}, length: 2}});
+Object.assign.apply(null, {{0: flag, 1: source, length: 1}});
+Object.assign(...Array.of({{}}, flag));
+Object.assign.apply(null, [{{}}].concat(flag));
+Object.assign.apply(null, other.concat(flag, source));
+a.read(); b.read(); flag.read();
+a.write(); b.write(); flag.write();
+flag.keep();"
+            );
+            let module = "exports.read = fn; exports.write = fn; exports.keep = fn;";
+            let index = with_files(&[
+                (p, &src),
+                ("first.js", module),
+                ("second.js", module),
+                ("control.js", module),
+            ]);
+            for (line, second, control) in [(14, 13, 26), (15, 14, 28)] {
+                for column in [3, second] {
+                    let answer = index.lookup(p, line, column);
+                    assert!(
+                        matches!(answer, Answer::Matches { .. }),
+                        "{p} {target}: {answer:?}"
+                    );
+                }
+                assert!(
+                    matches!(index.lookup(p, line, control), Answer::Jump {target,..} if target.path == "control.js")
+                );
+            }
+            assert!(
+                matches!(index.lookup(p, 16, 6), Answer::Jump {target,..} if target.path == "control.js")
             );
         }
     }
