@@ -91,7 +91,7 @@ export function agents(
   explorer: () => ExplorerActions | undefined,
   locations: Locations,
   stopSearch: () => void,
-  change: (shot: Comparison, target?: Target) => Promise<void>,
+  change: (action: ShowAction, target?: Target) => Promise<void>,
   fail: (e: unknown) => void,
 ) {
   const requested = /^#view=(vw_[a-f0-9]{32})$/.exec(location.hash)?.[1];
@@ -270,7 +270,7 @@ export function agents(
     if (single && action.opening && openingJumpCancelled) return;
     if (single || !same(snapshot(), action.snapshot)) {
       const target = single ? list[0].target : undefined;
-      await change(action.snapshot, target);
+      await change(action, target);
       if (!same(action.snapshot, snapshot())) return;
       // A reader can cancel the jump without leaving the snapshot or even the file.
       if (target && currentTarget()?.checked?.id !== target.checked?.id) return;

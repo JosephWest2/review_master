@@ -846,6 +846,152 @@ async function lostReport(page, agent, mcp, repo, view) {
   }
 }
 
+// Start in an already registered window. Hold the comparison load, then
+// queue an inherited comparison and an explicit change behind it.
+async function inFlightShows(page, agent, mcp, review, path, scenario) {
+  await page.goto(review.items[0].url);
+  const initial = reported(page, "label 2");
+  await page
+    .locator(".source")
+    .filter({ hasText: /^label 2$/ })
+    .first()
+    .hover();
+  const { view, context: start } = (await initial).request().postDataJSON();
+  const handle = { review_id: review.review_id, view };
+  const cancel = scenario.startsWith("cancel");
+  const unavailable = scenario === "unavailable";
+  const release = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const resumePoll = Promise.withResolvers();
+  let loads = 0;
+  let lost = false;
+  const load = "**/owner/get_exploration";
+  const state = "**/owner/viewer_state";
+  const events = "**/owner/events";
+  const ack = (seq) =>
+    page.waitForRequest(
+      (r) => r.url().endsWith("/owner/viewer_state") && r.postDataJSON().ack === seq,
+    );
+  try {
+    await page.route(load, async (route) => {
+      loads++;
+      if (loads === 1) await release.promise;
+      if (unavailable && !lost) {
+        return route.fulfill({
+          status: 503,
+          json: { error: { message: "Comparison unavailable" } },
+        });
+      }
+      if (
+        (scenario === "retry" && loads <= 2) ||
+        (scenario === "cancel on reconnect" && loads === 1)
+      )
+        return route.abort("connectionreset");
+      return route.continue();
+    });
+    // Hold reports so we can inspect the first result before the next move.
+    // Lose the first acknowledgement, then lose a reply after delivery.
+    await page.route(state, async (route) => {
+      const { ack } = route.request().postDataJSON();
+      if (ack === 1) await resume.promise;
+      if (ack === 1 && !lost) {
+        lost = true;
+        return route.abort("connectionreset");
+      }
+      if (ack === 2) {
+        await route.fetch();
+        return route.abort("connectionreset");
+      }
+      return route.continue();
+    });
+    const loading = page.waitForRequest(load);
+    const first = agent("show", {
+      ...handle,
+      compare: "none",
+      locations: [{ path, lines: [9, 9], quote: "label 5\n", reason: "Read five" }],
+      files: { include: "labels" },
+    });
+    assert.equal(first.locations[0].status, "found");
+    await loading;
+    const inherited = mcp("show", { ...handle, files: { exclude: "never" } });
+    assert.deepEqual(inherited.snapshot, first.snapshot);
+    const next = mcp("show", {
+      ...handle,
+      at: "HEAD",
+      compare: "base",
+      locations: [{ path, lines: [11, 11], quote: "label 7\n", reason: "Read seven" }],
+      files: { contains: "label" },
+    });
+    assert.equal(next.locations[0].status, "found");
+    assert.notDeepEqual(next.snapshot, first.snapshot);
+    const firstAck = ack(1);
+    if (scenario === "cancel on reconnect") {
+      const reconnect = page.waitForRequest(events);
+      await page.route(events, async (route) => {
+        await resumePoll.promise;
+        return route.continue();
+      });
+      release.resolve();
+      await reconnect;
+    }
+    if (cancel) {
+      const picked = reported(page, "row 1");
+      await page
+        .getByRole("treeitem")
+        .filter({ hasText: "selection-additions.txt" })
+        .first()
+        .click();
+      await picked;
+    }
+    release.resolve();
+    resumePoll.resolve();
+    const { context } = (await firstAck).postDataJSON();
+    if (cancel || unavailable) {
+      assert.deepEqual(context.snapshot, start.snapshot);
+      assert.deepEqual(context.files, {});
+      assert.equal(context.target.text, cancel ? "row 1" : "label 2");
+      assert.equal(await page.locator(".agentBanner, .code .range").count(), 0);
+      assert.equal(loads, cancel ? 1 : 4);
+      if (unavailable) await page.getByText("Comparison unavailable").waitFor();
+    } else {
+      assert.deepEqual(context.snapshot, first.snapshot);
+      assert.deepEqual(context.files, { include: "labels" });
+      await page.locator(".agentBanner").getByText("Read five").waitFor();
+      await page
+        .locator(".row.active .source")
+        .filter({ hasText: /^label 5$/ })
+        .waitFor();
+      assert.equal(loads, 3);
+    }
+    const secondAck = ack(2);
+    resume.resolve();
+    const second = (await secondAck).postDataJSON().context;
+    assert.deepEqual(second.snapshot, inherited.snapshot);
+    assert.deepEqual(second.files, { ...context.files, exclude: "never" });
+    await page.waitForResponse((r) => {
+      if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+      const { ack, context } = r.request().postDataJSON();
+      return ack === 3 && context.target?.text === "label 7";
+    });
+    await page.locator(".agentBanner").getByText("Read seven").waitFor();
+    await page
+      .locator(".row.active .source")
+      .filter({ hasText: /^label 7$/ })
+      .waitFor();
+    for (const c of [agent("context", handle), mcp("get_context", handle)]) {
+      assert.deepEqual(c.snapshot, next.snapshot);
+      assert.equal(c.target.line, 11);
+      assert.equal(c.target.text, "label 7");
+      assert.deepEqual(c.files, { ...second.files, contains: "label" });
+    }
+  } finally {
+    release.resolve();
+    resume.resolve();
+    resumePoll.resolve();
+    for (const route of [load, state, events]) await page.unroute(route);
+  }
+}
+
 // Start a second, independently paired browser. Drop a response carrying a
 // command to exercise delivery from the last acknowledgement on reconnect.
 export async function viewerWindows(browser, first, root, env, rvw, { agent, path, review }) {
@@ -908,6 +1054,9 @@ export async function viewerWindows(browser, first, root, env, rvw, { agent, pat
     await lostReport(second, agent, mcp, repo, pending.view);
     agent("annotate", { review_id, set: "Separate", clear: true });
     await second.locator(".code .annotation").waitFor({ state: "hidden" });
+    for (const scenario of ["cancel", "retry", "cancel on reconnect", "unavailable"]) {
+      await inFlightShows(second, agent, mcp, review, path, scenario);
+    }
   } finally {
     await second.close();
   }

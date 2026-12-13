@@ -233,7 +233,17 @@ impl Api {
             if input["active"] == true {
                 w.used = w.seen;
             }
+            // A file choice can cancel a comparison change while the reader
+            // stays on its source. Start the next command there, keeping the
+            // destination and quotes it was checked against.
+            let stayed = w
+                .queue
+                .front()
+                .is_some_and(|v| v["seq"] == ack && v["from"] == *shot && v["snapshot"] != *shot);
             w.queue.retain(|v| v["seq"].as_u64().unwrap() > ack);
+            if stayed && let Some(next) = w.queue.front_mut() {
+                Arc::make_mut(next)["from"] = shot.clone();
+            }
             // An explicit navigation wins over commands in flight for an old snapshot.
             if w.queue
                 .front()

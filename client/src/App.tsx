@@ -20,6 +20,7 @@ import {
   type Entry,
   type Inbox,
   type Item,
+  OwnerError,
   removeItem,
   request,
   type View,
@@ -328,7 +329,17 @@ export function App() {
       );
     else changeSnapshot(submitted);
   }
-  async function open(route: Partial<Place>, replace = false, restore = false) {
+  let interrupted: { seq: number; id: number; failures: number } | undefined;
+  async function open(
+    route: Partial<Place>,
+    mode?: "replace" | "restore" | { show: number },
+  ) {
+    const restore = mode === "restore";
+    const replace = restore || mode === "replace";
+    const seq = typeof mode === "object" ? mode.show : undefined;
+    const retry = interrupted?.seq === seq ? interrupted : undefined;
+    // A file choice during reconnect cancels only the interrupted command.
+    if (retry && retry.id !== navigation) return;
     const id = ++navigation;
     if (!route.review_id && !route.exploration_id) {
       setLauncher(true);
@@ -462,6 +473,18 @@ export function App() {
       }
     } catch (error) {
       if (navigation === id) {
+        // Leave the show unacknowledged. The event stream backs off and
+        // redelivers it. Bound attempts if only this load keeps failing.
+        const failures = (retry?.failures ?? 0) + 1;
+        if (
+          seq !== undefined &&
+          failures <= 3 &&
+          (error instanceof TypeError ||
+            (error instanceof OwnerError && error.status >= 500))
+        ) {
+          interrupted = { seq, id, failures };
+          throw error;
+        }
         fail(error);
         if (!view()) setLauncher(true);
       }
@@ -476,7 +499,10 @@ export function App() {
       fail(e);
     }
   }
-  function changeSnapshot(next: Comparison, replace = false) {
+  function changeSnapshot(
+    next: Comparison,
+    mode?: "replace" | { show: number },
+  ) {
     const here = place();
     if (!here) return;
     // The checked range belongs to the history entry where it was
@@ -491,7 +517,7 @@ export function App() {
         target,
         position: viewer()?.position() ?? here.position,
       },
-      replace,
+      mode,
     );
   }
   let lastComparison: Comparison | undefined;
@@ -577,7 +603,7 @@ export function App() {
         else
           changeSnapshot(
             { ...from, exploration_id: result.exploration_id },
-            true,
+            "replace",
           );
       } catch (e) {
         if (!stopped) setWatchError(String(e));
@@ -622,14 +648,14 @@ export function App() {
     explorer,
     locations,
     search.stop,
-    async (shot, target) => {
+    async ({ snapshot: shot, seq }, target) => {
       if (target) {
         setChanges(false);
-        await open({ ...shot, target });
+        await open({ ...shot, target }, { show: seq });
       } else {
         lastScope = scope();
         lastComparison = compared() ? snapshot() : undefined;
-        await changeSnapshot(shot);
+        await changeSnapshot(shot, { show: seq });
       }
     },
     fail,
@@ -877,7 +903,7 @@ export function App() {
     }
     if (!launcher() && view()) dispatch(commands(), e);
   }
-  const back = (e: PopStateEvent) => open(e.state ?? link(), true, true);
+  const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
     narrow.addEventListener("change", resize);
     document.addEventListener("keydown", key);
@@ -885,8 +911,8 @@ export function App() {
     const controller = new AbortController();
     stream(controller.signal, refresh, setting, setOffline, session);
     const start = session.start();
-    if (start) start.then((route) => open(route, true)).catch(fail);
-    else open(history.state ?? link(), true);
+    if (start) start.then((route) => open(route, "replace")).catch(fail);
+    else open(history.state ?? link(), "replace");
     onCleanup(() => {
       controller.abort();
       narrow.removeEventListener("change", resize);
@@ -1236,7 +1262,7 @@ export function App() {
                       onClick={() =>
                         changeSnapshot(
                           { ...snapshot(), exploration_id: pending() },
-                          true,
+                          "replace",
                         )
                       }
                     >

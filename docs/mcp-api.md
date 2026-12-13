@@ -626,14 +626,20 @@ A call can include `view` (`--view`) to keep using the same window. A closed han
 outside the requested repository or review gives an error. A call without a handle opens a
 matching window if necessary. The result then has `opening: true` and a handle that works
 while the window loads. The file and pointer details arrive when the window reports them.
-A window opened by `show` starts on the comparison used to check its locations.
-If you cancel the opening jump, later shows inherit that comparison and apply their
-filter changes to the filters you kept.
-The daemon keeps shows in order until the window acknowledges them. A new window can show
-the first file while a checked location loads. If you choose a file during that time, the
-viewer keeps your choice and skips the pending jump, its reason and its filters.
-A brief disconnect can resume on the same handle. Leaving the snapshot discards undelivered
-moves for it.
+
+The daemon keeps shows in order until the window acknowledges them. A window opened
+by `show` starts on the comparison used to check its locations. It can display the first
+file while a checked location loads. In a new or existing window, choosing a file during
+the load cancels the pending jump, its reason and its filters. If you stay on the same
+snapshot, later shows still open the comparisons their locations were checked against
+and apply their filter changes to the filters you kept. Leaving the snapshot discards
+undelivered moves for it.
+
+A brief disconnect can resume on the same handle. If the connection drops while a
+comparison loads, the viewer retries that show when it reconnects. Choosing a file
+during the interruption still cancels the jump. A lost acknowledgement alone does
+not repeat a move. If the load repeatedly loses its connection or gets a server error,
+the viewer reports the error after three retries and moves on to the next show.
 
 For example, an agent can show a list of places in the window the owner has open.
 
