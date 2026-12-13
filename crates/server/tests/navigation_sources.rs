@@ -704,3 +704,53 @@ int read(int value, int *ptr) {
     assert_scoped(&index, header, 9, "value", 8);
     assert_scoped(&index, header, 10, "value", 7);
 }
+
+#[test]
+fn callable_shadow_ends_before_the_next_condition() {
+    for (start, end) in [
+        ("if (auto Number = read; ", ") {}"),
+        ("for (auto Number = read; ", "; ) { break; }"),
+        ("switch (auto Number = read; ", ") { default: break; }"),
+        ("[&](auto Number) { if (", ") {} }(read);"),
+        ("[&](auto Number = read) { if (", ") {} }(read);"),
+        ("[&, Number = read] { if (", ") {} }();"),
+        ("while (auto Number = read) { if (", ") {} break; }"),
+        ("{ auto (Number) = read; if (", ") {} }"),
+        ("for (auto Number : functions) { if (", ") {} }"),
+        (
+            "try { throw read; } catch (int &(*Number)(int&)) { if (",
+            ") {} }",
+        ),
+        ("{ auto &[Number] = functions; if (", ") {} }"),
+    ] {
+        let source = format!(
+            "using Number = int;
+int& read(int& x) {{ return x; }}
+int run(int *value) {{
+    int &(*functions[])(int&) = {{read}}; int next = 9;
+    {start}Number(*value) = 7{end}
+    if (Number (*value) = &next)
+        return *value;
+    return *value;
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        assert_scoped(&index, &source, 5, "value", 3);
+        assert_scoped(&index, &source, 7, "value", 6);
+        assert_scoped(&index, &source, 8, "value", 3);
+    }
+}
+
+#[test]
+fn callable_prototype_parameter_does_not_hide_a_later_type() {
+    let source = "using Number = int;
+int run(int value, int *ptr) {
+    void invoke(int &(*Number)(int&));
+    if (Number (*value) = ptr)
+        return *value;
+    return value;
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    assert_scoped(&index, source, 5, "value", 4);
+    assert_scoped(&index, source, 6, "value", 2);
+}

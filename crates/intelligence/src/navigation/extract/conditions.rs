@@ -62,6 +62,33 @@ struct Aliases<'a> {
     macros: HashSet<&'a str>,
 }
 
+// A callable in an init-statement hides the type through that statement
+// only. A parameter in a prototype expires with the declaration itself.
+fn shadow_end(parents: &[Node<'_>]) -> Option<usize> {
+    let mut parameter = false;
+    for n in parents.iter().rev().take(256) {
+        match n.kind() {
+            "parameter_declaration" | "optional_parameter_declaration" => parameter = true,
+            "declaration" if parameter => return Some(n.end_byte()),
+            "compound_statement"
+            | "function_definition"
+            | "lambda_expression"
+            | "catch_clause"
+            | "if_statement"
+            | "switch_statement"
+            | "while_statement"
+            | "for_statement"
+            | "for_range_loop"
+            | "namespace_definition"
+            | "field_declaration_list"
+            | "template_declaration"
+            | "translation_unit" => return Some(n.end_byte()),
+            _ => {}
+        }
+    }
+    None
+}
+
 impl<'a> Aliases<'a> {
     fn record(&mut self, token: Node<'_>, parents: &[Node<'_>], source: &'a str) {
         let Some(parent) = parents.last() else { return };
@@ -97,23 +124,25 @@ impl<'a> Aliases<'a> {
             {
                 self.macros.insert(text);
             }
+            ("identifier", "lambda_capture_initializer")
+                if parent.child_by_field_name("left") != Some(token) => {}
             (
                 "identifier",
                 "function_declarator"
                 | "parameter_declaration"
+                | "optional_parameter_declaration"
                 | "init_declarator"
                 | "declaration"
                 | "pointer_declarator"
-                | "reference_declarator",
-            ) if let Some(entries) = self.scopes.get_mut(text) => {
-                if let Some(owner) = parents.iter().rev().take(256).find(|n| {
-                    matches!(
-                        n.kind(),
-                        "compound_statement" | "function_definition" | "translation_unit"
-                    )
-                }) {
-                    entries.push((owner.end_byte(), false));
-                }
+                | "reference_declarator"
+                | "parenthesized_declarator"
+                | "structured_binding_declarator"
+                | "lambda_capture_initializer"
+                | "for_range_loop",
+            ) if let Some(entries) = self.scopes.get_mut(text)
+                && let Some(end) = shadow_end(parents) =>
+            {
+                entries.push((end, false));
             }
             _ => {}
         }
