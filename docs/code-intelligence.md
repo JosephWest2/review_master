@@ -495,10 +495,19 @@ Reopening a namespace sees its earlier declarations and directives. Inline
 and unnamed namespaces make their names visible in the enclosing namespace.
 In `using api::Number`, navigation looks up `api` where the declaration
 appears. Inside an out-of-line definition such as `int detail::Reader::run()`,
-lookup checks local scopes first, then `detail::Reader`, `detail` and its
-parents. This also determines where a local namespace directive
-contributes. The qualifier is resolved at the definition, component by
-component, so a namespace alias or a reopened namespace keeps its identity.
+lookup checks local scopes first, including the function's own template
+parameters, then `detail::Reader`, `detail` and its parents. For example,
+in `template<class Number> int d::run(int *value)`, the type parameter
+hides a function named `Number` in the namespace named by `d`. With
+`template<auto Number>`, the value parameter hides a namespace type.
+A class template's inline methods see class members before the class
+template parameters. Names declared inside a template-template parameter
+stay inside its parameter list. If `api` in `using api::Number` is itself
+a template parameter, navigation keeps both interpretations instead of
+following an outer namespace named `api`. The definition's owner also
+determines where a local namespace directive contributes. Navigation
+resolves the qualifier at the definition, component by component, so a
+namespace alias or a reopened namespace keeps its identity.
 When lookup needs an owner it cannot establish, navigation keeps both
 interpretations. This can happen with a class alias, a template argument,
 a macro in the qualifier or a missing closing brace on the function.

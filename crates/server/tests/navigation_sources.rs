@@ -1505,3 +1505,153 @@ int detail::inner::Reader::run(int *value) {{
         }
     }
 }
+
+#[test]
+fn function_template_parameters_hide_outer_condition_names() {
+    for (near, far, rhs, expected) in [
+        ("class Number", "int& Number(int&);", "&next", 5),
+        ("auto Number", "using Number = int;", "7", 3),
+        ("int& (*Number)(int&)", "using Number = int;", "7", 3),
+    ] {
+        for (declaration, owner) in [
+            ("template<P> int run(int*);", "detail"),
+            ("template<P> int run(int*);", "d"),
+            ("struct R { template<P> int run(int*); };", "d::R"),
+            ("struct R { FAR template<P> int run(int*); };", "detail::R"),
+        ] {
+            let declaration = declaration
+                .replace("<P>", &format!("<{near}>"))
+                .replace("FAR", far);
+            for (start, end) in [("if (", ")"), ("while (", ")"), ("for (; ", "; )")] {
+                let source = format!(
+                    "namespace detail {{ {far} {declaration} }} namespace d = detail;
+template<{near}>
+int {owner}::run(int *value) {{
+    int next = 9;
+    {start}Number(*value) = {rhs}{end}
+        return *value;
+    return *value;
+}}"
+                );
+                for path in ["run.cpp", "run.h"] {
+                    let (index, _) = build(&[(path, source.as_bytes())], Budgets::default());
+                    let lines: Vec<_> = source.lines().collect();
+                    let column = |n: u32| lines[n as usize - 1].find("value").unwrap() as u32 + 1;
+                    for (line, target) in [(5, expected), (6, expected), (7, 3)] {
+                        let answer = index.lookup(path, line, column(line));
+                        assert!(
+                            matches!(&answer, Answer::Jump { target: t, badge: Badge::Scoped }
+                            if (t.path, t.span.line, t.span.columns[0]) == (path, target, column(target))),
+                            "{path} {source} at {line} got {answer:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn condition_template_parameters_stay_in_their_own_scope() {
+    for (outer, template, expected) in [
+        ("int& Number(int&);", "class Number = int", 4),
+        ("using Number = int;", "auto Number = identity", 3),
+        ("int& Number(int&);", "class Number, auto... Rest", 4),
+        ("using Number = int;", "auto Number, class... Rest", 3),
+        ("int& Number(int&);", "template<int Number> class F", 3),
+        ("using Number = int;", "template<class Number> class F", 4),
+        ("int& Number(int&);", "class T = api::Number", 3),
+        ("using Number = int;", "auto N = api::NumberValue", 4),
+        ("int& Number(int&);", "class Number, class T = Number", 4),
+        ("using Number = int;", "auto Number, auto F = Number", 3),
+    ] {
+        let source = format!(
+            "namespace api {{ using Number = int; constexpr int NumberValue = 1; }}
+int& identity(int&); {outer}
+template<{template}> int run(int value) {{
+    switch (Number(value) = 7) {{
+        case 7: return value;
+    }}
+    return value;
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for line in [4, 5] {
+            assert_scoped(&index, &source, line, "value", expected);
+        }
+        assert_scoped(&index, &source, 7, "value", 3);
+    }
+}
+
+#[test]
+fn dependent_condition_owners_keep_both_interpretations() {
+    for (outer, signature, rhs, end) in [
+        (
+            "namespace api { using Number = int; }",
+            "template<class api> struct R : api { using api::Number; int run(int *value) {",
+            "7",
+            "};",
+        ),
+        (
+            "namespace api { int& Number(int&); }",
+            "template<class api> struct R : api { using typename api::Number; int run(int *value) {",
+            "nullptr",
+            "};",
+        ),
+        (
+            "template<class T> struct R { template<auto F> int run(int*); };",
+            "template<class Number> template<auto F> int R<Number>::run(int *value) {",
+            "nullptr",
+            "",
+        ),
+        (
+            "template<class T> struct R { template<auto F> int run(int*); };",
+            "template<class T> template<auto Number> int R<T>::run(int *value) {",
+            "7",
+            "",
+        ),
+    ] {
+        let source = format!(
+            "{outer}
+{signature}
+    if (Number(*value) = {rhs})
+        return *value;
+    return *value;
+}}{end}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        let answer = index.lookup("run.h", 4, 17);
+        assert!(
+            matches!(&answer, Answer::Matches { targets, .. }
+            if [2, 3].iter().all(|line| targets.iter().any(|t| t.span.line == *line))),
+            "{source} got {answer:?}"
+        );
+        assert_scoped(&index, &source, 5, "value", 2);
+    }
+}
+
+#[test]
+fn a_lambda_in_a_fold_sees_the_enclosing_parameter_pack() {
+    for (kind, far, rhs, expected) in [
+        ("class", "int& Number(int&);", "&next", 6),
+        ("auto", "using Number = int;", "7", 3),
+    ] {
+        let source = format!(
+            "namespace detail {{ {far} template<{kind}... Number> int run(int*); }}
+template<{kind}... Number>
+int detail::run(int *value) {{
+    return ([&] {{
+        int next = 7;
+        if (Number(*value) = {rhs})
+            return *value;
+        return *value;
+    }}(), ...);
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for line in [6, 7] {
+            assert_scoped(&index, &source, line, "value", expected);
+        }
+        assert_scoped(&index, &source, 8, "value", 3);
+    }
+}

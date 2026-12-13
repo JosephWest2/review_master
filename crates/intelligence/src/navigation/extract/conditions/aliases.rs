@@ -74,7 +74,10 @@ fn scope(parents: &[Node<'_>]) -> Option<usize> {
     let mut parameter = false;
     for n in parents.iter().rev().take(256) {
         match n.kind() {
-            "parameter_declaration" | "optional_parameter_declaration" => parameter = true,
+            "parameter_declaration"
+            | "optional_parameter_declaration"
+            | "variadic_parameter_declaration" => parameter = true,
+            "template_template_parameter_declaration" if parameter => return Some(n.id()),
             "declaration" | "field_declaration" if parameter => return Some(n.id()),
             "compound_statement"
             | "function_definition"
@@ -105,14 +108,26 @@ impl<'a> Aliases<'a> {
     }
 
     // The definition's qualifier supplies the scopes missing from the syntax
-    // tree. Keep the function itself in the local search for its parameters.
-    fn lexical_scope(&self, parents: &[Node<'_>]) -> Option<(usize, usize)> {
-        for (i, n) in parents.iter().enumerate().rev().take(256) {
+    // tree. Search the function and its template heads before the owner.
+    // An unresolved qualifier (e.g. Reader<T>) can hide class members,
+    // so keep only the function and scopes inside it in that case.
+    fn lexical_scope(&self, parents: &[Node<'_>]) -> Option<(usize, Option<usize>)> {
+        if parents.len() > 256 {
+            return None;
+        }
+        for (i, n) in parents.iter().enumerate().rev() {
             if let Some(owner) = self.definitions.get(&n.id()) {
-                return Some((i + 1, (*owner)?));
+                let mut start = i;
+                while owner.is_some()
+                    && start > 0
+                    && parents[start - 1].kind() == "template_declaration"
+                {
+                    start -= 1;
+                }
+                return Some((start, *owner));
             }
             if matches!(n.kind(), "namespace_definition" | "translation_unit") {
-                return Some((i + 1, self.canonical(n.id())));
+                return Some((i + 1, Some(self.canonical(n.id()))));
             }
         }
         None
@@ -285,12 +300,24 @@ impl<'a> Aliases<'a> {
             parents.first()?.id()
         } else {
             let (start, scope) = self.lexical_scope(parents)?;
+            let scope = scope?;
             parents[start..]
                 .iter()
                 .rev()
-                .map(Node::id)
-                .chain(self.chain(scope))
-                .find_map(|id| member(id, first, Some(scope)))??
+                .find_map(|node| {
+                    // A dependent qualifier cannot be resolved by following
+                    // a same-named namespace outside the template.
+                    if matches!(node.kind(), "template_declaration" | "lambda_expression")
+                        && self.names.contains_key(&(node.id(), first))
+                    {
+                        return Some(None);
+                    }
+                    member(node.id(), first, Some(scope))
+                })
+                .or_else(|| {
+                    self.chain(scope)
+                        .find_map(|id| member(id, first, Some(scope)))
+                })??
         };
         for (i, name) in components.enumerate() {
             if i >= 256 || name.is_empty() {
@@ -304,7 +331,7 @@ impl<'a> Aliases<'a> {
     // A namespace directive survives reopening, but contributes only inside
     // its origin. A block directive also expires at the closing brace.
     fn directive(&mut self, parents: &[Node<'_>], start: usize, target: Option<usize>) {
-        let Some((_, origin)) = self.lexical_scope(parents) else {
+        let Some((_, Some(origin))) = self.lexical_scope(parents) else {
             return;
         };
         let Some(end) = parents.iter().rev().find(|n| {
@@ -391,7 +418,7 @@ impl<'a> Aliases<'a> {
             && enclosing.len() <= 256
         {
             if owner.kind() == "namespace_definition" {
-                if let Some((_, outer)) = self.lexical_scope(enclosing) {
+                if let Some((_, Some(outer))) = self.lexical_scope(enclosing) {
                     self.record_namespace(*owner, outer, source);
                 }
                 return;
@@ -505,6 +532,7 @@ impl<'a> Aliases<'a> {
                     | "parenthesized_declarator"
                     | "function_declarator"
                     | "array_declarator"
+                    | "variadic_declarator"
                     | "structured_binding_declarator"
                     | "qualified_identifier"
                     | "ERROR"
@@ -534,12 +562,15 @@ impl<'a> Aliases<'a> {
             | "variadic_type_parameter_declaration"
             | "optional_type_parameter_declaration"
                 if token.kind() == "type_identifier"
-                    && decl.child_by_field_name("default_type") != Some(token) =>
+                    && (decl.kind() != "optional_type_parameter_declaration"
+                        || decl.child_by_field_name("name") == Some(token)) =>
             {
-                if let Some(template) = enclosing
-                    .iter()
+                // Parameters inside a template-template parameter end at
+                // its own list, even when the outer template uses the name.
+                if let Some([template, _]) = enclosing
+                    .windows(2)
                     .rev()
-                    .find(|n| n.kind() == "template_declaration")
+                    .find(|pair| pair[1].kind() == "template_parameter_list")
                 {
                     self.names
                         .entry((template.id(), text))
@@ -589,6 +620,7 @@ impl<'a> Aliases<'a> {
             "init_declarator"
             | "parameter_declaration"
             | "optional_parameter_declaration"
+            | "variadic_parameter_declaration"
             | "for_range_loop"
             | "declaration"
             | "field_declaration"
@@ -718,22 +750,17 @@ impl<'a> Aliases<'a> {
         ) {
             return Evidence::Type;
         }
-        for n in parents.iter().rev().take(256) {
-            if matches!(n.kind(), "namespace_definition" | "translation_unit") {
-                return self
-                    .owner_lookup(self.canonical(n.id()), name, pos)
-                    .unwrap_or(Evidence::Unknown);
-            }
+        let Some((start, owner)) = self.lexical_scope(parents) else {
+            return Evidence::Unknown;
+        };
+        for n in parents[start..].iter().rev() {
             let at = if class(n.kind()) { usize::MAX } else { pos };
             if let Some(result) = self.lookup(n.id(), name, at) {
                 return result;
             }
-            if let Some(owner) = self.definitions.get(&n.id()) {
-                return owner
-                    .and_then(|id| self.owner_lookup(id, name, pos))
-                    .unwrap_or(Evidence::Unknown);
-            }
         }
-        Evidence::Unknown
+        owner
+            .and_then(|id| self.owner_lookup(id, name, pos))
+            .unwrap_or(Evidence::Unknown)
     }
 }
