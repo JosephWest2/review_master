@@ -471,8 +471,7 @@ impl Site<'_, '_, '_> {
         if matches!(kind, Kind::Parameter | Kind::Label) {
             return None;
         }
-        let declaration = self.ancestors[i].node;
-        let mut node = declaration;
+        let mut node = self.ancestors[i].node;
         let source = self.source;
         if self.grammar == Grammar::Python
             && matches!(node.kind(), "function_definition" | "class_definition")
@@ -480,12 +479,17 @@ impl Site<'_, '_, '_> {
         {
             return Some(text);
         }
-        // A decorator, export or template can enclose the declaration.
+        let mut export = None;
         for edge in self.ancestors[..i].iter().rev() {
+            // Start inside the export. Comments, gaps and decorators can
+            // occur on either side of the export and default keywords.
+            if edge.node.kind() == "export_statement" {
+                export = Some(edge.node);
+                break;
+            }
             if !matches!(
                 edge.node.kind(),
                 "decorated_definition"
-                    | "export_statement"
                     | "lexical_declaration"
                     | "variable_declaration"
                     | "field_declaration"
@@ -512,13 +516,8 @@ impl Site<'_, '_, '_> {
             }
             node = edge.node;
         }
-        let root = node;
-        // Decorators before export belong to the export statement. Those
-        // after export belong to the class. Walk back from the class token
-        // through both prefixes, checking the gaps around each keyword.
-        let exported_class =
-            root.kind() == "export_statement" && declaration.kind() == "class_declaration";
-        node = declaration_start(if exported_class { declaration } else { root })?;
+        let root = export.unwrap_or(node);
+        node = declaration_start(node)?;
         // The C++ retry blanks the typedef keyword. Check adjacency in the
         // saved source and skip any comments inside that declaration.
         let mut typedef = self
@@ -540,7 +539,7 @@ impl Site<'_, '_, '_> {
                 node = node.parent()?;
                 continue;
             }
-            let in_export = exported_class && node.parent() == Some(root);
+            let in_export = export.is_some() && node.parent() == export;
             let prev = if in_export {
                 node.prev_sibling()
             } else {

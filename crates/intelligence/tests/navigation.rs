@@ -1906,6 +1906,29 @@ fn documentation_across_exported_class_decorators() {
 }
 
 #[test]
+fn documentation_across_exported_functions() {
+    for path in ["x.ts", "x.tsx", "x.js", "x.jsx"] {
+        for kind in ["function", "async function", "function*", "async function*"] {
+            for (prefix, expected) in [
+                ("export default", Some("Outer.")),
+                ("export default\n", Some("Outer.")),
+                ("export default\n\n", None),
+                ("export default\n/** Nearest. */\n", Some("Nearest.")),
+                ("export default\n// Nearest.\n", Some("Nearest.")),
+                ("export default // trailing\n", None),
+                ("export default\n/* prettier-ignore */\n", Some("Outer.")),
+                ("export /* trailing */ ", None),
+            ] {
+                let source = format!(
+                    "/** Outer. */\n{prefix} {kind} read() {{ return 5; }}\nconst due = read();"
+                );
+                check_documentation(&[(path, &source, expected)]);
+            }
+        }
+    }
+}
+
+#[test]
 fn documentation_between_exported_class_decorators() {
     for path in ["x.ts", "x.tsx", "x.js", "x.jsx"] {
         for (gap, expected) in [
