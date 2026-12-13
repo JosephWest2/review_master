@@ -574,7 +574,9 @@ lines of code never move apart to make room.
 The marks strip at the right edge shows the same markers for the whole file, zoomed out, so you
 can see that a file has annotations or comments without scrolling through it. Each kind has its
 own colour: annotations purple, comments yellow, questions another colour. Clicking a mark in the
-strip goes to its line. There is no separate list of the threads or annotations in a file.
+strip targets its line on the marked side, even when both sides share a row in unified view.
+Closing the box leaves that target in place. There is no separate list of the threads or
+annotations in a file.
 
 An agent's location list opens below the code without moving the reader. `F8` and `Shift-F8`
 step through verified places. A tour adds the current stop's narration beside the code.

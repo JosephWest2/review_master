@@ -69,8 +69,9 @@ export function renderCode(
   let previousTop: number | undefined;
   let travel = 0,
     lastMove = 0;
-  let pinned = true;
-  let chooseSide = false;
+  let pinned: "jump" | "marker" | "change" | false = restored?.marker
+    ? "marker"
+    : "jump";
   let nameTarget = false;
   let origin: typeof pointer;
   const rail = strip(marks, page, jump);
@@ -80,7 +81,7 @@ export function renderCode(
     rows,
     lines,
     split,
-    jump,
+    (row, side) => jump(row, side, "marker"),
     options.fail,
     signal,
   );
@@ -142,6 +143,7 @@ export function renderCode(
               column,
               offset: top - heights.top(active),
               headLine: current?.head?.line,
+              marker: pinned === "marker",
             }
           : undefined,
       };
@@ -149,7 +151,9 @@ export function renderCode(
   function context(refresh: () => void) {
     const visibleLines: Partial<Record<Side, [number, number]>> = {};
     const bottom = heights.row(host.scrollTop + host.clientHeight - 1);
+    let incomplete = false;
     for (let i = heights.row(host.scrollTop); i <= bottom; i++) {
+      if (!lines.has(i)) incomplete = true;
       const row = rows.data.get(i);
       for (const which of ["head", "base"] as const) {
         const line = row?.[which]?.line;
@@ -166,15 +170,17 @@ export function renderCode(
         ? fetching
         : selectionContext(rows, page, selection)
       : null;
-    if (range instanceof Promise) {
-      // Re-sample the live viewer after loading. Never send captured state
-      // or hold up an acknowledgement while waiting for a selection.
-      range
+    // The viewport can be incomplete even without a selection. load()
+    // draws first, then we schedule a fresh sample of the live viewer.
+    function refreshAfter(pending: Promise<unknown>) {
+      pending
         .then(() => {
           if (!signal.aborted) refresh();
         })
         .catch(() => {}); // A later report can retry a missing page.
     }
+    if (incomplete && fetching && range !== fetching) refreshAfter(fetching);
+    if (range instanceof Promise) refreshAfter(range);
     return {
       visible: visibleLines,
       target: t
@@ -223,8 +229,8 @@ export function renderCode(
       };
   }
   function inferSide() {
-    if (pinned && chooseSide) return true;
-    if (split) return false;
+    if (pinned === "change") return true;
+    if (split || pinned === "marker") return false;
     // A shared unified row normally targets the head. A verified jump
     // can explicitly target its base copy, including for Shift selection.
     return !(
@@ -251,7 +257,7 @@ export function renderCode(
     // Wait for its row, preserving explicit split choices and Shift anchors.
     if (data && !selection && inferSide()) {
       side = data.head ? "head" : "base";
-      chooseSide = false;
+      if (pinned === "change") pinned = "jump";
     }
     const node = lines.get(active);
     const spoken = data?.[side] ? side : data?.head ? "head" : "base";
@@ -465,16 +471,17 @@ export function renderCode(
       announce();
     }, options.fail);
   }
-  function jump(row: number, which?: Side, extend = false) {
-    pinned = true;
+  function jump(row: number, which?: Side, mode?: "marker" | "extend") {
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
-    if (extend) {
+    if (mode === "extend") {
       const anchor = selection?.anchor ?? { row: active, column: 1, side };
       selectLines(anchor, to);
     } else selection = undefined;
     active = to;
-    chooseSide = which === undefined;
+    // Shift takes its anchor from the previous target. Ordinary movement
+    // carries a side as a hint, whereas a marker identifies an exact cell.
+    pinned = mode === "marker" ? "marker" : which ? "jump" : "change";
     side = selection?.anchor.side ?? which ?? "head";
     column = 1;
     const start = heights.top(active);
@@ -602,7 +609,7 @@ export function renderCode(
       )
         row += direction;
       if (row < 0 || row >= total) return;
-      jump(row, which, true);
+      jump(row, which, "extend");
     } else jump(row, side);
   }
   function moveName(direction: number) {
@@ -668,22 +675,22 @@ export function renderCode(
       {
         name: "Select to start",
         key: "Shift-Home",
-        run: () => jump(0, side, true),
+        run: () => jump(0, side, "extend"),
       },
       {
         name: "Select to end",
         key: "Shift-End",
-        run: () => jump(total - 1, side, true),
+        run: () => jump(total - 1, side, "extend"),
       },
       {
         name: "Select page above",
         key: "Shift-PageUp",
-        run: () => jump(active - pageSize(), side, true),
+        run: () => jump(active - pageSize(), side, "extend"),
       },
       {
         name: "Select page below",
         key: "Shift-PageDown",
-        run: () => jump(active + pageSize(), side, true),
+        run: () => jump(active + pageSize(), side, "extend"),
       },
       { name: "First line", key: "Home", run: () => jump(0, side) },
       { name: "Last line", key: "End", run: () => jump(total - 1, side) },

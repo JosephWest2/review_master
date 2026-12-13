@@ -608,8 +608,10 @@ text. `selection` gives the source `side` used for copying, even when the pointe
 other side. Its `start` and `end` use one-based lines and Unicode scalar columns. The end is
 exclusive, so selecting through the newline on line 5 ends at line 6, column 1. With
 `whole: true`, both line numbers are inclusive and both columns are 1. This includes the
-last line ending if present. Absent targets and selections are null. While a selection
-boundary loads, the viewer reports a null selection and updates it when ready.
+last line ending if present. Absent targets and selections are null. While rows load,
+the viewer reports the visible lines it has and a null target or selection if the
+corresponding row or selection boundary is missing. It updates the current view as
+the rows arrive.
 The viewer marks code locally as the pointer moves. It reports the new target
 and visible lines after 100 ms of quiet, so a call during movement can still see the previous
 position. Switching files and acknowledging a `show` do not wait for the pointer to stop.

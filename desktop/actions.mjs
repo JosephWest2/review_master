@@ -47,6 +47,15 @@ async function report(page, action, ready = () => true) {
   await sent;
 }
 
+function reported(page, text) {
+  return page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.ok() &&
+      r.request().postDataJSON().context.target?.text === text,
+  );
+}
+
 async function settledTarget(page, code) {
   const reports = [];
   const record = (r) => {
@@ -272,7 +281,7 @@ export async function viewerActions(
     agent("annotate", { ...notes, notes: [far] });
     await strip.waitFor();
     const pattern = "**/owner/file_rows";
-    let held;
+    let held, loaded;
     const delay = (route) => {
       if (route.request().postDataJSON().offset > 4000) held = route;
       else return route.continue();
@@ -288,11 +297,20 @@ export async function viewerActions(
       assert.ok(held);
       await press("Escape");
       await page.locator(".annotationBox").waitFor({ state: "detached" });
+      // Let the last input report settle while the viewport is still empty.
+      await page.waitForTimeout(200);
+      assert.equal(agent("context", target).target, null);
+      loaded = reported(page, far.quote);
     } finally {
       await held?.continue();
       await page.unroute(pattern, delay);
     }
+    await loaded;
     await row(far.quote).waitFor();
+    for (const c of [agent("context", target), mcp("get_context", target)]) {
+      assert.equal(c.target.line, 4500);
+      assert.ok(c.visible.head[0] <= 4500 && c.visible.head[1] >= 4500);
+    }
     assert.equal(await page.locator(".annotationBox").count(), 0);
     await strip.click();
     await page.locator(".annotationBox").getByText(far.body).waitFor();
@@ -349,7 +367,7 @@ export async function viewerActions(
 
 export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   const { repo, run, mcp } = tools(root, env, rvw);
-  const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
+  const write = (text) => writeFileSync(join(repo, path), `${text}\nshared line\nnext line\n`);
   write("earlier version");
   const { review_id, url } = agent("submit", {
     repo,
@@ -373,6 +391,14 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   const earlier = source("earlier version");
   const compare = page.getByRole("button", { name: "Compare with", exact: true });
   const { view } = mcp("show", { review_id, compare: 1 });
+  const press = (key) => page.keyboard.press(key);
+  async function comment(body) {
+    await press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(body);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  }
   async function commentOnEarlier(head) {
     await source(head).waitFor();
     await earlier.waitFor();
@@ -382,13 +408,33 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
     assert.equal(context.compare, 1);
     assert.equal(context.snapshot.base_revision, 1);
     await earlier.hover();
-    await page.keyboard.press("c");
-    const field = page.locator(".blurb textarea");
-    await field.fill(head);
-    await field.press("Control+Enter");
-    await field.waitFor({ state: "detached" });
+    await comment(head);
   }
   await commentOnEarlier("submitted version");
+  // A strip jump has its own side even without a checked range in the file.
+  const shared = { path, side: "base", lines: [2, 2], quote: "shared line", body: "Shared base" };
+  agent("annotate", { review_id, view, set: "Shared", notes: [shared] });
+  const marked = reported(page, shared.quote);
+  await page.locator(".threadMarks .annotation").click();
+  await marked;
+  await page.locator(".annotationBox").getByText(shared.body).waitFor();
+  await press("Escape");
+  const destination = { review_id, view };
+  for (const c of [agent("context", destination), mcp("get_context", destination)]) {
+    assert.equal(c.target.side, "base");
+    assert.equal(c.target.line, 2);
+  }
+  await comment("From the strip");
+  await press("y");
+  await page
+    .locator('.code.wrap .row.active[data-active="base"]')
+    .filter({ hasText: shared.quote })
+    .waitFor();
+  await press("y");
+  await page.locator(".code:not(.wrap) .row.active").waitFor();
+  await press("ArrowDown");
+  await page.locator('.row.active[data-active="head"]').filter({ hasText: "next line" }).waitFor();
+  agent("annotate", { review_id, view, set: "Shared", clear: true });
   await page.getByRole("button", { name: "Split", exact: true }).click();
   await page.locator(".code.split .source").first().waitFor();
   await report(
@@ -398,7 +444,6 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   );
   await page.mouse.move(5, 5);
   const base = { path, lines: [1, 1], side: "base", quote: "earlier version" };
-  const press = (key) => page.keyboard.press(key);
   const range = (text) => page.locator(".code .range").filter({ hasText: text });
   const narration = page.locator(".narration");
   async function checkBase() {
@@ -406,20 +451,9 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
     const { target } = agent("context", { review_id, view });
     assert.equal(target.side, "base");
     assert.equal(target.text, base.quote);
-    await press("c");
-    const field = page.locator(".blurb textarea");
-    await field.fill("From the checked side");
-    await field.press("Control+Enter");
-    await field.waitFor({ state: "detached" });
+    await comment("From the checked side");
   }
-  const reported = (text) =>
-    page.waitForResponse(
-      (r) =>
-        r.url().endsWith("/owner/viewer_state") &&
-        r.ok() &&
-        r.request().postDataJSON().context.target?.text === text,
-    );
-  const sent = reported(base.quote);
+  const sent = reported(page, base.quote);
   mcp("show", { review_id, view, locations: [base] });
   await sent;
   await checkBase();
@@ -453,13 +487,13 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await press("F8");
   await range("submitted version").waitFor();
   await page.getByRole("button", { name: "At", exact: true }).click();
-  const live = reported("live version");
+  const live = reported(page, "live version");
   await page.locator(".picker .choices button").filter({ hasText: "Working tree" }).click();
   await source("live version").waitFor();
   await live;
   assert.equal(await page.locator(".code .range").count(), 0);
   assert.equal(await narration.count(), 0);
-  const restored = reported("submitted version");
+  const restored = reported(page, "submitted version");
   await press("Alt+ArrowLeft");
   await range("submitted version").waitFor();
   await narration.getByText("Updated label").waitFor();
@@ -469,11 +503,17 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
     .map((e) => e.thread);
-  assert.equal(threads.length, 4);
-  for (const thread of threads) {
+  assert.equal(threads.length, 5);
+  for (const [index, thread] of threads.entries()) {
+    const expected = index === 1 ? shared : base;
     assert.equal(thread.revision, 1);
-    assert.equal(thread.original.quote, "earlier version");
-    assert.deepEqual(thread.original.data, { path, side: "head", lines: [1, 1], columns: null });
+    assert.equal(thread.original.quote, expected.quote);
+    assert.deepEqual(thread.original.data, {
+      path,
+      side: "head",
+      lines: expected.lines,
+      columns: null,
+    });
   }
   agent("withdraw", { review_id });
 }
