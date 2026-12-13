@@ -209,6 +209,41 @@ fn assert_scoped(index: &Index, header: &str, line: usize, name: &str, expected:
 }
 
 #[test]
+fn requires_parameters_end_with_the_requirement_body() {
+    let source = "template<class T>
+bool test(long value) {
+    constexpr bool ok = requires(decltype(value) first,
+                                 T value,
+                                 decltype(value) last) {
+        sizeof(value);
+        requires (sizeof(value) == sizeof(int));
+    };
+    return ok && value > 0;
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, expected) in [(3, 2), (5, 4), (6, 4), (7, 4), (9, 2)] {
+        assert_scoped(&index, source, line, "value", expected);
+    }
+}
+
+#[test]
+fn nested_requires_parameters_shadow_only_their_own_requirements() {
+    let source = "long value;
+template<class T>
+requires requires(T value) {
+    requires requires(short value) {
+        sizeof(value);
+    };
+    sizeof(value);
+}
+int read() { return value; }";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, expected) in [(5, 4), (7, 3), (9, 1)] {
+        assert_scoped(&index, source, line, "value", expected);
+    }
+}
+
+#[test]
 fn header_nested_captures_use_the_enclosing_binding_in_each_initializer() {
     let header = "struct Runner {
     int run(int value) {

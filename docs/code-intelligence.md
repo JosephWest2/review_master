@@ -502,7 +502,10 @@ hides a function named `Number` in the namespace named by `d`. With
 `template<auto Number>`, the value parameter hides a namespace type.
 A class template's inline methods see class members before the class
 template parameters. Names declared inside a template-template parameter
-stay inside its parameter list. A parameter, including a defaulted
+stay inside its parameter list. The local parameters in a C++20
+`requires(T value) { ... }` expression are visible in its requirements.
+An outer `value` is visible again after the closing brace.
+A function parameter, including a defaulted
 parameter or pack, is visible after its declarator in later parameters,
 the `noexcept` expression and the trailing return type. In a function
 returning a function pointer, the returned type can also use those

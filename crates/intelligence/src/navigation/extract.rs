@@ -15,6 +15,9 @@ fn cpp_prototype<'t>(mut outer: impl Iterator<Item = Node<'t>>) -> Option<Node<'
     for (i, node) in outer.take(256).enumerate() {
         match node.kind() {
             "function_definition" | "lambda_expression" | "catch_clause" => return None,
+            // Local parameters in requires(T x) { ... } are visible in
+            // the requirements, even outside a function definition.
+            "requires_expression" if i == 0 => return Some(node),
             "function_declarator" | "abstract_function_declarator" if i == 0 => {
                 // Trailing return types and exception specifications still
                 // see this list, up to the end of its own declarator.
