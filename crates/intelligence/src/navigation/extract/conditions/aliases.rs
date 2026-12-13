@@ -9,8 +9,14 @@ pub(super) enum Evidence {
 
 #[derive(Clone, Copy)]
 enum Binding<'a> {
+    Tag,
     Direct(Evidence),
     Import(&'a str),
+}
+
+struct Directive {
+    active: std::ops::Range<usize>,
+    target: Option<usize>,
 }
 
 // Collect before looking up a condition. Within a method the entire class
@@ -22,6 +28,9 @@ pub(super) struct Aliases<'a> {
     enclosing: HashMap<usize, usize>,
     bases: HashMap<usize, Option<&'a str>>,
     methods: HashMap<usize, &'a str>,
+    namespaces: HashMap<(usize, &'a str), Option<usize>>,
+    partial_namespaces: HashSet<usize>,
+    directives: HashMap<usize, Vec<Directive>>,
     macros: HashMap<&'a str, usize>,
 }
 
@@ -60,6 +69,62 @@ fn scope(parents: &[Node<'_>]) -> Option<usize> {
 }
 
 impl<'a> Aliases<'a> {
+    fn namespace(&mut self, scope: usize, name: &'a str, target: Option<usize>) {
+        self.namespaces
+            .entry((scope, name))
+            .and_modify(|previous| {
+                if let Some(id) = previous.take() {
+                    self.partial_namespaces.insert(id);
+                }
+            })
+            .or_insert(target);
+    }
+
+    // A directive is active only in its lexical scope. Its names participate
+    // at the nearest namespace enclosing both the directive and its target,
+    // after local variables, template parameters and class members.
+    fn directive(&mut self, parents: &[Node<'_>], start: usize, target: Option<usize>) {
+        let Some(end) = parents.iter().rev().find(|n| {
+            matches!(
+                n.kind(),
+                "compound_statement" | "namespace_definition" | "translation_unit"
+            )
+        }) else {
+            return;
+        };
+        // Looking into a nominated namespace is a single hop. An import
+        // there may contribute even if its common ancestor is elsewhere.
+        if end.kind() == "namespace_definition" {
+            self.partial_namespaces.insert(end.id());
+        }
+        let mut common = target.and_then(|id| self.enclosing.get(&id)).copied();
+        if target.is_none() {
+            // A missing or qualified owner might already contribute here.
+            common = parents
+                .iter()
+                .rev()
+                .find(|n| n.kind() == "namespace_definition")
+                .map(Node::id);
+        }
+        while let Some(id) = common {
+            if parents.iter().any(|n| n.id() == id) {
+                break;
+            }
+            common = self.enclosing.get(&id).copied();
+        }
+        let owner = common.unwrap_or_else(|| parents[0].id());
+        // Out-of-line methods can look back into their class's namespace.
+        let until = if owner == end.id() {
+            usize::MAX
+        } else {
+            end.end_byte()
+        };
+        self.directives.entry(owner).or_default().push(Directive {
+            active: start..until,
+            target,
+        });
+    }
+
     fn record_owner(&mut self, token: Node<'_>, parents: &[Node<'_>], source: &'a str) {
         let Some(parent) = parents.last() else { return };
         if token.kind() == "{"
@@ -75,6 +140,15 @@ impl<'a> Aliases<'a> {
                 .find(|n| class(n.kind()) || n.kind() == "namespace_definition")
             {
                 self.enclosing.insert(owner.id(), outer.id());
+            }
+            if owner.kind() == "namespace_definition"
+                && enclosing.len() <= 256
+                && let Some(id) = scope(enclosing)
+            {
+                self.namespace(id, &source[name.byte_range()], Some(owner.id()));
+                if owner.child(0).is_some_and(|n| n.kind() == "inline") {
+                    self.directive(enclosing, token.start_byte(), Some(owner.id()));
+                }
             }
             // A short qualifier cannot distinguish two different owners.
             self.owners
@@ -105,6 +179,34 @@ impl<'a> Aliases<'a> {
         }
         let Some(parent) = parents.last() else { return };
         let text = &source[token.byte_range()];
+        if token.kind() == "namespace"
+            && matches!(
+                parent.kind(),
+                "using_declaration" | "namespace_alias_definition"
+            )
+            && parents.len() <= 256
+        {
+            let target = parent
+                .named_children(&mut parent.walk())
+                .filter(|n| !n.is_extra())
+                .last()
+                .and_then(|n| {
+                    parents.iter().rev().find_map(|owner| {
+                        self.namespaces
+                            .get(&(owner.id(), &source[n.byte_range()]))
+                            .copied()
+                    })
+                })
+                .flatten();
+            if parent.kind() == "using_declaration" {
+                self.directive(parents, token.start_byte(), target);
+            } else if let Some(alias) = parent.child_by_field_name("name")
+                && let Some(id) = scope(parents)
+            {
+                self.namespace(id, &source[alias.byte_range()], target);
+            }
+            return;
+        }
         if !matches!(
             token.kind(),
             "identifier" | "field_identifier" | "type_identifier"
@@ -141,11 +243,50 @@ impl<'a> Aliases<'a> {
             return;
         };
         let binding = match decl.kind() {
+            kind if (class(kind) || kind == "enum_specifier")
+                && decl.child_by_field_name("name") == Some(token)
+                && (decl.child_by_field_name("body").is_some()
+                    || enclosing.last().is_some_and(|n| {
+                        matches!(
+                            n.kind(),
+                            "translation_unit" | "compound_statement" | "declaration_list"
+                        ) || (n.kind() == "field_declaration"
+                            && n.child_by_field_name("declarator").is_none())
+                    })) =>
+            {
+                Binding::Tag
+            }
+            "type_parameter_declaration"
+            | "variadic_type_parameter_declaration"
+            | "optional_type_parameter_declaration"
+                if token.kind() == "type_identifier"
+                    && decl.child_by_field_name("default_type") != Some(token) =>
+            {
+                if let Some(template) = enclosing
+                    .iter()
+                    .rev()
+                    .find(|n| n.kind() == "template_declaration")
+                {
+                    self.names
+                        .entry((template.id(), text))
+                        .or_default()
+                        .push((token.start_byte(), Binding::Direct(Evidence::Type)));
+                }
+                return;
+            }
             "alias_declaration" if decl.child_by_field_name("name") == Some(token) => {
                 Binding::Direct(Evidence::Type)
             }
             "type_definition" if decl.child_by_field_name("type") != Some(token) => {
                 Binding::Direct(Evidence::Type)
+            }
+            "using_declaration"
+                if decl
+                    .children(&mut decl.walk())
+                    .take(16)
+                    .any(|c| c.kind() == "namespace") =>
+            {
+                return;
             }
             "using_declaration" => match parent.child_by_field_name("scope") {
                 Some(owner) if !decl.has_error() => Binding::Import(&source[owner.byte_range()]),
@@ -178,15 +319,18 @@ impl<'a> Aliases<'a> {
             }
             _ => return,
         };
-        if let Some(owner) = scope(if decl.kind() == "function_definition" {
-            enclosing
-        } else {
-            parents
-        }) {
-            self.names
-                .entry((owner, text))
-                .or_default()
-                .push((token.start_byte(), binding));
+        if let Some(owner) = scope(
+            if decl.kind() == "function_definition" || matches!(binding, Binding::Tag) {
+                enclosing
+            } else {
+                parents
+            },
+        ) {
+            let entries = self.names.entry((owner, text)).or_default();
+            // A value hides a tag in the same scope, in either order.
+            if entries.is_empty() || !matches!(binding, Binding::Tag) {
+                entries.push((token.start_byte(), binding));
+            }
         }
     }
 
@@ -200,6 +344,7 @@ impl<'a> Aliases<'a> {
                 entries[..end].last().map(|(_, b)| *b)
             });
             let owner = match binding {
+                Some(Binding::Tag) => return Some(Evidence::Type),
                 Some(Binding::Direct(evidence)) => return Some(evidence),
                 Some(Binding::Import(owner)) => {
                     imported = true;
@@ -218,6 +363,37 @@ impl<'a> Aliases<'a> {
             pos = usize::MAX;
         }
         Some(Evidence::Unknown)
+    }
+
+    fn namespace_lookup(&self, id: usize, name: &str, pos: usize) -> Option<Evidence> {
+        let mut result = self.lookup(id, name, pos);
+        let Some(directives) = self.directives.get(&id) else {
+            return result;
+        };
+        for (i, directive) in directives.iter().enumerate() {
+            if directive.active.start >= pos {
+                break;
+            }
+            if i >= 256 {
+                return Some(Evidence::Unknown);
+            }
+            if !directive.active.contains(&pos) {
+                continue;
+            }
+            let Some(target) = directive.target else {
+                return Some(Evidence::Unknown);
+            };
+            if self.partial_namespaces.contains(&target) {
+                return Some(Evidence::Unknown);
+            }
+            if let Some(found) = self.lookup(target, name, pos) {
+                if result.is_some() {
+                    return Some(Evidence::Unknown);
+                }
+                result = Some(found);
+            }
+        }
+        result
     }
 
     pub(super) fn evidence(&self, source: &str, token: Node<'_>, parents: &[Node<'_>]) -> Evidence {
@@ -242,10 +418,10 @@ impl<'a> Aliases<'a> {
         }
         for n in parents.iter().rev().take(256) {
             let at = if class(n.kind()) { usize::MAX } else { pos };
-            if let Some(result) = self.lookup(n.id(), name, at) {
+            if let Some(result) = self.namespace_lookup(n.id(), name, at) {
                 return result;
             }
-            // An earlier block of a reopened namespace can hide an
+            // An earlier block of a partial_namespaces namespace can hide an
             // enclosing alias even if this block has no declaration.
             if n.kind() == "namespace_definition"
                 && let Some(ns) = n.child_by_field_name("name")
@@ -260,7 +436,7 @@ impl<'a> Aliases<'a> {
                 // An out-of-line definition also sees enclosing classes.
                 let mut scope = *id;
                 loop {
-                    if let Some(result) = self.lookup(scope, name, usize::MAX) {
+                    if let Some(result) = self.namespace_lookup(scope, name, pos) {
                         return result;
                     }
                     let Some(outer) = self.enclosing.get(&scope) else {

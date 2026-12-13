@@ -482,9 +482,16 @@ without reporting an error. For `int (*value) = ptr` and similar conditions,
 navigation checks the declarator through comments and parentheses. When
 the same spelling could assign to a call, as in `Number(*value) = ptr`,
 navigation checks whether `Number` names a type or a value. A method sees
-members declared anywhere in its class, including below the method. For
+members declared anywhere in its class, including below the method. A closer
+class, union, enum or template type parameter can hide a callable. A use of
+a type, such as a function's return type, does not declare it again. For
 a `using` declaration, a base class or an out-of-line method, navigation
-checks simple qualifiers with a unique owner in the file. When it cannot
+checks simple qualifiers with a unique owner in the file. A local
+`using namespace` applies from the directive to the end of its block.
+Names from that namespace participate at the nearest namespace enclosing
+both, after closer declarations. Navigation follows simple namespace aliases
+and inline namespaces in the file. A missing, reopened or indirectly imported
+namespace can leave both interpretations possible. When it cannot
 tell whether the condition declares a name, it offers candidates for that
 name. A callable named `Number` hides the alias within its scope. For example,
 a callable declared in an `if` initializer stops hiding the alias when the

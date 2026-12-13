@@ -929,3 +929,150 @@ struct Reader {
     assert_scoped(&index, source, 5, "value", 4);
     assert_scoped(&index, source, 6, "value", 3);
 }
+
+#[test]
+fn condition_type_hides_callable_only_in_its_scope() {
+    for (template, local) in [
+        ("", "struct Number { int n; };"),
+        ("", "class Number {};"),
+        ("", "enum class Number { one };"),
+        ("", "union Number { int n; };"),
+        ("template<class Number>", ""),
+        ("template<typename Number = int>", ""),
+    ] {
+        let source = format!(
+            "using Number = int;
+struct Reader {{
+    int& Number(int&);
+    {template} int run(int *value) {{
+        {local}
+        Number next{{}};
+        if (Number (*value) = &next)
+            return value != nullptr;
+        return *value;
+    }}
+}};"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        assert_scoped(&index, &source, 8, "value", 7);
+        assert_scoped(&index, &source, 9, "value", 4);
+    }
+}
+
+#[test]
+fn condition_namespace_directives_reach_the_enclosing_namespace() {
+    for (prefix, local) in [
+        (
+            "namespace api { int& Number(int&); } using namespace api;",
+            "",
+        ),
+        ("inline namespace api { int& Number(int&); }", ""),
+        (
+            "namespace api { int& Number(int&); } namespace a = api;",
+            "using namespace a;",
+        ),
+        (
+            "namespace api { int& Number(int&); }",
+            "using namespace api;",
+        ),
+    ] {
+        let source = format!(
+            "using Number = int;
+namespace detail {{
+    {prefix}
+    int run(int *value) {{
+        {local}
+        if (Number(*value) = 7)
+            return *value;
+        return *value;
+    }}
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for line in [6, 7, 8] {
+            assert_scoped(&index, &source, line, "value", 4);
+        }
+    }
+}
+
+#[test]
+fn block_type_and_namespace_directive_expire_before_the_next_condition() {
+    for local in ["struct Number {};", "using namespace api;"] {
+        let source = format!(
+            "int& Number(int&);
+namespace detail {{
+    namespace api {{ using Number = int; }}
+    int run(int *value) {{
+        if (Number(*value) = 1) return 1;
+        {{ {local}
+            Number next{{}};
+            for (; Number (*value) = &next; )
+                return value != nullptr;
+        }}
+        if (Number(*value) = 2)
+            return *value;
+        return *value;
+    }}
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for (line, target) in [(5, 4), (9, 8), (11, 4), (12, 4), (13, 4)] {
+            assert_scoped(&index, &source, line, "value", target);
+        }
+    }
+}
+
+#[test]
+fn type_uses_and_distant_directives_leave_nearer_callables_visible() {
+    let source = "struct Number {};
+namespace api { using Number = int; }
+namespace detail {
+    int& Number(int&);
+    int run(int *value) {
+        using namespace api;
+        struct Number make();
+        struct Number item;
+        if (Number(*value) = 7)
+            return *value;
+        return *value;
+    }
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for line in [9, 10, 11] {
+        assert_scoped(&index, source, line, "value", 5);
+    }
+}
+
+#[test]
+fn incomplete_directive_target_keeps_both_condition_candidates() {
+    for (before, after) in [
+        ("namespace api {}", "namespace api { int& Number(int&); }"),
+        (
+            "namespace impl { int& Number(int&); } namespace api { using namespace impl; }",
+            "",
+        ),
+        ("", ""),
+    ] {
+        let source = format!(
+            "using Number = int;
+namespace detail {{
+    {before}
+    using namespace api;
+    {after}
+    int run(int *value) {{
+        if (Number(*value) = 7)
+            return *value;
+        return *value;
+    }}
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        let answer = index.lookup("run.h", 8, 21);
+        assert!(
+            matches!(&answer, Answer::Matches { targets, .. }
+        if targets.len() == 2 && [6,7].iter().all(|line| targets.iter().any(|t| t.span.line == *line))),
+            "{answer:?}"
+        );
+        assert_scoped(&index, &source, 9, "value", 6);
+    }
+}
