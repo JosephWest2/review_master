@@ -471,7 +471,8 @@ impl Site<'_, '_, '_> {
         if matches!(kind, Kind::Parameter | Kind::Label) {
             return None;
         }
-        let mut node = self.ancestors[i].node;
+        let declaration = self.ancestors[i].node;
+        let mut node = declaration;
         let source = self.source;
         if self.grammar == Grammar::Python
             && matches!(node.kind(), "function_definition" | "class_definition")
@@ -512,7 +513,12 @@ impl Site<'_, '_, '_> {
             node = edge.node;
         }
         let root = node;
-        node = declaration_start(root)?;
+        // Decorators before export belong to the export statement. Those
+        // after export belong to the class. Walk back from the class token
+        // through both prefixes, checking the gaps around each keyword.
+        let exported_class =
+            root.kind() == "export_statement" && declaration.kind() == "class_declaration";
+        node = declaration_start(if exported_class { declaration } else { root })?;
         // The C++ retry blanks the typedef keyword. Check adjacency in the
         // saved source and skip any comments inside that declaration.
         let mut typedef = self
@@ -534,9 +540,15 @@ impl Site<'_, '_, '_> {
                 node = node.parent()?;
                 continue;
             }
+            let in_export = exported_class && node.parent() == Some(root);
+            let prev = if in_export {
+                node.prev_sibling()
+            } else {
+                node.prev_named_sibling()
+            };
             // Python puts comments before the first statement beside
             // the block, just outside it.
-            let Some(prev) = node.prev_named_sibling().or_else(|| {
+            let Some(prev) = prev.or_else(|| {
                 let block = node.parent()?;
                 (self.grammar == Grammar::Python && node == root && block.kind() == "block")
                     .then(|| block.prev_named_sibling())
@@ -559,7 +571,16 @@ impl Site<'_, '_, '_> {
                     && node
                         .parent()
                         .is_some_and(|p| p.kind() == "template_declaration");
+            // With a newline before the first decorator, the JS grammars
+            // can parse a bare export as a separate expression statement.
+            let export_keyword = in_export && matches!(prev.kind(), "export" | "default")
+                || prev.kind() == "expression_statement"
+                    && node == root
+                    && root.kind() == "class_declaration"
+                    && root.child(0).is_some_and(|n| n.kind() == "decorator")
+                    && &source[prev.byte_range()] == "export";
             if !template_header
+                && !export_keyword
                 && !annotation(prev)
                 && !matches!(
                     prev.kind(),
@@ -583,14 +604,14 @@ impl Site<'_, '_, '_> {
             if gap.matches('\n').count() > 1 || !gap.trim().is_empty() {
                 break;
             }
-            if template_header {
+            if template_header || export_keyword {
                 if !lines.is_empty() {
                     break;
                 }
-                node = if prev.kind() == "requires_clause" {
-                    prev
-                } else {
+                node = if prev.kind() == "template_parameter_list" {
                     prev.parent()?
+                } else {
+                    prev
                 };
                 continue;
             }

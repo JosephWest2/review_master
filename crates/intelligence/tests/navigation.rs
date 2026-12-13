@@ -1869,6 +1869,60 @@ fn documentation_checks_each_decorator_and_attribute_gap() {
     ]);
 }
 
+#[test]
+fn documentation_across_exported_class_decorators() {
+    for path in ["x.ts", "x.tsx", "x.js", "x.jsx"] {
+        for prefix in [
+            "export default\n@sealed",
+            "export @sealed",
+            "export\n@sealed",
+            "@sealed\nexport default",
+        ] {
+            for (gap, expected) in [
+                ("", Some("Outer.")),
+                ("\n", None),
+                ("/** Nearest. */\n", Some("Nearest.")),
+                ("// Nearest.\n", Some("Nearest.")),
+            ] {
+                let source = format!(
+                    "/** Outer. */\n{prefix}\n{gap}class read {{}}\nconst amount = new read();"
+                );
+                check_documentation(&[(path, &source, expected)]);
+            }
+        }
+        for (prefix, expected) in [
+            ("export default\n\n@sealed", None),
+            ("export default\n// Reads.\n@sealed", Some("Reads.")),
+            ("@sealed\n\nexport default", None),
+            ("@sealed\n/** Reads. */\nexport default", Some("Reads.")),
+            ("export default @sealed // trailing", None),
+            ("prepare();\n@sealed", None),
+        ] {
+            let source =
+                format!("/** Outer. */\n{prefix}\nclass read {{}}\nconst amount = new read();");
+            check_documentation(&[(path, &source, expected)]);
+        }
+    }
+}
+
+#[test]
+fn documentation_between_exported_class_decorators() {
+    for path in ["x.ts", "x.tsx", "x.js", "x.jsx"] {
+        for (gap, expected) in [
+            ("", Some("Outer.")),
+            ("\n", None),
+            ("/** Nearest. */\n", Some("Nearest.")),
+            ("// Nearest.\n", Some("Nearest.")),
+            ("// Detached.\n\n", None),
+        ] {
+            let source = format!(
+                "/** Outer. */\nexport default @first\n{gap}@second\nclass read {{}}\nconst amount = new read();"
+            );
+            check_documentation(&[(path, &source, expected)]);
+        }
+    }
+}
+
 fn check_documentation(cases: &[(&str, &str, Option<&str>)]) {
     for &(path, source, expected) in cases {
         let mut index = Index::default();
