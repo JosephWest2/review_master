@@ -973,6 +973,69 @@ static class Helpers {
 }
 
 #[test]
+fn simple_lambda_parameters_shadow_fields_only_inside_their_lambda() {
+    let field = &[("App.cs", 2)][..];
+    check(
+        r#"class Settings {
+    string value;
+    string Current {
+        get {
+            System.Func<string,string> echo = value =>
+                §value + this.§value;
+            return echo(§value);
+        }
+        set {
+            System.Func<string,string> echo = @value => { return §value; };
+            this.§value = echo(§@value);
+        }
+    }
+    string Change() {
+        System.Func<string,string> first = v\u0061lue => §@value;
+        System.Func<string,string> second = other => §value + §other;
+        return first(second(§value));
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 5)],
+            field,
+            field,
+            &[("App.cs", 10)],
+            field,
+            &[],
+            &[("App.cs", 15)],
+            field,
+            &[("App.cs", 16)],
+            field,
+        ],
+    );
+}
+
+#[test]
+fn nested_lambda_parameters_restore_the_enclosing_binding() {
+    check(
+        "class Example {
+    string item;
+    System.Func<string,string> Echo = item => {
+        System.Func<string,string> inner = item =>
+            §item;
+        System.Func<string,string> capture = (string other) => §item + §other;
+        return inner(§item);
+    };
+    string Read() => §item;
+}",
+        &[],
+        &[
+            &[("App.cs", 4)],
+            &[("App.cs", 3)],
+            &[("App.cs", 6)],
+            &[("App.cs", 3)],
+            &[("App.cs", 2)],
+        ],
+    );
+}
+
+#[test]
 fn implicit_accessor_value_shadows_members_across_spellings() {
     for (member, incoming) in [
         ("value", "@value"),

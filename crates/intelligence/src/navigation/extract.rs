@@ -157,6 +157,7 @@ impl Grammar {
                     && node.parent().is_some_and(|p| csharp::generic_block(p, source)))
                 && (write_key
                     || is_name(kind)
+                    || (self == Grammar::CSharp && kind == "implicit_parameter")
                     || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
                 && node.end_byte() > node.start_byte()
                 && node.end_byte() - node.start_byte() <= 512

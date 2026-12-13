@@ -469,9 +469,10 @@ unclear, navigation offers matching names instead of jumping on the last name al
 Inside a C# setter, `init` or event accessor, the incoming `value` parameter
 has no declaration to jump to, even when spelled `@value`. The same holds
 for bare `field` in a property body, where C# 14 can supply a backing field.
-An explicit inner parameter can shadow `value`. A getter can still read a
-member named `value`, and `this.value`, `this.field` and `@field` keep their
-ordinary lookup rules.
+A lambda parameter shadows an outer name only within that lambda. Both
+`value => value` and `(@value) => value` lead to the parameter, even in a
+setter. A getter can still read a member named `value`, and `this.value`,
+`this.field` and `@field` keep their ordinary lookup rules.
 
 For `using static`, a jump needs a public static member, public constant, enum
 member or public nested type. Extension methods do not supply a bare call. If

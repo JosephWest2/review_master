@@ -193,6 +193,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     Variable
                 }
             }
+            ("lambda_expression", "parameters") if g == Grammar::CSharp => Parameter,
             ("arrow_function", "parameters") => Parameter,
             ("pair", "key")
                 if resolve::family(g) == Grammar::Typescript
@@ -254,7 +255,13 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             kind = Method;
         }
-        let outer = &self.ancestors[..i];
+        // A bare C# parameter sits directly on the lambda. Include that
+        // function in the same scope walk used for a parameter list.
+        let outer = if g == Grammar::CSharp && k == "lambda_expression" {
+            &self.ancestors[..=i]
+        } else {
+            &self.ancestors[..i]
+        };
         let js = resolve::family(g) == Grammar::Typescript;
         let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");
         let private_name =
