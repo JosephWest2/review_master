@@ -557,6 +557,61 @@ function openingFixture(root, order) {
   return { repo, location };
 }
 
+export async function desktopOverlap(page, root, env, rvw, { agent, path }) {
+  const { repo, mcp } = tools(root, env, rvw);
+  const submit = () =>
+    agent("submit", {
+      repo,
+      head: "HEAD",
+      base: "HEAD~1",
+      mode: "non_blocking",
+      items: [{ path }],
+    }).review_id;
+  const earlier = submit();
+  const later = submit();
+  const show = (call, review_id, n) =>
+    call("show", {
+      review_id,
+      locations: [{ path, lines: [n + 4, n + 4], quote: `label ${n}`, reason: "Read here" }],
+    });
+
+  // Keep the first document in startup until the second launch replaces it.
+  const hold = await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (response.url.endsWith("/owner/viewer_start")) return new Promise(() => {});
+      return response;
+    };
+  });
+  const started = page.waitForResponse((r) => r.url().endsWith("/owner/viewer_start") && r.ok());
+  const first = show(agent, earlier, 1005);
+  assert.equal(first.opening, true);
+  await started;
+  await hold.dispose();
+
+  async function delivered(call, review_id, n, opening) {
+    const text = `label ${n}`;
+    const ready = reported(page, text);
+    const result = show(call, review_id, n);
+    assert.equal(result.opening, opening);
+    assert.equal(result.locations[0].status, "found");
+    await ready;
+    await page.locator(".row.active .source").filter({ hasText: text }).first().waitFor();
+    const context = agent("context", { review_id, view: result.view });
+    assert.equal(context.target.text, text);
+    return result.view;
+  }
+  const second = await delivered(mcp, later, 1006, true);
+  assert.throws(
+    () => agent("context", { review_id: earlier, view: first.view }),
+    (error) => error.status === 2 && /no longer showing/.test(error.stdout),
+  );
+  assert.equal(await delivered(agent, later, 1007, false), second);
+  assert.notEqual(await delivered(mcp, earlier, 1008, true), first.view);
+  for (const review_id of [earlier, later]) agent("withdraw", { review_id });
+}
+
 // Both system openers return before either browser reads its launch file.
 async function overlappingLaunches(browser, root, env, agent, mcp) {
   const launch = (name, show, line, quote) => {

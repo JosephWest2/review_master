@@ -3,7 +3,10 @@
 use crate::Api;
 use anyhow::{Result, ensure};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -78,9 +81,12 @@ impl Api {
         let path = if target.is_empty() {
             "/".to_owned()
         } else if target.starts_with("view=vw_") {
-            // From the launcher or an exploration, a fragment alone is
-            // same-document navigation and skips the window handshake.
-            format!("/?view#{target}")
+            // Even if the previous viewer is still starting, load a new
+            // document so pagehide retires it and startup reads the new handle.
+            // Only the navigation number belongs in the HTTP request.
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let navigation = NEXT.fetch_add(1, Ordering::Relaxed);
+            format!("/?view={navigation}#{target}")
         } else if target.starts_with("explore=") {
             format!("/#{target}")
         } else {

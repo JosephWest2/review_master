@@ -627,6 +627,10 @@ outside the requested repository or review gives an error. A call without a hand
 matching window if necessary. The result then has `opening: true` and a handle that works
 while the window loads. The file and pointer details arrive when the window reports them.
 
+The desktop app has one window. If another launch arrives while it is still opening
+a destination, the window opens the last destination it receives and retires the
+earlier handle. A later call can reopen the earlier destination with a new handle.
+
 Browser launches for different windows can overlap. Each keeps its own destination
 and queued commands. Up to 64 viewer launch files can await pairing at once. If all
 64 are pending, the next launch fails and the earlier files remain available.

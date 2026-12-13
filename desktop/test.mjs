@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
 import {
   checkedRanges,
+  desktopOverlap,
   openingShow,
   viewerActions,
   viewerComparison,
@@ -403,6 +404,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   cli("open", submission.review.review_id);
   await desktopComment(page);
   await viewerActions(page, root, env, rvw, submission, t);
+  await desktopOverlap(page, root, env, rvw, submission);
+  await checkWindow();
   await app.close();
   app = null;
 
