@@ -1974,6 +1974,140 @@ fn documentation_stops_at_a_javascript_variable_separator() {
 }
 
 #[test]
+fn documentation_on_each_c_and_cpp_declarator() {
+    for path in ["x.c", "x.cpp"] {
+        for (first, second, use_site) in [
+            (
+                "int subtotal = 5",
+                "read = 6",
+                "int due(void) { return read; }",
+            ),
+            (
+                "int subtotal(void)",
+                "read(void)",
+                "int due(void) { return read(); }",
+            ),
+            ("int *subtotal", "*read", "int *due(void) { return read; }"),
+            (
+                "int subtotal[2] = {1, 2}",
+                "read[1]",
+                "int due(void) { return read[0]; }",
+            ),
+            (
+                "typedef int Subtotal",
+                "read",
+                "read due(void) { return 0; }",
+            ),
+            (
+                "typedef int (*Subtotal)(int, int)",
+                "(*read)(int)",
+                "read due(void) { return 0; }",
+            ),
+        ] {
+            let wrapped = first.starts_with("typedef ").then_some("Totals.");
+            for (between, expected) in [
+                ("\n  /** With tax. */\n", Some("With tax.")),
+                ("\n  /// With tax.\n", Some("With tax.")),
+                ("\n  // Detached.\n\n", None),
+                (" // trailing\n", None),
+                (" /* trailing */ ", None),
+                ("\n\n", None),
+                ("\n", wrapped),
+                (" ", Some("Totals.")),
+            ] {
+                let source = format!("/** Totals. */\n{first},{between}  {second};\n{use_site}");
+                check_documentation(&[(path, &source, expected)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn documentation_stays_with_the_declared_name_in_a_group() {
+    for path in ["x.c", "x.cpp"] {
+        let source = "/// Before tax.\nint subtotal = 5,\n  /** With tax. */\n  price = 6,\n  count = 1;\nint due(void) { return subtotal + price * count; }";
+        let mut index = Index::default();
+        add(&mut index, path, source, false);
+        for (name, line, doc) in [
+            ("subtotal", 2, Some("Before tax.")),
+            ("price", 4, Some("With tax.")),
+            ("count", 5, None),
+        ] {
+            let Answer::Jump { target, .. } = lookup(&index, path, source, name) else {
+                panic!("unresolved {name} in {path}");
+            };
+            assert_eq!(target.span.line, line);
+            assert_eq!(target.documentation, doc, "{name} in {path}");
+        }
+    }
+}
+
+#[test]
+fn documentation_between_the_type_and_first_declarator() {
+    for path in ["x.c", "x.cpp"] {
+        for (gap, expected) in [
+            ("\n", Some("Outer.")),
+            ("\n\n", None),
+            ("\n  /** Nearest. */\n", Some("Nearest.")),
+            (" // Trailing.\n", None),
+        ] {
+            let source = format!(
+                "/** Outer. */\nint{gap}  *read,\n  /** Next. */\n  *next;\nint *due(void) {{ return read; }}"
+            );
+            check_documentation(&[(path, &source, expected)]);
+            let source = format!(
+                "/** Outer. */\nint{gap}  *first, *read;\nint *due(void) {{ return read; }}"
+            );
+            check_documentation(&[(path, &source, expected)]);
+        }
+    }
+}
+
+#[test]
+fn documentation_on_grouped_cpp_fields_and_callback_typedefs() {
+    check_documentation(&[
+        (
+            "x.cpp",
+            "struct Bill {\n  /// Before tax.\n  int subtotal,\n    /// With tax.\n    read;\n  int due() { return read; }\n};",
+            Some("With tax."),
+        ),
+        (
+            "x.cpp",
+            "/// Before tax.\ntypedef auto (*Subtotal)(int x) -> decltype(x),\n  /// With tax.\n  (*read)(int y) -> decltype(y);\nusing Handler = read;",
+            Some("With tax."),
+        ),
+    ]);
+}
+
+#[test]
+fn documentation_on_wrapped_callback_aliases() {
+    for (gap, expected) in [
+        ("\n", Some("Callbacks.")),
+        ("\n\n", None),
+        ("\n    /// Nearest.\n", Some("Nearest.")),
+        ("\n    /// Detached.\n\n", None),
+        (" // trailing\n", None),
+        (
+            "\n    /// Only for the middle alias.\n    (*Middle)(int n) -> decltype(n),\n",
+            None,
+        ),
+    ] {
+        let source = format!(
+            "struct Reader {{\n  long value;\n  /// Callbacks.\n  typedef auto (*First)(double value) -> decltype(double{{value}}),{gap}    (*read)(int value) -> decltype(value);\n  using Handler = read;\n}};"
+        );
+        check_documentation(&[("x.cpp", &source, expected)]);
+        let symbols =
+            Grammar::header_symbols(&source, Instant::now() + Duration::from_secs(5)).unwrap();
+        let mut index = Index::default();
+        index.insert("x.h".into(), symbols.into(), false);
+        let Answer::Jump { target, .. } = lookup(&index, "x.h", &source, "read") else {
+            panic!("unresolved callback in {source}");
+        };
+        assert_eq!(target.documentation, expected, "{source}");
+    }
+}
+
+#[test]
 fn documentation_between_exported_class_decorators() {
     for path in ["x.ts", "x.tsx", "x.js", "x.jsx"] {
         for (gap, expected) in [

@@ -401,6 +401,12 @@ including inside a template.
 - In JavaScript and TypeScript, a comment above a `const`, `let` or `var`
   statement describes the first variable. Each later variable can have
   its own leading comment after the comma.
+- In C and C++, names on the first line of a declaration list such as
+  `int x, y;` share the leading comment. A closer comment between the type
+  and the first name takes precedence. A name on a later line after a
+  comma uses only its own leading comment, including for fields and
+  function prototypes. A `typedef` can share its description across a
+  wrapped list of aliases until a comment or blank line separates them.
 - Each member of a Go `const`, `var` or `type` group gets only its own
   leading comments. The group description belongs to the group.
 - Python comments must line up with the declaration, including comments

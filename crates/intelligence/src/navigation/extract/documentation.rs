@@ -445,6 +445,34 @@ fn declaration_start(root: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
+// C and C++ names on the first line share the statement's comment.
+// A typedef also shares it across a wrapped list of aliases. Stay on
+// sibling nodes so commas in initializers and parameter lists are harmless.
+fn c_comment_site<'t>(statement: Node<'t>, member: Node<'t>, typedef: bool) -> Node<'t> {
+    let Some(first) = statement.child_by_field_name("declarator") else {
+        return statement;
+    };
+    if !typedef && member.start_position().row != first.start_position().row {
+        return member;
+    }
+    let mut part = member;
+    for _ in 0..64 {
+        let Some(prev) = part.prev_sibling() else {
+            break;
+        };
+        if prev.is_extra() || part.start_position().row > prev.end_position().row + 1 {
+            // A comment or a gap before the first name supersedes the
+            // statement's prefix. Later interruptions separate the names.
+            return if part == first { first } else { member };
+        }
+        if part == first {
+            return statement;
+        }
+        part = prev;
+    }
+    member
+}
+
 fn docstring(node: Node<'_>, source: &str) -> Option<Box<str>> {
     let body = node.child_by_field_name("body")?;
     let first = body
@@ -478,6 +506,16 @@ impl Site<'_, '_, '_> {
             && let Some(text) = docstring(node, source)
         {
             return Some(text);
+        }
+        let doxygen = matches!(self.grammar, Grammar::C | Grammar::Cpp);
+        if doxygen
+            && matches!(
+                node.kind(),
+                "declaration" | "field_declaration" | "type_definition"
+            )
+        {
+            let member = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
+            node = c_comment_site(node, member, kind == Kind::Type);
         }
         // Walk back from the individual variable. The first can reach the
         // statement's comment through its keyword. A comma stops the rest.
@@ -535,7 +573,6 @@ impl Site<'_, '_, '_> {
         // Keep the nearest ordinary Rust group as a fallback. Stop
         // extending it at a block or attribute, but keep looking for docs.
         let mut fallback_complete = false;
-        let doxygen = matches!(self.grammar, Grammar::C | Grammar::Cpp);
         for _ in 0..64 {
             if node != root
                 && node.start_byte() >= root.start_byte()
