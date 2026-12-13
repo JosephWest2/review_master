@@ -193,19 +193,20 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     ),
   );
   page = await launch(true);
-  // A fragment change can sometimes succeed on the old build. Verify that
-  // the queue and the requested capture actually load separate documents.
-  let documents = 0;
-  const count = (request) => {
-    if (request.isNavigationRequest() && new URL(request.url()).pathname === "/") documents++;
-  };
-  page.on("request", count);
-  phase("startup folder to visible source");
   const source = (text) => page.locator(".source").filter({ hasText: text }).first().waitFor();
-  assert.ok(cli(".").includes("window"));
-  await source("Plain directory");
-  page.off("request", count);
-  assert.equal(documents, 2);
+  const window = await app.browserWindow(page);
+  const startupTiming = await page.addInitScript(traceStartup);
+  phase("startup folder to visible source");
+  await checkHandoff(t, page, window, async (state, elapsed) => {
+    const reply = execFileSync(rvw, ["."], { encoding: "utf8", env, cwd: plain, stdio: "pipe" });
+    state.cliMs = elapsed();
+    assert.ok(reply.includes("window"));
+    await source("Plain directory");
+    state.visibleMs = elapsed();
+    // A fragment change can succeed on the old build. Require two documents.
+    assert.equal(state.documents, 2);
+  });
+  await startupTiming.dispose();
   phase("directory setup");
   const other = join(root, "other");
   mkdirSync(other);
@@ -245,7 +246,6 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
       /denied|NotAllowedError/i,
     );
   }
-  const window = await app.browserWindow(page);
   const prefs = await window.evaluate((w) => w.webContents.getLastWebPreferences());
   assert.equal(prefs.sandbox, true);
   assert.equal(prefs.contextIsolation, true);
@@ -513,6 +513,46 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await exerciseClient(tab, rvw, root, env);
 });
 
+// Only instrument the disposable startup document. A row stream can be
+// cancelled after its first record has already been decoded and painted.
+function traceStartup() {
+  if (!location.hash.startsWith("#explore=")) return;
+  performance.mark("startup");
+  const decoded = (value) => {
+    if (value?.path === "example.txt" && value.rows?.[0]?.head?.text === "Plain directory") {
+      performance.mark("decoded");
+    }
+    return value;
+  };
+  // The client can read a JSON reply or parse individual stream records.
+  const json = Response.prototype.json;
+  Response.prototype.json = function (...args) {
+    const result = json.apply(this, args);
+    result.then(decoded, () => {});
+    return result;
+  };
+  const parse = JSON.parse;
+  JSON.parse = (...args) => decoded(parse(...args));
+
+  const observer = new MutationObserver(() => {
+    const source = document.querySelector(".source");
+    if (source?.textContent !== "Plain directory") return;
+    performance.mark("source");
+    source.setAttribute("elementtiming", "startup");
+    observer.disconnect();
+  });
+  observer.observe(document, { childList: true, characterData: true, subtree: true });
+  if (!PerformanceObserver.supportedEntryTypes.includes("element")) return;
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      if (entry.identifier === "startup" && entry.renderTime > 0) {
+        performance.mark("presented", { startTime: entry.renderTime });
+      }
+    }
+  }).observe({ type: "element" });
+  performance.mark("observing");
+}
+
 function nativeState(window) {
   return window.evaluate((w) => ({
     visible: w.isVisible(),
@@ -522,7 +562,7 @@ function nativeState(window) {
 }
 
 async function checkHandoff(t, page, window, run) {
-  const state = { exploration: {}, rows: {} };
+  const state = { documents: 0, exploration: {}, rows: {} };
   const count = (request, event) => {
     const url = request.url();
     const counts = url.endsWith("/owner/get_exploration")
@@ -531,7 +571,17 @@ async function checkHandoff(t, page, window, run) {
     if (counts) counts[event] = (counts[event] ?? 0) + 1;
   };
   const listeners = {
-    request: (request) => count(request, "started"),
+    request: (request) => {
+      if (request.isNavigationRequest()) {
+        const url = new URL(request.url());
+        if (url.pathname === "/") {
+          state.documents++;
+          // The client can remove this query before we inspect the page.
+          state.lastDocumentWithQuery = url.searchParams.has("view");
+        }
+      }
+      count(request, "started");
+    },
     requestfinished: (request) => count(request, "finished"),
     requestfailed: (request) => count(request, "failed"),
     response: (response) => {
@@ -539,35 +589,56 @@ async function checkHandoff(t, page, window, run) {
     },
   };
   for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
+  const started = Date.now();
+  const elapsed = () => Date.now() - started;
   try {
-    await run(state);
+    await run(state, elapsed);
   } catch (error) {
     // Either process may be stuck. Report what is available without logging
     // URLs, page text, arbitrary keys or Playwright's locator call log.
+    state.failureMs = elapsed();
+    state.exploreFragment = new URL(page.url()).hash.startsWith("#explore=");
     state.pages = page.context().pages().length;
     const report = async (name, probe) => {
-      state[name] = await probe.catch(() => false);
+      state[name] = "unavailable";
+      state[name] = await probe.catch(() => "unavailable");
     };
     await Promise.race([
       Promise.all([
         window && report("native", nativeState(window)),
         report(
           "client",
-          page.evaluate(() => ({
-            exploring: location.hash.startsWith("#explore="),
-            loaded: document.readyState === "complete",
-            paints: performance.getEntriesByType("paint").length,
-            visible: document.visibilityState === "visible",
-            focused: document.hasFocus(),
-            queue: !!document.querySelector(".launcher .queue"),
-            workspace: !!document.querySelector(".workspace"),
-            messages: document.querySelectorAll(".messages > *").length,
-            sources: document.querySelectorAll(".source").length,
-            expectedSource: document.querySelector(".source")?.textContent === "Plain directory",
-            presented: document
-              .querySelector('[elementtiming="handoff"]')
-              ?.hasAttribute("data-presented"),
-          })),
+          page.evaluate((start) => {
+            const mark = (name) => performance.getEntriesByName(name, "mark")[0];
+            // null means the observer ran but saw no such milestone.
+            const elapsed = (name) => {
+              const entry = mark(name);
+              return entry ? Math.round(performance.timeOrigin + entry.startTime - start) : null;
+            };
+            return {
+              startup: mark("startup")
+                ? {
+                    navigationMs: Math.round(performance.timeOrigin - start),
+                    decodedMs: elapsed("decoded"),
+                    sourceMs: elapsed("source"),
+                    presentedMs: mark("observing") ? elapsed("presented") : "unavailable",
+                  }
+                : "unavailable",
+              exploring: location.hash.startsWith("#explore="),
+              loaded: document.readyState === "complete",
+              paints: performance.getEntriesByType("paint").length,
+              visible: document.visibilityState === "visible",
+              focused: document.hasFocus(),
+              queue: !!document.querySelector(".launcher .queue"),
+              workspace: !!document.querySelector(".workspace"),
+              messages: document.querySelectorAll(".messages > *").length,
+              sources: document.querySelectorAll(".source").length,
+              expectedSource: document.querySelector(".source")?.textContent === "Plain directory",
+              presented: document
+                .querySelector('[elementtiming="handoff"]')
+                ?.hasAttribute("data-presented"),
+            };
+          }, started),
         ),
       ]),
       new Promise((resolve) => setTimeout(resolve, 500).unref()),
