@@ -413,6 +413,90 @@ fn javascript_literal_key(key: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
+// Follow one structural alternative at a time. Replay only when a choice
+// mattered to decoding the call (callee, list, slot key, etc.). This keeps
+// each argument list together, without constructing a product of arrays.
+// Every replay consumes the same call budget, even if it finds no mutator.
+#[derive(Default)]
+struct JavascriptChoices {
+    path: Vec<usize>,
+    depth: usize,
+    next: Option<usize>,
+}
+
+impl JavascriptChoices {
+    fn pick(&mut self, count: usize) -> usize {
+        if count <= 1 {
+            return 0;
+        }
+        let index = self.path.get(self.depth).copied().unwrap_or(0);
+        if index + 1 < count {
+            self.next = Some(self.depth);
+        }
+        self.depth += 1;
+        index
+    }
+
+    fn advance(&mut self) -> bool {
+        let Some(depth) = self.next.take() else {
+            return false;
+        };
+        self.path.resize(depth + 1, 0);
+        self.path[depth] += 1;
+        self.depth = 0;
+        true
+    }
+
+    fn value<'t>(&mut self, node: Node<'t>) -> Node<'t> {
+        self.select(node, false)
+    }
+
+    fn select<'t>(&mut self, mut node: Node<'t>, scalar: bool) -> Node<'t> {
+        loop {
+            node = javascript_value(node);
+            // Unlike a receiver, a key or length can be falsy (e.g. 0 && 1).
+            let fields = if scalar
+                && node
+                    .child_by_field_name("operator")
+                    .is_some_and(|op| matches!(op.kind(), "&&" | "&&="))
+            {
+                &["left", "right"][..]
+            } else {
+                javascript_object_fields(node)
+            };
+            if fields.is_empty() {
+                return node;
+            }
+            let Some(child) = node.child_by_field_name(fields[self.pick(fields.len())]) else {
+                return node;
+            };
+            node = child;
+        }
+    }
+
+    fn builtin<'s>(&mut self, object: Node<'_>, source: &'s str) -> Option<&'s str> {
+        if object.kind() == "identifier" {
+            return Some(&source[object.byte_range()]);
+        }
+        let global = self.value(object.child_by_field_name("object")?);
+        if !matches!(
+            &source[global.byte_range()],
+            "globalThis" | "window" | "global" | "self"
+        ) {
+            return None;
+        }
+        Some(&source[self.method(object, source)?.byte_range()])
+    }
+
+    fn method<'t>(&mut self, node: Node<'t>, source: &str) -> Option<Node<'t>> {
+        if let Some(index) = node.child_by_field_name("index") {
+            javascript_literal_key(self.value(index))
+        } else {
+            javascript_property(node, source)
+        }
+    }
+}
+
 // A literal array and Array.of expose the same slots. A concat chain on
 // either appends arguments, flattening each array argument by one level.
 // Collect the segments backwards so the work stack visits the base first.
@@ -420,15 +504,16 @@ fn javascript_array_parts<'t>(
     mut node: Node<'t>,
     source: &str,
     flatten: usize,
+    choices: &mut JavascriptChoices,
 ) -> Option<Vec<(Node<'t>, usize)>> {
     let mut parts = Vec::new();
     while node.kind() == "call_expression" {
-        let function = javascript_value(node.child_by_field_name("function")?);
-        let object = javascript_value(function.child_by_field_name("object")?);
-        let method = javascript_property(function, source)?;
+        let function = choices.value(node.child_by_field_name("function")?);
+        let object = choices.value(function.child_by_field_name("object")?);
+        let method = choices.method(function, source)?;
         let args = node.child_by_field_name("arguments")?;
         match &source[method.byte_range()] {
-            "of" if javascript_builtin(object, source) == Some("Array") => {
+            "of" if choices.builtin(object, source) == Some("Array") => {
                 node = args;
                 break;
             }
@@ -448,10 +533,14 @@ fn javascript_array_parts<'t>(
 
 // An opaque spread can supply any number of arguments, including none.
 // Keep it as a marker for that uncertainty.
-fn javascript_arguments<'t>(args: Node<'t>, source: &str) -> Option<Vec<Node<'t>>> {
+fn javascript_arguments<'t>(
+    args: Node<'t>,
+    source: &str,
+    choices: &mut JavascriptChoices,
+) -> Option<Vec<Node<'t>>> {
     let mut pending = Vec::new();
     let mut result = Vec::new();
-    let mut parts = javascript_array_parts(args, source, 0)?;
+    let mut parts = javascript_array_parts(args, source, 0, choices)?;
     loop {
         for (list, flatten) in parts.drain(..) {
             let start = pending.len();
@@ -475,7 +564,7 @@ fn javascript_arguments<'t>(args: Node<'t>, source: &str) -> Option<Vec<Node<'t>
             }
             pending[start..].reverse();
         }
-        let Some((arg, flatten)) = pending.pop() else {
+        let Some((mut arg, flatten)) = pending.pop() else {
             return Some(result);
         };
         // A spread supplies elements to this level. A concat argument
@@ -483,9 +572,10 @@ fn javascript_arguments<'t>(args: Node<'t>, source: &str) -> Option<Vec<Node<'t>
         let nested = if arg.kind() == "spread_element" {
             arg.named_children(&mut arg.walk())
                 .find(|n| n.kind() != "comment")
-                .and_then(|n| javascript_array_parts(javascript_value(n), source, flatten))
+                .and_then(|n| javascript_array_parts(choices.value(n), source, flatten, choices))
         } else if flatten > 0 {
-            javascript_array_parts(javascript_value(arg), source, flatten - 1)
+            arg = choices.value(arg);
+            javascript_array_parts(arg, source, flatten - 1, choices)
         } else {
             None
         };
@@ -499,42 +589,133 @@ fn javascript_arguments<'t>(args: Node<'t>, source: &str) -> Option<Vec<Node<'t>
 
 const JAVASCRIPT_CALL_BUDGET: usize = 256;
 
-// apply also accepts array-like objects. Read numeric slots in index order,
-// never source order. Bound sparse padding independently of the stated length.
-fn javascript_array_like<'t>(object: Node<'t>, source: &str) -> Option<Vec<Node<'t>>> {
-    let mut length = None;
+// Numeric property names are converted to strings, whereas length uses
+// ToLength (including truncation). Unrecognized expressions stay uncertain.
+fn javascript_number(text: &str) -> Option<f64> {
+    let text = text.trim().replace('_', "");
+    for (prefix, radix) in [("0x", 16), ("0b", 2), ("0o", 8)] {
+        if text
+            .get(..2)
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        {
+            return u64::from_str_radix(&text[2..], radix)
+                .ok()
+                .map(|n| n as f64);
+        }
+    }
+    text.parse().ok()
+}
+
+// apply also accepts array-like objects. Collect literal spreads in order,
+// then read slots by index. A computed key may overwrite any one slot.
+// Never allocate according to an unchecked length or property index.
+fn javascript_array_like<'t>(
+    object: Node<'t>,
+    source: &str,
+    choices: &mut JavascriptChoices,
+) -> Option<Vec<Node<'t>>> {
+    // Each wrapper consumes at most three leading arguments. Reflect.set
+    // can then write to the fourth slot.
+    const MAX: usize = 3 * JAVASCRIPT_CALL_BUDGET + 4;
+    let mut length = Some(0);
     let mut slots = Vec::new();
-    for entry in object.named_children(&mut object.walk()) {
+    let mut pending = vec![object];
+    while let Some(entry) = pending.pop() {
+        if entry.kind() == "object" {
+            let start = pending.len();
+            pending.extend(entry.named_children(&mut entry.walk()));
+            pending[start..].reverse();
+            continue;
+        }
         if entry.kind() == "comment" {
             continue;
         }
-        let Some(mut key) = entry.child_by_field_name("key") else {
-            continue;
-        };
-        if key.kind() == "computed_property_name" {
-            key = key
-                .named_children(&mut key.walk())
-                .find(|n| n.kind() != "comment")?;
-            if !matches!(key.kind(), "number" | "string" | "template_string") {
-                continue;
+        if entry.kind() == "spread_element" {
+            let spread = choices.value(
+                entry
+                    .named_children(&mut entry.walk())
+                    .find(|n| n.kind() != "comment")?,
+            );
+            if spread.kind() == "object" {
+                pending.push(spread);
+            } else if let Some(items) = javascript_arguments(spread, source, choices) {
+                // Array indices are enumerable. Its length is not. After
+                // an opaque spread, later elements have uncertain indices.
+                let mut known = true;
+                for (i, item) in items.into_iter().enumerate() {
+                    known &= item.kind() != "spread_element";
+                    if item.kind() != "," {
+                        slots.push((known.then_some(i), item));
+                    }
+                }
+            } else {
+                length = None;
             }
+            continue;
         }
-        let key = javascript_literal_key(key).unwrap_or(key);
-        let value = entry.child_by_field_name("value")?;
+        let mut key = entry
+            .child_by_field_name("key")
+            .or_else(|| entry.child_by_field_name("name"))
+            .unwrap_or(entry);
+        if key.kind() == "computed_property_name" {
+            key = choices.select(
+                key.named_children(&mut key.walk())
+                    .find(|n| n.kind() != "comment")?,
+                true,
+            );
+        }
+        let value = entry.child_by_field_name("value").unwrap_or(entry);
+        let key = javascript_key(key, source).unwrap_or(key);
         let name = &source[key.byte_range()];
-        if name == "length" {
-            let value = javascript_value(value);
-            length = Some(source[value.byte_range()].parse::<usize>().ok()?);
-        } else if let Ok(index) = name.parse::<usize>() {
+        let index = match key.kind() {
+            "number" => javascript_number(name.trim_end_matches('n'))
+                .map(|n| if n.fract() == 0.0 { n as usize } else { MAX }),
+            "property_identifier" | "shorthand_property_identifier" | "string_fragment"
+                if !name.contains('\\') =>
+            {
+                if name == "length" {
+                    let value = choices.select(value, true);
+                    let value = javascript_literal_key(value).unwrap_or(value);
+                    length = matches!(
+                        value.kind(),
+                        "number" | "string_fragment" | "unary_expression"
+                    )
+                    .then(|| javascript_number(&source[value.byte_range()]))
+                    .flatten()
+                    .map(|n| (n as usize).min(MAX));
+                    continue;
+                }
+                let Ok(index) = name.parse::<usize>() else {
+                    continue;
+                };
+                if index.to_string() != name {
+                    continue;
+                }
+                Some(index)
+            }
+            _ => None,
+        };
+        if index.is_none() && choices.pick(2) == 0 {
+            // An unknown key could be "length" instead of an index.
+            length = None;
+        } else {
             slots.push((index, value));
         }
     }
-    // Each wrapper can consume at most three leading slots. Keep enough
-    // for every reachable receiver, including the fourth slot of Reflect.set.
-    let length = length?.min(3 * JAVASCRIPT_CALL_BUDGET + 4);
-    // The object node itself is not an argument. Use an inert token for holes.
+    // A nonliteral length can include all visible entries or end earlier
+    // (for instance before Reflect.set's optional receiver).
+    let length = length.unwrap_or_else(|| {
+        let end = slots
+            .iter()
+            .filter_map(|(i, _)| *i)
+            .filter(|i| *i < MAX)
+            .max()
+            .map_or(0, |i| i + 1);
+        choices.pick(end.max(4) + 1)
+    });
     let mut values = vec![object.child(0)?; length];
     for (index, value) in slots {
+        let index = index.unwrap_or_else(|| choices.pick(length + 1));
         if index < length {
             values[index] = value;
         }
@@ -574,37 +755,26 @@ struct JavascriptCall<'t> {
     args: JavascriptArgs<'t>,
 }
 
-fn javascript_builtin<'s>(object: Node<'_>, source: &'s str) -> Option<&'s str> {
-    if object.kind() == "identifier" {
-        return Some(&source[object.byte_range()]);
-    }
-    let global = javascript_value(object.child_by_field_name("object")?);
-    if !matches!(
-        &source[global.byte_range()],
-        "globalThis" | "window" | "global" | "self"
-    ) {
-        return None;
-    }
-    Some(&source[javascript_property(object, source)?.byte_range()])
-}
-
 // Each wrapper consumes at most three leading slots. An opaque spread
 // either fills the next slot (and may still supply more), or ends before
 // the next visible argument. Keep the suffix paired with each choice.
 fn javascript_slot<'t>(
     args: &[Node<'t>],
     start: usize,
-) -> impl Iterator<Item = (Option<Node<'t>>, usize)> {
+    choices: &mut JavascriptChoices,
+) -> (Option<Node<'t>>, usize) {
+    let Some(&first) = args.get(start) else {
+        return (None, start);
+    };
     let visible = args[start..]
         .iter()
-        .position(|n| n.kind() != "spread_element")
-        .map(|i| start + i);
-    let unknown = args.get(start).filter(|n| n.kind() == "spread_element");
-    unknown
-        .map(|n| (Some(*n), start))
-        .into_iter()
-        .chain(visible.map(|i| (Some(javascript_value(args[i])), i + 1)))
-        .chain((start == args.len()).then_some((None, start)))
+        .position(|n| n.kind() != "spread_element");
+    match visible {
+        Some(i) if i == 0 || choices.pick(2) == 0 => {
+            (Some(javascript_value(args[start + i])), start + i + 1)
+        }
+        _ => (Some(first), start),
+    }
 }
 
 #[derive(Default)]
@@ -619,30 +789,32 @@ struct Invocation<'t> {
     this_arg: Option<Node<'t>>,
     args: JavascriptArgs<'t>,
     // Arguments supplied to a function returned by this call, e.g. f.bind(x)(y).
-    later: Vec<Arc<JavascriptArgs<'t>>>,
+    later: Vec<JavascriptArgs<'t>>,
 }
 
 impl<'t> Invocation<'t> {
-    fn new(call: Node<'t>, source: &str) -> Option<Self> {
+    fn new(call: Node<'t>, source: &str, choices: &mut JavascriptChoices) -> Option<Self> {
         let function = if call.kind() == "new_expression" {
-            let constructor = javascript_value(call.child_by_field_name("constructor")?);
+            let constructor = choices.value(call.child_by_field_name("constructor")?);
             // new Object(obj) returns obj when it is already an object.
-            (javascript_builtin(constructor, source) == Some("Object")).then_some(constructor)?
+            (choices.builtin(constructor, source) == Some("Object")).then_some(constructor)?
         } else {
-            javascript_value(call.child_by_field_name("function")?)
+            choices.value(call.child_by_field_name("function")?)
         };
         // Avoid expanding arguments on ordinary calls.
         if function.kind() != "call_expression"
-            && javascript_builtin(function, source) != Some("Object")
+            && choices.builtin(function, source) != Some("Object")
         {
             let object = javascript_value(function.child_by_field_name("object")?);
-            if !matches!(
-                javascript_builtin(object, source),
-                Some("Object" | "Reflect")
-            ) && !matches!(
-                javascript_property(function, source).map(|n| &source[n.byte_range()]),
-                Some("call" | "apply" | "bind")
-            ) {
+            if javascript_object_fields(object).is_empty()
+                && function.kind() != "subscript_expression"
+                && object.kind() != "subscript_expression"
+                && !matches!(choices.builtin(object, source), Some("Object" | "Reflect"))
+                && !matches!(
+                    javascript_property(function, source).map(|n| &source[n.byte_range()]),
+                    Some("call" | "apply" | "bind")
+                )
+            {
                 return None;
             }
         }
@@ -650,111 +822,111 @@ impl<'t> Invocation<'t> {
             function,
             this_arg: None,
             args: JavascriptArgs {
-                values: javascript_arguments(call.child_by_field_name("arguments")?, source)?,
+                values: javascript_arguments(
+                    call.child_by_field_name("arguments")?,
+                    source,
+                    choices,
+                )?,
                 opaque_tail: false,
             },
             later: Vec::new(),
         })
     }
 
-    fn peel(mut self, source: &str, pending: &mut Vec<Self>) -> Option<JavascriptCall<'t>> {
+    fn peel(
+        mut self,
+        source: &str,
+        choices: &mut JavascriptChoices,
+        budget: &mut usize,
+    ) -> Option<JavascriptCall<'t>> {
         use JavascriptMutator::*;
-        let callee = self.function;
-        if callee.kind() == "call_expression" {
-            let mut inner = Self::new(callee, source)?;
-            self.later.push(Arc::new(self.args));
-            inner.later = self.later;
-            pending.push(inner);
-            return None;
+        loop {
+            *budget = budget.checked_sub(1)?;
+            let callee = choices.value(self.function);
+            if callee.kind() == "call_expression" {
+                let mut inner = Self::new(callee, source, choices)?;
+                self.later.push(self.args);
+                inner.later = self.later;
+                self = inner;
+                continue;
+            }
+            let (mutator, returns_target) = if choices.builtin(callee, source) == Some("Object") {
+                (Identity, true)
+            } else {
+                let object = choices.value(callee.child_by_field_name("object")?);
+                let method = choices
+                    .method(callee, source)
+                    .map(|n| &source[n.byte_range()]);
+                let builtin = choices.builtin(object, source);
+                let function = self.this_arg.unwrap_or(object);
+                let args = &self.args.values;
+                match (builtin, method) {
+                    (_, Some("call" | "bind")) => {
+                        // A bind by itself performs no write. Its arguments precede
+                        // those of the invocation and its this overrides the caller's.
+                        let suffix = if method == Some("bind") {
+                            self.later.pop()?
+                        } else {
+                            JavascriptArgs::default()
+                        };
+                        let (this_arg, start) = javascript_slot(args, 0, choices);
+                        self.function = function;
+                        self.this_arg = this_arg;
+                        self.args.values.drain(..start);
+                        self.args.values.extend(suffix.values);
+                        self.args.opaque_tail |= suffix.opaque_tail;
+                        continue;
+                    }
+                    (_, Some("apply")) => {
+                        let (function, start) = if builtin == Some("Reflect") {
+                            let (target, start) = javascript_slot(args, 0, choices);
+                            (target?, start)
+                        } else {
+                            (function, 0)
+                        };
+                        let (this_arg, next) = javascript_slot(args, start, choices);
+                        let (list, _) = javascript_slot(args, next, choices);
+                        self.function = function;
+                        self.this_arg = this_arg;
+                        self.args = JavascriptArgs::applied(list, source, choices);
+                        continue;
+                    }
+                    (Some("Object"), Some("assign" | "defineProperties")) => (Properties, true),
+                    (Some("Object"), Some("defineProperty")) => (Define, true),
+                    (
+                        Some("Object"),
+                        Some("seal" | "freeze" | "preventExtensions" | "setPrototypeOf"),
+                    ) => (Identity, true),
+                    (Some("Reflect"), Some("defineProperty")) => (Define, false),
+                    (Some("Reflect"), Some("set")) => (Set, false),
+                    (Some("Object"), None) => (Unknown, true),
+                    (Some("Reflect"), None) => (Unknown, false),
+                    _ => return None,
+                }
+            };
+            // The inner call is visited separately. Only bind supplies a known callable.
+            return self.later.is_empty().then_some(JavascriptCall {
+                mutator,
+                returns_target,
+                args: self.args,
+            });
         }
-        let (mutator, returns_target) = if javascript_builtin(callee, source) == Some("Object") {
-            (Identity, true)
-        } else {
-            let object = javascript_value(callee.child_by_field_name("object")?);
-            let method = javascript_property(callee, source).map(|n| &source[n.byte_range()]);
-            let builtin = javascript_builtin(object, source);
-            let function = self.this_arg.unwrap_or(object);
-            let args = &self.args.values;
-            match (builtin, method) {
-                (_, Some("call" | "bind")) => {
-                    // A bind by itself performs no write. Its arguments precede
-                    // those of the invocation and its this overrides the caller's.
-                    let suffix = if method == Some("bind") {
-                        self.later.pop()?
-                    } else {
-                        Arc::default()
-                    };
-                    for (this_arg, start) in javascript_slot(args, 0) {
-                        let mut values = args[start..].to_vec();
-                        values.extend_from_slice(&suffix.values);
-                        pending.push(Self {
-                            function,
-                            this_arg,
-                            args: JavascriptArgs {
-                                values,
-                                opaque_tail: self.args.opaque_tail || suffix.opaque_tail,
-                            },
-                            later: self.later.clone(),
-                        });
-                    }
-                    return None;
-                }
-                (_, Some("apply")) => {
-                    if builtin == Some("Reflect") {
-                        for (function, start) in javascript_slot(args, 0) {
-                            if let Some(function) = function {
-                                self.apply(function, start, source, pending);
-                            }
-                        }
-                    } else {
-                        self.apply(function, 0, source, pending);
-                    }
-                    return None;
-                }
-                (Some("Object"), Some("assign" | "defineProperties")) => (Properties, true),
-                (Some("Object"), Some("defineProperty")) => (Define, true),
-                (
-                    Some("Object"),
-                    Some("seal" | "freeze" | "preventExtensions" | "setPrototypeOf"),
-                ) => (Identity, true),
-                (Some("Reflect"), Some("defineProperty")) => (Define, false),
-                (Some("Reflect"), Some("set")) => (Set, false),
-                (Some("Object"), None) => (Unknown, true),
-                (Some("Reflect"), None) => (Unknown, false),
-                _ => return None,
-            }
-        };
-        // The inner call is visited separately. Only bind supplies a known callable.
-        self.later.is_empty().then_some(JavascriptCall {
-            mutator,
-            returns_target,
-            args: self.args,
-        })
     }
+}
 
-    fn apply(&self, function: Node<'t>, start: usize, source: &str, pending: &mut Vec<Self>) {
-        let args = &self.args.values;
-        for (this_arg, next) in javascript_slot(args, start) {
-            for (list, _) in javascript_slot(args, next) {
-                let mut applied = JavascriptArgs::default();
-                if let Some(list) = list.filter(|n| n.kind() != "null") {
-                    let values = if list.kind() == "object" {
-                        javascript_array_like(list, source)
-                    } else {
-                        javascript_arguments(list, source)
-                    };
-                    match values {
-                        Some(values) => applied.values = values,
-                        None => applied.opaque_tail = true,
-                    }
-                }
-                pending.push(Self {
-                    function,
-                    this_arg,
-                    args: applied,
-                    later: self.later.clone(),
-                });
-            }
+impl<'t> JavascriptArgs<'t> {
+    fn applied(list: Option<Node<'t>>, source: &str, choices: &mut JavascriptChoices) -> Self {
+        let Some(list) = list.map(|n| choices.value(n)) else {
+            return Self::default();
+        };
+        let values = match list.kind() {
+            "null" => Some(Vec::new()),
+            "object" => javascript_array_like(list, source, choices),
+            _ => javascript_arguments(list, source, choices),
+        };
+        Self {
+            opaque_tail: values.is_none(),
+            values: values.unwrap_or_default(),
         }
     }
 }
@@ -820,21 +992,17 @@ fn javascript_call_writes<'t>(
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
 ) -> Result<(), Limit> {
-    let Some(first) = Invocation::new(site.node, site.source) else {
-        return Ok(());
-    };
-    let mut pending = vec![first];
+    let mut choices = JavascriptChoices::default();
     let mut returned = None;
     let mut forwarded = HashSet::new();
     // Bound branching through nested wrappers just like other extraction
     // limits. Never publish a partial set of writes as complete evidence.
     let mut budget = JAVASCRIPT_CALL_BUDGET;
-    while let Some(invocation) = pending.pop() {
-        if budget == 0 {
-            return Err(Limit::Captures);
-        }
-        budget -= 1;
-        if let Some(call) = invocation.peel(site.source, &mut pending) {
+    loop {
+        budget = budget.checked_sub(1).ok_or(Limit::Captures)?;
+        if let Some(invocation) = Invocation::new(site.node, site.source, &mut choices)
+            && let Some(call) = invocation.peel(site.source, &mut choices, &mut budget)
+        {
             let outer = returned.get_or_insert_with(|| site.javascript_writes(writes));
             javascript_record_call(
                 call,
@@ -846,8 +1014,13 @@ fn javascript_call_writes<'t>(
                 &mut budget,
             )?;
         }
+        if budget == 0 {
+            return Err(Limit::Captures);
+        }
+        if !choices.advance() {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 fn javascript_record_call<'t>(
@@ -954,7 +1127,18 @@ fn javascript_assign_keys<'t>(
     source: &str,
 ) -> Vec<Option<Node<'t>>> {
     let mut keys = Vec::new();
-    for object in sources.map(javascript_ungroup) {
+    let mut pending: Vec<_> = sources.collect();
+    while let Some(expr) = pending.pop() {
+        let object = javascript_value(expr);
+        let fields = javascript_object_fields(object);
+        if !fields.is_empty() {
+            pending.extend(
+                fields
+                    .iter()
+                    .filter_map(|field| object.child_by_field_name(field)),
+            );
+            continue;
+        }
         if object.kind() != "object" {
             keys.push(None);
             continue;
@@ -962,6 +1146,16 @@ fn javascript_assign_keys<'t>(
         for entry in object.named_children(&mut object.walk()) {
             let key = match entry.kind() {
                 "comment" => continue,
+                "spread_element" => {
+                    if let Some(value) = entry
+                        .named_children(&mut entry.walk())
+                        .find(|n| n.kind() != "comment")
+                    {
+                        pending.push(value);
+                        continue;
+                    }
+                    None
+                }
                 "pair" => entry.child_by_field_name("key"),
                 "method_definition" => entry.child_by_field_name("name"),
                 "shorthand_property_identifier" => Some(entry),

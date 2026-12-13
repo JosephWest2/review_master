@@ -1318,6 +1318,86 @@ patch.read();"
 }
 
 #[test]
+fn javascript_visible_call_alternatives_preserve_argument_positions() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for write in [
+            "Object.assign(...(api ? [api, patch] : []))",
+            "Object.assign.apply(null, api ? [api, patch] : [])",
+            "Object.assign(...([api, patch] || []))",
+            "Object.assign(...[...(flag ? [] : [api]), patch])",
+            "Object.assign(...(flag ? [] : [api]).concat([patch]))",
+            "Object.assign(...[].concat(flag ? [api, patch] : []))",
+            "(api ? Object.assign : Object.defineProperties)(api, patch)",
+            "Reflect.apply(api ? Object.assign : Object.defineProperties, null, [api, patch])",
+            "(flag ? Object : other).assign(api, patch)",
+            "(flag ? Object.assign : other).bind(null, api)(patch)",
+            "Object.assign.apply(null, {0:api,1:patch,length:2.0})",
+            "Object.assign.apply(null, {0x0:api,1:patch,length:0x2})",
+            "Object.assign.apply(null, {[(0b0)]:api,1:patch,length:'2'})",
+            "Object.assign.apply(null, {[flag ? 0 : 2]:api,1:patch,length:flag ? 2 : 0})",
+            "Object.assign.apply(null, {[index]:api,1:patch,length})",
+            "Object.assign.apply(null, {...{0:api},1:patch,length:2})",
+            "Object.assign.apply(null, {...[api,patch],length:2})",
+            "Object.assign.apply(null, {[0 && 1]:api,1:patch,length:2})",
+            "globalThis[ok ? 'Object' : 'Reflect'].assign(api,patch)",
+            "Object.assign.apply(null, {0:api,1:patch,length:1+1})",
+            "Object.assign[flag ? 'apply' : 'call'](null, [api,patch])",
+            "Reflect.apply(...(flag ? [Object.assign,null,[api,patch]] : []))",
+        ] {
+            let src = format!(
+                "const api = require('./dep');
+const patch = require('./patch');
+{write};
+api.read(); patch.read();"
+            );
+            let index = with_files(&[
+                (p, &src),
+                ("dep.js", "exports.read = () => 1;"),
+                ("patch.js", "exports.read = () => 2;"),
+            ]);
+            let answer = index.lookup(p, 4, 5);
+            assert!(
+                matches!(&answer, Answer::Matches { targets, .. }
+                if ["dep.js", "patch.js"].iter().all(|path| targets.iter().any(|t| t.path == *path))),
+                "{p} {write}: {answer:?}"
+            );
+            assert!(
+                matches!(index.lookup(p, 4, 19), Answer::Jump {target,..} if target.path == "patch.js"),
+                "{p} {write}"
+            );
+        }
+    }
+}
+
+#[test]
+fn javascript_unaffected_call_alternatives_still_jump() {
+    let src = "const api = require('./dep');
+Object.assign(...(ok ? [api, {other: 1}] : [{}, api, patch]));
+Object.assign.apply(null, {0:api, 1:patch, length:1.9});
+Object.assign.apply(null, {0:api, 1:patch, length:0x1});
+Object.assign.apply(null, {'00':api, 1:patch, length:2});
+Object.assign.apply(null, {0:api, 0:{}, 1:patch, length:2});
+Object.assign(api, ok ? {other: 1} : {more: 2});
+Object.assign(api, {...{other: 1}});
+(ok ? Object.keys : Object.values)(api);
+api.read();";
+    let index = with_files(&[("app.js", src), ("dep.js", "exports.read = fn;")]);
+    assert!(
+        matches!(index.lookup("app.js", 10, 5), Answer::Jump {target,..} if target.path == "dep.js")
+    );
+}
+
+#[test]
+fn javascript_call_alternatives_never_publish_a_partial_index() {
+    let choices = "...(ok ? [] : [api]),".repeat(12);
+    let src = format!("Object.assign({choices} patch)");
+    assert!(matches!(
+        Grammar::Javascript.symbols(&src, Instant::now() + Duration::from_secs(5)),
+        Err(rvw_intelligence::Limit::Captures)
+    ));
+}
+
+#[test]
 fn javascript_only_objects_returned_by_the_expression_compete() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         for target in ["flag ? a : b", "a || b", "a ?? b", "(flag && a) || b"] {

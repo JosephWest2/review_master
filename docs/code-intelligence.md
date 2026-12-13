@@ -613,13 +613,19 @@ Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.
 This includes arrays built with `Array.of` and `concat` on a visible array.
-It follows `call`, `apply` and `Reflect.apply`. An applied object literal with
-a numeric `length` supplies arguments by index, even when the properties are
-written out of order. An unknown spread can fill
-a slot or leave it for a visible argument. Navigation checks each possible
-function and literal argument array, so an array used as `this` cannot hide
-a later write. Deeply nested wrappers that exceed the extraction limit leave
-the file unindexed.
+It follows `call`, `apply` and `Reflect.apply`. An applied object literal
+supplies arguments by index, even when the properties are written out of
+order. Numeric keys and lengths include forms such as `0x0` and `2e0`.
+Fractional lengths round down to a whole number of slots. When a computed
+key or length is uncertain, navigation considers the possible positions of
+the visible values. An unknown spread can fill a slot or leave it for a
+visible argument.
+
+Navigation checks the possible functions and argument lists in a call.
+For example, `Object.assign(...(ok ? [api, patch] : []))` can change
+`api`, while `Object.assign(...(ok ? [api] : [{}, patch]))` cannot.
+Each branch keeps its own arguments. Calls with more alternatives or
+nested wrappers than the extraction limit allows leave the file unindexed.
 
 Creating a bound function performs no write. When the same expression invokes
 it, as in `Object.assign.bind(null, api)(patch)`, navigation combines the
