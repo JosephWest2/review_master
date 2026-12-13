@@ -460,7 +460,9 @@ or with any comparison.
   a horizontal scroll makes peek follow the name now under the pointer.
   The global setting `viewer.signature_delay_ms` defaults to zero.
   An explicit delay of up to 10,000 milliseconds counts from the
-  underline. While the setting loads, only the card waits. If the read fails,
+  underline. When indexing returns the same definition and documentation
+  for the same occurrence, the delay keeps running and a visible card stays
+  in place. While the setting loads, only the card waits. If the read fails,
   the viewer uses the last known delay or the default on startup.
   See [D35](decisions.md#d35-documentation-beside-the-code).
 - **Scoped** and **Resolved** identify answers found through local scope and

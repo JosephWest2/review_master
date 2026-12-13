@@ -550,9 +550,63 @@ async function anchoredDocumentation(page, review) {
   }
 }
 
+// Replay a cold index's provisional answers. Each new poll proves the viewer
+// has processed the previous page, even when nothing on screen changed.
+async function refreshedDocumentation(tab, review) {
+  await changeDelay(tab, 5000);
+  // Give the replay its own clock so no other viewer's timers advance.
+  const context = tab.context();
+  const page = await context.browser().newPage({ storageState: await context.storageState() });
+  const file = "**/owner/file_rows";
+  const navigation = "**/owner/navigation";
+  const polls = Array.from({ length: 3 }, () => Promise.withResolvers());
+  let index = 0;
+  await page.clock.install();
+  await page.route(file, async (route) => {
+    const input = route.request().postDataJSON();
+    if (!input.navigation || input.path !== "main.ts") return route.continue();
+    const response = await route.fetch();
+    const [rows, tail] = (await response.text()).trim().split("\n");
+    const links = JSON.parse(tail);
+    links.head.pending = true;
+    await route.fulfill({ response, body: `${rows}\n${JSON.stringify(links)}\n` });
+  });
+  await page.route(navigation, async (route) => {
+    const { action, side, path } = route.request().postDataJSON();
+    if (action !== "links" || side !== "head" || path !== "main.ts") return route.continue();
+    polls[index++].resolve(route);
+  });
+  try {
+    await page.goto(review.items[0].url);
+    const card = page.locator(".signature");
+    const first = await polls[0].promise;
+    const response = await first.fetch();
+    const batch = await response.json();
+    await point(page, "twice(local)", "twice");
+    await page.clock.fastForward(4000);
+    assert.equal(await card.count(), 0);
+    await first.fulfill({ response, json: { ...batch, pending: true } });
+    const second = await polls[1].promise;
+    await page.clock.fastForward(1000);
+    assert.equal(await card.count(), 1, "refresh restarted the delay");
+    const visible = await card.elementHandle();
+    await second.fulfill({ response, json: { ...batch, pending: true } });
+    const third = await polls[2].promise;
+    assert.ok(await visible.evaluate((node) => node.isConnected), "refresh replaced the card");
+    await changeDelay(page, 0);
+    batch.docs = batch.docs.map((doc) => (doc === "Doubles the argument." ? "Updated." : doc));
+    await third.fulfill({ response, json: batch });
+    await card.filter({ hasText: "Updated." }).waitFor();
+  } finally {
+    await page.close();
+    await tab.bringToFront();
+  }
+}
+
 // Split a real file response before the pointed name, then pause a
 // subsequent lookup until the pointer has moved to another identifier.
 export async function lateAnswers(page, review) {
+  await refreshedDocumentation(page, review);
   await anchoredDocumentation(page, review);
   let resumed = false;
   const file = "**/owner/file_rows";

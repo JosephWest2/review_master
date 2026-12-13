@@ -1,5 +1,5 @@
 import type { Side } from "../api";
-import { type Answer, badges } from "./links";
+import { badges, type Link } from "./links";
 import { element } from "./paint";
 import type { Rows } from "./rows";
 import { shade } from "./selection";
@@ -71,6 +71,31 @@ function place(
   }
 }
 
+// A new index page creates fresh links, even for an unchanged occurrence.
+// Compare the source span and what the card shows, including the resolved
+// text of page-local documentation references.
+function sameHover(a: Link, b: Link) {
+  if (
+    a.line !== b.line ||
+    a.columns[0] !== b.columns[0] ||
+    a.columns[1] !== b.columns[1]
+  )
+    return false;
+  if (a.answer.kind !== "jump" || b.answer.kind !== "jump")
+    return a.answer.kind === b.answer.kind;
+  const x = a.answer.target;
+  const y = b.answer.target;
+  return (
+    x.path === y.path &&
+    x.line === y.line &&
+    x.columns[0] === y.columns[0] &&
+    x.columns[1] === y.columns[1] &&
+    x.signature === y.signature &&
+    a.answer.badge === b.answer.badge &&
+    a.documentation === b.documentation
+  );
+}
+
 // Use the same scalar-to-DOM mapping as selection, including names
 // split across syntax and changed-word runs. No markup in the source.
 export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
@@ -90,7 +115,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   }
 
   let last:
-    | { node: HTMLElement; side: Side; rest: boolean; answer: Answer }
+    | { node: HTMLElement; side: Side; rest: boolean; link: Link }
     | undefined;
   function hide() {
     clearTimeout(timer);
@@ -114,12 +139,14 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
     if (
       last?.node === node &&
       last.side === side &&
-      last.answer === link.answer &&
-      last.rest === rest
-    )
+      last.rest === rest &&
+      (last.link === link || sameHover(last.link, link))
+    ) {
+      last.link = link;
       return;
+    }
     clear();
-    last = { node, side, answer: link.answer, rest };
+    last = { node, side, link, rest };
     const layer = shade(
       rows,
       lines,

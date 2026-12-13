@@ -45,7 +45,7 @@ export interface Lookup {
   pending: boolean;
   incomplete: boolean;
 }
-interface Link extends Span {
+export interface Link extends Span {
   doc?: number;
   documentation?: string;
   answer: Answer;
