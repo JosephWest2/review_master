@@ -2935,3 +2935,23 @@ fn documentation_after_nested_cpp_attributes() {
         }
     }
 }
+
+#[test]
+fn documentation_across_constrained_template_headers() {
+    for attribute in ["", "[[nodiscard]]\n"] {
+        for (before, after, expected) in [
+            (" ", " ", Some("Outer.")),
+            ("\n", "\n", Some("Outer.")),
+            ("\n/// Nearest.\n", "\n", Some("Nearest.")),
+            ("\n\n", "\n", None),
+            ("\n", "\n\n", None),
+            ("\n/// Earlier.\n", "\n/// Nearest.\n", Some("Nearest.")),
+        ] {
+            let source = format!(
+                "/// Outer.\ntemplate<class T>{before}requires (sizeof(T) > 0){after}\
+                 {attribute}int read(T x) {{ return int(x); }}\nint result = read(3);"
+            );
+            check_documentation(&[("x.cpp", &source, expected)]);
+        }
+    }
+}

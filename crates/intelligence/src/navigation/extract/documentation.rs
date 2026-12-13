@@ -552,8 +552,8 @@ impl Site<'_, '_, '_> {
             } else {
                 prev
             };
-            // C++ nests the attributed declaration inside the template.
-            // Check the gap below its header just like an attribute.
+            // C++ nests the declaration inside the template. Check both
+            // sides of a requires clause before leaving the template.
             let template_header =
                 matches!(prev.kind(), "template_parameter_list" | "requires_clause")
                     && node
@@ -587,7 +587,11 @@ impl Site<'_, '_, '_> {
                 if !lines.is_empty() {
                     break;
                 }
-                node = prev.parent()?;
+                node = if prev.kind() == "requires_clause" {
+                    prev
+                } else {
+                    prev.parent()?
+                };
                 continue;
             }
             node = prev;
