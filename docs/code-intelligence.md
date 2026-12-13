@@ -478,8 +478,10 @@ expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
 return x; }`, the initializer reads the enclosing `x` and the body uses the
 new capture. A simple capture such as `[x]` follows the enclosing declaration.
 For direct initialization with braces or parentheses, navigation retries a
-failed parse with `=` at the same position. It keeps only replacements that
-parse as initializers in the matching lambda capture list. Array bounds,
+failed parse with `=` at the same position. Inside braces the parser can read
+`[&x = y]` as an array designator, so the retry also blanks the `&` of a
+reference initializer. Both forms bind the same name in the body. Navigation
+keeps only edits that parse as initializers in the matching lambda capture list. Array bounds,
 subscripts and errors elsewhere in the file do not need to change for this
 to work. When the capture list itself is damaged, a body use can list both
 the possible capture and the enclosing declaration.

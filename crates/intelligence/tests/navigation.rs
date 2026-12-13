@@ -1407,6 +1407,61 @@ fn cpp_direct_captures_in_braced_declarations() {
 }
 
 #[test]
+fn cpp_reference_init_captures_in_braces() {
+    for prefix in [
+        "auto f{[",
+        "auto f = Box{[",
+        "std::function<int()> f{[",
+        "auto f{[&other, ",
+        "auto f{[=, ",
+        "auto f{[copy = value, ",
+    ] {
+        let capture = (2, prefix.len() as u32 + 6);
+        for init in ["(§other)", "{§other}", " = §other"] {
+            scoped_uses(
+                "demo.cpp",
+                &format!(
+                    "int run(int value, int other) {{
+    {prefix}&§value{init}]() -> int {{
+        return §value;
+    }}}};
+    return §value;
+}}"
+                ),
+                &[capture, (1, 24), capture, (1, 13)],
+            );
+        }
+    }
+}
+
+#[test]
+fn cpp_nested_reference_init_captures() {
+    scoped_uses(
+        "demo.cpp",
+        "int run(int value, int other) {
+    auto f{[& /* ] */ value(§other), copy{§value}] {
+        auto g{[&x = §value, &value(§value)] {
+            return §value + §x;
+        }};
+        return g() + §value + §copy;
+    }};
+    return f() + §value;
+}",
+        &[
+            (1, 24),
+            (1, 13),
+            (2, 23),
+            (2, 23),
+            (3, 30),
+            (3, 18),
+            (2, 23),
+            (2, 37),
+            (1, 13),
+        ],
+    );
+}
+
+#[test]
 fn cpp_direct_captures_across_recovery_nodes() {
     scoped_uses(
         "demo.cpp",

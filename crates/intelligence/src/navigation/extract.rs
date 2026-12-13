@@ -8,6 +8,8 @@ use std::time::Instant;
 
 // The C++ grammar only accepts '=' in an init-capture. On a broken parse,
 // try [x(expr)] and [x{expr}] as [x=expr ], keeping every source offset.
+// Inside braces even [&x=expr] can parse as a subscript designator. The
+// reference marker doesn't affect lexical scope, so omit it in the retry.
 fn cpp_direct_captures(
     source: &str,
     tree: &Tree,
@@ -17,30 +19,55 @@ fn cpp_direct_captures(
     // an initializer. Recovery can split a list across unrelated nodes,
     // including intact designators and names parsed as types. Decide by
     // token order here and check the actual binding in the retry below.
+    #[derive(Clone, Copy)]
+    struct Edit {
+        bracket: usize,
+        reference: Option<usize>,
+        close: Option<usize>,
+    }
     let mut stack = Vec::new();
     let mut edits = HashMap::new();
     let mut previous = [""; 4];
+    let mut ampersand = 0;
     cpp_tokens(tree, deadline, |node, _| {
         let k = node.kind();
+        let pos = node.start_byte();
         match k {
-            "[" => stack.push((k, node.start_byte(), false)),
-            "(" | "{" => {
-                let capture = matches!(stack.last(), Some(("[", ..)))
+            "&" => ampersand = pos,
+            "[" => stack.push((k, pos, None)),
+            "(" | "{" | "=" => {
+                let mut capture = None;
+                if let Some(("[", bracket, _)) = stack.last()
                     && is_name(previous[3])
-                    && matches!(
-                        previous,
-                        [_, _, "[" | ",", _]
-                            | [_, "[" | ",", "&" | "...", _]
-                            | ["[" | ",", "&", "...", _]
-                    );
-                stack.push((k, node.start_byte(), capture));
+                {
+                    let reference = match previous {
+                        [_, "[" | ",", "&", _] | ["[" | ",", "&", "...", _] => Some(ampersand),
+                        _ => None,
+                    };
+                    if reference.is_some()
+                        || matches!(previous, [_, _, "[" | ",", _] | [_, "[" | ",", "...", _])
+                    {
+                        capture = Some(Edit {
+                            bracket: *bracket,
+                            reference,
+                            close: None,
+                        });
+                    }
+                }
+                if k != "=" {
+                    stack.push((k, pos, capture));
+                } else if let Some(edit) = capture
+                    && edit.reference.is_some()
+                {
+                    edits.insert(pos, edit);
+                }
             }
             "]" | ")" | "}" => {
-                if let Some((open, start, true)) = stack.pop()
+                if let Some((open, start, Some(mut edit))) = stack.pop()
                     && matches!((open, k), ("(", ")") | ("{", "}"))
-                    && let Some(("[", bracket, _)) = stack.last()
                 {
-                    edits.insert(start, (node.start_byte(), *bracket));
+                    edit.close = Some(pos);
+                    edits.insert(start, edit);
                 }
             }
             _ => {}
@@ -57,22 +84,27 @@ fn cpp_direct_captures(
             break;
         }
         let mut rewritten = source.to_owned();
-        for (&start, &(end, _)) in &edits {
-            rewritten.replace_range(start..start + 1, "=");
-            rewritten.replace_range(end..end + 1, " ");
+        for (&start, edit) in &edits {
+            if let Some(reference) = edit.reference {
+                rewritten.replace_range(reference..reference + 1, " ");
+            }
+            if let Some(end) = edit.close {
+                rewritten.replace_range(start..start + 1, "=");
+                rewritten.replace_range(end..end + 1, " ");
+            }
         }
         let parsed = Grammar::Cpp.parse(&rewritten, deadline)?;
         let mut valid = HashMap::new();
         cpp_tokens(&parsed, deadline, |node, parents| {
             if node.kind() == "="
-                && let Some(&(end, bracket)) = edits.get(&node.start_byte())
+                && let Some(&edit) = edits.get(&node.start_byte())
                 && let [.., lambda, list, init] = parents
                 && init.kind() == "lambda_capture_initializer"
                 && list.kind() == "lambda_capture_specifier"
-                && list.start_byte() == bracket
+                && list.start_byte() == edit.bracket
                 && lambda.kind() == "lambda_expression"
             {
-                valid.insert(node.start_byte(), (end, bracket));
+                valid.insert(node.start_byte(), edit);
             }
         })?;
         if valid.len() == edits.len() {
