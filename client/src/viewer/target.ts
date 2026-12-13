@@ -3,7 +3,7 @@ import type { Command } from "../commands";
 import type { Position } from "../navigation";
 import type { Hit } from "../searchStream";
 import type { Marker } from "./markers";
-import { type Cell, Rows } from "./rows";
+import { type Cell, type Page, Rows } from "./rows";
 
 // Columns are one-based Unicode scalar boundaries. The end is exclusive.
 // Whole-line selections include the final line ending, if there is one.
@@ -33,6 +33,7 @@ export interface Viewer {
   target(): CodeTarget | undefined;
   selected(): Selection | undefined;
   position(): Position | undefined;
+  context(refresh: () => void): object;
   jump(row: number, side?: Side): void;
   focus(): void;
   change(direction: number): void;
@@ -70,8 +71,76 @@ function continuous(rows: Rows, side: Side, line: number) {
   });
 }
 
-// Resolve display bounds to the first and last source cells on the chosen
-// side. A gap has no cell, while an unloaded row has no data at all.
+type Edge = { row: number; cell: Cell } | undefined;
+
+// Skip gaps on the selected side. Only an unloaded row needs a request.
+function sourceEdge(
+  rows: Rows,
+  side: Side,
+  start: number,
+  end: number,
+  direction: 1 | -1,
+  row = direction === 1 ? start : end,
+): Edge | Promise<Edge> {
+  for (; row >= start && row <= end; row += direction) {
+    const data = rows.data.get(row);
+    if (!data) {
+      // Rows load forwards. Scan a page at a time even when walking back.
+      const from =
+        direction === 1 ? row : Math.max(start, row + 1 - Rows.pageSize);
+      return rows
+        .ensure(from, row + 1)
+        .then(() => sourceEdge(rows, side, start, end, direction, row));
+    }
+    const cell = data[side];
+    if (cell) return { row, cell };
+  }
+}
+
+// Context uses exclusive carets. A known caret at column one already
+// describes the preceding newline, even across hidden rows between hunks.
+export function selectionContext(rows: Rows, page: Page, selection: Selection) {
+  if (selection.pendingSide) return selection.pendingSide;
+  const { first: a, last: b, end } = selectionBounds(selection);
+  const { whole } = selection;
+  const side = selection.anchor.side;
+  if (!whole && a.row === b.row && a.column === b.column) return null;
+  if (!page[side].lines) return null;
+  if (
+    whole &&
+    !rows.input.changes_only &&
+    a.row === 0 &&
+    b.row === page.total - 1
+  ) {
+    const line = page[side].lines;
+    return {
+      side,
+      whole,
+      start: { line: 1, column: 1 },
+      end: { line, column: 1 },
+    };
+  }
+  const first = sourceEdge(rows, side, a.row, end, 1);
+  const last = sourceEdge(rows, side, a.row, b.row, -1);
+  if (first instanceof Promise || last instanceof Promise)
+    return Promise.all([first, last]);
+  if (!first || !last) return null;
+  const start = {
+    line: first.cell.line,
+    column: whole || first.row !== a.row ? 1 : a.column,
+  };
+  const finish = { line: last.cell.line, column: whole ? 1 : b.column };
+  if (!whole && last.row !== b.row) {
+    if (last.cell.ending) {
+      finish.line++;
+      finish.column = 1;
+    } else finish.column = Array.from(last.cell.text).length + 1;
+  }
+  if (!whole && start.line === finish.line && start.column === finish.column)
+    return null;
+  return { side, whole, start, end: finish };
+}
+
 // Only copy needs the intervening pages. Comments use the source line numbers.
 export async function selectedRange(rows: Rows, selection: Selection) {
   const { first: a, last: b, end } = selectionBounds(selection);
@@ -79,19 +148,10 @@ export async function selectedRange(rows: Rows, selection: Selection) {
     ? await selection.pendingSide
     : selection.anchor.side;
   const whole = selection.whole;
-  async function edge(row: number, direction: 1 | -1) {
-    for (; row >= a.row && row <= end; row += direction) {
-      if (!rows.data.has(row)) {
-        // Rows load forwards. Scan a page at a time even when walking back.
-        const from =
-          direction === 1 ? row : Math.max(a.row, row + 1 - Rows.pageSize);
-        await rows.ensure(from, row + 1);
-      }
-      const cell = rows.data.get(row)?.[side];
-      if (cell) return { row, cell };
-    }
-  }
-  const [first, last] = await Promise.all([edge(a.row, 1), edge(end, -1)]);
+  const [first, last] = await Promise.all([
+    sourceEdge(rows, side, a.row, end, 1),
+    sourceEdge(rows, side, a.row, end, -1),
+  ]);
   if (!first || !last) return;
   // At the start of a hunk, the preceding source line can be hidden.
   // Its final scalar boundary represents the complete line ending.

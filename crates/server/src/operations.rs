@@ -91,6 +91,12 @@ operations! {
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
+    Context, "get_context", "context", "Describe the last window for repo or review_id, including its snapshot, filters, visible lines, selection and pointer target.",
+        &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
+    Show, "show", "show", "Show a quoted place, a list with reasons or a narrated tour. Set either comparison picker or patch explorer filters. Give repo or review_id and optionally a view.",
+        &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
+    Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
+        &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];
     Gate, "gate", "gate", "Check whether a go-ahead covers this commit's tree and no blocking review is pending.",
         &["repo","commit"], &[], &["allowed","tree"];
 }
@@ -136,6 +142,13 @@ fn field(name: &str) -> Value {
 }
 
 impl Operation {
+    pub fn viewer(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Context | Action::Show | Action::Annotate
+        )
+    }
+
     pub fn mcp(&self) -> bool {
         !matches!(
             self.action,
@@ -165,6 +178,39 @@ impl Operation {
         for key in self.fields() {
             schema["properties"][key] = field(key);
         }
+        if self.viewer() {
+            if self.action == Action::Show {
+                schema["properties"]["at"] =
+                    json!({"type":"string","description":"Branch, tag, commit or working-tree."});
+                schema["properties"]["compare"] = json!({"type":["string","integer"],"description":"As at, or none, review base or earlier revision number."});
+                schema["properties"]["tour"] = json!({"type":"boolean"});
+                schema["properties"]["files"] = json!({"type":["object","null"],"description":"Omit to keep, null to clear, including individual filters.","additionalProperties":false,"properties":{
+                    "include":{"type":["string","null"]},"exclude":{"type":["string","null"]},"contains":{"type":["string","null"]},"changed":{"type":["boolean","null"]}
+                }});
+            }
+            if self.action == Action::Annotate {
+                schema["properties"]["clear"] = json!({"type":"boolean"});
+            }
+            if self.action != Action::Context {
+                let mut item = json!({"type":"object","additionalProperties":false,"required":["path","lines"],"properties":{
+                    "path":{"type":"string"},"side":{"enum":["head","base"]},
+                    "lines":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":2},
+                    "quote":{"type":"string","description":"Unique text starting on the first line. Unverified locations cannot be opened."}
+                }});
+                let name = if self.action == Action::Show {
+                    for key in ["reason", "narration"] {
+                        item["properties"][key] = field(key);
+                    }
+                    "locations"
+                } else {
+                    item["required"].as_array_mut().unwrap().push(json!("body"));
+                    item["properties"]["body"] = field("body");
+                    "notes"
+                };
+                schema["properties"][name] =
+                    json!({"type":"array","items":item,"minItems":1,"maxItems":256});
+            }
+        }
         schema["properties"]["caller"]["description"] =
             json!("Caller session name when RVW_SESSION or --session is unavailable.");
         schema
@@ -174,6 +220,9 @@ impl Operation {
         let mut schema = json!({"type":"object","required":self.result,"properties":{}});
         for key in self.result {
             let ty = match (*key, self.action) {
+                ("locations" | "notes", _) => json!("array"),
+                ("files" | "snapshot", _) => json!("object"),
+                ("compare", Action::Context) => json!(["string", "integer"]),
                 ("id", _) => json!("integer"),
                 ("settings" | "changes", _) => json!("array"),
                 ("tools" | "guidelines", _) => json!("object"),

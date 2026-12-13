@@ -14,6 +14,7 @@ export interface Position {
     column: number;
     offset: number;
     headLine?: number;
+    marker?: boolean;
   };
 }
 export interface Place extends Comparison {

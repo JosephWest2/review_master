@@ -6,9 +6,9 @@ export interface Marker {
   side: Side;
   line: number;
   title: string;
-  kind: "comment" | "draft" | "resolved";
+  kind: "comment" | "draft" | "resolved" | "annotation";
   unread?: boolean;
-  open(row: number): void;
+  open(row: number, stripLines?: Partial<Record<Side, number>>): void;
 }
 
 // Both the gutter and the overview use display offsets for this layout.
@@ -38,7 +38,7 @@ export function markerLayer(
   function button(items: Located[], top?: number) {
     const group = items.map((item) => item.mark);
     const first = group[0];
-    const key = `${top === undefined ? "gutter" : "strip"}:${first.side}:${first.line}`;
+    const key = `${top === undefined ? "gutter" : "strip"}:${first.kind === "annotation" ? "notes" : "comments"}:${first.side}:${first.line}`;
     const mark = document.createElement("button");
     mark.type = "button";
     mark.tabIndex = -1;
@@ -65,10 +65,24 @@ export function markerLayer(
       const index = (cycles.get(key) ?? 0) % items.length;
       const item = items[index];
       if (items.length > 1) cycles.set(key, index + 1);
-      if (top !== undefined) jump(item.row, item.mark.side);
-      item.mark.open(item.row);
+      if (top === undefined) return item.mark.open(item.row);
+      // The destination page may still be in flight. We already located
+      // both sides of every marked row, including rows sharing this slot.
+      const stripLines: Partial<Record<Side, number>> = {};
+      for (const { row, mark } of items)
+        if (row === item.row) stripLines[mark.side] = mark.line;
+      jump(item.row, item.mark.side);
+      item.mark.open(item.row, stripLines);
     };
     return mark;
+  }
+  // A thread and an annotation can share a line. Each has a separate
+  // control, including in slots representing more than one display row.
+  function append(box: Element, items: Located[], top?: number) {
+    const comments = items.filter(({ mark }) => mark.kind !== "annotation");
+    const notes = items.filter(({ mark }) => mark.kind === "annotation");
+    if (comments.length) box.append(button(comments, top));
+    if (notes.length) box.append(button(notes, top));
   }
   function layout() {
     // Rows can be much closer than one pixel on the overview. One
@@ -85,7 +99,7 @@ export function markerLayer(
     }
     layer.replaceChildren();
     for (const [slot, group] of slots)
-      layer.append(button(group, ((slot + 0.5) * height) / count));
+      append(layer, group, ((slot + 0.5) * height) / count);
   }
   const resize = new ResizeObserver(layout);
   resize.observe(root);
@@ -103,7 +117,10 @@ export function markerLayer(
       groups.set(box, [...(groups.get(box) ?? []), ...marks]);
     }
     for (const [box, group] of groups)
-      box.append(button(group.map((mark) => ({ mark, row }))));
+      append(
+        box,
+        group.map((mark) => ({ mark, row })),
+      );
   }
   function update(marks: Marker[]) {
     const id = ++generation;

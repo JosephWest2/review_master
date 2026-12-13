@@ -308,7 +308,7 @@ export function feedback(
     if (base_revision) for (const t of before()) append(t, true);
     return result;
   });
-  createEffect(() => viewer()?.markers(marks()));
+
   function atTarget() {
     const v = viewer(),
       t = v?.target();
@@ -455,6 +455,7 @@ export function feedback(
     </Show>
   );
   return {
+    marks,
     commands,
     Controls,
     Popup,

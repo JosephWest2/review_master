@@ -47,7 +47,7 @@ shell. Either way there is nothing to set up. You start Review Master and your a
 the window.
 
 - **Which window.** A call names a repository or a review. It acts on the window showing it that
-  you used most recently. If none is open, it opens one, as a link would. *(Proposed.)*
+  you used most recently. If none is open, it opens one, as a link would.
   `get_context` also returns a handle for the window it described and what that window was
   showing. A `show` or `annotate` that passes the handle acts on that window, even if you have
   since used another. If the window has moved to a different snapshot, the places are checked
@@ -82,7 +82,7 @@ are looking at.
 
 An annotation is a note an agent leaves on a range of code. It shows as a small marker in the
 margin beside the lines. Resting the pointer on the marker shows the first line of the note.
-Clicking it opens the whole note under the code, in the same kind of blurb a comment uses.
+Clicking it opens the whole note over the code. Escape closes it.
 
 A location list says "look here, and here". An annotation stays on the code and is there when you
 get to it. That suits explanation: "this is where the retry budget is enforced", "this branch only
@@ -90,8 +90,9 @@ runs for accounts made before 2024", "this looks wrong and is deliberate, becaus
 order".
 
 - **They come in named sets.** An agent asked to explain the transaction system leaves a set
-  called that. The right panel lists the sets on the open file. A set can be hidden, stepped
-  through like a location list, or cleared. `n` shows and hides all annotations.
+  called that. The command palette lets you hide a set or step through it like a location
+  list. The agent that made it can replace it or clear it. `n` shows and hides all annotations.
+  The footer opens notes whose text can no longer be verified.
 - **The text is Markdown**, rendered like everything else agents write.
 - **They are anchored like comments**: to a snapshot, a path, a line range and the quoted text.
   When the code moves, an annotation moves with its text. When the text is gone, it is shown as
@@ -135,15 +136,15 @@ can click it.
 A model can cite a file that does not exist or lines that are off by twenty. So the assistant does
 not get to write locations freehand:
 
-- **Read tools return handles.** Every search hit, definition, reference and range of lines an
+- **Planned read tools return handles.** Every search hit, definition, reference and range of lines an
   agent reads through them comes back with an id. `show` and `annotate` take those ids. A location built from a handle is
   right by construction, because the daemon produced it. A handle names one state of the snapshot.
   When a working tree has changed since, the location is carried forward by its text and shown as
   moved or gone if the text is no longer there.
 - **Anything else needs a quote.** When the assistant wants to point at a place it did not get from
   a tool, it must give the text it expects to find there. The daemon looks for that text at the
-  stated lines. If it is there, the location is good. If it is found once nearby, the location is
-  corrected. If it is not found, or is found in several places, the location is shown as
+  stated lines. A unique match there verifies the place. A unique match starting within
+  80 lines corrects it while preserving the range length. If it is not found, or is found in several places, the location is shown as
   *unverified* and is not a link. A short quote that occurs many times proves nothing, so a longer
   one is worth sending.
 
@@ -173,7 +174,7 @@ flowchart LR
 | Tool | Does |
 | --- | --- |
 | `get_context` | Returns where you are: the snapshot and what it is compared with, the review if there is one, the file, the visible lines, the selection, the target (the code under the pointer), the current item's note |
-| `show` | Shows one or more places. One location is opened and highlighted. Several open a location list, with a title, optional groups and a reason for each. Given narration and an order, the list is a tour. It also sets what the window shows: the snapshot, what it is compared with, and the explorer's file filters. |
+| `show` | Shows one or more places. One location is opened and highlighted. Several open a location list, with a title and a reason for each, grouping adjacent entries by file. Given narration and an order, the list is a tour. It also sets what the window shows: the snapshot, what it is compared with, and the explorer's file filters. |
 | `annotate` | Leaves notes on ranges of code, as a named set. Also clears a set the same agent made. |
 
 **Read tools.** These never change anything. They are on for the built-in assistant and can be

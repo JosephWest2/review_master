@@ -11,6 +11,13 @@ export class OwnerError extends Error {
   }
 }
 
+export function transient(error: unknown) {
+  return (
+    error instanceof TypeError ||
+    (error instanceof OwnerError && error.status >= 500)
+  );
+}
+
 export async function request<T>(
   action: string,
   input: object = {},
@@ -35,6 +42,9 @@ export interface Target {
   path: string;
   lines?: Interval[];
   base_lines?: Interval[];
+  // Each checked stop has its own identity, even on a repeated visit to
+  // the same lines. Browser history clones the target.
+  checked?: { id: string; side: Side };
   symbol?: string;
   missing?: boolean;
 }

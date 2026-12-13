@@ -67,7 +67,9 @@ export function query(
     path: target.path,
     lines: target.lines,
     base_lines:
-      snapshot.base_revision === undefined ? target.base_lines : undefined,
+      snapshot.base_revision === undefined || target.checked?.side === "base"
+        ? target.base_lines
+        : undefined,
   };
 }
 

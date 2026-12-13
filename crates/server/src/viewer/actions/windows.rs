@@ -1,0 +1,447 @@
+use super::*;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+const ROUTING_AGE: Duration = Duration::from_secs(5);
+
+fn empty_context(shot: Value) -> Value {
+    json!({"snapshot":shot,"files":{},"file":null,"note":null,"visible":null,"selection":null,"target":null})
+}
+
+// Picker and filter changes compose immediately. Only the viewer can supply
+// file and pointer details for a different snapshot.
+pub(super) fn update_context(context: &mut Value, shot: Value, files: Value) {
+    if context["snapshot"] != shot {
+        *context = empty_context(shot);
+    }
+    context["files"] = files;
+}
+
+#[derive(Clone)]
+pub(super) struct Window {
+    pub id: String,
+    pub context: Value,
+    repo: String,
+    browser: Option<i64>,
+    launching: bool,
+    used: Instant,
+    seen: Instant,
+    reported: u64,
+    last: u64,
+    queue: VecDeque<Arc<Value>>,
+}
+
+impl Window {
+    pub fn new(repo: String, shot: Value) -> Result<Self> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(|_| invalid("Cannot allocate a window handle"))?;
+        Ok(Self {
+            id: format!("vw_{:032x}", u128::from_le_bytes(bytes)),
+            repo,
+            context: empty_context(shot),
+            browser: None,
+            launching: true,
+            used: Instant::now(),
+            seen: Instant::now(),
+            reported: 0,
+            last: 0,
+            queue: VecDeque::new(),
+        })
+    }
+}
+
+pub(in crate::viewer) struct Windows {
+    entries: Mutex<HashMap<String, Window>>,
+    writer: tokio::sync::Mutex<()>,
+    wake: watch::Sender<u64>,
+}
+impl Default for Windows {
+    fn default() -> Self {
+        Self {
+            entries: Default::default(),
+            writer: Default::default(),
+            wake: watch::channel(0).0,
+        }
+    }
+}
+impl Windows {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Window>> {
+        let mut entries = self.entries.lock().unwrap();
+        entries.retain(|_, w| {
+            w.seen.elapsed() < Duration::from_secs(if w.browser.is_some() { 35 } else { 60 })
+        });
+        entries
+    }
+    // A concurrent call must not queue a move behind an opener that can
+    // still fail. Release the writer while waiting and recheck reader focus.
+    pub(super) async fn reserve(
+        &self,
+        repo: &str,
+        review: &Value,
+        id: Option<&str>,
+    ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Option<Window>)> {
+        let mut wake = self.wake.subscribe();
+        loop {
+            let writer = self.writer.lock().await;
+            let selected = self.select(repo, review, id)?;
+            let Some(w) = selected.as_ref().filter(|w| w.launching) else {
+                return Ok((writer, selected));
+            };
+            let remaining = ROUTING_AGE.saturating_sub(w.seen.elapsed());
+            if id.is_some() && remaining.is_zero() {
+                return Ok((writer, selected));
+            }
+            drop(writer);
+            let _ = tokio::time::timeout(remaining, wake.changed()).await;
+        }
+    }
+
+    fn select(&self, repo: &str, review: &Value, id: Option<&str>) -> Result<Option<Window>> {
+        let entries = self.entries();
+        let matching = |w: &&Window| {
+            w.repo == repo && (review.is_null() || w.context["snapshot"]["review_id"] == *review)
+        };
+        if let Some(id) = id {
+            return entries
+                .get(id)
+                .filter(matching)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| {
+                    invalid("That window is no longer showing this repository or review")
+                });
+        }
+        Ok(entries
+            .values()
+            .filter(matching)
+            // A failed launch or killed renderer may never send close.
+            // Keep its replay queue, but stop routing new calls there.
+            .filter(|w| w.seen.elapsed() < ROUTING_AGE)
+            .max_by_key(|w| w.used)
+            .cloned())
+    }
+    pub fn notes_changed(&self) {
+        self.wake.send_modify(|epoch| *epoch += 1);
+    }
+    pub(super) fn publish(
+        &self,
+        window: Window,
+        opening: bool,
+        command: Option<Value>,
+        shot: Value,
+        mut files: Value,
+    ) -> Result<Value> {
+        if command.is_none() && !opening {
+            return Ok(files);
+        }
+        let mut entries = self.entries();
+        let id = window.id.clone();
+        if opening {
+            entries.insert(id.clone(), window.clone());
+        }
+        let w = entries
+            .get_mut(&id)
+            .ok_or_else(|| invalid("Window closed"))?;
+        if let Some(mut command) = command {
+            if w.context["snapshot"] != window.context["snapshot"] {
+                return Err(invalid("Window moved. Check its context again"));
+            }
+            if w.queue.len() >= 32 {
+                return Err(invalid("Window has not caught up yet"));
+            }
+            // A cancellation can be acknowledged while quotes are checked.
+            if w.context["files"] != window.context["files"] {
+                files = w.context["files"].clone();
+                if command["filter"] == true {
+                    apply_filters(&mut files, &command["files"]);
+                }
+            }
+            w.last += 1;
+            command["seq"] = json!(w.last);
+            // A window opened by get_context has no opening command.
+            command["opening"] = json!(opening);
+            w.queue.push_back(Arc::new(command));
+            update_context(&mut w.context, shot, files.clone());
+            self.wake.send_modify(|_| {});
+        }
+        Ok(files)
+    }
+    fn pending(&self, id: &str, browser: i64) -> Option<Value> {
+        let mut entries = self.entries();
+        let w = entries.get_mut(id)?;
+        if w.browser != Some(browser) {
+            return None;
+        }
+        w.seen = Instant::now();
+        w.queue.front().map(|v| v.as_ref().clone())
+    }
+}
+
+impl Api {
+    /// Only the private launcher reports an outcome. Registration wins
+    /// even if the system opener subsequently exits with an error.
+    pub fn finish_launch(&self, id: &str, success: bool) {
+        if !success {
+            self.cancel_viewer_ticket(id);
+        }
+        let windows = &self.viewer.actions;
+        let mut entries = windows.entries();
+        if let Some(w) = entries.get_mut(id)
+            && w.launching
+        {
+            if success {
+                w.launching = false;
+            } else {
+                entries.remove(id);
+            }
+            windows.wake.send_modify(|_| {});
+        }
+    }
+
+    pub(crate) async fn viewer_owner(
+        &self,
+        browser: i64,
+        action: &str,
+        mut input: Value,
+    ) -> Result<Value> {
+        if action == "viewer_notes" {
+            return self.checked_sets(input["snapshot"].take()).await;
+        }
+        let id = input["view"]
+            .as_str()
+            .filter(|s| {
+                s.starts_with("vw_")
+                    && s.len() == 35
+                    && s[3..].bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .ok_or_else(|| invalid("Expected a window handle"))?
+            .to_string();
+        let windows = &self.viewer.actions;
+        if action == "viewer_close" {
+            let mut entries = windows.entries();
+            if entries.get(&id).is_some_and(|w| {
+                w.browser.is_none() || (input["opening"] != true && w.browser == Some(browser))
+            }) {
+                entries.remove(&id);
+                windows.wake.send_modify(|_| {});
+            }
+            return Ok(json!({}));
+        }
+        if action == "viewer_start" {
+            let entries = windows.entries();
+            let w = entries
+                .get(&id)
+                .filter(|w| w.browser.is_none())
+                .ok_or_else(|| invalid("This window request expired"))?;
+            return Ok(w
+                .queue
+                .front()
+                .map(|v| &v["from"])
+                .unwrap_or(&w.context["snapshot"])
+                .clone());
+        }
+        let context = input["context"].take();
+        let shot = &context["snapshot"];
+        let known = windows
+            .entries()
+            .get(&id)
+            .filter(|w| w.context["snapshot"] == *shot)
+            .map(|w| w.repo.clone());
+        let repo = match known {
+            Some(repo) => repo,
+            None => self.subject(shot).await?.0,
+        };
+        let report: u64 = decode(input["report"].take())?;
+        let ack: u64 = decode(input["ack"].take())?;
+        if !context["files"].is_object() {
+            return Err(invalid("Expected filters"));
+        }
+        let mut entries = windows.entries();
+        let w = if let Some(w) = entries.get_mut(&id) {
+            w
+        } else {
+            let mut w = Window::new(repo.clone(), shot.clone())?;
+            w.id = id.clone();
+            w.last = ack;
+            entries.entry(id).or_insert(w)
+        };
+        if report > w.reported {
+            w.reported = report;
+            if w.browser != Some(browser) {
+                windows.wake.send_modify(|_| {});
+            }
+            w.launching = false;
+            w.browser = Some(browser);
+            w.seen = Instant::now();
+            if input["active"] == true {
+                w.used = w.seen;
+            }
+            // A file choice can cancel a comparison change while the reader
+            // stays on its source. Start the next command there, keeping the
+            // destination and quotes it was checked against.
+            let stayed = w
+                .queue
+                .front()
+                .is_some_and(|v| v["seq"] == ack && v["from"] == *shot && v["snapshot"] != *shot);
+            w.queue.retain(|v| v["seq"].as_u64().unwrap() > ack);
+            if stayed && let Some(next) = w.queue.front_mut() {
+                Arc::make_mut(next)["from"] = shot.clone();
+            }
+            // An explicit navigation wins over commands in flight for an old snapshot.
+            if w.queue
+                .front()
+                .is_some_and(|first| first["from"] != *shot && first["snapshot"] != *shot)
+            {
+                w.queue.clear();
+            }
+            if w.queue.is_empty() {
+                w.context = context;
+                w.repo = repo;
+            } else {
+                // The reader may have cancelled a filter along with a jump.
+                // Only outstanding patches still apply to the displayed filters.
+                let mut files = context["files"].clone();
+                for command in &w.queue {
+                    if command["filter"] == true {
+                        apply_filters(&mut files, &command["files"]);
+                    }
+                }
+                w.context["files"] = files;
+            }
+        }
+        Ok(json!({}))
+    }
+
+    pub(crate) async fn viewer_events(&self, browser: i64, mut v: Value) -> Result<Value> {
+        let hold = Duration::from_millis(self.settings.snapshot().number("server.wait_ms") as u64);
+        let version = decode(v["version"].take())?;
+        let after = decode(v["after"].take())?;
+        let Some(id) = v["view"].as_str() else {
+            return self.store.owner_events(version, after, hold).await;
+        };
+        let windows = &self.viewer.actions;
+        let mut wake = windows.wake.subscribe();
+        let ready = windows.pending(id, browser).is_some() || v["annotations"] != *wake.borrow();
+        let mut data = if ready {
+            self.store
+                .owner_events(version, after, Duration::ZERO)
+                .await?
+        } else {
+            tokio::select! {
+                data=self.store.owner_events(version,after,hold.min(Duration::from_secs(2)))=>data?,
+                _=wake.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
+            }
+        };
+        data["registered"] = json!(
+            windows
+                .entries()
+                .get(id)
+                .is_some_and(|w| w.browser == Some(browser))
+        );
+        data["annotations"] = json!(*wake.borrow());
+        data["show"] = json!(windows.pending(id, browser));
+        Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_move_rechecks_focus_after_a_failed_launch() {
+        let windows = Windows::default();
+        let opening = Window::new("repo".into(), json!({"exploration_id":"new"})).unwrap();
+        let id = opening.id.clone();
+        windows.entries().insert(id.clone(), opening);
+        let wait = windows.reserve("repo", &Value::Null, None);
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("selected an unconfirmed launch"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(windows.writer.try_lock().is_ok());
+        let mut reader = Window::new("repo".into(), json!({"exploration_id":"reader"})).unwrap();
+        reader.browser = Some(1);
+        reader.launching = false;
+        windows.entries().insert(reader.id.clone(), reader.clone());
+        windows.entries().remove(&id);
+        windows.wake.send_modify(|_| {});
+        let (_writer, selected) = wait.await.unwrap();
+        assert_eq!(selected.unwrap().id, reader.id);
+        assert!(windows.select("repo", &Value::Null, Some(&id)).is_err());
+    }
+
+    #[test]
+    fn missed_polls_preserve_replay_without_taking_new_calls() {
+        let windows = Windows::default();
+        let mut live =
+            Window::new("repo".into(), json!({"review_id":"rv_1","revision":1})).unwrap();
+        live.browser = Some(1);
+        live.used -= Duration::from_secs(10);
+        let mut opening = Window::new("repo".into(), json!({"exploration_id":"new"})).unwrap();
+        opening.seen -= Duration::from_secs(8);
+        windows
+            .entries()
+            .insert(opening.id.clone(), opening.clone());
+        assert!(
+            windows
+                .select("repo", &Value::Null, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            windows
+                .select("repo", &Value::Null, Some(&opening.id))
+                .unwrap()
+                .is_some()
+        );
+        let mut lost = Window::new("repo".into(), json!({"exploration_id":"old"})).unwrap();
+        lost.browser = Some(2);
+        lost.seen -= Duration::from_secs(8);
+        lost.queue.push_back(Arc::new(json!({"seq":1})));
+        let id = lost.id.clone();
+        windows.entries().insert(id.clone(), lost);
+        windows.entries().insert(live.id.clone(), live.clone());
+        let recent = || {
+            windows
+                .select("repo", &Value::Null, None)
+                .unwrap()
+                .unwrap()
+                .id
+        };
+        assert_eq!(recent(), live.id);
+        assert!(windows.pending(&id, 1).is_none());
+        assert_eq!(windows.pending(&id, 2).unwrap()["seq"], 1);
+        assert_eq!(recent(), id);
+    }
+
+    #[test]
+    fn cancellation_during_quote_check_keeps_only_live_filters_and_the_new_patch() {
+        let windows = Windows::default();
+        let shot = json!({"review_id":"rv_1","revision":1});
+        let mut selected = Window::new("repo".into(), shot.clone()).unwrap();
+        selected.context["files"] = json!({"include":"old"});
+        let mut live = selected.clone();
+        live.context["files"] = json!({"changed":true});
+        let id = live.id.clone();
+        windows.entries().insert(id.clone(), live);
+        let command = json!({"filter":true,"files":{"exclude":"new"}});
+        let files = windows
+            .publish(
+                selected,
+                false,
+                Some(command),
+                shot,
+                json!({"include":"old","exclude":"new"}),
+            )
+            .unwrap();
+        assert_eq!(files, json!({"changed":true,"exclude":"new"}));
+        assert_eq!(windows.entries()[&id].context["files"], files);
+    }
+}

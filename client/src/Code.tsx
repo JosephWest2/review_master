@@ -184,6 +184,7 @@ export function Code(props: {
         start,
         position: pos,
         active: row,
+        checkedSide: place.target?.checked?.side,
         fail: props.fail,
         report: (line, side) =>
           props.report(`${language} · ${side} line ${line}`),
