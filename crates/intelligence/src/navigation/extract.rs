@@ -135,6 +135,11 @@ impl Grammar {
                         out.definitions.entry(n.name.clone()).or_default().push(def);
                         n.definition = true;
                     }
+                    // Keep the spelling for field declarations above, then
+                    // use the same lookup as for other unknown receivers.
+                    if site.javascript_dynamic_this(&n) {
+                        n.receiver = Some(intern(&mut pool, ""));
+                    }
                     out.names.push(n);
                 }
             }
@@ -200,6 +205,17 @@ enum JavascriptWrite<'s> {
     Binding,
     // A computed key can affect every property.
     Member(Option<&'s str>),
+}
+
+fn javascript_recovered_target(node: Node<'_>) -> bool {
+    let mut next = node.next_sibling();
+    while let Some(comment) = next.filter(|n| n.kind() == "comment") {
+        next = comment.next_sibling();
+    }
+    if let Some(error) = next.filter(|n| n.is_error()) {
+        next = error.child(0);
+    }
+    next.is_some_and(|n| matches!(n.kind(), "=" | "of"))
 }
 
 fn javascript_property<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
@@ -405,10 +421,31 @@ struct Site<'a, 't, 's> {
     grammar: Grammar,
 }
 impl<'t, 's> Site<'_, 't, 's> {
+    // Arrows inherit this. Object methods and ordinary functions do not,
+    // and a class expression must not borrow a surrounding declaration.
+    fn javascript_dynamic_this(&self, n: &Occurrence) -> bool {
+        if n.receiver.as_deref() != Some("this")
+            || resolve::family(self.grammar) != Grammar::Typescript
+        {
+            return false;
+        }
+        for pair in self.ancestors.windows(2).rev() {
+            match pair[1].node.kind() {
+                "class" => return true,
+                "class_declaration" => return false,
+                "method_definition" if pair[0].node.kind() == "object" => return true,
+                "arrow_function" | "method_definition" => {}
+                k if function(k) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn javascript_write(&self) -> Option<JavascriptWrite<'s>> {
         let mut field = self.field;
         let mut write = JavascriptWrite::Binding;
-        for edge in self.ancestors.iter().rev() {
+        for (i, edge) in self.ancestors.iter().enumerate().rev() {
             let node = edge.node;
             match (node.kind(), field) {
                 ("assignment_expression" | "augmented_assignment_expression", "left")
@@ -428,7 +465,22 @@ impl<'t, 's> Site<'_, 't, 's> {
                 {
                     write = JavascriptWrite::Member(javascript_property(node, self.source));
                 }
-                ("pair_pattern", "value")
+                // With a grouped target, e.g. [(api.read)] = values,
+                // tree-sitter can recover a literal instead of a pattern.
+                // The '=' may be inside an ERROR beside the literal, or the
+                // literal can still be under the assignment's left edge.
+                ("object" | "array", _) => {
+                    let parent = self.ancestors.get(i.checked_sub(1)?)?;
+                    if !matches!(parent.node.kind(), "pair" | "array") {
+                        if !parent.node.has_error() {
+                            return None;
+                        }
+                        if parent.field != "left" {
+                            return javascript_recovered_target(node).then_some(write);
+                        }
+                    }
+                }
+                ("pair_pattern" | "pair", "value")
                 | ("assignment_pattern" | "object_assignment_pattern", "left")
                 | (
                     "object_pattern"

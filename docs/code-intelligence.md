@@ -518,6 +518,11 @@ class static block. Named function, generator and class expressions bind their
 names only inside the expression. Parameter defaults, class fields and method
 bodies can use that name. Parameters and local declarations can shadow it.
 
+An arrow function keeps the surrounding `this`. Inside a class expression,
+an object method or an ordinary nested function, `this.get()` lists matches
+for `get`, including methods on the inner class or object. A method on the
+enclosing class cannot settle that lookup.
+
 For `api.read()`, hoisting `var api` says where to find the variable. Following
 `read` into a CommonJS module also needs a literal `require` initializer for
 that exact binding. Navigation uses it after the initializer within the same
@@ -528,7 +533,9 @@ evidence.
 
 A write to `api.read` or `api["read"]` also makes navigation list matches for
 `read` on that binding, including when the write is in a branch or closure.
-An update or deletion counts as a write. A computed key that the parser cannot
+Updates, deletions and destructuring assignments count as writes, including
+parenthesized targets such as `({fn: (api.read)} = source)` and
+`[(api["read"])] = values`. A computed key that the parser cannot
 identify affects every property on that binding. Navigation checks the whole
 file without trying to predict execution order or track aliases of the object.
 

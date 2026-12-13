@@ -249,7 +249,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut inside_fn = false;
         let mut scoped = false;
         let mut class = None;
-        let mut js_expression_member = false;
+        let mut js_expression_member = self.javascript_dynamic_this(n);
+        if js_expression_member {
+            owner = None;
+        }
         for (depth, e) in outer.iter().enumerate().rev() {
             if js_variable || private_name {
                 break;
@@ -274,14 +277,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                 break;
             }
             if js
-                && block == "class"
+                && matches!(block, "class" | "object")
                 && matches!(
                     k,
                     "method_definition" | "field_definition" | "public_field_definition"
                 )
-                && let Some(name) = field_text(e.node, "name", self.source)
             {
-                owner = Some(name);
+                owner = field_text(e.node, "name", self.source);
+                if kind == Function {
+                    kind = Method;
+                }
                 scope = range(e.node);
                 js_expression_member = true;
                 break;
@@ -567,7 +572,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             hint,
             signature,
             local,
-            exported,
+            exported: exported && !js_expression_member,
             js_expression_member,
             js_value_name: private_name
                 || js

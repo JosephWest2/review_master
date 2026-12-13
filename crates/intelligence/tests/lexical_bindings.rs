@@ -557,6 +557,107 @@ Token.fetch();"
 }
 
 #[test]
+fn javascript_nested_methods_have_their_own_this_but_arrows_inherit_it() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for expression in ["class", "class Outer", "class Inner", ""] {
+            let comma = if expression.is_empty() { "," } else { "" };
+            let src = format!(
+                "class Outer {{
+    get() {{ return 'outer'; }}
+    create() {{
+        return {expression} {{
+            get() {{ return 'inner'; }}{comma}
+            call() {{ return this.get() + (() => this.get())(); }}
+        }};
+    }}
+    run() {{ return {{read: () => this.get()}}; }}
+}}"
+            );
+            let index = index(p, &src);
+            let inner = src.lines().nth(5).unwrap();
+            for offset in [
+                inner.find("this.get").unwrap(),
+                inner.rfind("this.get").unwrap(),
+            ] {
+                let answer = index.lookup(p, 6, offset as u32 + 6);
+                assert!(
+                    matches!(&answer, Answer::Matches { targets, .. }
+                        if targets.iter().any(|t| t.path == p && t.span.line == 5)),
+                    "{p} {src}: {answer:?}"
+                );
+            }
+            let answer = index.lookup(p, 9, 38);
+            assert!(
+                matches!(&answer, Answer::Jump { target, .. } if target.span.line == 2),
+                "{p} {src}: {answer:?}"
+            );
+        }
+        let src = "class Outer {
+    get() { return 0; }
+    make() {
+        return function() {
+            this.get = () => 1;
+            return this.get();
+        };
+    }
+    run() { return this.get(); }
+}";
+        let index = index(p, src);
+        assert!(
+            matches!(index.lookup(p, 6, 25), Answer::Matches { targets, .. }
+            if targets.iter().any(|t| t.span.line == 5))
+        );
+        assert!(matches!(index.lookup(p, 9, 25), Answer::Jump { target, .. }
+            if target.span.line == 2));
+    }
+}
+
+#[test]
+fn javascript_grouped_destructuring_writes_only_affect_the_target() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for write in [
+            "({fn: (api.read)} = {fn: other.read});",
+            "({fn: ((api.read))} = source);",
+            "[(api['read'])] = [other.read];",
+            "[(api.read)] = values;",
+            "[(api.read)] /* swap */ = values;",
+            "({nested: {fn: (api.read)}} = source);",
+            "({fn: (api.read) = other.read} = source);",
+            "for ({fn: (api.read)} of values) {}",
+        ] {
+            let src = format!(
+                "const api = require('./dep');
+const other = require('./other');
+const snapshot = {{fn: (api.keep), list: [(other.read)]}};
+{write}
+api.read();
+api.keep();
+other.read();"
+            );
+            let index = with_files(&[
+                (p, &src),
+                ("dep.js", "exports.read = () => 1; exports.keep = () => 2;"),
+                ("other.js", "exports.read = () => 3;"),
+            ]);
+            let answer = index.lookup(p, 5, 5);
+            assert!(
+                matches!(&answer, Answer::Matches { targets, .. }
+                    if targets.iter().any(|t| t.path == "other.js")
+                    && targets.iter().any(|t| t.path == "dep.js")),
+                "{p} {write}: {answer:?}"
+            );
+            for (line, col, path) in [(6, 5, "dep.js"), (7, 7, "other.js")] {
+                let answer = index.lookup(p, line, col);
+                assert!(
+                    matches!(&answer, Answer::Jump { target, .. } if target.path == path),
+                    "{p} {write} {line}: {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn javascript_member_writes_make_require_targets_uncertain() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         let typed = [
@@ -664,6 +765,8 @@ fn javascript_require_needs_an_initialized_and_unambiguous_receiver() {
             "let api = require('./dep'); api = other; api.§read();",
             "var api = require('./dep'); var api = other; api.§read();",
             "let api = require('./dep'); ({api} = other); api.§read();",
+            "let api = require('./dep'); ({fn: (api)} = other); api.§read();",
+            "let api = require('./dep'); [(api)] = items; api.§read();",
             "let api = require('./dep'); for (api of items) api.§read();",
             "let api = require('./dep'); const get = () => api.§read(); api = other; get();",
             "let api = require('./dep'); function change() { api = other; } change(); api.§read();",

@@ -90,7 +90,7 @@ struct Definition {
     exported: bool,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
-    // A private class name cannot identify a different class with the same name.
+    // Class expressions and object literals contribute candidates, not lexical names.
     js_expression_member: bool,
 }
 
@@ -109,7 +109,7 @@ impl Definition {
     }
 
     fn visible_at(&self, n: &Occurrence) -> bool {
-        self.scope.contains(&n.byte) && !self.hidden_at(n)
+        !self.js_expression_member && self.scope.contains(&n.byte) && !self.hidden_at(n)
     }
 }
 

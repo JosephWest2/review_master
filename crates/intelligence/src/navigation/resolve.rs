@@ -232,7 +232,7 @@ impl Index {
         let mut scoped = Vec::new();
         let mut depth = usize::MAX;
         for d in f.named(name) {
-            if g == CSharp && !d.local {
+            if d.js_expression_member || g == CSharp && !d.local {
                 continue;
             }
             let byte = f.symbols.names[d.pos as usize].byte;
