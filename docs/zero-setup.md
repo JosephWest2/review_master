@@ -80,8 +80,11 @@ the mode `0700` data directory. Only its path reaches `xdg-open` or `open`. It n
 to the public pairing page with the ticket in a fragment. The client immediately clears
 the fragment from the address bar and posts the ticket in the body. Browser history
 can retain the original `/pair#…` entry in Chrome and Firefox. After pairing, its ticket
-is already spent. Redemption, replacement or the 60-second deadline removes the file.
-The next start cleans up after a crash.
+is already spent. Redemption or expiry (60 seconds by default) removes the file.
+A new manual pairing replaces the previous manual file. Each agent-opened viewer
+has its own file so the browser can open them in any order, even while you pair
+manually. A failed viewer launch removes only its unused file. The next start
+cleans up after a crash.
 
 The desktop may accept the request without opening a window. Open the printed file
 in your browser by hand if needed. A Snap or Flatpak browser may be unable to read

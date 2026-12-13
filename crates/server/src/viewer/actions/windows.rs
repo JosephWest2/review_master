@@ -185,6 +185,9 @@ impl Api {
     /// Only the private launcher reports an outcome. Registration wins
     /// even if the system opener subsequently exits with an error.
     pub fn finish_launch(&self, id: &str, success: bool) {
+        if !success {
+            self.cancel_viewer_ticket(id);
+        }
         let windows = &self.viewer.actions;
         let mut entries = windows.entries();
         if let Some(w) = entries.get_mut(id)

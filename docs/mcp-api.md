@@ -627,6 +627,10 @@ outside the requested repository or review gives an error. A call without a hand
 matching window if necessary. The result then has `opening: true` and a handle that works
 while the window loads. The file and pointer details arrive when the window reports them.
 
+Browser launches for different windows can overlap. Each keeps its own destination
+and queued commands. Up to 64 viewer launch files can await pairing at once. If all
+64 are pending, the next launch fails and the earlier files remain available.
+
 If the system opener fails, the CLI or MCP call returns its error. The daemon retires
 that handle immediately unless the viewer has already registered. A concurrent call
 waits for the launch result or registration, then checks which window the reader is

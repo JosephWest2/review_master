@@ -557,9 +557,51 @@ function openingFixture(root, order) {
   return { repo, location };
 }
 
+// Both system openers return before either browser reads its launch file.
+async function overlappingLaunches(browser, root, env, agent, mcp) {
+  const launch = (name, show, line, quote) => {
+    const { repo, location } = openingFixture(root, name);
+    const result = show("show", { repo, locations: [{ ...location, lines: [line, line], quote }] });
+    assert.equal(result.opening, true);
+    return { repo, view: result.view, file: readFileSync(join(env.HOME, "launch"), "utf8") };
+  };
+  const first = launch("earlier", agent, 2, "Checked line");
+  const second = launch("later", mcp, 1, "First line");
+  const context = await browser.newContext();
+  context.setDefaultTimeout(5000);
+  try {
+    const open = async ({ file }, text) => {
+      const page = await context.newPage();
+      await Promise.all([
+        reported(page, text),
+        page.goto(pathToFileURL(file).href, { waitUntil: "commit" }),
+      ]);
+      await page.locator(".row.active").filter({ hasText: text }).waitFor();
+      return page;
+    };
+    const other = await open(second, "First line");
+    const page = await open(first, "Checked line");
+    const { repo, view } = first;
+    const location = { path: "mid.txt", lines: [1, 1], quote: "Reader pick", reason: "Next" };
+    const moved = reported(page, location.quote);
+    assert.equal(mcp("show", { repo, locations: [location] }).view, view);
+    await moved;
+    await page.locator(".row.active").filter({ hasText: location.quote }).waitFor();
+    assert.equal(agent("context", { repo, view }).target.text, location.quote);
+    assert.equal(
+      mcp("get_context", { repo: second.repo, view: second.view }).target.text,
+      "First line",
+    );
+    await other.locator(".row.active").filter({ hasText: "First line" }).waitFor();
+  } finally {
+    await context.close();
+  }
+}
+
 // A show can open a window before the explorer has chosen its default file.
 export async function openingShow(browser, root, env, rvw, { agent }) {
   const { mcp } = tools(root, env, rvw);
+  await overlappingLaunches(browser, root, env, agent, mcp);
   await openingDelivery(browser, root, env, agent, mcp);
   for (const order of ["tree first", "open first", "reader click"]) {
     const { repo, location } = openingFixture(root, order);
