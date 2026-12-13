@@ -206,7 +206,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | "ref_pattern"
                 | "mut_pattern"
                 | "reference_declarator" => true,
-                "structured_binding_declarator" if g == Grammar::Cpp => true,
+                "structured_binding_declarator" | "variadic_declarator" if g == Grammar::Cpp => {
+                    true
+                }
                 "list_splat_pattern"
                 | "dictionary_splat_pattern"
                 | "as_pattern_target"
@@ -312,6 +314,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name" | "pattern" | "declarator",
             )
             | ("typed_parameter", "") => Parameter,
+            ("optional_parameter_declaration" | "variadic_parameter_declaration", "declarator")
+                if g == Grammar::Cpp =>
+            {
+                Parameter
+            }
             ("catch_clause", "parameter")
                 if matches!(
                     g,
@@ -630,9 +637,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             scope = range(handler);
         } else if kind == Parameter
             && g == Grammar::Cpp
-            && let Some(list) = cpp_prototype(outer.iter().rev().map(|e| e.node))
+            && let Some(prototype) = cpp_prototype(outer.iter().rev().map(|e| e.node))
         {
-            scope = range(list);
+            scope = range(outer.last()?.node).start..range(prototype).end;
             local = true;
         } else if kind == Parameter
             && g == Grammar::Cpp
@@ -654,6 +661,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         let mut uncertain_from = u32::MAX;
         let pattern_scope = match (g, k) {
+            (Grammar::Cpp, _) if kind == Parameter => {
+                // A name in an earlier parameter or in this parameter's
+                // own type still sees the enclosing binding.
+                p.child_by_field_name("declarator")
+                    .map(|name| (scope.clone(), 0..range(name).end))
+            }
             (Grammar::Cpp, _) if binding_scope.is_some() => {
                 Some((binding_scope?, 0..self.node.end_byte() as u32))
             }

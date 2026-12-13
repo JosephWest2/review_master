@@ -78,8 +78,8 @@ fn scope(parents: &[Node<'_>]) -> Option<usize> {
             "parameter_declaration"
             | "optional_parameter_declaration"
             | "variadic_parameter_declaration" => {
-                if let Some(list) = cpp_prototype(outer.clone()) {
-                    return Some(list.id());
+                if let Some(prototype) = cpp_prototype(outer.clone()) {
+                    return Some(prototype.id());
                 }
                 parameter = true;
             }

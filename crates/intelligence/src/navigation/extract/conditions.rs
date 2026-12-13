@@ -62,6 +62,7 @@ fn declarator_name(mut node: Node<'_>) -> Option<Node<'_>> {
 pub(super) struct Bindings {
     pub loops: HashMap<usize, u32>,
     pub uncertain: HashSet<u32>,
+    pub typedef_ends: HashMap<std::ops::Range<u32>, u32>,
 }
 
 // T(*x) = p can be a call returning an lvalue, and T *(x){p} can
@@ -147,7 +148,10 @@ fn recover_conditions(
     tree: &Tree,
     deadline: Instant,
 ) -> Result<(Option<Tree>, Bindings), Limit> {
-    let mut bindings = Bindings::default();
+    let mut bindings = Bindings {
+        typedef_ends: cpp_typedef_ends(source, tree, deadline)?,
+        ..Default::default()
+    };
     let fallback = || cpp_direct_captures(source, tree, deadline);
     if !source.contains(['=', '*', '&']) && !source.contains("for") {
         return Ok((fallback()?, bindings));

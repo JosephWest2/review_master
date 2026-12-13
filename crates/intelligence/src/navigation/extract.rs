@@ -11,11 +11,14 @@ use std::time::Instant;
 // In `int run(int (*f)(int n))`, f belongs to run, but n belongs to
 // the callback's prototype. A returned function type has its own list too.
 fn cpp_prototype<'t>(mut outer: impl Iterator<Item = Node<'t>>) -> Option<Node<'t>> {
-    let list = outer.next().filter(|n| n.kind() == "parameter_list")?;
+    let mut prototype = outer.next().filter(|n| n.kind() == "parameter_list")?;
     for (i, node) in outer.take(256).enumerate() {
         match node.kind() {
             "function_definition" | "lambda_expression" | "catch_clause" => return None,
-            "function_declarator" if i == 0 => {
+            "function_declarator" | "abstract_function_declarator" if i == 0 => {
+                // Trailing return types and exception specifications still
+                // see this list, up to the end of its own declarator.
+                prototype = node;
                 // In `int (*run(int n))(int m)`, the outer list declares m.
                 let mut name = node.child_by_field_name("declarator");
                 while let Some(paren) = name.filter(|n| n.kind() == "parenthesized_declarator") {
@@ -29,9 +32,10 @@ fn cpp_prototype<'t>(mut outer: impl Iterator<Item = Node<'t>>) -> Option<Node<'
                     break;
                 }
             }
-            "function_declarator"
-            | "abstract_function_declarator"
-            | "pointer_declarator"
+            // Parameters of f in int (*f(int n))(...) are visible in the
+            // returned function type too. Its own list starts later.
+            "function_declarator" | "abstract_function_declarator" => prototype = node,
+            "pointer_declarator"
             | "reference_declarator"
             | "parenthesized_declarator"
             | "array_declarator"
@@ -39,7 +43,71 @@ fn cpp_prototype<'t>(mut outer: impl Iterator<Item = Node<'t>>) -> Option<Node<'
             _ => break,
         }
     }
-    Some(list)
+    Some(prototype)
+}
+
+// The C++ grammar can end a typedef at ')' and parse its noexcept or
+// trailing return type as a separate statement. Read just the scope end
+// from a normal declaration with the same offsets. Keep the original
+// tree for the alias, its uses and all other declarations.
+fn cpp_typedef_ends(
+    source: &str,
+    tree: &Tree,
+    deadline: Instant,
+) -> Result<HashMap<std::ops::Range<u32>, u32>, Limit> {
+    let mut ends = HashMap::new();
+    if !tree.root_node().has_error()
+        || !source.contains("typedef")
+        || !(source.contains("noexcept") || source.contains("->"))
+    {
+        return Ok(ends);
+    }
+    let mut edited = None;
+    let mut broken = HashSet::new();
+    cpp_tokens(tree, deadline, |token, parents| {
+        if token.kind() == "typedef"
+            && let Some(decl) = parents.last()
+            && decl.kind() == "type_definition"
+            && decl.has_error()
+        {
+            let text = edited.get_or_insert_with(|| source.to_owned());
+            text.replace_range(token.byte_range(), "       ");
+        }
+        if token.kind() == ")"
+            && let [outer @ .., decl, params] = parents
+            && params.kind() == "parameter_list"
+            && decl.kind() == "function_declarator"
+            && decl.end_byte() == params.end_byte()
+            && outer
+                .iter()
+                .rev()
+                .take(2)
+                .any(|p| p.kind() == "type_definition" && p.has_error())
+        {
+            broken.insert(range(*params));
+        }
+    })?;
+    if let Some(text) = edited
+        && !broken.is_empty()
+    {
+        let parsed = Grammar::Cpp.parse(&text, deadline)?;
+        cpp_tokens(&parsed, deadline, |token, parents| {
+            if token.kind() == ")"
+                && let [.., statement, decl, params] = parents
+                && params.kind() == "parameter_list"
+                && decl.kind() == "function_declarator"
+                && statement.kind() == "declaration"
+                && !statement.has_error()
+                && decl.end_byte() > params.end_byte()
+            {
+                let original = range(*params);
+                if broken.contains(&original) {
+                    ends.insert(original, range(*decl).end);
+                }
+            }
+        })?;
+    }
+    Ok(ends)
 }
 
 // The C++ grammar only accepts '=' in an init-capture. On a broken parse,
@@ -212,7 +280,10 @@ impl Grammar {
     /// as broken C. For ordinary array-heavy headers, prefer a clean C parse.
     /// Text alone never selects C++: confirm syntax after capture recovery.
     pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
-        let c = if source.contains("template") || source.contains("namespace") {
+        let c = if source.contains("template")
+            || source.contains("namespace")
+            || source.contains("decltype")
+        {
             None
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
@@ -229,7 +300,8 @@ impl Grammar {
         // Prefer a clean alternative to C error recovery, even for a
         // condition declaration with no brackets or namespace keywords.
         let clean_cpp = !tree.root_node().has_error();
-        if !bindings.loops.is_empty()
+        if !bindings.typedef_ends.is_empty()
+            || !bindings.loops.is_empty()
             || !bindings.uncertain.is_empty()
             || c.as_ref().is_some_and(|t| t.root_node().has_error()) && clean_cpp
         {
@@ -255,6 +327,7 @@ impl Grammar {
                 }
                 ("namespace", "namespace_definition")
                 | ("template", "template_declaration")
+                | ("decltype", "decltype")
                 | ("[", "lambda_capture_specifier")
                 | (":", "for_range_loop") => cpp_only = true,
                 ("namespace", "namespace_alias_definition" | "using_declaration") => {
@@ -498,6 +571,11 @@ impl Grammar {
                         }
                         if conditions.uncertain.contains(&n.byte) {
                             def.uncertain_from = n.byte;
+                        }
+                        if def.kind == Kind::Parameter
+                            && let Some(end) = conditions.typedef_ends.get(&def.scope)
+                        {
+                            def.scope.end = *end;
                         }
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);

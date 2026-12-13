@@ -502,8 +502,16 @@ hides a function named `Number` in the namespace named by `d`. With
 `template<auto Number>`, the value parameter hides a namespace type.
 A class template's inline methods see class members before the class
 template parameters. Names declared inside a template-template parameter
-stay inside its parameter list. The same rule applies to a callback's
-parameter names. In `template<int (*F)(int Number)>`, the body can use
+stay inside its parameter list. A parameter, including a defaulted
+parameter or pack, is visible after its declarator in later parameters,
+the `noexcept` expression and the trailing return type. In a function
+returning a function pointer, the returned type can also use those
+names. A callback's own parameters go out of scope at the end of its
+declarator.
+If the parser cuts a `typedef` short, the reader checks the same
+declaration without `typedef` to find that boundary. It keeps the type
+alias and every source position from the original parse.
+In `template<int (*F)(int Number)>`, the body can use
 `F`, while the callback's `Number` leaves an outer type of that name
 visible. If `api` in `using api::Number` is itself
 a template parameter, navigation keeps both interpretations instead of
@@ -539,7 +547,7 @@ new capture. A simple capture such as `[x]` follows the enclosing declaration.
 A lowercase `.h` file can stand alone. When the C parser reports errors,
 navigation uses a clean C++ parse if available. It also recognizes intact
 condition declarations and init-statements, range-based
-loops, namespaces (including aliases and using directives), templates and
+loops, namespaces (including aliases and using directives), `decltype`, templates and
 lambda captures in the syntax tree even if other code has errors. Comments
 and quoted text do not select C++. When C reads a pointer or reference
 declaration as arithmetic followed by assignment, navigation checks the

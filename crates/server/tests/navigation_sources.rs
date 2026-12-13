@@ -1616,6 +1616,123 @@ int run(int value,
 }
 
 #[test]
+fn callback_parameters_cover_their_own_function_declarator_suffix() {
+    for (param, suffix) in [
+        ("auto (*callback)(int value)", "-> decltype(value)"),
+        ("auto (&callback)(int value)", "-> decltype(value)"),
+        (
+            "int (*callback)(int value)",
+            "noexcept(sizeof(value) == sizeof(int))",
+        ),
+    ] {
+        let source = format!(
+            "namespace api {{
+int run(long value,
+        {param}
+            {suffix}) {{
+    return value + callback(2);
+}}
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        assert_scoped(&index, &source, 4, "value", 3);
+        assert_scoped(&index, &source, 5, "value", 2);
+    }
+}
+
+#[test]
+fn local_function_type_parameters_are_visible_only_after_their_declaration() {
+    for prefix in [
+        "using F = auto (*)(",
+        "auto callback(",
+        "auto (*f)(",
+        "typedef auto (*F)(",
+    ] {
+        let source = format!(
+            "namespace api {{
+int run(long value) {{
+    {prefix}decltype(value) first,
+        int value,
+        decltype(value) last)
+        noexcept(sizeof(value) == sizeof(int))
+        -> decltype(value);
+    return value;
+}}
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for (line, target) in [(3, 2), (4, 4), (5, 4), (6, 4), (7, 4), (8, 2)] {
+            assert_scoped(&index, &source, line, "value", target);
+        }
+    }
+}
+
+#[test]
+fn typedef_return_types_end_before_the_next_declaration() {
+    for declarator in ["(*Fn)", "Fn"] {
+        let source = format!(
+            "int run(long value) {{
+    typedef auto {declarator}(int value)
+        -> decltype(value);
+    typedef int (*Next)(int value)
+        /* check */ noexcept(sizeof(value) == sizeof(int));
+    return value;
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for (line, target) in [(3, 2), (5, 4), (6, 1)] {
+            assert_scoped(&index, &source, line, "value", target);
+        }
+    }
+}
+
+#[test]
+fn returned_function_types_see_the_original_parameters_until_shadowed() {
+    let source = "int run(long value) {
+    int (*callback(int value))(
+        decltype(value) first,
+        short value,
+        decltype(value) last);
+    return value;
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, target) in [(3, 2), (5, 4), (6, 1)] {
+        assert_scoped(&index, source, line, "value", target);
+    }
+}
+
+#[test]
+fn defaulted_and_pack_parameters_stay_with_their_prototype() {
+    let source = "template<class... T>
+int run(long value,
+        auto (*callback)(T&... value)
+            -> decltype(sizeof...(value))) {
+    auto local(int value = 1,
+               int last = sizeof(value))
+        -> decltype(value);
+    return value;
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, target) in [(4, 3), (6, 5), (7, 5), (8, 2)] {
+        assert_scoped(&index, source, line, "value", target);
+    }
+}
+
+#[test]
+fn a_later_defaulted_parameter_does_not_hide_an_earlier_type_expression() {
+    let source = "long value;
+auto run(decltype(value) first,
+         int value = 1)
+    -> decltype(value) {
+    return value;
+}";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, target) in [(2, 1), (4, 3), (5, 3)] {
+        assert_scoped(&index, source, line, "value", target);
+    }
+}
+
+#[test]
 fn condition_template_parameters_stay_in_their_own_scope() {
     for (outer, template, expected) in [
         ("int& Number(int&);", "class Number = int", 4),
