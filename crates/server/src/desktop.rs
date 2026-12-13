@@ -80,15 +80,13 @@ impl Api {
     pub async fn open_window(&self, target: &str) -> bool {
         let path = if target.is_empty() {
             "/".to_owned()
-        } else if target.starts_with("view=vw_") {
-            // Even if the previous viewer is still starting, load a new
-            // document so pagehide retires it and startup reads the new handle.
-            // Only the navigation number belongs in the HTTP request.
+        } else if target.starts_with("view=vw_") || target.starts_with("explore=") {
+            // A fragment-only load can fail while the queue is starting.
+            // Give each handoff a fresh document so pagehide retires the old
+            // viewer. Only the navigation number goes in the HTTP request.
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let navigation = NEXT.fetch_add(1, Ordering::Relaxed);
             format!("/?view={navigation}#{target}")
-        } else if target.starts_with("explore=") {
-            format!("/#{target}")
         } else {
             format!("/r/{target}")
         };
