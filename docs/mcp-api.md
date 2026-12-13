@@ -654,7 +654,7 @@ file while a checked location loads. In a new or existing window, choosing a fil
 the load cancels the pending jump, its reason and its filters. If you stay on the same
 snapshot, later shows still open the comparisons their locations were checked against
 and apply their filter changes to the filters you kept. Leaving the snapshot discards
-undelivered moves for it.
+undelivered moves even if you return to that snapshot before they arrive.
 
 A brief disconnect can resume on the same handle. If the connection drops while a
 comparison loads, the viewer retries that show when it reconnects. Choosing a file

@@ -46,6 +46,7 @@ interface Notes extends Author {
 }
 export interface ShowAction extends Author {
   seq: number;
+  visit: number;
   opening: boolean;
   title?: string;
   title_events?: MarkdownEvent[];
@@ -105,13 +106,21 @@ export function agents(
   const [popup, setPopup] = createSignal<{ set: Notes; note: Note }[]>();
   const [notice, setNotice] = createSignal<ShowAction>();
   const [hidden, setHidden] = createSignal<string[]>([]);
-  let ack = 0,
+  let visit = 0,
+    ack = 0,
     report = 0,
     scheduled = 0,
     settling = 0,
     active = false;
   let lastContext: string | undefined;
   const valid = () => !!(snapshot().review_id || snapshot().exploration_id);
+  // An owner navigation ends the visit even if reports coalesce on a round
+  // trip. Queued shows can change the comparison within the same visit.
+  function navigate(next: Comparison) {
+    if (!valid() || same(snapshot(), next)) return;
+    visit++;
+    lastContext = undefined;
+  }
   function context() {
     return {
       snapshot: snapshot(),
@@ -172,6 +181,7 @@ export function agents(
     lastContext = key;
     const data = {
       view,
+      visit,
       ack,
       report: ++report,
       context: current,
@@ -302,7 +312,7 @@ export function agents(
     openingJumpCancelled = true;
   }
   async function show(action: ShowAction) {
-    if (!same(snapshot(), action.from)) return;
+    if (action.visit !== visit || !same(snapshot(), action.from)) return;
     const list = action.locations.map(entry);
     const single =
       list.length === 1 &&
@@ -313,7 +323,7 @@ export function agents(
     if (single || !same(snapshot(), action.snapshot)) {
       const target = single ? list[0].target : undefined;
       await change(action, target);
-      if (!same(action.snapshot, snapshot())) return;
+      if (action.visit !== visit || !same(action.snapshot, snapshot())) return;
       // A reader can cancel the jump without leaving the snapshot or even the file.
       if (target && currentTarget()?.checked?.id !== target.checked?.id) return;
     }
@@ -539,6 +549,7 @@ export function agents(
     epoch,
     requested,
     abandon,
+    navigate,
     cancelOpeningJump,
     receive,
     marks,

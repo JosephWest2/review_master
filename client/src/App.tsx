@@ -533,6 +533,7 @@ export function App() {
         setRendered(initial?.lines || initial?.base_lines ? false : undefined);
         setExpanded(false);
         setReady(false);
+        if (seq === undefined) session.navigate(next);
         setPlace(next);
         setLauncher(false);
         setSummary(false);
