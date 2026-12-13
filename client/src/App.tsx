@@ -446,7 +446,8 @@ export function App() {
         closePanel();
       });
       document.title = `${revision.title} · Review Master`;
-      if (route.review_id && !route.exploration_id)
+      // A show can open a review directly on a custom comparison.
+      if (route.review_id && (!here || !route.exploration_id))
         request("opened", { review_id: route.review_id }).catch(fail);
       if (revision.revision > 1) {
         request<View>("get_review", {

@@ -615,6 +615,9 @@ the rows arrive.
 The viewer marks code locally as the pointer moves. It reports the new target
 and visible lines after 100 ms of quiet, so a call during movement can still see the previous
 position. Switching files and acknowledging a `show` do not wait for the pointer to stop.
+If a report is lost, the viewer sends its current position on the next successful event
+poll after input settles. A newer report supersedes the lost one. Closing the window
+stops retries.
 When `show` changes the snapshot, both `show` and `get_context` report the new pickers and
 filters immediately. The file, note, visible lines, target and selection are null until the
 viewer reports them for that snapshot.
@@ -623,6 +626,9 @@ A call can include `view` (`--view`) to keep using the same window. A closed han
 outside the requested repository or review gives an error. A call without a handle opens a
 matching window if necessary. The result then has `opening: true` and a handle that works
 while the window loads. The file and pointer details arrive when the window reports them.
+A window opened by `show` starts on the comparison used to check its locations.
+If you cancel the opening jump, later shows inherit that comparison and apply their
+filter changes to the filters you kept.
 The daemon keeps shows in order until the window acknowledges them. A new window can show
 the first file while a checked location loads. If you choose a file during that time, the
 viewer keeps your choice and skips the pending jump, its reason and its filters.

@@ -110,10 +110,10 @@ impl Windows {
         opening: bool,
         command: Option<Value>,
         shot: Value,
-        files: Value,
-    ) -> Result<()> {
+        mut files: Value,
+    ) -> Result<Value> {
         if command.is_none() && !opening {
-            return Ok(());
+            return Ok(files);
         }
         let mut entries = self.entries();
         let id = window.id.clone();
@@ -130,15 +130,22 @@ impl Windows {
             if w.queue.len() >= 32 {
                 return Err(invalid("Window has not caught up yet"));
             }
+            // A cancellation can be acknowledged while quotes are checked.
+            if w.context["files"] != window.context["files"] {
+                files = w.context["files"].clone();
+                if command["filter"] == true {
+                    apply_filters(&mut files, &command["files"]);
+                }
+            }
             w.last += 1;
             command["seq"] = json!(w.last);
             // A window opened by get_context has no opening command.
             command["opening"] = json!(opening);
             w.queue.push_back(Arc::new(command));
-            update_context(&mut w.context, shot, files);
+            update_context(&mut w.context, shot, files.clone());
             self.wake.send_modify(|_| {});
         }
-        Ok(())
+        Ok(files)
     }
     fn pending(&self, id: &str, browser: i64) -> Option<Value> {
         let mut entries = self.entries();
@@ -237,6 +244,16 @@ impl Api {
             if w.queue.is_empty() {
                 w.context = context;
                 w.repo = repo;
+            } else {
+                // The reader may have cancelled a filter along with a jump.
+                // Only outstanding patches still apply to the displayed filters.
+                let mut files = context["files"].clone();
+                for command in &w.queue {
+                    if command["filter"] == true {
+                        apply_filters(&mut files, &command["files"]);
+                    }
+                }
+                w.context["files"] = files;
             }
         }
         Ok(json!({}))
@@ -303,5 +320,29 @@ mod tests {
         assert!(windows.pending(&id, 1).is_none());
         assert_eq!(windows.pending(&id, 2).unwrap()["seq"], 1);
         assert_eq!(recent(), id);
+    }
+
+    #[test]
+    fn cancellation_during_quote_check_keeps_only_live_filters_and_the_new_patch() {
+        let windows = Windows::default();
+        let shot = json!({"review_id":"rv_1","revision":1});
+        let mut selected = Window::new("repo".into(), shot.clone()).unwrap();
+        selected.context["files"] = json!({"include":"old"});
+        let mut live = selected.clone();
+        live.context["files"] = json!({"changed":true});
+        let id = live.id.clone();
+        windows.entries().insert(id.clone(), live);
+        let command = json!({"filter":true,"files":{"exclude":"new"}});
+        let files = windows
+            .publish(
+                selected,
+                false,
+                Some(command),
+                shot,
+                json!({"include":"old","exclude":"new"}),
+            )
+            .unwrap();
+        assert_eq!(files, json!({"changed":true,"exclude":"new"}));
+        assert_eq!(windows.entries()[&id].context["files"], files);
     }
 }

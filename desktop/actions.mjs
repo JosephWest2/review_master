@@ -725,6 +725,127 @@ async function openingDelivery(browser, root, env, agent, mcp) {
   }
 }
 
+// A review normally opens at the submission. Here the first show picked a
+// different comparison and later shows were queued before the first ack.
+async function openingComparison(browser, env, agent, mcp, repo, path) {
+  const { review_id } = agent("submit", {
+    repo,
+    head: "HEAD",
+    base: "HEAD~1",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  const first = agent("show", {
+    review_id,
+    compare: "none",
+    locations: [{ path, lines: [9, 9], quote: "label 5\n", reason: "Initial jump" }],
+    files: { include: "labels" },
+  });
+  assert.equal(first.opening, true);
+  assert.equal(first.locations[0].status, "found");
+  const handle = { review_id, view: first.view };
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const release = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  try {
+    let delivered = false;
+    await page.route("**/owner/events", async (route) => {
+      if (delivered) {
+        await resume.promise;
+        return route.continue();
+      }
+      const response = await route.fetch();
+      delivered = !!(await response.json()).show;
+      if (delivered) await release.promise;
+      await route.fulfill({ response });
+    });
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith("/owner/opened") && r.ok()),
+      page.goto(pathToFileURL(file).href, { waitUntil: "commit" }),
+    ]);
+    await page.locator(".source").filter({ hasText: "new value" }).first().waitFor();
+    const choice = "selection-additions.txt";
+    const selected = reported(page, "row 1");
+    await page.getByRole("treeitem").filter({ hasText: choice }).first().click();
+    await selected;
+    mcp("show", { ...handle, files: { exclude: "never" } });
+    const next = mcp("show", {
+      ...handle,
+      at: "HEAD",
+      compare: "none",
+      locations: [{ path, lines: [11, 11], quote: "label 7\n", reason: "Fresh jump" }],
+      files: { contains: "label" },
+    });
+    assert.equal(next.locations[0].status, "found");
+    const cancelled = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/viewer_state") && r.ok() && r.request().postDataJSON().ack === 1,
+    );
+    release.resolve();
+    const { context } = (await cancelled).request().postDataJSON();
+    assert.equal(context.file, choice);
+    assert.deepEqual(context.files, {});
+    assert.deepEqual(context.snapshot, first.snapshot);
+    assert.equal(await page.locator(".agentBanner, .code .range").count(), 0);
+    assert.deepEqual(agent("context", handle).files, { exclude: "never", contains: "label" });
+    const settled = reported(page, "label 7");
+    resume.resolve();
+    await settled;
+    await page.locator(".agentBanner").getByText("Fresh jump").waitFor();
+    await page
+      .locator(".row.active .source")
+      .filter({ hasText: /^label 7$/ })
+      .waitFor();
+    for (const c of [agent("context", handle), mcp("get_context", handle)]) {
+      assert.equal(c.compare, "none");
+      assert.equal(c.target.text, "label 7");
+      assert.equal(c.target.line, 11);
+      assert.deepEqual(c.files, { exclude: "never", contains: "label" });
+    }
+  } finally {
+    release.resolve();
+    resume.resolve();
+    await page.close();
+    agent("withdraw", { review_id });
+  }
+}
+
+// Leave the event stream connected. No further input should be needed to
+// deliver the lost position and make this the most recently used window.
+async function lostReport(page, agent, mcp, repo, view) {
+  const endpoint = "**/owner/viewer_state";
+  let dropped = false;
+  await page.route(endpoint, (route) => {
+    const { context } = route.request().postDataJSON();
+    if (!dropped && context.target?.text === "label 5") {
+      dropped = true;
+      return route.abort("connectionreset");
+    }
+    return route.continue();
+  });
+  try {
+    await report(
+      page,
+      () =>
+        page
+          .locator(".code .source")
+          .filter({ hasText: /^label 5$/ })
+          .first()
+          .hover(),
+      (c) => c.target?.text === "label 5",
+    );
+    assert.equal(dropped, true);
+    for (const c of [agent("context", { repo }), mcp("get_context", { repo })]) {
+      assert.equal(c.view, view);
+      assert.equal(c.target.text, "label 5");
+    }
+  } finally {
+    await page.unroute(endpoint);
+  }
+}
+
 // Start a second, independently paired browser. Drop a response carrying a
 // command to exercise delivery from the last acknowledgement on reconnect.
 export async function viewerWindows(browser, first, root, env, rvw, { agent, path, review }) {
@@ -784,11 +905,13 @@ export async function viewerWindows(browser, first, root, env, rvw, { agent, pat
     await second.locator(".code .annotation").waitFor();
     assert.equal(await first.locator(".annotation").count(), 0);
     assert.equal(await first.locator(".code").evaluate((el) => el.scrollTop), prior);
+    await lostReport(second, agent, mcp, repo, pending.view);
     agent("annotate", { review_id, set: "Separate", clear: true });
     await second.locator(".code .annotation").waitFor({ state: "hidden" });
   } finally {
     await second.close();
   }
+  await openingComparison(browser, env, agent, mcp, repo, path);
 }
 
 // Click the painted range, including when the viewport overlays the canvas.

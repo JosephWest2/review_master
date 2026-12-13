@@ -34,13 +34,24 @@ fn filters(previous: &Value, patch: Option<&Value>) -> Result<Value> {
                 ));
             }
         }
+    }
+    apply_filters(&mut next, patch);
+    Ok(next)
+}
+
+// Queued patches have already passed validation, including pattern compilation.
+fn apply_filters(next: &mut Value, patch: &Value) {
+    let Some(fields) = patch.as_object() else {
+        *next = json!({});
+        return;
+    };
+    for (key, value) in fields {
         if value.is_null() || value == false || value == "" {
             next.as_object_mut().unwrap().remove(key);
         } else {
             next[key] = value.clone();
         }
     }
-    Ok(next)
 }
 
 fn reference(value: &Value) -> Value {
@@ -279,6 +290,10 @@ impl Api {
             };
             let checked = self.check_places(repo.clone(), rev, list).await?;
             result["locations"] = json!(checked);
+            // viewer_start opens the first command's source. Start on the
+            // checked comparison so cancelling just the jump leaves the
+            // reader and subsequent queued commands on the same snapshot.
+            let from = if opening { &shot } else { from };
             let mut message = json!({"agent":agent,"session":session,"title":v["title"],"tour":tour,
                 "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some()});
             // Make the first screen one delivery. Later rows use the same
@@ -329,7 +344,7 @@ impl Api {
             result["set"] = json!(key);
             windows.notes_changed();
         }
-        windows.publish(window, opening, command, shot, files)?;
+        result["files"] = windows.publish(window, opening, command, shot, files)?;
         Ok(result)
     }
 }

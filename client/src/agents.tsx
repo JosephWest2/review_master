@@ -126,11 +126,15 @@ export function agents(
     clearTimeout(settling);
     scheduled = settling = 0;
   }
+  let reports = new AbortController();
+  let missed = false;
+  let pendingActivity = false;
   async function send(force = false) {
     cancel();
     const used = active;
     active = false;
-    if (!valid()) return;
+    const { signal } = reports;
+    if (signal.aborted || !valid()) return;
     const current = {
       ...context(),
       ...viewer()?.context(() => {
@@ -139,18 +143,26 @@ export function agents(
     };
     const key = JSON.stringify(current);
     if (!force && lastContext === key) return;
+    missed = false;
+    // A newer report can reach the daemon before an active one. Carry
+    // that activity forward until the latest report succeeds.
+    pendingActivity ||= used;
     lastContext = key;
     const data = {
       view,
       ack,
       report: ++report,
       context: current,
-      active: used,
+      active: pendingActivity,
     };
     try {
-      await request("viewer_state", data);
+      await request("viewer_state", data, signal);
+      if (report === data.report) pendingActivity = false;
     } catch (error) {
-      if (report === data.report) lastContext = undefined;
+      if (report === data.report && !signal.aborted) {
+        lastContext = undefined;
+        missed = true;
+      }
       throw error;
     }
   }
@@ -204,12 +216,14 @@ export function agents(
       "blur",
       () => {
         active = false;
+        pendingActivity = false;
       },
       { signal },
     );
     const close = () => {
+      reports.abort();
       cancel();
-      active = false;
+      active = pendingActivity = missed = false;
       lastContext = undefined;
       request("viewer_close", { view }).catch(() => {});
     };
@@ -224,7 +238,14 @@ export function agents(
       },
       { signal },
     );
-    window.addEventListener("pageshow", schedule, { signal });
+    window.addEventListener(
+      "pageshow",
+      () => {
+        if (reports.signal.aborted) reports = new AbortController();
+        schedule();
+      },
+      { signal },
+    );
     onCleanup(() => {
       controller.abort();
       close();
@@ -285,6 +306,9 @@ export function agents(
     if (retry) setReconnect((n) => n + 1);
     setEpoch(version);
     if (action || retry || !registered) await send(true);
+    // An ordinary report can fail while the event stream stays healthy.
+    // Retry live state on the next poll, respecting any quiet period.
+    else if (missed && !scheduled && !settling) flush();
   }
   createEffect(() => {
     const shot = snapshot();
