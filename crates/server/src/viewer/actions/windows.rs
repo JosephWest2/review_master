@@ -2,9 +2,9 @@ use super::*;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, time::Instant};
 
 const ROUTING_AGE: Duration = Duration::from_secs(5);
 
@@ -396,6 +396,49 @@ mod tests {
                 .publish(selected, false, Some(json!({})), shot, json!({}))
                 .is_err()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn successful_launch_is_reused_until_five_seconds_without_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let windows = &api.viewer.actions;
+        let shot = json!({"exploration_id":"new"});
+        let opening = Window::new("repo".into(), shot.clone()).unwrap();
+        let id = opening.id.clone();
+        let start = opening.seen;
+        windows
+            .publish(opening, true, Some(json!({})), shot.clone(), json!({}))
+            .unwrap();
+        // Time spent in the system opener counts toward the routing lifetime.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        api.finish_launch(&id, true);
+        tokio::time::advance(Duration::from_millis(3999)).await;
+        {
+            let (_writer, selected) = windows.reserve("repo", &Value::Null, None).await.unwrap();
+            assert_eq!(
+                selected.map(|w| w.id),
+                Some(id.clone()),
+                "reuse at {:?}",
+                start.elapsed()
+            );
+        }
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let (_writer, selected) = windows.reserve("repo", &Value::Null, None).await.unwrap();
+        assert!(selected.is_none(), "still routing at {:?}", start.elapsed());
+        let fresh = Window::new("repo".into(), shot.clone()).unwrap();
+        let fresh_id = fresh.id.clone();
+        windows.publish(fresh, true, None, shot, json!({})).unwrap();
+        api.finish_launch(&fresh_id, true);
+        assert_eq!(
+            windows
+                .select("repo", &Value::Null, None)
+                .unwrap()
+                .unwrap()
+                .id,
+            fresh_id
+        );
+        assert!(windows.select("repo", &Value::Null, Some(&id)).is_ok());
     }
 
     #[test]
