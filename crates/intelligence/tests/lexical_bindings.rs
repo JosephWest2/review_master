@@ -907,6 +907,9 @@ lib['other'] = lib.run;
 lib.run.extra = value;
 lib['$other'] = value; Object.assign({}, lib); Object.assign(lib.cache, source);
 globalThis.Object.assign(...[{}, lib]); Reflect.set({}, 'keep', lib);
+Object.assign.bind(null, lib, source); Object.assign.bind(lib, {})(lib);
+Object.assign.bind(null, lib)({keep: 2}); Reflect.set.bind(null, lib, 'run')(fn, other);
+Object.assign.apply(...prefix, [], [{}, lib], [lib, source]);
 Object.assign.call(lib, {}, lib); Object.assign.apply(lib, [{}, lib]);
 Reflect.apply(Object.assign, lib, [lib.cache, lib]); Object.assign(lib, {}).run();
 Reflect.defineProperty(lib, 'keep', descriptor).run = fn;
@@ -931,7 +934,7 @@ lib.run();";
         for (line, column, path) in [
             (6, 9, "inner.js"),
             (11, 20, "outer.js"),
-            (21, 5, "outer.js"),
+            (24, 5, "outer.js"),
         ] {
             let answer = index.lookup(p, line, column);
             assert!(
@@ -1203,6 +1206,29 @@ fn javascript_grouped_and_descriptor_writes_compete_with_require() {
         let unrelated = "({ read() {} });".repeat(70);
         for write in [
             "(0, Object.assign(api, {})).read = patch.read",
+            "Object.assign.apply(...prefix, [], [api, patch])",
+            "Reflect.apply(Object.assign, ...prefix, [], [api, patch])",
+            "Reflect.apply(...prefix, Object.assign, null, [api, patch])",
+            "Object.defineProperty.apply(...prefix, [], [api, 'read', {value: patch.read}])",
+            "Reflect.set.apply(...prefix, [], [api, 'read', patch.read])",
+            "Object.assign.apply(...prefix, [api, patch], [])",
+            "Object.assign.bind(null, api)(patch)",
+            "Object.assign.bind(null, api, patch).call()",
+            "Object.assign.bind(null, api, patch).apply(null)",
+            "const sources = [patch]; Object.assign.bind(null, api).apply(null, sources)",
+            "Reflect.apply(Function.prototype.bind, Object.assign, [null, api])(patch)",
+            "Object.assign.bind(...prefix, null, api)({read: patch.read})",
+            "Object.assign.bind(null, ...prefix, api)({read: patch.read})",
+            "Object.assign.apply(...prefix, [], [api, {version: 2}]).read = patch.read",
+            "Object.assign.apply(...prefix, [api, {read: patch.read}], [api, {version: 3}])",
+            "Object.assign.bind(null)(api, patch)",
+            "Object.assign.bind(null, api).call(null, patch)",
+            "Object.assign.bind(null).apply(null, [api, patch])",
+            "Reflect.apply(Object.assign.bind(null, api), null, [patch])",
+            "Object.assign.call.bind(Object.assign)(null, api, patch)",
+            "Object.assign.bind(null).bind(null, api)(patch)",
+            "Object.assign.bind(null, api)({version: 2}).read = patch.read",
+            "Reflect.set.bind(null, {}, 'read')(patch.read, api)",
             "Object.assign.apply(...prefix, null, [api, patch])",
             "Reflect.apply(Object.assign, null, ...prefix, [api, patch])",
             "Object.assign.apply(...prefix, [api, patch])",
@@ -1255,7 +1281,7 @@ patch.read();"
                 if ["dep.js", "patch.js"].iter().all(|path| targets.iter().any(|t| t.path == *path))),
                 "{p} {src}: {answer:?}"
             );
-            if !write.contains(", patch)") && !write.contains(", patch]") {
+            if !write.contains("patch)") && !write.contains("patch]") {
                 assert!(
                     matches!(index.lookup(p, 5, 5), Answer::Jump {target,..} if target.path == "dep.js")
                 );

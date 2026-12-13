@@ -600,9 +600,18 @@ For both modules and classes, navigation also checks the target and keys of
 Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.
-It also follows `call`, `apply` and `Reflect.apply` when the function and
-argument list are visible, including literal arrays with spreads. An unknown
-spread can shift later arguments into a receiver position.
+It follows `call`, `apply` and `Reflect.apply`. An unknown spread can fill
+a slot or leave it for a visible argument. Navigation checks each possible
+function and literal argument array, so an array used as `this` cannot hide
+a later write. Deeply nested wrappers that exceed the extraction limit leave
+the file unindexed.
+
+Creating a bound function performs no write. When the same expression invokes
+it, as in `Object.assign.bind(null, api)(patch)`, navigation combines the
+bound arguments with the arguments of the call. An opaque applied list can
+still supply unknown sources for a bound target. Navigation does not follow
+a bound function stored in a variable or infer a target hidden inside a
+variable holding an argument array.
 
 A write through a call that returns its target counts against that target.
 For example, `Object.assign(api, {version: 2}).read = fn` changes both

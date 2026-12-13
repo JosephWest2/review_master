@@ -111,7 +111,7 @@ impl Grammar {
                     out.js_derived.insert(name.start_byte() as u32);
                 }
                 if kind == "call_expression" {
-                    javascript_call_writes(&site, &mut call_writes, &mut write_keys);
+                    javascript_call_writes(&site, &mut call_writes, &mut write_keys)?;
                 }
                 // Quoted and computed class keys are not identifier nodes.
                 if matches!(field, "name" | "property")
@@ -301,6 +301,7 @@ fn javascript_scope<'t>(
     Some(0..u32::MAX)
 }
 
+#[derive(Clone)]
 enum JavascriptWrite<'t> {
     Binding,
     Members {
@@ -423,7 +424,7 @@ fn javascript_arguments(args: Node<'_>) -> Vec<Node<'_>> {
             "spread_element" => arg
                 .named_children(&mut arg.walk())
                 .find(|n| n.kind() != "comment")
-                .map(javascript_ungroup)
+                .map(javascript_value)
                 .filter(|n| n.kind() == "array"),
             _ => None,
         };
@@ -484,8 +485,7 @@ enum JavascriptMutator {
 struct JavascriptCall<'t> {
     mutator: JavascriptMutator,
     returns_target: bool,
-    args: Vec<Node<'t>>,
-    skip: usize,
+    args: JavascriptArgs<'t>,
 }
 
 fn javascript_builtin<'s>(object: Node<'_>, source: &'s str) -> Option<&'s str> {
@@ -502,84 +502,163 @@ fn javascript_builtin<'s>(object: Node<'_>, source: &'s str) -> Option<&'s str> 
     Some(&source[javascript_property(object, source)?.byte_range()])
 }
 
-// An opaque spread can be empty or fill earlier slots. Look for a visible
-// array in the argument-list slot, without expanding possible spread lengths.
-fn javascript_apply_array<'t>(args: &[Node<'t>], slot: usize) -> Option<Node<'t>> {
-    let mut uncertain = false;
-    let mut position = 0;
-    for &arg in args {
-        if arg.kind() == "spread_element" {
-            uncertain = true;
-            continue;
-        }
-        if position > slot {
-            break;
-        }
-        if (position == slot || uncertain) && javascript_value(arg).kind() == "array" {
-            return Some(javascript_value(arg));
-        }
-        position += 1;
-    }
-    None
+// Each wrapper consumes at most three leading slots. An opaque spread
+// either fills the next slot (and may still supply more), or ends before
+// the next visible argument. Keep the suffix paired with each choice.
+fn javascript_slot<'t>(
+    args: &[Node<'t>],
+    start: usize,
+) -> impl Iterator<Item = (Option<Node<'t>>, usize)> {
+    let visible = args[start..]
+        .iter()
+        .position(|n| n.kind() != "spread_element")
+        .map(|i| start + i);
+    let unknown = args.get(start).filter(|n| n.kind() == "spread_element");
+    unknown
+        .map(|n| (Some(*n), start))
+        .into_iter()
+        .chain(visible.map(|i| (Some(javascript_value(args[i])), i + 1)))
+        .chain((start == args.len()).then_some((None, start)))
 }
 
-// Peel invocation wrappers before interpreting receiver and key slots.
-// Each step consumes a callee or enters a literal argument array.
-fn javascript_mutator<'t>(call: Node<'t>, source: &str) -> Option<JavascriptCall<'t>> {
-    use JavascriptMutator::*;
-    let mut callee = javascript_value(call.child_by_field_name("function")?);
-    let mut list = call.child_by_field_name("arguments")?;
-    let mut skip = 0;
-    let mut arguments = None;
-    // An applied call supplies its own `this`. For Function.prototype.call
-    // and .apply this is the next function to invoke.
-    let mut this_arg = None;
-    let (mutator, returns_target) = loop {
-        if javascript_builtin(callee, source) == Some("Object") {
-            break (Identity, true);
-        }
-        let object = javascript_value(callee.child_by_field_name("object")?);
-        let method = javascript_property(callee, source).map(|n| &source[n.byte_range()]);
-        let builtin = javascript_builtin(object, source);
-        match (builtin, method) {
-            (_, Some("call")) => {
-                let args = arguments.get_or_insert_with(|| javascript_arguments(list));
-                callee = this_arg.unwrap_or(object);
-                this_arg = Some(javascript_value(*args.get(skip)?));
-                skip += 1;
+#[derive(Default)]
+struct JavascriptArgs<'t> {
+    values: Vec<Node<'t>>,
+    // An applied list can be opaque even when bind supplied a visible target.
+    opaque_tail: bool,
+}
+
+struct Invocation<'t> {
+    function: Node<'t>,
+    this_arg: Option<Node<'t>>,
+    args: JavascriptArgs<'t>,
+    // Arguments supplied to a function returned by this call, e.g. f.bind(x)(y).
+    later: Vec<Arc<JavascriptArgs<'t>>>,
+}
+
+impl<'t> Invocation<'t> {
+    fn new(call: Node<'t>, source: &str) -> Option<Self> {
+        let function = javascript_value(call.child_by_field_name("function")?);
+        // Avoid expanding arguments on ordinary calls.
+        if function.kind() != "call_expression"
+            && javascript_builtin(function, source) != Some("Object")
+        {
+            let object = javascript_value(function.child_by_field_name("object")?);
+            if !matches!(
+                javascript_builtin(object, source),
+                Some("Object" | "Reflect")
+            ) && !matches!(
+                javascript_property(function, source).map(|n| &source[n.byte_range()]),
+                Some("call" | "apply" | "bind")
+            ) {
+                return None;
             }
-            (_, Some("apply")) => {
-                let args = arguments
-                    .take()
-                    .unwrap_or_else(|| javascript_arguments(list));
-                if builtin == Some("Reflect") {
-                    callee = javascript_value(*args.get(skip)?);
-                    skip += 1;
-                } else {
-                    callee = this_arg.unwrap_or(object);
+        }
+        Some(Self {
+            function,
+            this_arg: None,
+            args: JavascriptArgs {
+                values: javascript_arguments(call.child_by_field_name("arguments")?),
+                opaque_tail: false,
+            },
+            later: Vec::new(),
+        })
+    }
+
+    fn peel(mut self, source: &str, pending: &mut Vec<Self>) -> Option<JavascriptCall<'t>> {
+        use JavascriptMutator::*;
+        let callee = self.function;
+        if callee.kind() == "call_expression" {
+            let mut inner = Self::new(callee, source)?;
+            self.later.push(Arc::new(self.args));
+            inner.later = self.later;
+            pending.push(inner);
+            return None;
+        }
+        let (mutator, returns_target) = if javascript_builtin(callee, source) == Some("Object") {
+            (Identity, true)
+        } else {
+            let object = javascript_value(callee.child_by_field_name("object")?);
+            let method = javascript_property(callee, source).map(|n| &source[n.byte_range()]);
+            let builtin = javascript_builtin(object, source);
+            let function = self.this_arg.unwrap_or(object);
+            let args = &self.args.values;
+            match (builtin, method) {
+                (_, Some("call" | "bind")) => {
+                    // A bind by itself performs no write. Its arguments precede
+                    // those of the invocation and its this overrides the caller's.
+                    let suffix = if method == Some("bind") {
+                        self.later.pop()?
+                    } else {
+                        Arc::default()
+                    };
+                    for (this_arg, start) in javascript_slot(args, 0) {
+                        let mut values = args[start..].to_vec();
+                        values.extend_from_slice(&suffix.values);
+                        pending.push(Self {
+                            function,
+                            this_arg,
+                            args: JavascriptArgs {
+                                values,
+                                opaque_tail: self.args.opaque_tail || suffix.opaque_tail,
+                            },
+                            later: self.later.clone(),
+                        });
+                    }
+                    return None;
                 }
-                this_arg = Some(javascript_value(*args.get(skip)?));
-                list = javascript_apply_array(&args, skip + 1)?;
-                skip = 0;
+                (_, Some("apply")) => {
+                    if builtin == Some("Reflect") {
+                        for (function, start) in javascript_slot(args, 0) {
+                            if let Some(function) = function {
+                                self.apply(function, start, pending);
+                            }
+                        }
+                    } else {
+                        self.apply(function, 0, pending);
+                    }
+                    return None;
+                }
+                (Some("Object"), Some("assign" | "defineProperties")) => (Properties, true),
+                (Some("Object"), Some("defineProperty")) => (Define, true),
+                (
+                    Some("Object"),
+                    Some("seal" | "freeze" | "preventExtensions" | "setPrototypeOf"),
+                ) => (Identity, true),
+                (Some("Reflect"), Some("defineProperty")) => (Define, false),
+                (Some("Reflect"), Some("set")) => (Set, false),
+                (Some("Object"), None) => (Unknown, true),
+                (Some("Reflect"), None) => (Unknown, false),
+                _ => return None,
             }
-            (Some("Object"), Some("assign" | "defineProperties")) => break (Properties, true),
-            (Some("Object"), Some("defineProperty")) => break (Define, true),
-            (Some("Object"), Some("seal" | "freeze" | "preventExtensions" | "setPrototypeOf")) => {
-                break (Identity, true);
+        };
+        // The inner call is visited separately. Only bind supplies a known callable.
+        self.later.is_empty().then_some(JavascriptCall {
+            mutator,
+            returns_target,
+            args: self.args,
+        })
+    }
+
+    fn apply(&self, function: Node<'t>, start: usize, pending: &mut Vec<Self>) {
+        let args = &self.args.values;
+        for (this_arg, next) in javascript_slot(args, start) {
+            for (list, _) in javascript_slot(args, next) {
+                let mut applied = JavascriptArgs::default();
+                match list {
+                    Some(n) if n.kind() == "array" => applied.values = javascript_arguments(n),
+                    Some(n) if n.kind() != "null" => applied.opaque_tail = true,
+                    _ => {}
+                }
+                pending.push(Self {
+                    function,
+                    this_arg,
+                    args: applied,
+                    later: self.later.clone(),
+                });
             }
-            (Some("Reflect"), Some("defineProperty")) => break (Define, false),
-            (Some("Reflect"), Some("set")) => break (Set, false),
-            (Some("Object"), None) => break (Unknown, true),
-            (Some("Reflect"), None) => break (Unknown, false),
-            _ => return None,
         }
-    };
-    Some(JavascriptCall {
-        mutator,
-        returns_target,
-        args: arguments.unwrap_or_else(|| javascript_arguments(list)),
-        skip,
-    })
+    }
 }
 
 fn javascript_write_target<'t>(arg: Node<'t>, source: &str) -> Option<(Node<'t>, bool)> {
@@ -603,41 +682,72 @@ fn javascript_call_writes<'t>(
     site: &Site<'_, 't, '_>,
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
-) {
-    let source = site.source;
-    let Some(JavascriptCall {
+) -> Result<(), Limit> {
+    let Some(first) = Invocation::new(site.node, site.source) else {
+        return Ok(());
+    };
+    let mut pending = vec![first];
+    let mut returned = None;
+    let mut forwarded = HashSet::new();
+    // Bound branching through nested wrappers just like other extraction
+    // limits. Never publish a partial set of writes as complete evidence.
+    let mut budget = 256;
+    while let Some(invocation) = pending.pop() {
+        if budget == 0 {
+            return Err(Limit::Captures);
+        }
+        budget -= 1;
+        if let Some(call) = invocation.peel(site.source, &mut pending) {
+            let outer = returned.get_or_insert_with(|| site.javascript_writes(writes));
+            javascript_record_call(call, site.source, outer, &mut forwarded, writes, marked);
+        }
+    }
+    Ok(())
+}
+
+fn javascript_record_call<'t>(
+    JavascriptCall {
         mutator,
         returns_target,
         args,
-        skip,
-    }) = javascript_mutator(site.node, source)
-    else {
-        return;
-    };
+    }: JavascriptCall<'t>,
+    source: &str,
+    outer: &[JavascriptWrite<'t>],
+    forwarded: &mut HashSet<usize>,
+    writes: &mut CallWrites<'t>,
+    marked: &mut HashSet<usize>,
+) {
+    let JavascriptArgs {
+        values: args,
+        opaque_tail,
+    } = args;
     let set = matches!(mutator, JavascriptMutator::Set)
         || (!returns_target && matches!(mutator, JavascriptMutator::Unknown));
     // The optional fourth argument of Reflect.set receives the write.
     // With an opaque spread, a later argument can move into either slot.
     let spread = args.iter().position(|a| a.kind() == "spread_element");
     let explicit = matches!(mutator, JavascriptMutator::Set)
-        && args.len() >= skip + 4
-        && spread.is_none_or(|i| i >= skip + 4);
-    for (i, &arg) in args
+        && args.len() >= 4
+        && spread.is_none_or(|i| i >= 4);
+    for (i, (position, &arg)) in args
         .iter()
-        .filter(|a| a.kind() != "spread_element")
-        .take(skip + if set { 4 } else { 1 })
+        .enumerate()
+        .filter(|(_, a)| a.kind() != "spread_element")
+        .take(if set { 4 } else { 1 })
         .enumerate()
     {
         let uncertain = spread.is_some_and(|first| first <= i);
-        let receiver = set && (i == skip + 3 || uncertain);
-        if !receiver && ((i != skip && !uncertain) || explicit) {
+        let receiver = set && (i == 3 || uncertain);
+        if !receiver && ((i != 0 && !uncertain) || explicit) {
             continue;
         }
         let Some((target, prototype)) = javascript_write_target(arg, source) else {
             continue;
         };
-        let mut pending = if returns_target && !uncertain {
-            site.javascript_writes(writes)
+        // Several wrapper paths can reach the same receiver. Forward outer
+        // writes once to avoid multiplying them at each nested call.
+        let mut pending = if returns_target && !outer.is_empty() && forwarded.insert(target.id()) {
+            outer.to_vec()
         } else {
             Vec::new()
         };
@@ -650,14 +760,23 @@ fn javascript_call_writes<'t>(
                 _ => false,
             });
         }
-        let keys = if uncertain || matches!(mutator, JavascriptMutator::Unknown) {
+        // If a visible argument is the target, all spreads before it
+        // were empty. Read the key or sources relative to that argument.
+        let keys = if (set && uncertain && spread.is_some_and(|i| i < 2))
+            || matches!(mutator, JavascriptMutator::Unknown)
+        {
             vec![None]
         } else if matches!(mutator, JavascriptMutator::Identity) {
             Vec::new()
         } else if matches!(mutator, JavascriptMutator::Properties) {
-            javascript_assign_keys(args.iter().skip(skip + 1).copied(), source)
+            let mut keys = javascript_assign_keys(args[position + 1..].iter().copied(), source);
+            if opaque_tail {
+                keys.push(None);
+            }
+            keys
         } else {
-            vec![args.get(skip + 1).copied().and_then(javascript_literal_key)]
+            let key = if set { 1 } else { position + 1 };
+            vec![args.get(key).copied().and_then(javascript_literal_key)]
         };
         if receiver {
             // The key precedes the explicit receiver in traversal order.
@@ -667,7 +786,7 @@ fn javascript_call_writes<'t>(
             pending.push(JavascriptWrite::Members { prototype, keys });
         }
         if !pending.is_empty() {
-            writes.insert(target.id(), pending);
+            writes.entry(target.id()).or_default().extend(pending);
         }
     }
 }
