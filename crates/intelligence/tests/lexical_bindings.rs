@@ -613,13 +613,185 @@ fn javascript_nested_methods_have_their_own_this_but_arrows_inherit_it() {
 }
 
 #[test]
-fn javascript_grouped_destructuring_writes_only_affect_the_target() {
+fn javascript_member_declarations_do_not_bind_bare_names() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        jumps(
+            p,
+            "function read() {}
+const value = 'global';
+const obj = {
+    §read() { return §read(); }
+};
+const Data = class Reader {
+    §read() { return §read(); }
+    §value = §value;
+};
+class Source {
+    §read() { return §read(); }
+    §value = §value;
+    §#read() { return this.§#read(); }
+    [§read()]() { return §value; }
+}",
+            &[
+                (p, 4),
+                (p, 1),
+                (p, 7),
+                (p, 1),
+                (p, 8),
+                (p, 2),
+                (p, 11),
+                (p, 1),
+                (p, 12),
+                (p, 2),
+                (p, 13),
+                (p, 13),
+                (p, 1),
+                (p, 2),
+            ],
+        );
+    }
+}
+
+#[test]
+fn javascript_constructor_is_a_lexical_value() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        jumps(
+            p,
+            "class Model {}
+function create(Model) { return new §Model(); }
+function build() {
+    const Model = create();
+    return () => new §Model();
+}
+const Factory = class Model { make() { return new §Model(); } };
+new §Model();
+function make(obj) {
+    obj.Model = function() {};
+    return new §Model();
+}
+exports.Model = function() {};",
+            &[(p, 2), (p, 4), (p, 7), (p, 1), (p, 1)],
+        );
+    }
+}
+
+#[test]
+fn javascript_this_distinguishes_instance_and_static_members() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        jumps(
+            p,
+            "class Source {
+    get() {}
+    static get() {}
+    field = this.§get();
+    static value = this.§get();
+    static { this.§get(); }
+    read() { return () => this.§get(); }
+    static read(x = this.§get()) {}
+}",
+            &[(p, 2), (p, 3), (p, 3), (p, 2), (p, 3)],
+        );
+        for (base, child) in [("", "static "), ("static ", "")] {
+            let src = format!(
+                "class Base {{
+    {base}get() {{}}
+}}
+class Child extends Base {{
+    {child}get() {{}}
+    {base}read() {{ this.get(); }}
+}}"
+            );
+            let index = index(p, &src);
+            let answer = index.lookup(p, 6, 19 + base.len() as u32);
+            assert!(
+                matches!(&answer, Answer::Matches { targets, .. }
+                if targets.iter().any(|t| t.span.line == 2)),
+                "{p} {src}: {answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn javascript_computed_keys_use_the_surrounding_this() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        jumps(
+            p,
+            "class Outer {
+    name() {}
+    make() {
+        class Inner {
+            name() {}
+            [this.§name()]() { return this.§name(); }
+            static [this.§name()] = 0;
+        }
+        return { [this.§name()]() {} };
+    }
+}",
+            &[(p, 2), (p, 5), (p, 2), (p, 2)],
+        );
+    }
+}
+
+#[test]
+fn typescript_type_members_and_aliases_do_not_supply_runtime_values() {
+    for p in ["app.ts", "app.tsx"] {
+        jumps(
+            p,
+            "class Model {}
+function create() {
+    type Model = string;
+    return new §Model();
+}
+class Source {
+    get() {}
+    values: { get(): string };
+    read() { return this.§get(); }
+}",
+            &[(p, 1), (p, 7)],
+        );
+    }
+}
+
+#[test]
+fn javascript_assign_lists_inline_replacements_on_the_target() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        let src = "function read() {}
+const api = require('./dep');
+function patch() {
+    Object.assign(api, {read: () => 2});
+}
+api.read();
+read();";
+        let index = with_files(&[(p, src), ("dep.js", "exports.read = () => 1;")]);
+        let answer = index.lookup(p, 6, 5);
+        assert!(
+            matches!(&answer, Answer::Matches { targets, .. }
+            if targets.iter().any(|t| t.path == p && t.span.line == 4)
+                && targets.iter().any(|t| t.path == "dep.js")),
+            "{p}: {answer:?}"
+        );
+        assert!(matches!(index.lookup(p,7,1), Answer::Jump {target,..} if target.span.line == 1));
+    }
+}
+
+#[test]
+fn javascript_grouped_writes_and_object_assign_only_affect_the_target() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         for write in [
             "({fn: (api.read)} = {fn: other.read});",
             "({fn: ((api.read))} = source);",
             "[(api['read'])] = [other.read];",
+            "Object.assign(api, {read: other.read});",
+            "Object.assign((api), {'read': other.read});",
+            "Object.assign(api, {}, {['read']: other.read});",
+            "Object.assign(api, {read: other.read}, {another: true});",
+            "Object.assign(api, {read() { return other.read(); }});",
+            "Object.assign(api, {read});",
             "[(api.read)] = values;",
+            "[...[(api.read)]] = [other.read];",
+            "[...{0: (api.read)}] = [other.read];",
+            "let key; [key, ...[(api.read)]] = [0, other.read];",
             "[(api.read)] /* swap */ = values;",
             "({nested: {fn: (api.read)}} = source);",
             "({fn: (api.read) = other.read} = source);",
@@ -628,7 +800,7 @@ fn javascript_grouped_destructuring_writes_only_affect_the_target() {
             let src = format!(
                 "const api = require('./dep');
 const other = require('./other');
-const snapshot = {{fn: (api.keep), list: [(other.read)]}};
+const snapshot = {{fn: (api.keep), list: [...[(other.read)]]}};
 {write}
 api.read();
 api.keep();
@@ -666,6 +838,10 @@ fn javascript_member_writes_make_require_targets_uncertain() {
         ];
         for write in [
             "$lib.run = replacement;",
+            "Object.assign($lib, other);",
+            "Object.assign($lib, {run: replacement});",
+            "Object.assign($lib, {[key]: replacement});",
+            "Object.assign($lib, {...other});",
             "($lib).run = () => 1;",
             "$lib['run'] ||= replacement;",
             "$lib[`run`] = replacement;",
@@ -717,12 +893,13 @@ function use() {
     lib.run();
     lib.keep();
 }
-function change(lib) { lib[key] = value; }
+function change(lib) { lib[key] = value; Object.assign(lib, source); }
 const named = class lib { static { lib.run = other; } };
 const task = function lib() { delete lib.run; };
 lib['other'] = lib.run;
 lib.run.extra = value;
-lib['$other'] = value;
+lib['$other'] = value; Object.assign({}, lib); Object.assign(lib.cache, source);
+Object.assign(lib, {['keep']: lib.run}); other.assign(lib, source);
 lib.run();";
         let index = with_files(&[
             (p, src),
@@ -741,7 +918,7 @@ lib.run();";
         for (line, column, path) in [
             (6, 9, "inner.js"),
             (11, 20, "outer.js"),
-            (14, 5, "outer.js"),
+            (15, 5, "outer.js"),
         ] {
             let answer = index.lookup(p, line, column);
             assert!(

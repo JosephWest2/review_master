@@ -90,8 +90,8 @@ struct Definition {
     exported: bool,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
-    // Class expressions and object literals contribute candidates, not lexical names.
-    js_expression_member: bool,
+    // Members do not introduce bare names in the enclosing lexical scope.
+    js_member: bool,
 }
 
 impl Definition {
@@ -109,7 +109,7 @@ impl Definition {
     }
 
     fn visible_at(&self, n: &Occurrence) -> bool {
-        !self.js_expression_member && self.scope.contains(&n.byte) && !self.hidden_at(n)
+        !self.js_member && self.scope.contains(&n.byte) && !self.hidden_at(n)
     }
 }
 
@@ -138,6 +138,14 @@ impl Import {
     }
 }
 
+// Only direct members and uses of this in a JavaScript class declaration
+// have this identity. Two declarations can have the same class name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct JsThis {
+    body: u32,
+    is_static: bool,
+}
+
 pub struct Symbols {
     grammar: Grammar,
     package: String,
@@ -148,6 +156,7 @@ pub struct Symbols {
     imports: Vec<Import>,
     // Binding position and property name, independent of statement order.
     written_members: HashSet<(u32, Name)>,
+    js_this: HashMap<u32, JsThis>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
 }
 
@@ -177,6 +186,7 @@ impl Symbols {
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
             + self.written_members.capacity() * 32
+            + self.js_this.capacity() * 16
             + self.csharp.estimated_bytes()
             + self
                 .class_deletions

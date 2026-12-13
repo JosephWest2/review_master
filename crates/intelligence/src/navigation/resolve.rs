@@ -142,21 +142,36 @@ impl Index {
                     .csharp_definitions(f, n)
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
             }
+            if family(g) == Typescript && receiver == "this" {
+                if let Some(identity) = f.symbols.js_this.get(&n.byte) {
+                    let hits = f
+                        .named(name)
+                        .filter(|d| {
+                            let site = &f.symbols.names[d.pos as usize];
+                            d.js_member
+                                && f.symbols.js_this.get(&site.byte) == Some(identity)
+                                && accepts(n.role, d.kind)
+                        })
+                        .map(|d| (f, d))
+                        .collect::<Vec<_>>();
+                    if !hits.is_empty() {
+                        return answer(hits, Badge::Scoped);
+                    }
+                }
+                return self.ranked(f, n, known, expand, None);
+            }
             if matches!(
                 (g, receiver),
                 (Rust, "self" | "Self")
                     | (Python, "self")
                     | (Php, "$this" | "self")
-                    | (Java | Cpp | Typescript | Tsx | Javascript | Jsx, "this")
+                    | (Java | Cpp, "this")
             ) && let Some(owner) = f.owner(n)
             {
                 let hits = f
                     .named(name)
                     .filter(|d| {
-                        !d.local
-                            && !d.js_expression_member
-                            && d.owner.as_deref() == Some(owner)
-                            && accepts(n.role, d.kind)
+                        !d.local && d.owner.as_deref() == Some(owner) && accepts(n.role, d.kind)
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
@@ -232,11 +247,25 @@ impl Index {
         let mut scoped = Vec::new();
         let mut depth = usize::MAX;
         for d in f.named(name) {
-            if d.js_expression_member || g == CSharp && !d.local {
-                continue;
-            }
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
+            if d.js_member {
+                if own {
+                    return Some(answer(vec![(f, d)], Badge::Scoped));
+                }
+                continue;
+            }
+            // A TypeScript type alias or interface cannot supply a runtime constructor.
+            if family(g) == Typescript
+                && n.role == Role::Call
+                && d.kind == Kind::Type
+                && !d.js_value_name
+            {
+                continue;
+            }
+            if g == CSharp && !d.local {
+                continue;
+            }
             if !(d.scope.contains(&n.byte) || g == Python && own)
                 || (d.hidden_at(n) && !own)
                 || !class.allows(d.class, &d.scope, byte)
@@ -411,7 +440,10 @@ impl Index {
             .into_iter()
             .flatten()
             .filter(|d| {
-                d.local && d.visible_at(n) && f.symbols.names[d.pos as usize].receiver == n.receiver
+                d.local
+                    && d.js_member
+                    && d.scope.contains(&n.byte)
+                    && f.symbols.names[d.pos as usize].receiver == n.receiver
             })
             .peekable();
         if !known && replacements.peek().is_none() {

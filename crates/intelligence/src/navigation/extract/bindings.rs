@@ -194,6 +194,17 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
             }
             ("arrow_function", "parameters") => Parameter,
+            ("pair", "key")
+                if resolve::family(g) == Grammar::Typescript
+                    && p.child_by_field_name("value").is_some_and(|v| {
+                        matches!(
+                            v.kind(),
+                            "arrow_function" | "function_expression" | "generator_function"
+                        )
+                    }) =>
+            {
+                Field
+            }
             ("member_expression", "property")
                 if matches!(
                     g,
@@ -255,9 +266,21 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut inside_fn = false;
         let mut scoped = false;
         let mut class = None;
-        let mut js_expression_member = self.javascript_dynamic_this(n);
-        if js_expression_member {
-            owner = None;
+        let js_member = js
+            && matches!(
+                self.node.kind(),
+                "property_identifier" | "private_property_identifier"
+            );
+        if js_member {
+            if matches!(
+                k,
+                "method_definition" | "field_definition" | "public_field_definition"
+            ) && let Some(receiver) = self.javascript_this()
+            {
+                out.js_this.insert(n.byte, receiver);
+            } else if n.receiver.as_deref() == Some("this") && !out.js_this.contains_key(&n.byte) {
+                owner = None;
+            }
         }
         for (depth, e) in outer.iter().enumerate().rev() {
             if js_variable || private_name {
@@ -286,7 +309,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 && matches!(block, "class" | "object")
                 && matches!(
                     k,
-                    "method_definition" | "field_definition" | "public_field_definition"
+                    "method_definition" | "field_definition" | "public_field_definition" | "pair"
                 )
             {
                 owner = field_text(e.node, "name", self.source);
@@ -294,7 +317,6 @@ impl<'t, 's> Site<'_, 't, 's> {
                     kind = Method;
                 }
                 scope = range(e.node);
-                js_expression_member = true;
                 break;
             }
             if ty(block) || block == "impl_item" {
@@ -450,7 +472,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             scope = range(body)
         }
-        let exported = outer.iter().any(|e| e.node.kind() == "export_statement")
+        let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
             || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"));
         let hint = field_text(p, "type", self.source)
             .or_else(|| {
@@ -578,8 +600,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             hint,
             signature,
             local,
-            exported: exported && !js_expression_member,
-            js_expression_member,
+            exported,
+            js_member,
             js_value_name: private_name
                 || js
                     && matches!(

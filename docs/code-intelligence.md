@@ -527,11 +527,18 @@ body, excluding parameter defaults, or to the surrounding script, module or
 class static block. Named function, generator and class expressions bind their
 names only inside the expression. Parameter defaults, class fields and method
 bodies can use that name. Parameters and local declarations can shadow it.
+The constructor in `new Model()` uses the value binding of `Model`, which can
+also be a parameter or local variable.
 
-An arrow function keeps the surrounding `this`. Inside a class expression,
-an object method or an ordinary nested function, `this.get()` lists matches
-for `get`, including methods on the inner class or object. A method on the
-enclosing class cannot settle that lookup.
+Following a method or field name at its declaration selects that declaration.
+A bare name in the body still uses lexical scope. In a class declaration,
+`this.get()` looks for a member of that class, distinguishing instance and
+static members. When only the other kind is present, navigation lists matches
+because a base class may supply `get`. An arrow function keeps the surrounding
+`this`. A computed method or field name such as `[this.key()]` also uses the
+surrounding `this`. Inside a class expression, an object method or an ordinary
+nested function, `this.get()` lists matches for `get`, including methods on
+the inner class or object.
 
 For `api.read()`, hoisting `var api` says where to find the variable. Following
 `read` into a CommonJS module also needs a literal `require` initializer for
@@ -545,9 +552,12 @@ A write to `api.read` or `api["read"]` also makes navigation list matches for
 `read` on that binding, including when the write is in a branch or closure.
 Updates, deletions and destructuring assignments count as writes, including
 parenthesized targets such as `({fn: (api.read)} = source)` and
-`[(api["read"])] = values`. A computed key that the parser cannot
-identify affects every property on that binding. Navigation checks the whole
-file without trying to predict execution order or track aliases of the object.
+`[...[(api["read"])]] = values`. A direct `Object.assign(api, {read: other.read})`
+also counts as a possible write to `read`. Navigation checks keys in each
+object literal passed as a source. An unknown source, spread or computed key
+that the parser cannot identify affects every property on the target binding.
+Navigation checks the whole file without trying to predict execution order or
+track aliases of the object.
 
 Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
 constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of
