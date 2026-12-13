@@ -1,26 +1,106 @@
 import type { Side } from "../api";
-import { badges } from "./links";
+import { type Answer, badges } from "./links";
 import { element } from "./paint";
 import type { Rows } from "./rows";
 import { shade } from "./selection";
 import type { CodeTarget } from "./target";
 
+// Measure the ink, since the source elements fill their cells. Keep the
+// card within its own pane, including when the other pane has shorter lines.
+function place(
+  hint: HTMLElement,
+  range: Range,
+  lines: Map<number, HTMLElement>,
+) {
+  const cell =
+    range.startContainer.parentElement?.closest<HTMLElement>(".cell");
+  const host = cell?.closest<HTMLElement>(".code");
+  if (!cell || !host) return;
+  const box = range.getBoundingClientRect();
+  const view = host.getBoundingClientRect();
+  const pane = cell.getBoundingClientRect();
+  const left = Math.max(view.left, pane.left) + 8;
+  const right = Math.min(view.left + host.clientWidth, pane.right) - 8;
+  const top = view.top + 6;
+  const bottom = view.top + host.clientHeight - 6;
+  const width = Math.min(320, innerWidth - 16);
+  const clamp = (x: number, low: number, high: number) =>
+    Math.max(low, Math.min(x, high));
+  const y = (box.top + box.bottom) / 2;
+  const measure = document.createRange();
+  let edge = box.right;
+  const selector = host.classList.contains("split")
+    ? `[data-side=${cell.dataset.side}] .source`
+    : ".source";
+  for (const row of lines.values()) {
+    if (edge + 16 + width > right) break;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= view.top || rect.top >= view.bottom) continue;
+    const source = row.querySelector(selector);
+    if (!source) continue;
+    measure.selectNodeContents(source);
+    edge = Math.max(edge, measure.getBoundingClientRect().right);
+  }
+  if (edge + 16 + width <= right && bottom - top >= hint.offsetHeight) {
+    const height = hint.offsetHeight;
+    const y0 = clamp(y - 24, top, bottom - height);
+    hint.style.left = `${edge + 16}px`;
+    hint.style.top = `${y0}px`;
+    hint.style.setProperty("--tip", `${clamp(y - y0, 12, height - 12)}px`);
+    return;
+  }
+  // Float above the source without reserving space or changing wrapping.
+  // If the name is at the very top, use the free side of its painted line.
+  hint.classList.add("aboveSource");
+  // Above the code we can use the pane's width for the name and arguments.
+  const compact = Math.min(560, innerWidth - 16, Math.max(width, right - left));
+  hint.style.width = `${compact}px`;
+  const x = clamp(box.left - 32, left, right - compact);
+  hint.style.left = `${clamp(x, 8, innerWidth - compact - 8)}px`;
+  const height = hint.offsetHeight;
+  const above = box.top - 8;
+  const below = box.bottom + 8;
+  if (above >= height + 6) {
+    hint.style.top = `${Math.max(6, Math.min(view.top, box.top) - 8 - height)}px`;
+  } else if (innerHeight - below >= above) {
+    hint.style.top = `${below}px`;
+    hint.style.maxHeight = `${Math.max(0, innerHeight - below - 6)}px`;
+  } else {
+    hint.style.top = "6px";
+    hint.style.maxHeight = `${Math.max(0, above - 6)}px`;
+  }
+}
+
 // Use the same scalar-to-DOM mapping as selection, including names
 // split across syntax and changed-word runs. No markup in the source.
-export function hover(
-  rows: Rows,
-  lines: Map<number, HTMLElement>,
-  delay: () => number,
-) {
+export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   let hint: HTMLElement | undefined;
   let timer: number | undefined;
-  let last:
-    | { node: HTMLElement; side: Side; rest: boolean; first: number }
-    | undefined;
-  function clear() {
+  let delay: number | undefined;
+  let pending: { since: number; display: () => void } | undefined;
+
+  // Only the card waits for settings. Count time already spent on this name.
+  function setDelay(ms: number | undefined) {
+    delay = ms;
     clearTimeout(timer);
+    if (!pending || ms === undefined) return;
+    const remaining = pending.since + ms - performance.now();
+    if (remaining > 0) timer = window.setTimeout(pending.display, remaining);
+    else pending.display();
+  }
+
+  let last:
+    | { node: HTMLElement; side: Side; rest: boolean; answer: Answer }
+    | undefined;
+  function hide() {
+    clearTimeout(timer);
+    pending = undefined;
     hint?.remove();
     hint = undefined;
+    if (last) last.rest = false;
+  }
+  function clear() {
+    hide();
     if (last) CSS.highlights.delete("follow");
     last = undefined;
   }
@@ -34,12 +114,12 @@ export function hover(
     if (
       last?.node === node &&
       last.side === side &&
-      last.first === first &&
+      last.answer === link.answer &&
       last.rest === rest
     )
       return;
     clear();
-    last = { node, side, first, rest };
+    last = { node, side, answer: link.answer, rest };
     const layer = shade(
       rows,
       lines,
@@ -52,7 +132,8 @@ export function hover(
     );
     const answer = link.answer;
     if (!rest || answer.kind !== "jump" || !answer.target.signature) return;
-    timer = window.setTimeout(() => {
+    const display = () => {
+      pending = undefined;
       const range = layer?.values().next().value;
       if (
         !range ||
@@ -61,21 +142,26 @@ export function hover(
         document.querySelector("dialog[open], .blurb, .peek")
       )
         return;
-      const box = (range as Range).getBoundingClientRect();
+
       hint = element("div", "signature");
       hint.role = "tooltip";
       hint.append(
-        element("code", "cut", answer.target.signature),
+        element("code", "", answer.target.signature),
         element("span", "provenance", badges[answer.badge]),
+        element(
+          "span",
+          "cut definitionPath",
+          `${answer.target.path} · ${answer.target.line}`,
+        ),
       );
+      if (link.documentation)
+        hint.append(element("p", "documentation", link.documentation));
       document.body.append(hint);
-      hint.style.left = `${Math.max(8, Math.min(box.left, innerWidth - hint.offsetWidth - 8))}px`;
-      hint.style.top = `${
-        box.bottom + hint.offsetHeight + 12 < innerHeight
-          ? box.bottom + 6
-          : box.top - hint.offsetHeight - 6
-      }px`;
-    }, delay());
+      place(hint, range as Range, lines);
+    };
+    if (delay === 0) return display();
+    pending = { since: performance.now(), display };
+    setDelay(delay);
   }
-  return { show, clear };
+  return { show, clear, hide, setDelay };
 }

@@ -1,5 +1,6 @@
 mod bindings;
 mod conditions;
+mod documentation;
 use super::*;
 use crate::{
     Limit,
@@ -1658,7 +1659,7 @@ struct Site<'a, 't, 's> {
     field: &'static str,
     node: Node<'t>,
     grammar: Grammar,
-    typedefs: &'a HashSet<usize>,
+    typedefs: &'a HashMap<usize, usize>,
 }
 impl<'t, 's> Site<'_, 't, 's> {
     // "value" is an ordinary parameter name, including its escaped spellings.

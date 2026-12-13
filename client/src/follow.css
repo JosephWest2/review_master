@@ -19,10 +19,61 @@
 }
 .signature {
   position: fixed;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.4rem 0.6rem;
+  width: min(320px, 100vw - 16px);
+  max-width: none;
+  user-select: none;
+}
+.signature:not(.aboveSource)::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: calc(var(--tip) - 6px);
+  width: 10px;
+  height: 10px;
+  transform: rotate(45deg);
+  background: var(--raised);
+  border: solid var(--edge);
+  border-width: 0 0 1px 1px;
+}
+.signature code,
+.signature .documentation {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+.signature .documentation {
+  grid-row: 2;
+}
+.signature .definitionPath {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.signature.aboveSource {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 0.25rem;
+  padding-block: 0.35rem;
+  overflow: hidden;
+}
+.signature.aboveSource .definitionPath {
+  display: none;
+}
+.signature code,
+.signature.aboveSource .documentation {
+  -webkit-line-clamp: 2;
 }
 .signature code,
 .excerpt {
   font: 0.98rem / 1.6 var(--mono);
+}
+.signature.aboveSource code {
+  grid-column: 1;
 }
 .provenance {
   flex: none;

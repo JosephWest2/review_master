@@ -88,6 +88,7 @@ struct Definition {
     owner: Option<Name>,
     hint: Option<Name>,
     signature: Name,
+    documentation: Option<Box<str>>,
     local: bool,
     exported: bool,
     // Class and function names that shadow a JavaScript value binding.
@@ -182,7 +183,11 @@ impl Symbols {
                 .values()
                 .map(|v| {
                     112 + v.capacity() * size_of::<Definition>()
-                        + v.iter().map(|d| d.signature.len()).sum::<usize>()
+                        + v.iter()
+                            .map(|d| {
+                                d.signature.len() + d.documentation.as_deref().map_or(0, str::len)
+                            })
+                            .sum::<usize>()
                 })
                 .sum::<usize>()
             + self
@@ -224,6 +229,8 @@ pub struct Location<'a> {
     pub kind: Option<Kind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<&'a str>,
+    #[serde(skip)]
+    pub documentation: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<&'a str>,
     pub changed: bool,
@@ -256,6 +263,8 @@ pub struct Link<'a> {
     #[serde(flatten)]
     pub span: Span,
     pub answer: Answer<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc: Option<usize>,
 }
 
 struct File {
@@ -378,6 +387,7 @@ impl Index {
             f.symbols.names.iter().skip(offset).map(move |n| Link {
                 span: n.span,
                 answer: self.resolve(f, n, false),
+                doc: None,
             })
         })
     }

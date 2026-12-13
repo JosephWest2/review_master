@@ -23,7 +23,6 @@ interface Options {
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
-  delay: () => number;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
 }
@@ -79,7 +78,11 @@ export function renderCode(
   let blank = false;
   let nameTarget = false;
   let origin: typeof pointer;
-  const hint = hover(rows, lines, options.delay);
+  let dismissed = false;
+  let hintScroller = host;
+  let hintTop = 0,
+    hintLeft = 0;
+  const hint = hover(rows, lines);
   let previous: Point | undefined;
   function stripJump(row: number, side?: Side) {
     jump(row, side, 1, side ? "marker" : undefined);
@@ -251,7 +254,7 @@ export function renderCode(
     }
     hint.show(
       !drag && (pinned || pointer) && visible(active) ? target() : undefined,
-      !pinned,
+      !dismissed && (!pinned || nameTarget) && !selected(),
     );
   }
   function inferSide() {
@@ -385,6 +388,8 @@ export function renderCode(
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
       host.scrollTop = y + heights.top(anchor) - before;
+      // Follow the same anchor unless the reader has already scrolled away.
+      if (hintTop === y) hintTop = host.scrollTop;
       // Remeasuring wrapped rows can change the top row without scrolling.
       previousTop = heights.row(host.scrollTop);
     } else previousTop = top;
@@ -432,12 +437,13 @@ export function renderCode(
           : "base";
     return hits.get(row)?.(x, y, side, boundary);
   }
-  function point(x: number, y: number) {
+  function point(x: number, y: number, moved = false) {
     if (nameTarget) {
       nameTarget = false;
       shade(rows, lines, selection);
     }
     const p = at(x, y, drag?.side, !!drag);
+    if (moved) allowHint(p);
     blank = !p;
     if (!p) {
       if (!drag) {
@@ -547,11 +553,51 @@ export function renderCode(
     }
     frame = requestAnimationFrame(autoscroll);
   }
+  function allowHint(at: Point | undefined) {
+    dismissed = false;
+    // Track the hit cell, even while the viewer captures pointer events.
+    // Each unwrapped split line scrolls horizontally on its own.
+    hintScroller = host;
+    if (split && !wrap && at) {
+      const source = lines
+        .get(at.row)
+        ?.querySelector<HTMLElement>(`[data-side=${at.side}] .source`);
+      if (source) hintScroller = source;
+    }
+    hintTop = host.scrollTop;
+    hintLeft = hintScroller.scrollLeft;
+  }
+  function dismiss() {
+    dismissed = true;
+    hint.clear();
+  }
+  // A redraw or a late link must not reopen a dismissed card.
+  document.addEventListener(
+    "keydown",
+    () => {
+      dismissed = true;
+      hint.hide();
+    },
+    { capture: true, signal },
+  );
+  host.addEventListener(
+    "scroll",
+    (event) => {
+      // An event can arrive after the pointer has already moved to the
+      // new position or to a different line with its own scroll offset.
+      if (host.scrollTop !== hintTop || hintScroller.scrollLeft !== hintLeft)
+        dismiss();
+      // The host redraw handles its own scroll. Horizontal scrolling in a
+      // split cell also changes which name is under a stationary pointer.
+      if (event.target !== host && pointer && !pinned)
+        point(pointer.x, pointer.y);
+    },
+    { capture: true, signal },
+  );
   host.addEventListener(
     "scroll",
     () => {
       markers.hide();
-      hint.clear();
       draw();
     },
     { signal },
@@ -561,7 +607,7 @@ export function renderCode(
     () => {
       if (!drag && !document.querySelector("dialog[open]")) {
         pointer = undefined;
-        hint.clear();
+        dismiss();
         options.moved();
       }
     },
@@ -617,6 +663,7 @@ export function renderCode(
       if (p) {
         selection = word(p, rows.data.get(p.row)?.[p.side]?.text ?? "");
         shade(rows, lines, selection);
+        markName();
       }
     },
     { signal },
@@ -632,7 +679,7 @@ export function renderCode(
       )
         return;
       pinned = false;
-      point(e.clientX, e.clientY);
+      point(e.clientX, e.clientY, true);
     },
     { signal },
   );
@@ -699,10 +746,11 @@ export function renderCode(
     const found = cols.find((n) => (n - column) * direction > 0);
     if (found !== undefined) {
       column = found;
+      const start = { row: active, side, column };
+      allowHint(start);
       nameTarget = true;
       selection = undefined;
       announce();
-      const start = { row: active, side, column };
       const link = rows.links.at(side, cell.line, column);
       shade(rows, lines, {
         anchor: start,
@@ -828,20 +876,11 @@ export function renderCode(
     : heights.top(options.start) + (options.position?.offset ?? 0);
   host.scrollLeft = options.position?.left ?? 0;
   draw();
-  rows.links.watch(
-    rows.input,
-    page,
-    () => {
-      hint.clear();
-      markName();
-    },
-    signal,
-    options.fail,
-  );
+  rows.links.watch(rows.input, page, markName, signal, options.fail);
   window.addEventListener(
     "blur",
     () => {
-      hint.clear();
+      dismiss();
       options.moved();
     },
     { signal },
@@ -853,14 +892,19 @@ export function renderCode(
         e.target instanceof HTMLElement &&
         e.target.matches("input,select,textarea")
       ) {
-        hint.clear();
+        dismiss();
         options.moved();
       }
     },
     { signal },
   );
   let width = host.clientWidth;
+  let height = host.clientHeight;
   const observer = new ResizeObserver(() => {
+    if (height !== host.clientHeight) {
+      height = host.clientHeight;
+      hint.clear();
+    }
     const line = parseFloat(getComputedStyle(host).lineHeight);
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
@@ -883,6 +927,7 @@ export function renderCode(
     rows,
     rect,
     commands,
+    signatureDelay: hint.setDelay,
     markers: markers.update,
     matches: find.show,
     jump,

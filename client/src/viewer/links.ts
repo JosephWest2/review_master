@@ -46,13 +46,22 @@ export interface Lookup {
   incomplete: boolean;
 }
 interface Link extends Span {
+  doc?: number;
+  documentation?: string;
   answer: Answer;
 }
 interface Batch {
+  docs?: string[];
   links: Link[];
   next: number | null;
   pending: boolean;
   incomplete: boolean;
+}
+// Indices are local to this page. Resolve them before merging pages.
+function attach(batch: Batch | null) {
+  if (!batch?.docs?.length) return;
+  for (const link of batch.links)
+    if (link.doc !== undefined) link.documentation = batch.docs[link.doc];
 }
 type Answers = Record<Side, Batch | null>;
 
@@ -104,7 +113,10 @@ export class FileLinks {
     requestAnimationFrame(() =>
       setTimeout(async () => {
         try {
-          this.answers = (await stream.next()).value;
+          const answers: Answers = (await stream.next()).value;
+          attach(answers.head);
+          attach(answers.base);
+          this.answers = answers;
         } catch {
           // A broken tail can be recovered independently of the row cache.
         } finally {
@@ -181,6 +193,7 @@ export class FileLinks {
       // zero instead of appending provisional results to a finished prefix.
       if (offset && more.pending) batch = null;
       else {
+        attach(more);
         if (offset && batch) {
           for (const link of more.links) batch.links.push(link);
           more.links = batch.links;

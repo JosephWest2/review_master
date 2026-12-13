@@ -285,7 +285,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name",
             ) => Constant,
             ("declaration" | "field_declaration", "declarator")
-                if self.typedefs.contains(&p.start_byte()) =>
+                if self.typedefs.contains_key(&p.start_byte()) =>
             {
                 Type
             }
@@ -919,6 +919,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             owner,
             hint,
             signature,
+            documentation: self.documentation(i, kind),
             local,
             exported,
             js_member,

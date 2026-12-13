@@ -41,6 +41,7 @@ impl File {
             span: self.symbols.names[d.pos as usize].span,
             kind: Some(d.kind),
             signature: Some(&d.signature),
+            documentation: d.documentation.as_deref(),
             container: d.owner.as_deref(),
             changed: self.changed,
         }
@@ -615,6 +616,7 @@ impl Index {
                     span: f.symbols.names[pos as usize].span,
                     kind: None,
                     signature: None,
+                    documentation: None,
                     container: None,
                     changed,
                 });

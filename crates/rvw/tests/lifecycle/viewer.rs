@@ -495,11 +495,23 @@ fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
 fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
-    fs::write(repo.join("a.py"), "from dep import greet\ngreet()\n").unwrap();
-    fs::write(repo.join("dep.py"), "def greet(): pass\n").unwrap();
+    fs::write(
+        repo.join("a.py"),
+        "from dep import greet, bye\ngreet(); bye(); greet()\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("dep.py"),
+        "def greet(): \"Original\"\ndef bye(): \"Goodbye\"\n",
+    )
+    .unwrap();
     h.git(&["add", "."]);
     h.git(&["commit", "-qm", "first"]);
-    fs::write(repo.join("dep.py"), "\n\ndef greet(): pass\n").unwrap();
+    fs::write(
+        repo.join("dep.py"),
+        "\n\ndef greet(): \"Revised 🍐\"\ndef bye(): \"Goodbye\"\n",
+    )
+    .unwrap();
     let receipt = h.rvw(&["submit", "--base", "HEAD", "--head", "WORKTREE"]);
     fs::write(repo.join("dep.py"), "def unrelated(): pass\n").unwrap();
     let id = &receipt["review_id"];
@@ -554,7 +566,27 @@ fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
     let values = records.lines().map(parse).collect::<Vec<_>>();
     assert_eq!(values[0]["rows"].as_array().unwrap().len(), 1);
     for (side, line) in [("base", 1), ("head", 3)] {
-        let link = values[1][side]["links"].as_array().unwrap().last().unwrap();
+        let batch = &values[1][side];
+        let greeting = if side == "base" {
+            "Original"
+        } else {
+            "Revised 🍐"
+        };
+        assert_eq!(batch["docs"], json!([greeting, "Goodbye"]));
+        let links = batch["links"].as_array().unwrap();
+        let calls = &links[links.len() - 3..];
+        assert_eq!(calls[0]["doc"], 0);
+        assert_eq!(calls[1]["doc"], 1);
+        assert_eq!(calls[2]["doc"], 0);
+        // Each page has its own table. Here the same two comments are
+        // needed in the opposite order, starting at the call to bye.
+        let tail = fetch(
+            json!({"review_id":id,"revision":1,"side":side,"action":"links","path":"a.py","offset":links.len()-2}),
+        );
+        assert_eq!(tail["docs"], json!(["Goodbye", greeting]));
+        assert_eq!(tail["links"][0]["doc"], 0);
+        assert_eq!(tail["links"][1]["doc"], 1);
+        let link = &calls[2];
         assert_eq!(link["line"], 2);
         assert_eq!(link["answer"]["target"]["line"], line);
     }
@@ -567,7 +599,11 @@ fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
     );
     // The consumer is unchanged again. Its answer must follow the selected
     // revision of the dependency, even with an earlier head as the base.
-    fs::write(repo.join("dep.py"), "\ndef greet(): pass\n").unwrap();
+    fs::write(
+        repo.join("dep.py"),
+        "\ndef greet(): pass\ndef bye(): \"Goodbye\"\n",
+    )
+    .unwrap();
     h.rvw(&["revise", id.as_str().unwrap(), "--head", "WORKTREE"]);
     for (side, line) in [("base", 3), ("head", 2)] {
         let result = fetch(
@@ -575,6 +611,13 @@ fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
         );
         assert_eq!(result["answer"]["target"]["line"], line);
     }
+    let revised = fetch(
+        json!({"review_id":id,"revision":2,"base_revision":1,"side":"head","action":"links","path":"a.py"}),
+    );
+    assert_eq!(revised["docs"], json!(["Goodbye"]));
+    let last = revised["links"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["answer"]["target"]["line"], 2);
+    assert!(last["doc"].is_null());
     let bad = json!({"review_id":id,"revision":1,"base_revision":null,"side":"base","action":"links","path":"a.py"});
     assert!(
         h.post("owner/navigation", &auth, &bad.to_string())

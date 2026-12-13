@@ -18,10 +18,19 @@ export function codeFixture(root, env, rvw) {
   file("extra.ts", "export function find() {}\nexport function only() {}\n");
   file("more.ts", "export function find() {}\n");
   file("uses.ts", `import { compute } from './lib';\n${"compute(1);\n".repeat(67)}`);
+  file(
+    "range.ts",
+    [
+      `function tax() { return 2; }${"\n".repeat(198)}// ${"previous ".repeat(80)}`,
+      "/** Computes the fee. */",
+      `function fee() { tax(); } // ${"details ".repeat(80)}`,
+      "\n".repeat(100),
+    ].join("\n"),
+  );
   for (const n of [1, 2]) {
     file(
       "lib.ts",
-      `${"\n".repeat(n)}export function compute(value: number) {\n  return value + ${n};\n}\n`,
+      `${"\n".repeat(n - 1)}/** Adds ${n} to <value> 🍐 */\nexport function compute(value: number) {\n  return value + ${n};\n}\n`,
     );
     file(
       "main.ts",
@@ -34,6 +43,9 @@ export function codeFixture(root, env, rvw) {
         "  obj.find();",
         "  obj.only();",
         "remote();",
+        "/** Doubles the argument. */",
+        "function twice(x: number) { return x * 2; }",
+        "twice(local);",
         "}",
         "",
       ].join("\n"),
@@ -48,7 +60,7 @@ export function codeFixture(root, env, rvw) {
     mode: "non_blocking",
     head: "HEAD",
     base: "earlier",
-    items: [{ path: "main.ts" }, { path: "more.ts" }],
+    items: [{ path: "main.ts" }, { path: "more.ts" }, { path: "range.ts", lines: [[201, 201]] }],
   };
   const review = JSON.parse(
     execFileSync(rvw, ["submit", "--json", "--input", "-"], {
@@ -99,6 +111,95 @@ export async function point(page, line, name, side = "head") {
   return [x, y];
 }
 
+const delayKey = "viewer.signature_delay_ms";
+const delayRequest = (r) =>
+  r.url().endsWith("/owner/get_setting") && r.postDataJSON().setting === delayKey;
+
+async function changeDelay(page, value) {
+  const loaded = page.waitForResponse((r) => delayRequest(r.request()));
+  await page.evaluate(
+    async ({ key, value }) => {
+      const { owner } = await import("/session.js");
+      const response = await owner("change_settings", { changes: [{ key, value }] });
+      if (!response.ok) throw Error("Cannot change documentation delay");
+    },
+    { key: delayKey, value },
+  );
+  assert.equal((await (await loaded).json()).settings[0].value, value);
+}
+
+// Hold the actual startup response while the code and its links load.
+export async function startupDocumentation(page, review) {
+  const path = "**/owner/get_setting";
+  const card = page.locator(".signature");
+  const held = async (value, check) => {
+    const ready = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let reads = 0;
+    let pending;
+    const hold = (route) => {
+      if (!delayRequest(route.request()) || ++reads > 1) return route.continue();
+      pending = route.fetch().then(async (response) => {
+        ready.resolve((await response.json()).settings[0].value);
+        await route.fulfill((await release.promise) ?? { response });
+      });
+      return pending;
+    };
+    await page.mouse.move(0, 0);
+    await page.route(path, hold);
+    try {
+      await page.goto(review.items[0].url);
+      await point(page, "twice(local)", "twice");
+      assert.equal(await ready.promise, value);
+      assert.equal(reads, 1, "hover requested the setting again");
+      assert.equal(await card.count(), 0, "card appeared before startup settings");
+      await check(async (options) => {
+        const loaded = page.waitForResponse((r) => delayRequest(r.request()));
+        release.resolve(options);
+        await (await loaded).finished();
+      });
+    } finally {
+      release.resolve();
+      await pending;
+      await page.unroute(path, hold);
+    }
+  };
+  await changeDelay(page, 2500);
+  try {
+    await held(2500, async (release) => {
+      const start = await page.evaluate(() => performance.now());
+      await point(page, "math.compute", "compute");
+      await release();
+      assert.equal(await card.count(), 0);
+      await card.waitFor();
+      assert.ok((await page.evaluate(() => performance.now())) - start >= 2500);
+      assert.equal(await card.locator(".documentation").textContent(), "Adds 2 to <value> 🍐");
+    });
+    await held(2500, async (release) => {
+      await changeDelay(page, 0);
+      await card.waitFor();
+      await release();
+      await point(page, "math.compute", "compute");
+      assert.equal(await card.count(), 1, "stale startup response replaced the live setting");
+    });
+    await held(0, async (release) => {
+      await page.mouse.move(0, 0);
+      await release();
+      await page.waitForFunction(() => !CSS.highlights.has("follow"));
+      assert.equal(await card.count(), 0);
+    });
+    for (const options of [undefined, { status: 503 }]) {
+      await held(0, async (release) => {
+        await release(options);
+        await card.waitFor();
+        assert.equal(await card.locator(".documentation").textContent(), "Doubles the argument.");
+      });
+    }
+  } finally {
+    await page.mouse.move(0, 0);
+  }
+}
+
 export async function followNames(page) {
   const press = (key) => page.keyboard.press(key);
   const marked = (name) =>
@@ -121,11 +222,40 @@ export async function followNames(page) {
   page.on("request", listen);
   try {
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    const card = page.locator(".signature");
+    const docs = card.locator(".documentation");
+    await point(page, "twice(local)", "twice");
+    assert.equal(await docs.textContent(), "Doubles the argument.");
+    const geometry = () =>
+      card.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+        return {
+          beside: rect.left > name.right && rect.top <= name.bottom && rect.bottom >= name.top,
+          above: rect.bottom < name.top,
+          fits:
+            rect.left >= 0 &&
+            rect.right <= innerWidth &&
+            rect.top >= 0 &&
+            rect.bottom <= innerHeight,
+        };
+      });
+    assert.ok((await geometry()).beside);
+    await point(page, "math.compute", "local");
+    assert.equal(await docs.count(), 0);
+    assert.match(await card.textContent(), /Scoped/);
     await press("s");
+    await point(page, "math.compute", "compute");
+    assert.equal(await docs.textContent(), "Adds 2 to <value> 🍐");
+    assert.equal(await docs.locator("*").count(), 0);
     await point(page, "math.compute", "compute", "base");
+    assert.equal(await docs.textContent(), "Adds 1 to <value> 🍐");
+    const split = await geometry();
+    assert.ok(split.fits && (split.above || split.beside));
     await page.locator(".signature").filter({ hasText: "function compute" }).waitFor();
     await press("v");
     await page.locator(".peek").filter({ hasText: "return value + 1" }).waitFor();
+    assert.equal(await card.count(), 0);
     await point(page, "math.compute", "local", "head");
     await page.getByRole("button", { name: "Open definition" }).click();
     await active("lib.ts", "base", 2);
@@ -182,6 +312,7 @@ export async function followNames(page) {
     await press("g");
     await active("main.ts", "head", 4);
     await press("ArrowRight");
+    assert.match(await card.textContent(), /Scoped/);
     await press("g");
     await active("main.ts", "head", 3);
     await page
@@ -208,7 +339,9 @@ export async function followNames(page) {
       await page.getByRole("button", { name: "Close locations" }).click();
     }
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
+    assert.equal(await card.count(), 0, "selecting a word hides its card");
     await point(page, "math.compute", "local");
+    assert.equal(await card.count(), 0);
     await press("w");
     await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
     const hits = await page.locator(".results button").allTextContents();
@@ -234,6 +367,21 @@ export async function followNames(page) {
     await active("uses.ts", "head", 67);
     assert.match(await banner.textContent(), /Syntactic uses · head · line 67/);
     await page.getByRole("button", { name: "Close locations" }).click();
+    const code = page.locator(".code");
+    await code.evaluate(async (el) => {
+      el.scrollTop = 0;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await code.locator("#row-1 [data-side=head] .source").waitFor();
+    const position = await point(page, "compute(1)", "compute");
+    await docs.waitFor();
+    await pointBeforeScrollEvent(code, position, 0, 3);
+    assert.equal(await docs.count(), 1);
+    assert.equal(await docs.textContent(), "Adds 2 to <value> 🍐");
+    await code.evaluate((el) => {
+      el.scrollTop = 100;
+    });
+    await card.waitFor({ state: "hidden" });
     await press("b");
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   } finally {
@@ -308,9 +456,104 @@ export async function followExploration(page, { repo, review }) {
   await peek("head", 3);
 }
 
+// Point at the new position before the browser delivers the scroll event.
+async function pointBeforeScrollEvent(scroller, [x, y], dx, dy) {
+  await scroller.evaluate(
+    async (el, [x, y, dx, dy]) => {
+      const scrolled = new Promise((resolve) =>
+        el.addEventListener("scroll", resolve, { once: true }),
+      );
+      const left = el.scrollLeft;
+      const top = el.scrollTop;
+      const moves = el.contains(document.elementFromPoint(x, y));
+      el.scrollBy(dx, dy);
+      if (el.scrollTop === top && el.scrollLeft === left) throw Error("Expected to scroll");
+      const clientX = moves ? x - (el.scrollLeft - left) : x;
+      const clientY = moves ? y - (el.scrollTop - top) : y;
+      document
+        .elementFromPoint(clientX, clientY)
+        .dispatchEvent(new PointerEvent("pointermove", { clientX, clientY, bubbles: true }));
+      await scrolled;
+    },
+    [x, y, dx, dy],
+  );
+}
+
+// Loading wrapped rows above a range adjusts the scroll offset to keep the
+// pointed line in place. The reader hasn't scrolled away from the name.
+async function anchoredDocumentation(page, review) {
+  const wrapped = await page.locator(".code.wrap").count();
+  const path = "**/owner/file_rows";
+  const release = Promise.withResolvers();
+  const hold = async (route) => {
+    const input = route.request().postDataJSON();
+    if (input.path === "range.ts" && input.offset != null && input.offset < 200)
+      await release.promise;
+    await route.continue();
+  };
+  if (!wrapped) await page.keyboard.press("y");
+  await page.locator(".code.wrap").waitFor();
+  await page.route(path, hold);
+  try {
+    await page.goto(review.items[2].url);
+    const code = page.locator('.code.wrap[aria-label="range.ts"]');
+    await code.waitFor();
+    await point(page, "function fee", "fee");
+    const docs = page.locator(".signature .documentation");
+    await docs.waitFor();
+    const before = await code.evaluate((el) => el.scrollTop);
+    release.resolve();
+    await code.locator("#row-198").waitFor({ state: "attached" });
+    const after = await code.evaluate(async (el) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return el.scrollTop;
+    });
+    assert.ok(after > before, "wrapped rows above the name were measured");
+    assert.equal(await docs.count(), 1);
+    assert.equal(await docs.textContent(), "Computes the fee.");
+    // A split view scrolls each long source line independently.
+    await page.keyboard.press("y");
+    await page.locator(".code:not(.wrap)").waitFor();
+    const split = await page.locator(".code.split").count();
+    if (!split) await page.keyboard.press("s");
+    const source = page.locator(".code.split #row-200 [data-side=head] .source");
+    await source.waitFor();
+    const [taxX] = await point(page, "function fee", "tax");
+    const position = await point(page, "function fee", "fee");
+    await docs.waitFor();
+    await page.mouse.move(0, 0);
+    const other = page.locator(".code.split #row-198 [data-side=head] .source");
+    await pointBeforeScrollEvent(other, position, 29, 0);
+    assert.equal(await docs.count(), 1, "another line scrolled before pointing at fee");
+    await page.mouse.move(0, 0);
+    await pointBeforeScrollEvent(source, position, 24, 0);
+    assert.equal(await docs.count(), 1);
+    // Pointer capture sends the last move to the viewer instead of the
+    // source. A one-pixel drag stays in the same character.
+    const [x, y] = await point(page, "function fee", "fee");
+    await page.mouse.move(x - 2, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 1, y);
+    await page.mouse.up();
+    await docs.waitFor();
+    // Scrolling this line changes the name under the stationary pointer.
+    await source.evaluate((el, dx) => el.scrollBy(dx, 0), taxX - position[0]);
+    await page.locator(".signature").waitFor({ state: "hidden" });
+    await page.keyboard.press("v");
+    await page.locator(".peek").filter({ hasText: "return 2" }).waitFor();
+    await page.keyboard.press("Escape");
+    if (!split) await page.keyboard.press("s");
+  } finally {
+    release.resolve();
+    await page.unroute(path, hold);
+    if (wrapped) await page.keyboard.press("y");
+  }
+}
+
 // Split a real file response before the pointed name, then pause a
 // subsequent lookup until the pointer has moved to another identifier.
 export async function lateAnswers(page, review) {
+  await anchoredDocumentation(page, review);
   let resumed = false;
   const file = "**/owner/file_rows";
   const navigation = "**/owner/navigation";
@@ -355,6 +598,7 @@ export async function lateAnswers(page, review) {
     await page.keyboard.press("g");
     await pause.promise;
     await point(page, "math.compute", "compute");
+    assert.equal(await page.locator(".documentation").textContent(), "Adds 2 to <value> 🍐");
     release.resolve();
     await page.keyboard.press("v");
     await page.locator(".peek").filter({ hasText: "return value + 2" }).waitFor();
@@ -369,9 +613,53 @@ export async function lateAnswers(page, review) {
     await point(page, "math.compute", "local");
     await page.keyboard.press("g");
     await page.locator('.code[aria-label="lib.ts"] .row.active[data-active=head]').waitFor();
+    await delayedDocumentation(page);
   } finally {
     release.resolve();
     await page.unroute(file);
     await page.unroute(navigation);
+  }
+}
+
+// Force a narrow wrapped view and use the same live setting as the CLI.
+async function delayedDocumentation(page) {
+  const original = page.viewportSize();
+  const card = page.locator(".signature");
+  const wrapped = await page.locator(".code.wrap").count();
+  try {
+    await changeDelay(page, 400);
+    await page.setViewportSize({ width: 480, height: 540 });
+    // A narrow layout closes the file tree on the media query event. While
+    // it still covers the code, the previous jump can keep the name underlined.
+    await page.locator("aside").waitFor({ state: "hidden" });
+    if (!wrapped) await page.keyboard.press("y");
+    await page.locator(".code.wrap").waitFor();
+    await point(page, "function compute", "compute");
+    assert.equal(await card.count(), 0);
+    await card.waitFor();
+    assert.equal(await card.locator(".documentation").textContent(), "Adds 2 to <value> 🍐");
+    // A short declaration should still identify the function in a narrow
+    // pane. Checking textContent alone misses an ellipsis after "export".
+    const signature = card.locator("code");
+    assert.match(await signature.textContent(), /function compute/);
+    assert.ok(
+      await signature.evaluate(
+        (e) => e.scrollHeight <= e.clientHeight + 1 && e.scrollWidth <= e.clientWidth + 1,
+      ),
+    );
+    assert.ok(
+      await card.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom < name.top;
+      }),
+    );
+    await page.mouse.move(0, 0);
+    await changeDelay(page, 0);
+    await point(page, "function compute", "compute");
+    assert.equal(await card.count(), 1);
+  } finally {
+    if (!wrapped) await page.keyboard.press("y");
+    await page.setViewportSize(original);
   }
 }

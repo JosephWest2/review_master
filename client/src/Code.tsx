@@ -41,7 +41,6 @@ export function Code(props: {
   ready: () => void;
   follow: () => void;
   moved: () => void;
-  delay: () => number;
 }) {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   const [message, setMessage] = createSignal("");
@@ -193,7 +192,6 @@ export function Code(props: {
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
-        delay: props.delay,
         fail: props.fail,
         report: (line, side) =>
           props.report(`${language} · ${side} line ${line}`),
