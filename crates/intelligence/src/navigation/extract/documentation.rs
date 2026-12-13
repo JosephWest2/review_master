@@ -445,32 +445,81 @@ fn declaration_start(root: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
+fn interrupted(prev: Node<'_>, part: Node<'_>) -> bool {
+    prev.is_extra() || part.start_position().row > prev.end_position().row + 1
+}
+
+// Return the name and the start of its uninterrupted prefix. A pointer,
+// reference or parenthesis can enclose a closer comment. Follow only the
+// declarator edge so parameters and initializers cannot supply one.
+fn c_declarator(mut part: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    let mut site = part;
+    let mut remaining = 64usize;
+    loop {
+        let next = match part.kind() {
+            // These wrappers have no declarator field. Exhausting the
+            // search here must not make the outer comment look adjacent.
+            "reference_declarator" | "parenthesized_declarator" => part
+                .named_children(&mut part.walk())
+                .take(remaining)
+                .find(|child| !child.is_extra())?,
+            _ => match part.child_by_field_name("declarator") {
+                Some(next) => next,
+                None => return Some((part, site)),
+            },
+        };
+        remaining = remaining.checked_sub(1)?;
+        let mut prefix = next;
+        while let Some(prev) = prefix.prev_sibling() {
+            remaining = remaining.checked_sub(1)?;
+            if interrupted(prev, prefix) {
+                site = prefix;
+                break;
+            }
+            prefix = prev;
+        }
+        part = next;
+    }
+}
+
 // C and C++ names on the first line share the statement's comment.
 // A typedef also shares it across a wrapped list of aliases. Stay on
 // sibling nodes so commas in initializers and parameter lists are harmless.
-fn c_comment_site<'t>(statement: Node<'t>, member: Node<'t>, typedef: bool) -> Node<'t> {
+fn c_comment_site<'t>(statement: Node<'t>, member: Node<'t>, typedef: bool) -> Option<Node<'t>> {
     let Some(first) = statement.child_by_field_name("declarator") else {
-        return statement;
+        return Some(statement);
     };
-    if !typedef && member.start_position().row != first.start_position().row {
-        return member;
+    let (name, site) = c_declarator(member)?;
+    if site != member {
+        return Some(site);
+    }
+    let (first_name, first_site) = if first == member {
+        (name, site)
+    } else {
+        c_declarator(first)?
+    };
+    if !typedef && name.start_position().row != first_name.start_position().row {
+        return Some(member);
     }
     let mut part = member;
     for _ in 0..64 {
+        if part == first && first_site != first {
+            return Some(first_site);
+        }
         let Some(prev) = part.prev_sibling() else {
             break;
         };
-        if prev.is_extra() || part.start_position().row > prev.end_position().row + 1 {
+        if interrupted(prev, part) {
             // A comment or a gap before the first name supersedes the
             // statement's prefix. Later interruptions separate the names.
-            return if part == first { first } else { member };
+            return Some(if part == first { first } else { member });
         }
         if part == first {
-            return statement;
+            return Some(statement);
         }
         part = prev;
     }
-    member
+    Some(member)
 }
 
 fn docstring(node: Node<'_>, source: &str) -> Option<Box<str>> {
@@ -511,11 +560,11 @@ impl Site<'_, '_, '_> {
         if doxygen
             && matches!(
                 node.kind(),
-                "declaration" | "field_declaration" | "type_definition"
+                "declaration" | "field_declaration" | "type_definition" | "function_definition"
             )
         {
             let member = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
-            node = c_comment_site(node, member, kind == Kind::Type);
+            node = c_comment_site(node, member, kind == Kind::Type)?;
         }
         // Walk back from the individual variable. The first can reach the
         // statement's comment through its keyword. A comma stops the rest.

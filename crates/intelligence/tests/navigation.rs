@@ -2064,6 +2064,111 @@ fn documentation_between_the_type_and_first_declarator() {
 }
 
 #[test]
+fn documentation_inside_c_and_cpp_pointer_declarators() {
+    for path in ["x.c", "x.cpp"] {
+        for (prefix, suffix, usage) in [
+            (
+                "const int*",
+                "read, *other;",
+                "const int *due(void) { return read; }",
+            ),
+            ("int *", "read(void);", "int *due(void) { return read(); }"),
+            (
+                "int * const",
+                "*read;",
+                "int *const *due(void) { return read; }",
+            ),
+            (
+                "int other, *",
+                "read = 0;",
+                "int *due(void) { return read; }",
+            ),
+            ("typedef int (*", "read)(void);", "read callback;"),
+            (
+                "extern int (*",
+                "read)[3];",
+                "int due(void) { return (*read)[0]; }",
+            ),
+        ] {
+            for (gap, expected) in [
+                ("\n  /** Nearest. */\n", Some("Nearest.")),
+                ("\n  /// Nearest.\n", Some("Nearest.")),
+                ("\n\n", None),
+                ("\n  /// Detached.\n\n", None),
+                (" // Trailing.\n", None),
+            ] {
+                let source = format!("/// Outer.\n{prefix}{gap}  {suffix}\n{usage}");
+                check_documentation(&[(path, &source, expected)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn documentation_between_return_type_and_function_name() {
+    for path in ["x.c", "x.cpp"] {
+        for ty in ["int", "int *", "int **"] {
+            for (gap, expected) in [
+                ("\n", Some("Outer.")),
+                ("\n\n", None),
+                ("\n/** Nearest. */\n", Some("Nearest.")),
+                (" // Trailing.\n", None),
+            ] {
+                let source = format!(
+                    "/// Outer.\n{ty}{gap}read(void) {{ return 0; }}\n{ty} due(void) {{ return read(); }}"
+                );
+                check_documentation(&[(path, &source, expected)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn documentation_at_nested_cpp_declarators() {
+    check_documentation(&[
+        (
+            "x.cpp",
+            "int n;\n/// Outer.\nint &\n/// Near.\nread = n;\nint due() { return read; }",
+            Some("Near."),
+        ),
+        (
+            "x.cpp",
+            "/// Outer.\ntemplate<class T>\n[[nodiscard]]\nT *\n/// Near.\nread(T *p) { return p; }\nint *due(int *p) { return read(p); }",
+            Some("Near."),
+        ),
+        (
+            "x.cpp",
+            "struct Bill {\n  /// Outer.\n  int *\n\n  read;\n  int *due() { return read; }\n};",
+            None,
+        ),
+    ]);
+}
+
+#[test]
+fn documentation_never_reuses_the_outer_comment_at_the_declarator_limit() {
+    let comments = "/// Near.\n".repeat(65);
+    let source =
+        format!("int n;\n/// Outer.\nint &\n{comments}read = n;\nint due() {{ return read; }}");
+    check_documentation(&[("x.cpp", &source, None)]);
+}
+
+#[test]
+fn documentation_shared_after_a_wrapped_pointer() {
+    for path in ["x.c", "x.cpp"] {
+        for (gap, expected) in [
+            ("\n", Some("Outer.")),
+            ("\n\n", None),
+            ("\n  /// Nearest.\n", Some("Nearest.")),
+        ] {
+            let source = format!(
+                "/// Outer.\nconst int *{gap}  first, *read;\nconst int *due(void) {{ return read; }}"
+            );
+            check_documentation(&[(path, &source, expected)]);
+        }
+    }
+}
+
+#[test]
 fn documentation_on_grouped_cpp_fields_and_callback_typedefs() {
     check_documentation(&[
         (
