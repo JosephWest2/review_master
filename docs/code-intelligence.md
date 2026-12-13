@@ -493,16 +493,24 @@ both, after closer declarations. Navigation follows namespace aliases in the
 file and checks each parent of a compact definition such as `namespace a::b`.
 Reopening a namespace sees its earlier declarations and directives. Inline
 and unnamed namespaces make their names visible in the enclosing namespace.
-A missing or indirectly imported namespace can leave both interpretations
-possible. When it cannot
-tell whether the condition declares a name, it offers candidates for that
-name. A callable named `Number` hides the alias within its scope. For example,
+In `using api::Number`, navigation looks up `api` where the declaration
+appears. A directive in a sibling namespace or a block that has ended
+does not contribute. Later components of a qualified name follow the
+named namespace's own directives, including nested inline and unnamed
+namespaces. The search visits each namespace once per step and checks
+up to 256 directives per step. Conflicting owners, missing targets, a
+transitive import that could change the enclosing scope or an exhausted
+search can leave both interpretations possible. In that case navigation
+offers candidates for the condition name. A callable named `Number` hides
+the alias within its scope. For example,
 a callable declared in an `if` initializer stops hiding the alias when the
 `if` and its optional `else` end. A function-like macro in the file can
 also make the spelling look like a call. An unconditional `#undef` ends
-that evidence. When the macro change depends on a preprocessor condition,
-navigation keeps both candidates. It does not expand the macro or read
-build flags. Only a declaration introduces a new name.
+that evidence. Comments can separate `#`, `undef` and the macro name,
+or follow the name without a space. When the macro change depends on a
+preprocessor condition, navigation keeps both candidates. It does not
+expand the macro or read build flags.
+Only a declaration introduces a new name.
 In a range-based `for`, the initializer's locals last through the loop. The
 iteration variable or structured binding is visible in the body. The range
 expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {

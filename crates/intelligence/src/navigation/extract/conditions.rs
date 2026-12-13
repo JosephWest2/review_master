@@ -105,6 +105,48 @@ pub(super) fn recover(
     tree: &Tree,
     deadline: Instant,
 ) -> Result<(Option<Tree>, Bindings), Limit> {
+    // A comment between # and the directive can turn the hash into an
+    // ERROR token and the rest of the line into part of the next function.
+    // Repair those hashes in one parse, leaving offsets and newlines intact.
+    if tree.root_node().has_error() && source.contains("/*") && source.contains('#') {
+        let mut edited = None;
+        cpp_tokens(tree, deadline, |token, _| {
+            if !token.is_error() || source[token.byte_range()].trim_end() != "#" {
+                return;
+            }
+            let tail = &source[token.start_byte() + 1..];
+            let mut rest = tail.trim_start_matches([' ', '\t']);
+            if !rest.starts_with("/*") {
+                return;
+            }
+            while let Some(comment) = rest.strip_prefix("/*") {
+                let Some((_, after)) = comment.split_once("*/") else {
+                    return;
+                };
+                rest = after.trim_start_matches([' ', '\t']);
+            }
+            if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                let end = source.len() - rest.len();
+                let bytes = edited.get_or_insert_with(|| source.as_bytes().to_vec());
+                blank(&mut bytes[token.start_byte()..end]);
+                bytes[end - 1] = b'#';
+            }
+        })?;
+        if let Some(bytes) = edited {
+            let normalized = std::str::from_utf8(&bytes).unwrap();
+            let parsed = Grammar::Cpp.parse(normalized, deadline)?;
+            let (recovered, bindings) = recover_conditions(normalized, &parsed, deadline)?;
+            return Ok((Some(recovered.unwrap_or(parsed)), bindings));
+        }
+    }
+    recover_conditions(source, tree, deadline)
+}
+
+fn recover_conditions(
+    source: &str,
+    tree: &Tree,
+    deadline: Instant,
+) -> Result<(Option<Tree>, Bindings), Limit> {
     let mut bindings = Bindings::default();
     let fallback = || cpp_direct_captures(source, tree, deadline);
     if !source.contains(['=', '*', '&']) && !source.contains("for") {

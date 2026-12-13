@@ -1196,6 +1196,9 @@ fn condition_lookup_observes_the_end_of_a_function_macro() {
         "#undef Number// now unused /*",
         "#undef Number/**/",
         "#undef/**/Number//ok",
+        "#/**/undef Number",
+        "# /* old */ /**/undef/**/Number//done",
+        "#/**/undef Number/**/",
     ] {
         let source = format!(
             "using Number = int;
@@ -1229,6 +1232,8 @@ int third(int *value) {{
 fn a_conditional_macro_change_does_not_prove_a_call() {
     for directive in [
         "#define Number(x) (x)\n#if BUILDER\n#undef Number\n#endif",
+        "#define Number(x) (x)\n#if BUILDER\n#/**/undef Number\n#endif",
+        "#define Number(x) (x)\n#/**/if BUILDER\n#/**/undef Number\n#/**/endif",
         "#ifdef BUILDER\n#define Number(x) (x)\n#endif\n// end",
     ] {
         let header = format!(
@@ -1248,5 +1253,119 @@ int run(int *value, int *next) {{
             "{header} got {answer:?}"
         );
         assert_scoped(&index, &header, 9, "value", 6);
+    }
+}
+
+#[test]
+fn condition_qualifier_sees_visible_namespace_directives_in_both_directions() {
+    for (outer, inner, rhs, target) in [
+        ("using Number = int;", "int& Number(int&);", "7", 4),
+        ("int& Number(int&);", "using Number = int;", "next", 6),
+    ] {
+        for (nesting, at_namespace, at_block, qualifier) in [
+            ("namespace local", "using namespace local;", "", "api"),
+            (
+                "namespace local",
+                "using namespace local;",
+                "",
+                "reader::api",
+            ),
+            (
+                "namespace local",
+                "using namespace local;",
+                "using namespace local;",
+                "api",
+            ),
+            ("namespace local", "", "using namespace local;", "api"),
+            (
+                "namespace local",
+                "using namespace local; namespace pick = api;",
+                "",
+                "pick",
+            ),
+            ("inline namespace v1 { inline namespace v2", "", "", "api"),
+            ("namespace { namespace", "", "", "api"),
+        ] {
+            let close = if nesting.contains('{') { "}" } else { "" };
+            let source = format!(
+                "namespace api {{ {outer} }}
+namespace detail {{ {nesting} {{ namespace api {{ {inner} }} }} {close} }}
+namespace detail::reader {{ {at_namespace}
+int run(int *value, int *next) {{
+    {at_block} using {qualifier}::Number;
+    if (Number(*value) = {rhs})
+        return *value;
+    return *value;
+}}
+}}"
+            );
+            let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+            for line in [6, 7] {
+                assert_scoped(&index, &source, line, "value", target);
+            }
+            assert_scoped(&index, &source, 8, "value", 4);
+        }
+    }
+}
+
+#[test]
+fn condition_qualifier_uses_the_directives_in_scope_at_the_using_declaration() {
+    for (before, local) in [
+        ("namespace detail::other { using namespace local; }", ""),
+        ("", "{ using namespace local; }"),
+        ("", "using namespace distant;"),
+        (
+            "namespace detail::reader::api { using Number = int; }",
+            "using namespace local;",
+        ),
+    ] {
+        let source = format!(
+            "namespace detail::api {{ using Number = int; }}
+namespace detail::local::api {{ int& Number(int&); }}
+namespace distant::api {{ int& Number(int&); }}
+{before}
+namespace detail::reader {{
+int run(int *value, int *next) {{
+    {local} using api::Number;
+    using namespace local;
+    if (Number(*value) = next)
+        return *value;
+    return *value;
+}}
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        assert_scoped(&index, &source, 10, "value", 9);
+        assert_scoped(&index, &source, 11, "value", 6);
+    }
+}
+
+#[test]
+fn uncertain_qualifier_never_falls_back_to_a_unique_outer_owner() {
+    for imports in [
+        "using namespace missing;",
+        "namespace a { namespace api = ::api; } namespace b { namespace api = other; } using namespace a; using namespace b;",
+        "namespace a {} namespace b { using namespace a; } namespace a { using namespace b; } using namespace a;",
+    ] {
+        let source = format!(
+            "namespace api {{ using Number = int; }}
+namespace other {{ int& Number(int&); }}
+namespace detail {{ {imports}
+using api::Number;
+int run(int *value) {{
+    if (Number(*value) = 7)
+        return *value;
+    return *value;
+}}
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        let answer = index.lookup("run.h", 7, 17);
+        assert!(
+            matches!(&answer, Answer::Matches { targets, .. }
+            if [5, 6].iter().all(|line| targets.iter().any(|t| t.span.line == *line))),
+            "{source} got {answer:?}"
+        );
+        assert_scoped(&index, &source, 8, "value", 5);
     }
 }

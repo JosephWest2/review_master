@@ -8,10 +8,9 @@ pub(super) enum Evidence {
 }
 
 #[derive(Clone, Copy)]
-enum Binding<'a> {
+enum Binding {
     Tag(usize),
     Direct(Evidence),
-    Import(&'a str),
 }
 
 struct Directive {
@@ -47,14 +46,16 @@ impl MacroChange {
 // participates in lookup, even members declared below the method.
 #[derive(Default)]
 pub(super) struct Aliases<'a> {
-    names: HashMap<(usize, &'a str), Vec<(usize, Binding<'a>)>>,
+    names: HashMap<(usize, &'a str), Vec<(usize, Binding)>>,
     owners: HashMap<&'a str, Option<usize>>,
     enclosing: HashMap<usize, usize>,
     bases: HashMap<usize, Option<&'a str>>,
     methods: HashMap<usize, &'a str>,
     namespaces: HashMap<(usize, &'a str), Option<usize>>,
     namespace_blocks: HashMap<usize, usize>,
-    partial_namespaces: HashMap<usize, usize>,
+    // Persistent directives by origin, including implicit inline and unnamed ones.
+    exports: HashMap<usize, Vec<(usize, Option<usize>)>>,
+    // All directives by the common ancestor used for unqualified lookup.
     directives: HashMap<usize, Vec<Directive>>,
     macros: HashMap<&'a str, Vec<MacroChange>>,
 }
@@ -155,9 +156,10 @@ impl<'a> Aliases<'a> {
                         active: owner.start_byte()..usize::MAX,
                         target: Some(scope),
                     });
-                    self.partial_namespaces
+                    self.exports
                         .entry(outer)
-                        .or_insert(owner.start_byte());
+                        .or_default()
+                        .push((owner.start_byte(), Some(scope)));
                 }
             }
             inline = false;
@@ -165,45 +167,91 @@ impl<'a> Aliases<'a> {
         }
     }
 
-    // A namespace reached through an implicit directive can itself own
-    // namespaces and aliases. Do not skip a hidden or ambiguous qualifier
-    // and accidentally select a same-named namespace farther out.
-    fn namespace_member(&self, id: usize, name: &str) -> Option<Option<usize>> {
-        let mut found = self.namespaces.get(&(id, name)).copied();
-        if let Some(directives) = self.directives.get(&id) {
-            for (i, directive) in directives.iter().enumerate() {
-                if i >= 256 {
+    // Only the first component is looked up lexically. Directives contribute
+    // there at the common ancestor, while a qualified search follows the
+    // namespace's own directives regardless of where that ancestor lies.
+    fn namespace_member(
+        &self,
+        id: usize,
+        name: &str,
+        lexical: Option<usize>,
+        pos: usize,
+        allow_class: bool,
+    ) -> Option<Option<usize>> {
+        let direct = |scope| {
+            if allow_class && let Some(entries) = self.names.get(&(scope, name)) {
+                return Some(match entries.last()?.1 {
+                    Binding::Tag(owner) => Some(owner),
+                    _ => None,
+                });
+            }
+            self.namespaces.get(&(scope, name)).copied()
+        };
+        let mut found = direct(id);
+        let mut pending = Vec::new();
+        let mut remaining = 256;
+        if let Some(origin) = lexical {
+            for directive in self.directives.get(&id).into_iter().flatten() {
+                if remaining == 0 {
                     return Some(None);
                 }
-                if directive.origin != id || directive.active.end != usize::MAX {
-                    continue;
+                remaining -= 1;
+                if directive.active.contains(&pos)
+                    && self.chain(origin).any(|n| n == directive.origin)
+                {
+                    let Some(target) = directive.target else {
+                        return Some(None);
+                    };
+                    pending.push(target);
                 }
-                let Some(target) = directive.target else {
+            }
+        } else {
+            pending.push(id);
+        }
+
+        let mut visited = HashSet::new();
+        while let Some(scope) = pending.pop() {
+            if !visited.insert(scope) {
+                continue;
+            }
+            if let Some(member) = direct(scope) {
+                if found.is_some() && found != Some(member) {
+                    return Some(None);
+                }
+                found = Some(member);
+            }
+            for &(start, target) in self.exports.get(&scope).into_iter().flatten() {
+                if remaining == 0 {
+                    return Some(None);
+                }
+                remaining -= 1;
+                if start >= pos {
+                    break;
+                }
+                let Some(target) = target else {
                     return Some(None);
                 };
-                if let Some(&member) = self.namespaces.get(&(target, name)) {
-                    if found.is_some() && found != Some(member) {
-                        return Some(None);
-                    }
-                    found = Some(member);
+                // A transitive directive can move a name to another
+                // common ancestor. Don't rank it at this level.
+                if lexical.is_some() && !self.chain(target).any(|n| n == scope) {
+                    return Some(None);
                 }
+                pending.push(target);
             }
         }
         found
     }
 
     fn qualified_target(&self, parents: &[Node<'_>], path: &'a str) -> Option<usize> {
-        // In using A::name, A may be a nearer class. A namespace alias
-        // or a using-namespace directive can only nominate a namespace.
-        let allow_class = parents.last()?.kind() == "qualified_identifier";
-        let member = |id, name| {
-            if allow_class && let Some(entries) = self.names.get(&(id, name)) {
-                return Some(match entries.last()?.1 {
-                    Binding::Tag(owner) => Some(owner),
-                    _ => None,
-                });
-            }
-            self.namespace_member(id, name)
+        let site = parents.last()?;
+        let member = |id, name, origin| {
+            self.namespace_member(
+                id,
+                name,
+                origin,
+                site.start_byte(),
+                site.kind() == "qualified_identifier",
+            )
         };
         let mut components = path.split("::").map(str::trim);
         let first = components.next()?;
@@ -213,18 +261,18 @@ impl<'a> Aliases<'a> {
             let local = parents
                 .iter()
                 .rev()
-                .take_while(|n| n.kind() != "namespace_definition")
+                .take_while(|n| !matches!(n.kind(), "namespace_definition" | "translation_unit"))
                 .map(Node::id);
             let scope = self.namespace_scope(parents)?;
             local
                 .chain(self.chain(scope))
-                .find_map(|id| member(id, first))??
+                .find_map(|id| member(id, first, Some(scope)))??
         };
         for (i, name) in components.enumerate() {
-            if i >= 256 {
+            if i >= 256 || name.is_empty() {
                 return None;
             }
-            id = member(id, name)??;
+            id = member(id, name, None)??;
         }
         Some(id)
     }
@@ -246,7 +294,10 @@ impl<'a> Aliases<'a> {
         let until = if end.kind() == "compound_statement" {
             end.end_byte()
         } else {
-            self.partial_namespaces.entry(origin).or_insert(start);
+            self.exports
+                .entry(origin)
+                .or_default()
+                .push((start, target));
             usize::MAX
         };
         let owner = target
@@ -448,17 +499,13 @@ impl<'a> Aliases<'a> {
                         .trim_end()
                         .strip_suffix("::")
                         .unwrap_or(qualifier);
-                    if let Some(id) = self.qualified_target(parents, path) {
-                        // A using-declaration binds at its declaration point.
-                        Binding::Direct(
-                            self.lookup(id, text, token.start_byte())
-                                .unwrap_or(Evidence::Unknown),
-                        )
-                    } else if path == qualifier {
-                        Binding::Import(qualifier)
-                    } else {
-                        Binding::Direct(Evidence::Unknown)
-                    }
+                    // Freeze the answer here. A later, file-wide search by
+                    // short name could bypass a hidden or ambiguous qualifier.
+                    Binding::Direct(
+                        self.qualified_target(parents, path)
+                            .and_then(|id| self.lookup(id, text, token.start_byte()))
+                            .unwrap_or(Evidence::Unknown),
+                    )
                 }
                 _ => Binding::Direct(Evidence::Unknown),
             },
@@ -504,10 +551,8 @@ impl<'a> Aliases<'a> {
         }
     }
 
-    // Follow only simple, unique in-file owners. Cap the chain even for
-    // cyclic imports or malformed base lists. No overload or header search.
+    // Follow only simple, unique in-file bases. Cap malformed cycles.
     fn lookup(&self, mut id: usize, name: &str, mut pos: usize) -> Option<Evidence> {
-        let mut imported = false;
         for _ in 0..16 {
             let binding = self.names.get(&(id, name)).and_then(|entries| {
                 let end = entries.partition_point(|(start, _)| *start < pos);
@@ -516,14 +561,10 @@ impl<'a> Aliases<'a> {
             let owner = match binding {
                 Some(Binding::Tag(_)) => return Some(Evidence::Type),
                 Some(Binding::Direct(evidence)) => return Some(evidence),
-                Some(Binding::Import(owner)) => {
-                    imported = true;
-                    owner
-                }
                 None => match self.bases.get(&id) {
                     Some(Some(base)) => base,
                     Some(None) => return Some(Evidence::Unknown),
-                    None => return imported.then_some(Evidence::Unknown),
+                    None => return None,
                 },
             };
             let Some(Some(next)) = self.owners.get(owner) else {
@@ -562,9 +603,10 @@ impl<'a> Aliases<'a> {
                 return Some(Evidence::Unknown);
             };
             if self
-                .partial_namespaces
+                .exports
                 .get(&target)
-                .is_some_and(|start| *start < pos)
+                .and_then(|entries| entries.first())
+                .is_some_and(|(start, _)| *start < pos)
             {
                 return Some(Evidence::Unknown);
             }
