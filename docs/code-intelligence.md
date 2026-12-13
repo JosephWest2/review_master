@@ -474,7 +474,12 @@ When a more complex exit might bypass the match, navigation offers candidates.
 A C++ variable declared in a switch or while condition ends with that statement.
 In a range-based `for`, the initializer's locals last through the loop. The
 iteration variable or structured binding is visible in the body. The range
-expression still sees enclosing names.
+expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
+return x; }`, the initializer reads the enclosing `x` and the body uses the
+new capture. A simple capture such as `[x]` follows the enclosing declaration.
+For direct initialization with braces or parentheses, navigation retries a
+failed parse with `=` at the same position and checks that each replacement
+parsed as a capture.
 
 In C#, a simple type name is looked up in each enclosing type, then in each enclosing
 namespace. At each namespace, declarations and aliases come before namespace imports.

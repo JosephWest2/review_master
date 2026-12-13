@@ -348,6 +348,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 Variable
             }
             ("for_range_loop", "declarator") if g == Grammar::Cpp => Variable,
+            ("lambda_capture_initializer", "left") if g == Grammar::Cpp => Variable,
             ("let_declaration" | "for_expression", "pattern")
             | ("var_spec" | "variable_declarator", "name")
             | (
@@ -644,9 +645,19 @@ impl<'t, 's> Site<'_, 't, 's> {
                 Grammar::Java,
                 "instanceof_expression" | "type_pattern" | "record_pattern_component",
             ) => Some(self.java_pattern_scope(i, &mut uncertain_from)),
-            (Grammar::Cpp, "for_range_loop") => {
-                // The range expression still sees the enclosing binding.
-                let body = range(p.child_by_field_name("body")?);
+            (Grammar::Cpp, "for_range_loop" | "lambda_capture_initializer") => {
+                // Both the range expression and all capture initializers see
+                // enclosing names. Only the body sees the new binding.
+                let statement = if k == "for_range_loop" {
+                    p
+                } else {
+                    outer
+                        .iter()
+                        .rev()
+                        .find(|e| e.node.kind() == "lambda_expression")?
+                        .node
+                };
+                let body = range(statement.child_by_field_name("body")?);
                 Some((n.byte..body.end, range(self.node).end..body.start))
             }
             // Ordinary locals share the statement boundaries of pattern locals,

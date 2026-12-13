@@ -6,6 +6,75 @@ use crate::{
 };
 use std::time::Instant;
 
+// The C++ grammar only accepts '=' in an init-capture. On a broken parse,
+// try [x(expr)] and [x{expr}] as [x=expr ], keeping every source offset.
+// Walk tokens so nested calls, strings and comments cannot close an initializer.
+fn cpp_direct_captures(
+    source: &str,
+    tree: &Tree,
+    deadline: Instant,
+) -> Result<Option<Tree>, Limit> {
+    let mut cursor = tree.walk();
+    let mut stack = Vec::new();
+    let mut edits = Vec::new();
+    let mut previous = ["", "", ""];
+    'walk: loop {
+        if Instant::now() >= deadline {
+            return Err(Limit::Timeout);
+        }
+        if (cursor.node().kind() != "subscript_argument_list" || cursor.node().has_error())
+            && cursor.goto_first_child()
+        {
+            continue;
+        }
+        let node = cursor.node();
+        let k = node.kind();
+        if !node.is_missing() && k != "comment" {
+            match k {
+                "[" | "(" | "{" => {
+                    let capture = k != "["
+                        && matches!(stack.last(), Some(("[", _, _)))
+                        && matches!(
+                            previous,
+                            [_, "[" | ",", "identifier"] | ["[" | ",", "&", "identifier"]
+                        );
+                    stack.push((k, node.start_byte(), capture));
+                }
+                "]" | ")" | "}" => {
+                    if let Some((_, start, true)) = stack.pop() {
+                        edits.push((start, node.start_byte()));
+                    }
+                }
+                _ => {}
+            }
+            previous = [previous[1], previous[2], k];
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let mut rewritten = source.to_owned();
+    for &(start, end) in &edits {
+        rewritten.replace_range(start..start + 1, "=");
+        rewritten.replace_range(end..end + 1, " ");
+    }
+    let parsed = Grammar::Cpp.parse(&rewritten, deadline)?;
+    let root = parsed.root_node();
+    // A subscript such as a[f(i)] must never be rewritten as an assignment.
+    let valid = !root.has_error()
+        && edits.iter().all(|&(start, _)| {
+            root.descendant_for_byte_range(start, start + 1)
+                .and_then(|n| n.parent())
+                .is_some_and(|n| n.kind() == "lambda_capture_initializer")
+        });
+    Ok(valid.then_some(parsed))
+}
+
 impl Grammar {
     pub fn navigable(self) -> bool {
         use Grammar::*;
@@ -38,6 +107,8 @@ impl Grammar {
         // punctuation with a space preserves every position, including Unicode.
         let alternate = if self == Grammar::Rust && source.contains('|') && source.contains("!(") {
             imports::closure_arguments(source, tree, deadline)
+        } else if self == Grammar::Cpp && tree.root_node().has_error() && source.contains('[') {
+            cpp_direct_captures(source, tree, deadline)?
         } else if self == Grammar::CSharp && tree.root_node().has_error() {
             csharp::extension_blocks(source, tree, deadline)?
         } else {

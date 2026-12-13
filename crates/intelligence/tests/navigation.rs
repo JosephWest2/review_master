@@ -1276,6 +1276,73 @@ fn java_case_pattern_lifetimes() {
 }
 
 #[test]
+fn cpp_lambda_capture_scope() {
+    scoped_uses(
+        "demo.cpp",
+        r#"int main() {
+    int values[] = {3};
+    for (int value : values) {
+        auto show = [value = §value + 10] {
+            use(§value);
+        };
+        use(§value);
+    }
+}"#,
+        &[(3, 14), (4, 22), (3, 14)],
+    );
+    scoped_uses(
+        "demo.cpp",
+        r#"int value;
+void run() {
+    for (auto [value, other] : pairs) {
+        auto f = [&value = §other, copy = §value]<class T>(T x) {
+            auto g = [value = §value + x] { use(§value); };
+            use(§value);
+        };
+        auto h = [§value, &§other] { use(§value, §other); };
+        use(§value);
+    }
+    auto k = [value = 7] { use(§value); };
+    use(§value);
+}"#,
+        &[
+            (3, 23),
+            (3, 16),
+            (4, 20),
+            (5, 23),
+            (4, 20),
+            (3, 16),
+            (3, 23),
+            (3, 16),
+            (3, 23),
+            (3, 16),
+            (11, 15),
+            (1, 5),
+        ],
+    );
+}
+
+#[test]
+fn cpp_lambda_direct_initialization() {
+    for init in ["value{§value + 1}", "value(§value + 1)", "&value(§value)"] {
+        scoped_uses(
+            "demo.cpp",
+            &format!(
+                "void run(int value) {{
+    auto f = [{init}] {{ use(§value); }};
+    use(table[index(§value)]);
+}}"
+            ),
+            &[
+                (1, 14),
+                (2, if init.starts_with('&') { 16 } else { 15 }),
+                (1, 14),
+            ],
+        );
+    }
+}
+
+#[test]
 fn cpp_range_lifetimes() {
     scoped_uses(
         "demo.cpp",
