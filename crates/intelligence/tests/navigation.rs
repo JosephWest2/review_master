@@ -1194,3 +1194,173 @@ void run() {
         &[(3, 17), (1, 5), (5, 16), (1, 5)],
     );
 }
+
+#[test]
+fn java_lambda_lifetimes() {
+    scoped_uses(
+        "Demo.java",
+        r#"class Demo {
+    int n;
+    void run() {
+        apply(n -> §n + this.§n);
+        apply((n) -> { use(§n); });
+        apply((int n) -> §n);
+        use(§n);
+    }
+}"#,
+        &[(4, 15), (2, 9), (5, 16), (6, 20), (2, 9)],
+    );
+}
+
+#[test]
+fn java_pattern_lifetimes() {
+    scoped_uses(
+        "Demo.java",
+        r#"class Demo {
+    String text;
+    void run(Object x) {
+        if (x instanceof String text && ok(§text)) use(§text);
+        else use(§text);
+        use(§text);
+        if (!(x instanceof String text)) use(§text);
+        else use(§text);
+        use(§text);
+        if (!(x instanceof String text) || !ok(§text)) { use(§text); return; }
+        use(§text);
+    }
+}"#,
+        &[
+            (4, 33),
+            (4, 33),
+            (2, 12),
+            (2, 12),
+            (2, 12),
+            (7, 35),
+            (2, 12),
+            (10, 35),
+            (2, 12),
+            (10, 35),
+        ],
+    );
+}
+
+#[test]
+fn java_case_pattern_lifetimes() {
+    scoped_uses(
+        "Demo.java",
+        r#"class Demo {
+    String text;
+    void run(Object x) {
+        switch (x) {
+            case String text when ok(§text) -> use(§text);
+            case Box(String text) -> use(§text);
+            default -> use(§text);
+        }
+        switch (x) {
+            case String text: use(§text); break;
+            default: use(§text);
+        }
+        use(§text);
+    }
+}"#,
+        &[
+            (5, 25),
+            (5, 25),
+            (6, 29),
+            (2, 12),
+            (10, 25),
+            (2, 12),
+            (2, 12),
+        ],
+    );
+}
+
+#[test]
+fn cpp_range_lifetimes() {
+    scoped_uses(
+        "demo.cpp",
+        r#"int code, key, value;
+void run() {
+    for (int code : items(§code)) use(§code);
+    for (const auto& code : items(§code)) {
+        { int code = 1; use(§code); }
+        use(§code);
+    }
+    for (int code = 42; auto& [key, value] : pairs(§code, §key)) {
+        use(§code, §key, §value);
+    }
+    use(§code, §key, §value);
+}"#,
+        &[
+            (1, 5),
+            (3, 14),
+            (1, 5),
+            (5, 15),
+            (4, 22),
+            (8, 14),
+            (1, 11),
+            (8, 14),
+            (8, 32),
+            (8, 37),
+            (1, 5),
+            (1, 11),
+            (1, 16),
+        ],
+    );
+}
+
+#[test]
+fn java_conditional_pattern_paths() {
+    scoped_uses(
+        "Demo.java",
+        r#"class Demo {
+    String text;
+    void run(Object x) {
+        use(x instanceof String text ? §text : §text);
+        if (x instanceof String text || ok(§text)) use(§text);
+        while (x instanceof Box(String text)) use(§text);
+        use(§text);
+        if (x instanceof String text) use(§text);
+        else throw new Failure();
+        use(§text);
+    }
+}"#,
+        &[
+            (4, 33),
+            (2, 12),
+            (2, 12),
+            (2, 12),
+            (6, 40),
+            (2, 12),
+            (8, 33),
+            (8, 33),
+        ],
+    );
+}
+
+#[test]
+fn java_uncertain_pattern_exit_lists_both_names() {
+    let mut index = Index::default();
+    let src = r#"class Demo {
+    String text;
+    void run(Object x) {
+        if (!(x instanceof String text)) {
+            if (ok()) return; else throw new Failure();
+        }
+        use(text);
+    }
+}"#;
+    add(&mut index, "Demo.java", src, false);
+    let Answer::Matches {
+        badge: Badge::BestMatches,
+        targets,
+        ..
+    } = lookup(&index, "Demo.java", src, "text")
+    else {
+        panic!("a complex guard must not silently jump to the field");
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+        [4, 2]
+    );
+}

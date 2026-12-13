@@ -81,6 +81,8 @@ struct Definition {
     // Python for, with and except targets shadow earlier bindings in the suite.
     suite_end: u32,
     exception_alias: bool,
+    // A Java guard may exit without establishing a definite binding.
+    uncertain_from: u32,
     // Only class bindings participate in class-body lookup.
     class: Option<ClassBinding>,
     owner: Option<Name>,

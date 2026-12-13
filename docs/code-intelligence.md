@@ -462,8 +462,19 @@ across files (C#'s partial types), a definition that exists under more than one 
 In Java and C++, a catch parameter belongs to its own handler. A Java resource
 declared in a `try` header is visible to later resources and the try body. Its
 scope ends before any `catch` or `finally` clause. Java locals declared directly
-under a switch label end with the switch block. A C++ variable declared in
-a switch or while condition ends with that statement.
+under a switch label end with the switch block. A case pattern instead binds
+in its guard and its own arm. A Java lambda parameter belongs to that lambda,
+with or without parentheses.
+
+For Java `instanceof`, navigation follows the match through parentheses, `!`,
+short-circuit conditions and the matching branch. For example, in
+`if (!(x instanceof String text)) return;` the rest of the block sees `text`.
+When a more complex exit might bypass the match, navigation offers candidates.
+
+A C++ variable declared in a switch or while condition ends with that statement.
+In a range-based `for`, the initializer's locals last through the loop. The
+iteration variable or structured binding is visible in the body. The range
+expression still sees enclosing names.
 
 In C#, a simple type name is looked up in each enclosing type, then in each enclosing
 namespace. At each namespace, declarations and aliases come before namespace imports.

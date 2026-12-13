@@ -97,6 +97,72 @@ impl<'t, 's> Site<'_, 't, 's> {
         0..0
     }
 
+    // Track the truth value that guarantees a match. Only a short-circuit
+    // operand evaluated on that path, and the matching branch, see the name.
+    fn java_pattern_scope(
+        &self,
+        i: usize,
+        uncertain_from: &mut u32,
+    ) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+        let mut scope = range(self.node);
+        let mut gap = 0..0;
+        let mut positive = true;
+        for j in (0..i).rev() {
+            let node = self.ancestors[j].node;
+            let field = self.ancestors[j + 1].field;
+            match node.kind() {
+                "record_pattern_body"
+                | "record_pattern"
+                | "pattern"
+                | "instanceof_expression"
+                | "switch_label"
+                | "parenthesized_expression" => {}
+                "switch_rule" | "switch_block_statement_group" => {
+                    scope.end = range(node).end;
+                    break;
+                }
+                "guard" if positive => {}
+                "unary_expression" if field_text(node, "operator", self.source) == Some("!") => {
+                    positive = !positive;
+                }
+                "binary_expression"
+                    if field_text(node, "operator", self.source)
+                        == Some(if positive { "&&" } else { "||" }) =>
+                {
+                    if field == "left" {
+                        scope.end = range(node).end;
+                    }
+                }
+                "if_statement" | "ternary_expression" if field == "condition" => {
+                    let yes = node.child_by_field_name("consequence");
+                    let no = node.child_by_field_name("alternative");
+                    let (matched, other) = if positive { (yes, no) } else { (no, yes) };
+                    if let Some(branch) = matched {
+                        scope.end = range(branch).end;
+                    }
+                    if let Some(other) = other {
+                        gap = range(other);
+                        if node.kind() == "if_statement" {
+                            java_after_guard(node, other, &mut scope, uncertain_from);
+                        }
+                    }
+                    break;
+                }
+                "while_statement" | "for_statement" | "do_statement" if field == "condition" => {
+                    if positive && node.kind() != "do_statement" {
+                        scope.end = range(node).end;
+                    } else if !positive && let Some(body) = node.child_by_field_name("body") {
+                        gap = range(self.ancestors[j + 1].node).end..range(node).end;
+                        java_after_guard(node, body, &mut scope, uncertain_from);
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        (scope, gap)
+    }
+
     fn declarator(&self, n: &Occurrence) -> Option<(usize, Kind)> {
         use Kind::*;
         let g = self.grammar;
@@ -140,6 +206,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | "ref_pattern"
                 | "mut_pattern"
                 | "reference_declarator" => true,
+                "structured_binding_declarator" if g == Grammar::Cpp => true,
                 "list_splat_pattern"
                 | "dictionary_splat_pattern"
                 | "as_pattern_target"
@@ -274,7 +341,13 @@ impl<'t, 's> Site<'_, 't, 's> {
             {
                 Variable
             }
-            ("resource", "name") if g == Grammar::Java => Variable,
+            ("resource" | "instanceof_expression", "name") if g == Grammar::Java => Variable,
+            ("type_pattern" | "record_pattern_component", "")
+                if g == Grammar::Java && self.node.kind() == "identifier" =>
+            {
+                Variable
+            }
+            ("for_range_loop", "declarator") if g == Grammar::Cpp => Variable,
             ("let_declaration" | "for_expression", "pattern")
             | ("var_spec" | "variable_declarator", "name")
             | (
@@ -310,7 +383,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                     Variable
                 }
             }
-            ("lambda_expression", "parameters") if g == Grammar::CSharp => Parameter,
+            ("lambda_expression", "parameters") if matches!(g, Grammar::CSharp | Grammar::Java) => {
+                Parameter
+            }
             ("arrow_function", "parameters") => Parameter,
             ("pair", "key")
                 if resolve::family(g) == Grammar::Typescript
@@ -375,9 +450,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             kind = Method;
         }
-        // A bare C# parameter sits directly on the lambda. Include that
+        // A bare parameter sits directly on the lambda. Include that
         // function in the same scope walk used for a parameter list.
-        let outer = if g == Grammar::CSharp && k == "lambda_expression" {
+        let outer = if kind == Parameter && k == "lambda_expression" {
             &self.ancestors[..=i]
         } else {
             &self.ancestors[..i]
@@ -492,7 +567,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         | "switch_body"
                         | "switch_block"
                 ) || g == Grammar::Cpp
-                    && matches!(block, "switch_statement" | "while_statement"))
+                    && matches!(
+                        block,
+                        "switch_statement" | "while_statement" | "for_range_loop"
+                    ))
             {
                 scoped = true;
                 scope = range(e.node);
@@ -560,7 +638,17 @@ impl<'t, 's> Site<'_, 't, 's> {
                 return None;
             }
         }
+        let mut uncertain_from = u32::MAX;
         let pattern_scope = match (g, k) {
+            (
+                Grammar::Java,
+                "instanceof_expression" | "type_pattern" | "record_pattern_component",
+            ) => Some(self.java_pattern_scope(i, &mut uncertain_from)),
+            (Grammar::Cpp, "for_range_loop") => {
+                // The range expression still sees the enclosing binding.
+                let body = range(p.child_by_field_name("body")?);
+                Some((n.byte..body.end, range(self.node).end..body.start))
+            }
             // Ordinary locals share the statement boundaries of pattern locals,
             // but remain hidden through their own initializer. Keep fields on
             // the member lookup path.
@@ -771,6 +859,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             hidden,
             suite_end,
             exception_alias,
+            uncertain_from,
             class,
             owner,
             hint,
@@ -788,4 +877,44 @@ impl<'t, 's> Site<'_, 't, 's> {
                     ),
         })
     }
+}
+
+// A guard that exits on a failed match leaves the binding in scope for
+// the rest of its block. More complex control flow only supplies a candidate.
+fn java_after_guard(
+    node: Node<'_>,
+    other: Node<'_>,
+    scope: &mut std::ops::Range<u32>,
+    uncertain_from: &mut u32,
+) {
+    let Some(block) = node.parent().filter(|p| {
+        matches!(
+            p.kind(),
+            "block" | "constructor_body" | "switch_block_statement_group"
+        )
+    }) else {
+        return;
+    };
+    // A break can bypass the loop condition on the way out.
+    if node.kind() != "if_statement" {
+        *uncertain_from = range(node).end;
+        scope.end = range(block).end;
+        return;
+    }
+    let mut last = other;
+    while last.kind() == "block" {
+        let mut tail = last.named_child(last.named_child_count().saturating_sub(1) as u32);
+        while let Some(comment) = tail.filter(|n| n.is_extra()) {
+            tail = comment.prev_named_sibling();
+        }
+        let Some(stmt) = tail else { return };
+        last = stmt;
+    }
+    match last.kind() {
+        "return_statement" | "throw_statement" | "continue_statement" | "break_statement"
+        | "yield_statement" => {}
+        "expression_statement" | "local_variable_declaration" | "assert_statement" => return,
+        _ => *uncertain_from = range(node).end,
+    }
+    scope.end = range(block).end;
 }

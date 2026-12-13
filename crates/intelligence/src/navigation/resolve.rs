@@ -263,6 +263,7 @@ impl Index {
         let name = &*n.name;
         let class = f.class_lookup(n, name);
         let mut scoped = Vec::new();
+        let mut possible = Vec::new();
         let mut depth = usize::MAX;
         for d in f.named(name) {
             let byte = f.symbols.names[d.pos as usize].byte;
@@ -304,6 +305,10 @@ impl Index {
             {
                 continue;
             }
+            if n.byte >= d.uncertain_from {
+                possible.push((f, d));
+                continue;
+            }
             if d.scope.len() < depth {
                 // A conditional class assignment can still fall back to a global.
                 if !class.conditional(d.class, byte, n) {
@@ -316,6 +321,13 @@ impl Index {
                     scoped.clear();
                 }
                 scoped.push((f, d))
+            }
+        }
+        if !possible.is_empty() {
+            possible.retain(|(_, d)| d.scope.len() <= depth);
+            if !possible.is_empty() {
+                possible.extend(scoped);
+                return Some(answer(possible, Badge::BestMatches));
             }
         }
         // Sequential Rust lets and Python comprehension clauses shadow earlier
