@@ -1,10 +1,18 @@
 use super::*;
 
 // The C parser accepts T *x = p and T &x = y as binary expressions,
-// and int (x) = y as assignment to a call. Check the C++ syntax too.
+// int (x) = y as assignment to a call, and T *(x){p} as multiplication
+// by a compound literal. Check the C++ syntax too.
 pub(super) fn possible(tree: &Tree, deadline: Instant) -> Result<bool, Limit> {
     let mut possible = false;
     cpp_tokens(tree, deadline, |token, parents| {
+        if token.kind() == "("
+            && let [.., parent, literal] = parents
+            && literal.kind() == "compound_literal_expression"
+            && parent.kind() == "binary_expression"
+        {
+            possible = true;
+        }
         if token.kind() == "="
             && let [.., parent, assignment] = parents
             && assignment.kind() == "assignment_expression"
@@ -28,7 +36,137 @@ struct Header {
     last: usize,
     update: Option<std::ops::Range<usize>>,
     equal: Option<usize>,
-    parens: Option<(usize, usize)>,
+    parens: Vec<usize>,
+}
+
+fn declarator_name(mut node: Node<'_>) -> Option<Node<'_>> {
+    for _ in 0..256 {
+        node = match node.kind() {
+            "identifier" => return Some(node),
+            "pointer_declarator" => node.child_by_field_name("declarator")?,
+            // Neither wrapper has a declarator field. Comments are named extras.
+            "reference_declarator" | "parenthesized_declarator" => node
+                .named_children(&mut node.walk())
+                .find(|n| !n.is_extra())?,
+            _ => return None,
+        };
+    }
+    None
+}
+
+// Keep evidence for aliases local to their scope. A parameter, local or
+// function-like macro with the same name can instead make T(x) a call.
+#[derive(Default)]
+struct Aliases<'a> {
+    scopes: HashMap<&'a str, Vec<(usize, bool)>>,
+    macros: HashSet<&'a str>,
+}
+
+impl<'a> Aliases<'a> {
+    fn record(&mut self, token: Node<'_>, parents: &[Node<'_>], source: &'a str) {
+        let Some(parent) = parents.last() else { return };
+        if !matches!(token.kind(), "identifier" | "type_identifier") {
+            return;
+        }
+        let text = &source[token.byte_range()];
+        match (token.kind(), parent.kind()) {
+            ("type_identifier", _) => {
+                // A typedef may have several declarators, including pointers.
+                let mut ancestors = parents.iter().rev().take(256).skip_while(|n| {
+                    matches!(
+                        n.kind(),
+                        "pointer_declarator" | "reference_declarator" | "parenthesized_declarator"
+                    )
+                });
+                let (Some(decl), Some(owner)) = (ancestors.next(), ancestors.next()) else {
+                    return;
+                };
+                if (decl.kind() == "type_definition"
+                    && decl.child_by_field_name("type") != Some(token))
+                    || (decl.kind() == "alias_declaration"
+                        && decl.child_by_field_name("name") == Some(token))
+                {
+                    self.scopes
+                        .entry(text)
+                        .or_default()
+                        .push((owner.end_byte(), true));
+                }
+            }
+            ("identifier", "preproc_function_def")
+                if parent.child_by_field_name("name") == Some(token) =>
+            {
+                self.macros.insert(text);
+            }
+            (
+                "identifier",
+                "function_declarator"
+                | "parameter_declaration"
+                | "init_declarator"
+                | "declaration"
+                | "pointer_declarator"
+                | "reference_declarator",
+            ) if let Some(entries) = self.scopes.get_mut(text) => {
+                if let Some(owner) = parents.iter().rev().take(256).find(|n| {
+                    matches!(
+                        n.kind(),
+                        "compound_statement" | "function_definition" | "translation_unit"
+                    )
+                }) {
+                    entries.push((owner.end_byte(), false));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn known(&mut self, text: &str, pos: usize) -> bool {
+        if self.macros.contains(text) {
+            return false;
+        }
+        let Some(entries) = self.scopes.get_mut(text) else {
+            // The grammar also calls library names like size_t primitive.
+            // Only trust actual type keywords without a declaration.
+            return matches!(
+                text,
+                "int"
+                    | "char"
+                    | "float"
+                    | "double"
+                    | "bool"
+                    | "wchar_t"
+                    | "char8_t"
+                    | "char16_t"
+                    | "char32_t"
+            );
+        };
+        while entries.last().is_some_and(|(end, _)| *end <= pos) {
+            entries.pop();
+        }
+        entries.last().is_some_and(|(_, ty)| *ty)
+    }
+}
+
+// T(*x) = p can be a call returning an lvalue, and T *(x){p} can
+// multiply a compound literal. Only try removing grouping after a known
+// type at the start of the condition. Leave the declaration to the parser.
+#[derive(Default)]
+struct Grouping {
+    active: bool,
+    parens: Vec<usize>,
+}
+
+impl Grouping {
+    fn token(&mut self, kind: &str, pos: usize) {
+        if !self.active {
+            return;
+        }
+        match kind {
+            "(" | ")" if self.parens.len() < 512 => self.parens.push(pos),
+            "*" | "&" | "&&" | "const" | "volatile" | "primitive_type" | "identifier"
+            | "type_identifier" => {}
+            _ => self.active = false,
+        }
+    }
 }
 
 fn blank(bytes: &mut [u8]) {
@@ -50,16 +188,19 @@ pub(super) fn recover(
 ) -> Result<(Option<Tree>, HashMap<usize, u32>), Limit> {
     let mut bindings = HashMap::new();
     let fallback = || cpp_direct_captures(source, tree, deadline);
-    if !source.contains('=') && !source.contains("for") {
+    if !source.contains(['=', '*', '&']) && !source.contains("for") {
         return Ok((fallback()?, bindings));
     }
     let mut stack: Vec<Option<Box<Header>>> = Vec::new();
-    let mut previous = [("", 0); 4];
+    let mut previous = ("", 0);
+    let mut group = Grouping::default();
+    let mut aliases = Aliases::default();
     let mut headers = HashMap::new();
-    cpp_tokens(tree, deadline, |token, _| {
+    cpp_tokens(tree, deadline, |token, parents| {
         let pos = token.start_byte();
         let kind = token.kind();
-        let (prev, start) = previous[3];
+        let (prev, start) = previous;
+        aliases.record(token, parents, source);
         if let Some(Some(header)) = stack.last_mut() {
             // Both grammars can parse `Node *node = next` as arithmetic
             // without an error. Probe a possible initializer between the
@@ -73,23 +214,20 @@ pub(super) fn recover(
                     header.last = pos;
                 }
                 "{" if prev == "=" => header.equal = Some(start),
-                "=" => {
-                    if let [
-                        ("primitive_type", ty),
-                        ("(", open),
-                        ("identifier", _),
-                        (")", close),
-                    ] = previous
-                        // A C function-like macro can have a name such as
-                        // bool or size_t. Only unwrap a built-in C keyword.
-                        && matches!(source[ty..open].trim(), "int" | "char" | "float" | "double")
-                    {
-                        header.parens = Some((open, close));
-                    }
+                "=" | "{" if prev == ")" && group.active => {
+                    header.parens = std::mem::take(&mut group.parens);
                 }
                 _ => {}
             }
+            if matches!(prev, "(" | ";") && (!header.is_for || header.semis == 1) {
+                group = Grouping {
+                    active: matches!(kind, "primitive_type" | "identifier" | "type_identifier")
+                        && aliases.known(&source[token.byte_range()], pos),
+                    parens: Vec::new(),
+                };
+            }
         }
+        group.token(kind, pos);
         match kind {
             "(" | "[" | "{" => stack.push(
                 (kind == "(" && matches!(prev, "if" | "while" | "switch" | "for")).then(|| {
@@ -107,7 +245,9 @@ pub(super) fn recover(
                     if header.condition_initializer && header.semis == 2 {
                         header.update = Some(header.last..pos);
                     }
-                    if header.update.is_some() || header.equal.is_some() || header.parens.is_some()
+                    if header.update.is_some()
+                        || header.equal.is_some()
+                        || !header.parens.is_empty()
                     {
                         headers.insert(header.start, header);
                     }
@@ -115,7 +255,7 @@ pub(super) fn recover(
             }
             _ => {}
         }
-        previous = [previous[1], previous[2], previous[3], (kind, pos)];
+        previous = (kind, pos);
     })?;
     if headers.is_empty() {
         return Ok((fallback()?, bindings));
@@ -132,9 +272,8 @@ pub(super) fn recover(
         if let Some(eq) = h.equal {
             probe[eq] = b' ';
         }
-        if let Some((l, r)) = h.parens {
-            probe[l] = b' ';
-            probe[r] = b' ';
+        for &pos in &h.parens {
+            probe[pos] = b' ';
         }
     }
     let parsed = Grammar::Cpp.parse(std::str::from_utf8(&probe).unwrap(), deadline)?;
@@ -159,9 +298,10 @@ pub(super) fn recover(
         if let Some(eq) = h.equal.filter(|pos| decl.byte_range().contains(pos)) {
             rewritten[eq] = b' ';
         }
-        if let Some((l, r)) = h.parens.filter(|(l, _)| decl.byte_range().contains(l)) {
-            rewritten[l] = b' ';
-            rewritten[r] = b' ';
+        for &pos in &h.parens {
+            if decl.byte_range().contains(&pos) {
+                rewritten[pos] = b' ';
+            }
         }
         // Keep the real for statement, including the update and body.
         // Extract its condition as an expression and supply the declarator's
@@ -169,22 +309,14 @@ pub(super) fn recover(
         if h.update.is_none() {
             return;
         }
-        let Some(mut name) = decl.child_by_field_name("declarator") else {
+        let Some(declarator) = decl.child_by_field_name("declarator") else {
             return;
         };
-        while matches!(name.kind(), "pointer_declarator" | "reference_declarator") {
-            let Some(inner) = name
-                .child_by_field_name("declarator")
-                .or_else(|| name.named_child(0))
-            else {
-                return;
-            };
-            name = inner;
-        }
-        if name.kind() != "identifier" {
+        let Some(name) = declarator_name(declarator) else {
             return;
-        }
+        };
         blank(&mut rewritten[decl.start_byte()..name.start_byte()]);
+        blank(&mut rewritten[name.end_byte()..declarator.end_byte()]);
         if let Some(value) = decl.child_by_field_name("value")
             && value.kind() == "initializer_list"
         {

@@ -182,7 +182,7 @@ impl Grammar {
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
             if !(tree.root_node().has_error()
-                || source.contains('=') && conditions::possible(&tree, deadline)?)
+                || source.contains(['=', '*', '&']) && conditions::possible(&tree, deadline)?)
             {
                 return Grammar::C.extract(source, &tree, deadline);
             }

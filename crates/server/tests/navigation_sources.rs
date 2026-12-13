@@ -583,3 +583,124 @@ inline int run(int value) {
         assert_scoped(&index, header, line, "value", 5);
     }
 }
+
+#[test]
+fn commented_reference_in_for_condition() {
+    check_condition_name("int & /* current slot */ value = items[i]", "");
+}
+
+#[test]
+fn grouped_condition_declarators() {
+    for (declaration, access) in [
+        ("int (*value) = items", "*"),
+        ("bool (*value) = &flag", "*"),
+        ("Number /* type */ (( /* before */ *value)) = items", "*"),
+        ("auto *(& /* ref */ value) = ptr", "*"),
+        ("int *( /* name */ value) {items}", "*"),
+        ("Number *(value) = items", "*"),
+        ("Ptr (&value) = ptr", "*"),
+        ("Number *(value) /* slot */ {items}", "*"),
+        ("Number (&value) = items[i]", ""),
+        ("int ((value)) = items[i]", ""),
+    ] {
+        check_condition_name(declaration, access);
+    }
+}
+
+fn check_condition_name(declaration: &str, access: &str) {
+    for statement in [
+        format!("for (int i = value; {declaration}; total += {access}value)"),
+        format!("if ({declaration})"),
+        format!("while ({declaration})"),
+        format!("switch ({declaration})"),
+    ] {
+        let switch = statement.starts_with("switch");
+        if switch && !access.is_empty() {
+            continue;
+        }
+        let label = if switch { "case 7: " } else { "" };
+        let source = format!(
+            "typedef int Number, *Ptr;
+int run(int value) {{
+    bool flag = true; int items[] = {{7,0}}, *ptr = items, i = 0, total = 0;
+    {statement} {{
+        {label}total += {access}value;
+    }}
+    return total + value;
+}}"
+        );
+        for path in ["run.h", "run.hpp", "run.cpp"] {
+            let (index, stats) = build(&[(path, source.as_bytes())], Budgets::default());
+            assert_eq!(stats.skipped, 0);
+            let mut uses = vec![(5, 4), (7, 2)];
+            if statement.starts_with("for") {
+                uses.push((4, 4));
+            }
+            for (line, expected) in uses {
+                let column = source
+                    .lines()
+                    .nth(line - 1)
+                    .unwrap()
+                    .rfind("value")
+                    .unwrap()
+                    + 1;
+                let answer = index.lookup(path, line as u32, column as u32);
+                assert!(
+                    matches!(&answer, Answer::Jump { target, badge: Badge::Scoped, .. }
+                    if target.path == path && target.span.line == expected),
+                    "{path} {source} at {line}:{column} got {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn grouped_call_arguments_are_not_declarators() {
+    for prefix in [
+        "#define Number(x) (x)",
+        "#define Number(x) (x)\ntypedef int Number;",
+        "typedef int Number;\n#define Number(x) (x)",
+        "int& Number(int& x) { return x; }",
+    ] {
+        let source = format!(
+            "{prefix}
+int run(int *value) {{
+    for (; Number( /* slot */ (*value)) = 7; ++*value) {{
+        return *value;
+    }}
+    return *value;
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        let parameter = prefix.lines().count() + 1;
+        for offset in [1, 2, 4] {
+            assert_scoped(
+                &index,
+                &source,
+                parameter + offset,
+                "value",
+                parameter as u32,
+            );
+        }
+    }
+}
+
+#[test]
+fn callable_parameter_shadows_the_type_only_in_its_function() {
+    let header = "typedef int Number;
+int assign(int *value, int& (*Number)(int&)) {
+    if (Number(*value) = 7)
+        return *value;
+    return 0;
+}
+int read(int value, int *ptr) {
+    if (Number (*value) = ptr)
+        return *value;
+    return value;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_scoped(&index, header, 4, "value", 2);
+    assert_scoped(&index, header, 9, "value", 8);
+    assert_scoped(&index, header, 10, "value", 7);
+}

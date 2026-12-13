@@ -478,7 +478,11 @@ The parser lacks declarations in ordinary `for` conditions, so navigation
 checks a possible initializer between the two semicolons as
 `if (init; condition)` and keeps the original loop scope and source positions.
 This check also runs when the parser reads `Node *node = next` as arithmetic
-without reporting an error. Only a declaration introduces a new name.
+without reporting an error. For `int (*value) = ptr` and similar conditions,
+navigation checks the declarator through comments and parentheses. When
+the same spelling could assign to a call, as in `Number(*value) = ptr`,
+navigation only removes grouping if it sees a built-in type or a visible
+type alias in the file. Only a declaration introduces a new name.
 In a range-based `for`, the initializer's locals last through the loop. The
 iteration variable or structured binding is visible in the body. The range
 expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
