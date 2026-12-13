@@ -547,3 +547,109 @@ class Other { void Base() {} }",
         &[&[("Other.cs", 1)], &[("Other.cs", 2)]],
     );
 }
+
+#[test]
+fn inherited_overloads_remain_candidates_for_bare_and_this_calls() {
+    let render = &[("App.cs", 2), ("App.cs", 6)];
+    let price = &[("App.cs", 3), ("App.cs", 7)];
+    best_matches(
+        "class Parent {
+    public void Render() {}
+    public void Price<T>() {}
+}
+class Child : Parent {
+    public void Render(int amount) {}
+    public void Price() {}
+    void Run() {
+        §Render(); this.§Render(); §Render(1);
+        §Price<int>(); this.§Price<int>(); §Price();
+        System.Action draw = this.§Render;
+    }
+}",
+        &[],
+        &[render, render, render, price, price, price, render],
+    );
+}
+
+#[test]
+fn inherited_overloads_survive_partial_and_nested_type_lookup() {
+    let other = "namespace N;
+class Parent<T> {
+    public void Print(int value = 0) {}
+    public static void Record<TValue>(TValue item) {}
+}
+partial class Panel<T> : Parent<T> {
+    public void Print(double key) {}
+}";
+    let print = &[("App.cs", 3), ("Other.cs", 3), ("Other.cs", 7)];
+    let record = &[("App.cs", 4), ("Other.cs", 4)];
+    best_matches(
+        "namespace N;
+partial class Panel<T> {
+    public void Print(string text) {}
+    public static void Record() {}
+    void Run() {
+        §Print(); this.§Print(value: 1); base.§Print();
+        Panel<T>.§Record(1);
+    }
+    class Child { void Run() { §Record(1); §Record<int>(1); } }
+}",
+        &[("Other.cs", other)],
+        &[print, print, print, record, record, record],
+    );
+}
+
+#[test]
+fn explicit_method_arguments_cannot_bind_a_wrong_arity_in_an_inner_type() {
+    best_matches(
+        "class Outer {
+    static void Price<T>() {}
+    class Inner {
+        static void Price<T, U>() {}
+        void Run() { §Price<int>(); }
+    }
+}",
+        &[],
+        &[&[("App.cs", 2), ("App.cs", 4)]],
+    );
+}
+
+#[test]
+fn unopposed_methods_still_jump_in_derived_and_unrelated_types() {
+    check(
+        "class Parent { public void Paint() {} }
+class Child : Parent {
+    void Draw<T>(T value) {}
+    void Run() { §Draw(1); this.§Draw<int>(1); }
+}
+class Draw { public Draw() {} }
+class Other {
+    void Paint(int x) {}
+    void Run() { §Paint(1); this.§Paint(1); }
+}",
+        &[],
+        &[
+            &[("App.cs", 3)],
+            &[("App.cs", 3)],
+            &[("App.cs", 8)],
+            &[("App.cs", 8)],
+        ],
+    );
+}
+
+#[test]
+fn a_non_callable_member_does_not_rule_out_an_inherited_call() {
+    best_matches(
+        "class Parent {
+    public void Label() {}
+    public void Value() {}
+}
+class Child : Parent {
+    new class Label {}
+    new int Value => 2;
+    void Run() { §Label(); this.§Value(); }
+}",
+        &[],
+        &[&[("App.cs", 2)], &[("App.cs", 3)]],
+    );
+}

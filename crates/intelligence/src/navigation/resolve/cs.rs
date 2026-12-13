@@ -8,6 +8,7 @@ struct Site<'a> {
     file: &'a File,
     byte: u32,
     in_using: bool,
+    definition: bool,
 }
 
 impl<'a> Site<'a> {
@@ -83,6 +84,7 @@ impl Index {
             file: f,
             byte: n.byte,
             in_using: f.symbols.csharp.in_using(n.byte),
+            definition: n.definition,
         };
         let count = f.symbols.csharp.arity(n.byte);
         let mut lookup = Lookup {
@@ -91,7 +93,7 @@ impl Index {
             uncertain: false,
         };
         let binding = match n.receiver.as_deref() {
-            Some("this") => lookup.direct(f, site.scope(), &n.name, count, n.role),
+            Some("this") => lookup.member(site, site.scope(), &n.name, count, n.role),
             Some(path) => {
                 let scope = lookup.path(site, path)?.container()?;
                 lookup.direct(f, &scope, &n.name, count, Role::Type)
@@ -194,6 +196,40 @@ impl<'a> Lookup<'a> {
         Some(binding)
     }
 
+    fn member(
+        &mut self,
+        site: Site<'a>,
+        scope: &Scope,
+        name: &'a str,
+        count: u32,
+        role: Role,
+    ) -> Option<Binding<'a>> {
+        let binding = self.direct(site.file, scope, name, count, role)?;
+        if !site.definition
+            && let Binding::Definitions(hits) = &binding
+        {
+            // A call can infer type arguments, but an explicit list must fit.
+            // Keep incompatible hits as evidence of doubt, never filter an
+            // overload set down to a jump.
+            if count != 0 && hits.iter().any(|(f, d)| f.cs_arity(d) != count) {
+                self.uncertain = true;
+            }
+            // Even a direct hit may not apply to the arguments or delegate.
+            // Without tracing base chains any other type could supply a method.
+            if (role == Role::Call || hits.iter().any(|(_, d)| d.kind == Kind::Method))
+                && self.index.cs_derived.contains(scope)
+                && self.index.candidates(site.file, name).any(|(other, d)| {
+                    d.kind == Kind::Method
+                        && d.owner.as_deref() != Some(name)
+                        && other.cs_scope(d) != scope
+                })
+            {
+                self.uncertain = true;
+            }
+        }
+        Some(binding)
+    }
+
     fn simple(
         &mut self,
         site: Site<'a>,
@@ -204,7 +240,7 @@ impl<'a> Lookup<'a> {
     ) -> Option<Binding<'a>> {
         let mut scope = site.scope().clone();
         while !scope.owner.is_empty() {
-            if !alias_only && let Some(hit) = self.direct(site.file, &scope, name, count, role) {
+            if !alias_only && let Some(hit) = self.member(site, &scope, name, count, role) {
                 return Some(hit);
             }
             // An inherited member would win before we leave this type.
@@ -306,6 +342,7 @@ impl<'a> Lookup<'a> {
                 file,
                 byte: i.byte,
                 in_using: true,
+                definition: false,
             },
             &i.module,
         )

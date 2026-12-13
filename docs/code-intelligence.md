@@ -472,11 +472,17 @@ the import matches a name but the declaration does not establish eligibility,
 *Best matches* includes alternatives from other scopes. The parser does not
 check assembly access or choose between overloads.
 
-A C# base list on any part of a type can also change lookup. A declaration
-in the type itself still takes precedence. Before continuing to an enclosing
-type or namespace, navigation lists matches if an indexed member could be
-inherited. It does not trace base chains, so the list can include unrelated
-members.
+A C# base list on any part of a type can also change lookup. Before continuing
+to an enclosing type or namespace, navigation lists matches if an indexed
+member could be inherited. A directly declared nested type still takes
+precedence in a type reference.
+
+For a call or method group, a declaration in the derived type can leave an
+inherited overload in play. For example, `Render(int)` does not settle
+`Render()` or `this.Render()`. If another indexed type could supply the
+method, navigation lists the candidates. It also lists matches when explicit
+type arguments do not fit a direct declaration. The parser does not trace
+base chains, so the list can include unrelated methods.
 
 In Rust, a binding in an `if let` or `while let` is visible in later conditions and the
 body. Its initializer and any `else` branch still see the outer name. A match pattern

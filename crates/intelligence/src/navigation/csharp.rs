@@ -24,8 +24,8 @@ pub(super) struct Facts {
     directives: BTreeMap<u32, u32>,
     arities: HashMap<u32, u32>,
     derived: Vec<u32>,
-    // Name offset to generic arity for members eligible for using static.
-    static_imports: HashMap<u32, u32>,
+    // Name offsets of members eligible for using static.
+    static_imports: HashSet<u32>,
 }
 
 fn modifier(node: Node<'_>, src: &str, keyword: &str) -> bool {
@@ -133,8 +133,7 @@ impl Facts {
             return;
         }
         if let Some(name) = node.child_by_field_name("name") {
-            self.static_imports
-                .insert(name.start_byte() as u32, arity(node));
+            self.static_imports.insert(name.start_byte() as u32);
         } else if let Some(fields) = node
             .named_children(&mut node.walk())
             .find(|n| n.kind() == "variable_declaration")
@@ -143,7 +142,7 @@ impl Facts {
                 if field.kind() == "variable_declarator"
                     && let Some(name) = field.child_by_field_name("name")
                 {
-                    self.static_imports.insert(name.start_byte() as u32, 0);
+                    self.static_imports.insert(name.start_byte() as u32);
                 }
             }
         }
@@ -158,6 +157,14 @@ impl Facts {
         if kind == "generic_name" {
             self.arities.insert(start, arity(node));
             return Ok(());
+        }
+        if kind == "method_declaration"
+            && let Some(name) = node.child_by_field_name("name")
+        {
+            let count = arity(node);
+            if count != 0 {
+                self.arities.insert(name.start_byte() as u32, count);
+            }
         }
         if matches!(
             kind,
@@ -190,7 +197,7 @@ impl Facts {
             }
             // A public nested type needs no static modifier.
             if !outer.owner.is_empty() && modifier(node, src, "public") {
-                self.static_imports.insert(name.start_byte() as u32, count);
+                self.static_imports.insert(name.start_byte() as u32);
             }
             if modifier(node, src, "file") {
                 inner.file_local = true;
@@ -245,14 +252,9 @@ impl File {
 
     pub(super) fn cs_static_import(&self, d: &Definition, count: u32, role: Role) -> bool {
         let byte = self.symbols.names[d.pos as usize].byte;
-        self.symbols
-            .csharp
-            .static_imports
-            .get(&byte)
-            .is_some_and(|&arity| {
-                // A call may infer method type arguments. An explicit list must match.
-                (count == 0 || arity == count) && !(role == Role::Call && d.kind == Kind::Type)
-            })
+        self.symbols.csharp.static_imports.contains(&byte)
+            && (count == 0 || self.cs_arity(d) == count)
+            && !(role == Role::Call && d.kind == Kind::Type)
     }
 
     pub(super) fn cs_accepts(&self, d: &Definition, count: u32) -> bool {
