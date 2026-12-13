@@ -1369,3 +1369,139 @@ int run(int *value) {{
         assert_scoped(&index, &source, 8, "value", 5);
     }
 }
+
+#[test]
+fn out_of_line_definitions_search_their_owner_before_outer_imports() {
+    for (far, near, rhs, expected) in [
+        ("using Number = int;", "int& Number(int&);", "7", 4),
+        ("int& Number(int&);", "using Number = int;", "next", 6),
+    ] {
+        let directive = "using namespace fallback; using api::Number;";
+        for (owner, declaration, outer, local) in [
+            ("detail", "int run(int*, int*);", "fallback::api", directive),
+            (
+                "detail",
+                "int run(int*, int*);",
+                "api",
+                "using api::Number;",
+            ),
+            (
+                "detail::Reader",
+                "struct Reader; struct Reader { static int run(int*, int*); };",
+                "fallback::api",
+                directive,
+            ),
+            (
+                "d::Reader",
+                "struct Reader { int run(int*, int*); };",
+                "api",
+                "namespace pick = api; using pick::Number;",
+            ),
+            (
+                "detail::nested::Reader",
+                "namespace nested { struct Reader { int run(int*, int*); }; }",
+                "fallback::api",
+                directive,
+            ),
+            (
+                "detail::nested",
+                "namespace nested { int run(int*, int*); }",
+                "api",
+                "using namespace api;",
+            ),
+        ] {
+            for (start, end) in [("if (", ")"), ("while (", ")"), ("for (; ", "; )")] {
+                let source = format!(
+                    "namespace {outer} {{ {far} }}
+namespace detail::api {{ {near} }}
+namespace detail {{ {declaration} }} namespace d = detail;
+int {owner}::run(int *value, int *next) {{
+    {local}
+    {start}Number(*value) = {rhs}{end}
+        return *value;
+    return *value;
+}}"
+                );
+                let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+                for line in [6, 7] {
+                    assert_scoped(&index, &source, line, "value", expected);
+                }
+                assert_scoped(&index, &source, 8, "value", 4);
+            }
+        }
+    }
+}
+
+#[test]
+fn uncertain_definition_owner_does_not_expose_a_global_qualifier() {
+    for (prefix, owner, end) in [
+        ("", "missing", "}"),
+        ("namespace d = missing;", "d", "}"),
+        ("struct Reader;", "Reader", "}"),
+        (
+            "struct Reader : External { int run(int*); };",
+            "Reader",
+            "}",
+        ),
+        (
+            "struct Reader { int run(int*); }; using R = Reader;",
+            "R",
+            "}",
+        ),
+        (
+            "namespace detail { int run(int*); }\n#define api other",
+            "detail",
+            "}",
+        ),
+        ("namespace detail { int run(int*); }", "detail", ""),
+        (
+            "namespace detail { int run(int*); }\n#define detail other",
+            "detail",
+            "}",
+        ),
+    ] {
+        let source = format!(
+            "namespace api {{ using Number = int; }}
+{prefix}
+int {owner}::run(int *value) {{
+    using api::Number;
+    if (Number(*value) = 7)
+        return *value;
+    return *value;
+{end}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        let line = prefix.lines().count().max(1) as u32 + 2;
+        let answer = index.lookup("run.h", line + 3, 17);
+        assert!(
+            matches!(&answer, Answer::Matches { targets, .. }
+            if [line, line + 2].iter().all(|l| targets.iter().any(|t| t.span.line == *l))),
+            "{source} got {answer:?}"
+        );
+    }
+}
+
+#[test]
+fn out_of_line_block_directive_contributes_at_the_common_namespace() {
+    for import in [
+        "using namespace local; using api::Number;",
+        "namespace src = local; using namespace src; using api::Number;",
+    ] {
+        let source = format!(
+            "namespace api {{ using Number = int; }}
+namespace detail::local::api {{ int& Number(int&); }}
+namespace detail::inner {{ struct Reader; }}
+namespace detail {{ namespace inner {{ struct Reader {{ int run(int*); }}; }} }}
+int detail::inner::Reader::run(int *value) {{
+    {import}
+    if (Number(*value) = 7)
+        return *value;
+    return *value;
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for line in [7, 8, 9] {
+            assert_scoped(&index, &source, line, "value", 5);
+        }
+    }
+}

@@ -50,7 +50,8 @@ pub(super) struct Aliases<'a> {
     owners: HashMap<&'a str, Option<usize>>,
     enclosing: HashMap<usize, usize>,
     bases: HashMap<usize, Option<&'a str>>,
-    methods: HashMap<usize, &'a str>,
+    // A qualified definition with an unresolved owner stops lexical lookup.
+    definitions: HashMap<usize, Option<usize>>,
     namespaces: HashMap<(usize, &'a str), Option<usize>>,
     namespace_blocks: HashMap<usize, usize>,
     // Persistent directives by origin, including implicit inline and unnamed ones.
@@ -103,12 +104,18 @@ impl<'a> Aliases<'a> {
         std::iter::successors(Some(id), |id| self.enclosing.get(id).copied()).take(256)
     }
 
-    fn namespace_scope(&self, parents: &[Node<'_>]) -> Option<usize> {
-        parents
-            .iter()
-            .rev()
-            .find(|n| matches!(n.kind(), "namespace_definition" | "translation_unit"))
-            .map(|n| self.canonical(n.id()))
+    // The definition's qualifier supplies the scopes missing from the syntax
+    // tree. Keep the function itself in the local search for its parameters.
+    fn lexical_scope(&self, parents: &[Node<'_>]) -> Option<(usize, usize)> {
+        for (i, n) in parents.iter().enumerate().rev().take(256) {
+            if let Some(owner) = self.definitions.get(&n.id()) {
+                return Some((i + 1, (*owner)?));
+            }
+            if matches!(n.kind(), "namespace_definition" | "translation_unit") {
+                return Some((i + 1, self.canonical(n.id())));
+            }
+        }
+        None
     }
 
     // Each component has one identity within its parent, shared by compact
@@ -181,9 +188,16 @@ impl<'a> Aliases<'a> {
         let direct = |scope| {
             if allow_class && let Some(entries) = self.names.get(&(scope, name)) {
                 return Some(match entries.last()?.1 {
-                    Binding::Tag(owner) => Some(owner),
+                    Binding::Tag(owner) if self.enclosing.contains_key(&owner) => Some(owner),
                     _ => None,
                 });
+            }
+            // An inherited name could hide a namespace in the parent.
+            if let Some(base) = self.bases.get(&scope)
+                && *base != Some(name)
+                && self.lookup(scope, name, pos).is_some()
+            {
+                return Some(None);
             }
             self.namespaces.get(&(scope, name)).copied()
         };
@@ -242,9 +256,21 @@ impl<'a> Aliases<'a> {
         found
     }
 
+    // A function-like macro cannot expand immediately before ::, but
+    // an object-like or conditional definition can change the path.
+    fn uncertain_macro(&self, name: &str) -> bool {
+        self.macros
+            .get(name)
+            .and_then(|changes| changes.last())
+            .is_some_and(|change| matches!(change.binding, Some(Evidence::Unknown)))
+    }
+
     fn qualified_target(&self, parents: &[Node<'_>], path: &'a str) -> Option<usize> {
         let site = parents.last()?;
-        let member = |id, name, origin| {
+        let member = |id, name: &str, origin| {
+            if self.uncertain_macro(name) {
+                return Some(None);
+            }
             self.namespace_member(
                 id,
                 name,
@@ -258,13 +284,11 @@ impl<'a> Aliases<'a> {
         let mut id = if first.is_empty() {
             parents.first()?.id()
         } else {
-            let local = parents
+            let (start, scope) = self.lexical_scope(parents)?;
+            parents[start..]
                 .iter()
                 .rev()
-                .take_while(|n| !matches!(n.kind(), "namespace_definition" | "translation_unit"))
-                .map(Node::id);
-            let scope = self.namespace_scope(parents)?;
-            local
+                .map(Node::id)
                 .chain(self.chain(scope))
                 .find_map(|id| member(id, first, Some(scope)))??
         };
@@ -280,7 +304,7 @@ impl<'a> Aliases<'a> {
     // A namespace directive survives reopening, but contributes only inside
     // its origin. A block directive also expires at the closing brace.
     fn directive(&mut self, parents: &[Node<'_>], start: usize, target: Option<usize>) {
-        let Some(origin) = self.namespace_scope(parents) else {
+        let Some((_, origin)) = self.lexical_scope(parents) else {
             return;
         };
         let Some(end) = parents.iter().rev().find(|n| {
@@ -313,8 +337,53 @@ impl<'a> Aliases<'a> {
         });
     }
 
+    fn definition_owner(
+        &self,
+        function: Node<'_>,
+        mut name: Node<'_>,
+        parents: &[Node<'_>],
+        source: &'a str,
+    ) -> Option<usize> {
+        let body = function.child_by_field_name("body")?;
+        let close = body.child(body.child_count().checked_sub(1)? as u32)?;
+        if close.kind() != "}" || close.is_missing() || name.has_error() {
+            return None;
+        }
+        let start = name.start_byte();
+        for _ in 0..256 {
+            name = name.child_by_field_name("name")?;
+            if name.kind() != "qualified_identifier" {
+                let path = source[start..name.start_byte()]
+                    .trim_end()
+                    .strip_suffix("::")?;
+                return self.qualified_target(parents, path);
+            }
+        }
+        None
+    }
+
     fn record_owner(&mut self, token: Node<'_>, parents: &[Node<'_>], source: &'a str) {
         let Some(parent) = parents.last() else { return };
+        // Resolve the entire qualifier once, at the first :: of the
+        // declarator. A qualified return type or parameter is not an owner.
+        if token.kind() == "::" && parent.kind() == "qualified_identifier" {
+            let mut outer = &parents[..parents.len() - 1];
+            while let Some((n, rest)) = outer.split_last() {
+                match n.kind() {
+                    "function_declarator"
+                    | "pointer_declarator"
+                    | "reference_declarator"
+                    | "parenthesized_declarator" => outer = rest,
+                    "function_definition" if outer.len() + 1 < parents.len() => {
+                        let owner = self.definition_owner(*n, *parent, parents, source);
+                        self.definitions.insert(n.id(), owner);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            return;
+        }
         if token.kind() == "{"
             && matches!(parent.kind(), "field_declaration_list" | "declaration_list")
             && let [enclosing @ .., owner, _] = parents
@@ -322,7 +391,7 @@ impl<'a> Aliases<'a> {
             && enclosing.len() <= 256
         {
             if owner.kind() == "namespace_definition" {
-                if let Some(outer) = self.namespace_scope(enclosing) {
+                if let Some((_, outer)) = self.lexical_scope(enclosing) {
                     self.record_namespace(*owner, outer, source);
                 }
                 return;
@@ -330,11 +399,9 @@ impl<'a> Aliases<'a> {
             let Some(name) = owner.child_by_field_name("name") else {
                 return;
             };
-            if let Some(outer) = enclosing
-                .iter()
-                .rev()
-                .find(|n| class(n.kind()) || n.kind() == "namespace_definition")
-            {
+            if let Some(outer) = enclosing.iter().rev().find(|n| {
+                class(n.kind()) || matches!(n.kind(), "namespace_definition" | "translation_unit")
+            }) {
                 self.enclosing
                     .insert(owner.id(), self.canonical(outer.id()));
             }
@@ -361,7 +428,7 @@ impl<'a> Aliases<'a> {
     }
 
     pub(super) fn record(&mut self, token: Node<'_>, parents: &[Node<'_>], source: &'a str) {
-        if matches!(token.kind(), "{" | ":") {
+        if matches!(token.kind(), "{" | ":" | "::") && parents.len() <= 256 {
             self.record_owner(token, parents, source);
             return;
         }
@@ -412,13 +479,17 @@ impl<'a> Aliases<'a> {
         ) {
             return;
         }
-        if parent.kind() == "preproc_function_def"
+        if matches!(parent.kind(), "preproc_function_def" | "preproc_def")
             && parent.child_by_field_name("name") == Some(token)
         {
             self.macros.entry(text).or_default().push(MacroChange::new(
                 token,
                 parents,
-                Some(Evidence::Value),
+                Some(if parent.kind() == "preproc_def" {
+                    Evidence::Unknown
+                } else {
+                    Evidence::Value
+                }),
             ));
             return;
         }
@@ -492,7 +563,7 @@ impl<'a> Aliases<'a> {
                 return;
             }
             "using_declaration" => match parent.child_by_field_name("scope") {
-                Some(owner) if !decl.has_error() => {
+                Some(owner) if !decl.has_error() && !self.uncertain_macro(text) => {
                     let qualifier = &source[owner.byte_range()];
                     let qualified = parents[outer.len()];
                     let path = source[qualified.start_byte()..token.start_byte()]
@@ -509,12 +580,6 @@ impl<'a> Aliases<'a> {
                 }
                 _ => Binding::Direct(Evidence::Unknown),
             },
-            "function_definition" if parent.kind() == "qualified_identifier" => {
-                if let Some(owner) = parent.child_by_field_name("scope") {
-                    self.methods.insert(decl.id(), &source[owner.byte_range()]);
-                }
-                return;
-            }
             _ if token.kind() == "type_identifier" || parent.kind() == "qualified_identifier" => {
                 return;
             }
@@ -545,7 +610,11 @@ impl<'a> Aliases<'a> {
         ) {
             let entries = self.names.entry((self.canonical(owner), text)).or_default();
             // A value hides a tag in the same scope, in either order.
-            if entries.is_empty() || !matches!(binding, Binding::Tag(_)) {
+            if entries.is_empty()
+                || !matches!(binding, Binding::Tag(_))
+                || (decl.child_by_field_name("body").is_some()
+                    && matches!(entries.last(), Some((_, Binding::Tag(_)))))
+            {
                 entries.push((token.start_byte(), binding));
             }
         }
@@ -659,14 +728,10 @@ impl<'a> Aliases<'a> {
             if let Some(result) = self.lookup(n.id(), name, at) {
                 return result;
             }
-            if let Some(owner) = self.methods.get(&n.id()) {
-                let Some(Some(id)) = self.owners.get(owner) else {
-                    return Evidence::Unknown;
-                };
-                // An out-of-line definition also sees enclosing classes.
-                if let Some(result) = self.owner_lookup(*id, name, pos) {
-                    return result;
-                }
+            if let Some(owner) = self.definitions.get(&n.id()) {
+                return owner
+                    .and_then(|id| self.owner_lookup(id, name, pos))
+                    .unwrap_or(Evidence::Unknown);
             }
         }
         Evidence::Unknown

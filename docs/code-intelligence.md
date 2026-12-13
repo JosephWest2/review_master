@@ -494,8 +494,16 @@ file and checks each parent of a compact definition such as `namespace a::b`.
 Reopening a namespace sees its earlier declarations and directives. Inline
 and unnamed namespaces make their names visible in the enclosing namespace.
 In `using api::Number`, navigation looks up `api` where the declaration
-appears. A directive in a sibling namespace or a block that has ended
-does not contribute. Later components of a qualified name follow the
+appears. Inside an out-of-line definition such as `int detail::Reader::run()`,
+lookup checks local scopes first, then `detail::Reader`, `detail` and its
+parents. This also determines where a local namespace directive
+contributes. The qualifier is resolved at the definition, component by
+component, so a namespace alias or a reopened namespace keeps its identity.
+When lookup needs an owner it cannot establish, navigation keeps both
+interpretations. This can happen with a class alias, a template argument,
+a macro in the qualifier or a missing closing brace on the function.
+A directive in a sibling namespace or a block that has ended does not
+contribute. Later components of a qualified name follow the
 named namespace's own directives, including nested inline and unnamed
 namespaces. The search visits each namespace once per step and checks
 up to 256 directives per step. Conflicting owners, missing targets, a
