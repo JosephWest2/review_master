@@ -88,6 +88,10 @@ struct Definition {
     signature: Name,
     local: bool,
     exported: bool,
+    // Class and function names that shadow a JavaScript value binding.
+    js_value_name: bool,
+    // A private class name cannot identify a different class with the same name.
+    js_expression_member: bool,
 }
 
 impl Definition {
@@ -142,6 +146,8 @@ pub struct Symbols {
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
+    // Binding position and property name, independent of statement order.
+    written_members: HashSet<(u32, Name)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
 }
 
@@ -170,6 +176,7 @@ impl Symbols {
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
+            + self.written_members.capacity() * 32
             + self.csharp.estimated_bytes()
             + self
                 .class_deletions

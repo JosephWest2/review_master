@@ -507,6 +507,151 @@ function run() {{
 }
 
 #[test]
+fn javascript_class_expression_binds_its_name_only_inside_the_class() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        jumps(
+            p,
+            "const Token = require('./outer');
+const make = () => class Token {
+    static current = §Token;
+    static get(value = §Token) { return () => §Token; }
+    static shadow(Token) { return new §Token(); }
+    static nested() { const other = class Token { static self = §Token; };
+        return §Token; }
+};
+const original = §Token;",
+            &[(p, 2), (p, 2), (p, 2), (p, 5), (p, 6), (p, 2), (p, 1)],
+        );
+        let other = "class Token { call() { return this.fetch(); } }
+const nested = class Token { static fetch() {} };";
+        assert!(matches!(
+            index(p, other).lookup(p, 1, 36),
+            Answer::Matches { .. }
+        ));
+        for import in [
+            "import * as Token from './dep';",
+            "const Token = require('./dep');",
+        ] {
+            let src = format!(
+                "{import}
+function factory() {{
+    return class Token {{
+        static fetch() {{}}
+        static call() {{ return Token.fetch(); }}
+    }};
+}}
+Token.fetch();"
+            );
+            let index = with_files(&[(p, &src), ("dep.js", "export function fetch() {}")]);
+            let answer = index.lookup(p, 5, 38);
+            assert!(
+                matches!(&answer, Answer::Matches { targets, .. }
+                    if targets.iter().any(|t| t.path == p && t.span.line == 4)),
+                "{p} {src}: {answer:?}"
+            );
+            assert!(
+                matches!(index.lookup(p, 8, 7), Answer::Jump { target, .. } if target.path == "dep.js")
+            );
+        }
+    }
+}
+
+#[test]
+fn javascript_member_writes_make_require_targets_uncertain() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        let typed = [
+            "($lib as any).run = replacement;",
+            "$lib!.run = replacement;",
+        ];
+        for write in [
+            "$lib.run = replacement;",
+            "($lib).run = () => 1;",
+            "$lib['run'] ||= replacement;",
+            "$lib[`run`] = replacement;",
+            "$lib[key] = replacement;",
+            "$lib[`r${key}`] = replacement;",
+            "$lib['r' + 'un'] = replacement;",
+            "$lib['r\\x75n'] = replacement;",
+            "delete ($lib.run);",
+            "delete $lib?.[key];",
+            "++$lib.run;",
+            "$lib.run--;",
+            "({call: $lib.run = fallback} = source);",
+            "[$lib['run']] = values;",
+            "for ($lib.run of values) {}",
+            "if (flag) { $lib.run = replacement; }",
+            "function swap() { $lib.run = replacement; }",
+        ]
+        .into_iter()
+        .chain(
+            typed
+                .into_iter()
+                .filter(|_| matches!(p, "app.ts" | "app.tsx")),
+        ) {
+            let src = format!(
+                "const $lib = require('./dep');
+const call = () => $lib.run();
+{write}
+$lib.run();"
+            );
+            let index = with_files(&[(p, &src), ("dep.js", "exports.run = function() {};")]);
+            for (line, column) in [(2, 25), (4, 6)] {
+                let answer = index.lookup(p, line, column);
+                assert!(
+                    matches!(answer, Answer::Matches { .. }),
+                    "{p} {src}: {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn javascript_member_writes_respect_the_binding_and_property() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        let src = "const lib = require('./outer');
+function use() {
+    const lib = require('./inner');
+    lib.run = function stub() {};
+    lib.run();
+    lib.keep();
+}
+function change(lib) { lib[key] = value; }
+const named = class lib { static { lib.run = other; } };
+const task = function lib() { delete lib.run; };
+lib['other'] = lib.run;
+lib.run.extra = value;
+lib['$other'] = value;
+lib.run();";
+        let index = with_files(&[
+            (p, src),
+            ("outer.js", "exports.run = function() {};"),
+            (
+                "inner.js",
+                "exports.run = function() {}; exports.keep = function() {};",
+            ),
+        ]);
+        let answer = index.lookup(p, 5, 9);
+        assert!(
+            matches!(&answer, Answer::Matches { targets, .. }
+            if targets.iter().any(|t| t.path == p && t.span.line == 4)),
+            "{p}: {answer:?}"
+        );
+        for (line, column, path) in [
+            (6, 9, "inner.js"),
+            (11, 20, "outer.js"),
+            (14, 5, "outer.js"),
+        ] {
+            let answer = index.lookup(p, line, column);
+            assert!(
+                matches!(&answer, Answer::Jump { target, .. } if target.path == path),
+                "{p} {line}: {answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn javascript_require_needs_an_initialized_and_unambiguous_receiver() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         for src in [

@@ -153,7 +153,10 @@ impl Index {
                 let hits = f
                     .named(name)
                     .filter(|d| {
-                        !d.local && d.owner.as_deref() == Some(owner) && accepts(n.role, d.kind)
+                        !d.local
+                            && !d.js_expression_member
+                            && d.owner.as_deref() == Some(owner)
+                            && accepts(n.role, d.kind)
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
@@ -188,6 +191,10 @@ impl Index {
                 {
                     if let Some(i) = f.require_binding(binding, receiver, n)
                         && i.name.is_empty()
+                        && !f
+                            .symbols
+                            .written_members
+                            .contains(&(binding.pos, n.name.clone()))
                         && let Some(result) = self.resolve_imports(
                             f,
                             n,
@@ -397,7 +404,17 @@ impl Index {
     ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
-        if !known {
+        // Local method replacements aren't in the snapshot name index.
+        // Offer them alongside the module's exports only in their scope.
+        let mut replacements = (family(g) == Grammar::Typescript && n.receiver.is_some())
+            .then(|| f.named(name))
+            .into_iter()
+            .flatten()
+            .filter(|d| {
+                d.local && d.visible_at(n) && f.symbols.names[d.pos as usize].receiver == n.receiver
+            })
+            .peekable();
+        if !known && replacements.peek().is_none() {
             return if builtin(g, n) {
                 Answer::Outside {
                     path: None,
@@ -413,6 +430,7 @@ impl Index {
         }
         let mut hits = self
             .candidates(f, name)
+            .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts(n.role, d.kind)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))

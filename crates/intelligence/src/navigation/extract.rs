@@ -50,6 +50,7 @@ impl Grammar {
             definitions: HashMap::new(),
             containers: vec![],
             imports: vec![],
+            written_members: HashSet::new(),
             class_deletions: HashMap::new(),
         };
         if !self.navigable() {
@@ -126,8 +127,8 @@ impl Grammar {
                         grammar: self,
                     };
                     site.usage(&mut n, &mut pool);
-                    if check_writes && site.javascript_write() {
-                        writes.push(out.names.len());
+                    if check_writes && let Some(write) = site.javascript_write() {
+                        writes.push((out.names.len(), write));
                     }
                     if let Some(mut def) = site.binding(&n, &mut pool, &mut out) {
                         def.pos = out.names.len() as u32;
@@ -195,29 +196,76 @@ fn javascript_scope<'t>(
     Some(0..u32::MAX)
 }
 
+enum JavascriptWrite<'s> {
+    Binding,
+    // A computed key can affect every property.
+    Member(Option<&'s str>),
+}
+
+fn javascript_property<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
+    if node.kind() == "member_expression" {
+        return field_text(node, "property", source).filter(|s| !s.contains('\\'));
+    }
+    // A single literal fragment excludes escapes and interpolations.
+    let key = node.child_by_field_name("index")?;
+    if matches!(key.kind(), "string" | "template_string") && key.named_child_count() == 1 {
+        let text = key.named_child(0)?;
+        if text.kind() == "string_fragment" && text.byte_range().len() <= 512 {
+            return Some(&source[text.byte_range()]);
+        }
+    }
+    None
+}
+
 impl Symbols {
-    fn check_requires(&mut self, writes: Vec<usize>, deadline: Instant) -> Result<(), Limit> {
+    fn check_requires(
+        &mut self,
+        writes: Vec<(usize, JavascriptWrite<'_>)>,
+        deadline: Instant,
+    ) -> Result<(), Limit> {
         let definitions = |name: &str| self.definitions.get(name).into_iter().flatten();
         let mut reassigned = HashSet::new();
         let mut shadowed_loader = self
             .imports
             .iter()
             .any(|i| !i.commonjs && i.alias == "require");
+        let modules: HashSet<_> = self
+            .imports
+            .iter()
+            .filter(|i| i.commonjs && i.name.is_empty())
+            .map(|i| i.byte)
+            .collect();
         // Resolve writes after collecting all declarations. A nested parameter
         // or local can shadow a module binding even before its declaration.
-        for (count, pos) in writes.into_iter().enumerate() {
+        for (count, (pos, write)) in writes.into_iter().enumerate() {
             if count % 128 == 0 && Instant::now() >= deadline {
                 return Err(Limit::Timeout);
             }
             let n = &self.names[pos];
-            if let Some(d) = definitions(&n.name)
-                .filter(|d| matches!(d.kind, Kind::Variable | Kind::Parameter) && d.visible_at(n))
-                .min_by_key(|d| d.scope.len())
-            {
-                reassigned.insert(d.pos);
-            } else if &*n.name == "require" {
-                shadowed_loader = true;
+            let binding = definitions(&n.name)
+                .filter(|d| {
+                    (matches!(d.kind, Kind::Variable | Kind::Parameter)
+                        || matches!(write, JavascriptWrite::Member(_)) && d.js_value_name)
+                        && d.visible_at(n)
+                })
+                .min_by_key(|d| d.scope.len());
+            let Some(d) = binding else {
+                if matches!(write, JavascriptWrite::Binding) && &*n.name == "require" {
+                    shadowed_loader = true;
+                }
+                continue;
+            };
+            if let JavascriptWrite::Member(key) = write {
+                if !modules.contains(&self.names[d.pos as usize].byte) {
+                    continue;
+                }
+                if let Some(key) = key {
+                    self.written_members.insert((d.pos, key.into()));
+                    continue;
+                }
             }
+            // A dynamic property write leaves no member safe to follow.
+            reassigned.insert(d.pos);
         }
         self.imports.retain(|i| {
             if !i.commonjs {
@@ -357,14 +405,28 @@ struct Site<'a, 't, 's> {
     grammar: Grammar,
 }
 impl<'t, 's> Site<'_, 't, 's> {
-    fn javascript_write(&self) -> bool {
+    fn javascript_write(&self) -> Option<JavascriptWrite<'s>> {
         let mut field = self.field;
+        let mut write = JavascriptWrite::Binding;
         for edge in self.ancestors.iter().rev() {
-            match (edge.node.kind(), field) {
+            let node = edge.node;
+            match (node.kind(), field) {
                 ("assignment_expression" | "augmented_assignment_expression", "left")
-                | ("update_expression", "argument") => return true,
+                | ("update_expression", "argument") => return Some(write),
                 ("for_in_statement", "left") => {
-                    return edge.node.child_by_field_name("kind").is_none();
+                    return node.child_by_field_name("kind").is_none().then_some(write);
+                }
+                ("unary_expression", "argument") if matches!(write, JavascriptWrite::Member(_)) => {
+                    return (node.child_by_field_name("operator")?.kind() == "delete")
+                        .then_some(write);
+                }
+                // Only the immediate object is modified. Neither the key in
+                // api[key] nor api itself in api.cache[key] is a write target.
+                ("member_expression" | "subscript_expression", "object")
+                    if matches!(write, JavascriptWrite::Binding)
+                        && self.node.kind() == "identifier" =>
+                {
+                    write = JavascriptWrite::Member(javascript_property(node, self.source));
                 }
                 ("pair_pattern", "value")
                 | ("assignment_pattern" | "object_assignment_pattern", "left")
@@ -375,14 +437,15 @@ impl<'t, 's> Site<'_, 't, 's> {
                     | "parenthesized_expression"
                     | "non_null_expression"
                     | "as_expression"
+                    | "satisfies_expression"
                     | "type_assertion",
                     _,
                 ) => {}
-                _ => return false,
+                _ => return None,
             }
             field = edge.field;
         }
-        false
+        None
     }
 
     // A method's defaults run in the class body, but the method itself
@@ -567,6 +630,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                 || k == "method_reference" && self.node.start_byte() == p.start_byte())
         {
             Role::Qualifier
+        } else if k == "new_expression"
+            && field == "constructor"
+            && resolve::family(self.grammar) == Grammar::Typescript
+            && ancestors.iter().any(|e| {
+                e.node.kind() == "class" && field_text(e.node, "name", self.source) == Some(&n.name)
+            })
+        {
+            // A class expression's private name can be shadowed by a
+            // parameter or local even when used as a constructor.
+            Role::Call
         } else if self.node.kind() == "type_identifier"
             || self.grammar == Grammar::Php
                 && (matches!(

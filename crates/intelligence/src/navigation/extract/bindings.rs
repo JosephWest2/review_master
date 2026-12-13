@@ -76,6 +76,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier",
                 "name",
             ) if p.child_by_field_name("body").is_none() => return None,
+            ("class", "name") if resolve::family(g) == Grammar::Typescript => Type,
             (k, "name") if ty(k) => Type,
             (
                 "type_alias_declaration" | "type_item" | "alias_declaration" | "type_parameter",
@@ -236,8 +237,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         let outer = &self.ancestors[..i];
         let js = resolve::family(g) == Grammar::Typescript;
         let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");
-        let private_name = js && matches!(k, "function_expression" | "generator_function");
-        let owner = outer
+        let private_name =
+            js && matches!(k, "function_expression" | "generator_function" | "class");
+        let mut owner = outer
             .iter()
             .rev()
             .find_map(|e| container(g, e.node, self.source))
@@ -247,6 +249,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut inside_fn = false;
         let mut scoped = false;
         let mut class = None;
+        let mut js_expression_member = false;
         for (depth, e) in outer.iter().enumerate().rev() {
             if js_variable || private_name {
                 break;
@@ -268,6 +271,19 @@ impl<'t, 's> Site<'_, 't, 's> {
                     }
                 }
                 local = true;
+                break;
+            }
+            if js
+                && block == "class"
+                && matches!(
+                    k,
+                    "method_definition" | "field_definition" | "public_field_definition"
+                )
+                && let Some(name) = field_text(e.node, "name", self.source)
+            {
+                owner = Some(name);
+                scope = range(e.node);
+                js_expression_member = true;
                 break;
             }
             if ty(block) || block == "impl_item" {
@@ -317,8 +333,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             return None;
         }
         if private_name {
-            // The expression binds its own name outside its parameters and
-            // body. A declaration, by contrast, binds in its enclosing scope.
+            // A named expression introduces a private lexical scope.
+            // Parameters and locals can shadow the name inside it.
             scope = range(p);
             local = true;
         } else if js_variable {
@@ -552,6 +568,15 @@ impl<'t, 's> Site<'_, 't, 's> {
             signature,
             local,
             exported,
+            js_expression_member,
+            js_value_name: private_name
+                || js
+                    && matches!(
+                        k,
+                        "class_declaration"
+                            | "function_declaration"
+                            | "generator_function_declaration"
+                    ),
         })
     }
 }
