@@ -495,7 +495,11 @@ namespace can leave both interpretations possible. When it cannot
 tell whether the condition declares a name, it offers candidates for that
 name. A callable named `Number` hides the alias within its scope. For example,
 a callable declared in an `if` initializer stops hiding the alias when the
-`if` and its optional `else` end. Only a declaration introduces a new name.
+`if` and its optional `else` end. A function-like macro in the file can
+also make the spelling look like a call. An unconditional `#undef` ends
+that evidence. When the macro change depends on a preprocessor condition,
+navigation keeps both candidates. It does not expand the macro or read
+build flags. Only a declaration introduces a new name.
 In a range-based `for`, the initializer's locals last through the loop. The
 iteration variable or structured binding is visible in the body. The range
 expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {

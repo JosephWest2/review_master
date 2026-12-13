@@ -19,6 +19,29 @@ struct Directive {
     target: Option<usize>,
 }
 
+struct MacroChange {
+    at: usize,
+    binding: Option<Evidence>,
+}
+
+impl MacroChange {
+    fn new(token: Node<'_>, parents: &[Node<'_>], binding: Option<Evidence>) -> Self {
+        // We have the source order but do not evaluate conditional directives.
+        let conditional = parents.len() > 256
+            || parents
+                .iter()
+                .any(|p| matches!(p.kind(), "preproc_if" | "preproc_ifdef"));
+        Self {
+            at: token.start_byte(),
+            binding: if conditional {
+                Some(Evidence::Unknown)
+            } else {
+                binding
+            },
+        }
+    }
+}
+
 // Collect before looking up a condition. Within a method the entire class
 // participates in lookup, even members declared below the method.
 #[derive(Default)]
@@ -31,7 +54,7 @@ pub(super) struct Aliases<'a> {
     namespaces: HashMap<(usize, &'a str), Option<usize>>,
     partial_namespaces: HashSet<usize>,
     directives: HashMap<usize, Vec<Directive>>,
-    macros: HashMap<&'a str, usize>,
+    macros: HashMap<&'a str, Vec<MacroChange>>,
 }
 
 fn class(kind: &str) -> bool {
@@ -207,6 +230,18 @@ impl<'a> Aliases<'a> {
             }
             return;
         }
+        if token.kind() == "preproc_arg"
+            && parent.kind() == "preproc_call"
+            && let Some(directive) = parent.child_by_field_name("directive")
+            && source[directive.byte_range()]
+                .strip_prefix('#')
+                .is_some_and(|s| s.trim() == "undef")
+            && let Some(name) = text.split_whitespace().next()
+            && let Some(changes) = self.macros.get_mut(name)
+        {
+            changes.push(MacroChange::new(token, parents, None));
+            return;
+        }
         if !matches!(
             token.kind(),
             "identifier" | "field_identifier" | "type_identifier"
@@ -216,7 +251,11 @@ impl<'a> Aliases<'a> {
         if parent.kind() == "preproc_function_def"
             && parent.child_by_field_name("name") == Some(token)
         {
-            self.macros.entry(text).or_insert(token.start_byte());
+            self.macros.entry(text).or_default().push(MacroChange::new(
+                token,
+                parents,
+                Some(Evidence::Value),
+            ));
             return;
         }
         if parents.len() > 256 {
@@ -399,8 +438,12 @@ impl<'a> Aliases<'a> {
     pub(super) fn evidence(&self, source: &str, token: Node<'_>, parents: &[Node<'_>]) -> Evidence {
         let name = &source[token.byte_range()];
         let pos = token.start_byte();
-        if self.macros.get(name).is_some_and(|start| *start < pos) {
-            return Evidence::Value;
+        if let Some(changes) = self.macros.get(name)
+            && let Some(change) =
+                changes[..changes.partition_point(|change| change.at < pos)].last()
+            && let Some(binding) = change.binding
+        {
+            return binding;
         }
         if matches!(
             name,
@@ -421,7 +464,7 @@ impl<'a> Aliases<'a> {
             if let Some(result) = self.namespace_lookup(n.id(), name, at) {
                 return result;
             }
-            // An earlier block of a partial_namespaces namespace can hide an
+            // An earlier block of a reopened namespace can hide an
             // enclosing alias even if this block has no declaration.
             if n.kind() == "namespace_definition"
                 && let Some(ns) = n.child_by_field_name("name")

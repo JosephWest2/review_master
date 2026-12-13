@@ -1076,3 +1076,64 @@ namespace detail {{
         assert_scoped(&index, &source, 9, "value", 6);
     }
 }
+
+#[test]
+fn condition_lookup_observes_the_end_of_a_function_macro() {
+    for end in [
+        "#undef Number",
+        "# undef  Number // end",
+        "#undef Number /* end */",
+    ] {
+        let source = format!(
+            "using Number = int;
+#define Number(x) (x)
+int first(int *value) {{
+    if (Number(*value) = 7)
+        return *value;
+    return *value;
+}}
+{end}
+int second(int *value, int *next) {{
+    if (Number (*value) = next)
+        return *value;
+    return *value;
+}}
+#define Number(x) (x)
+int third(int *value) {{
+    if (Number(*value) = 7)
+        return *value;
+    return *value;
+}}"
+        );
+        let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+        for (line, target) in [(5, 3), (11, 10), (12, 9), (17, 15)] {
+            assert_scoped(&index, &source, line, "value", target);
+        }
+    }
+}
+
+#[test]
+fn a_conditional_macro_change_does_not_prove_a_call() {
+    for directive in [
+        "#define Number(x) (x)\n#if BUILDER\n#undef Number\n#endif",
+        "#ifdef BUILDER\n#define Number(x) (x)\n#endif\n// end",
+    ] {
+        let header = format!(
+            "using Number = int;
+{directive}
+int run(int *value, int *next) {{
+    if (Number (*value) = 0)
+        return *value;
+    return *value;
+}}"
+        );
+        let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+        let answer = index.lookup("run.h", 8, 17);
+        assert!(
+            matches!(&answer, Answer::Matches { badge: Badge::BestMatches, targets, .. }
+            if targets.len() == 2 && [6, 7].iter().all(|line| targets.iter().any(|t| t.span.line == *line))),
+            "{header} got {answer:?}"
+        );
+        assert_scoped(&index, &header, 9, "value", 6);
+    }
+}
