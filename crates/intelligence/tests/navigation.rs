@@ -2802,3 +2802,136 @@ fn documentation_on_recovered_callback_typedefs() {
         }
     }
 }
+
+#[test]
+fn documentation_after_cpp_attributes() {
+    for (declaration, usage) in [
+        ("int read() { return 1; }", "int use() { return read(); }"),
+        (
+            "typedef auto (*read)(int n) -> decltype(n);",
+            "using Handler = read;",
+        ),
+        (
+            "typedef /* internal */ auto (*read)(int n) -> decltype(n);",
+            "using Handler = read;",
+        ),
+    ] {
+        for (between, expected) in [
+            ("/// Reads.\n", Some("Reads.")),
+            ("\n", None),
+            ("[[maybe_unused]]\n\n", None),
+            ("/** Reads. */\n[[maybe_unused]]\n", Some("Reads.")),
+            ("", Some("Other.")),
+        ] {
+            let source = format!("/// Other.\n[[maybe_unused]]\n{between}{declaration}\n{usage}");
+            let mut index = Index::default();
+            add(&mut index, "x.cpp", &source, false);
+            let Answer::Jump { target, .. } = lookup(&index, "x.cpp", &source, "read") else {
+                panic!("unresolved {source}");
+            };
+            assert_eq!(target.span.line, 3 + between.lines().count() as u32);
+            assert_eq!(
+                target.span.columns[0],
+                declaration.find("read").unwrap() as u32 + 1
+            );
+            assert_eq!(target.documentation, expected, "{source}");
+        }
+    }
+}
+
+#[test]
+fn documentation_after_bsd_banner() {
+    let banner = "// Copyright 2026 The Chromium Authors\n// Use of this source code is governed by a BSD-style license that can be\n// found in the LICENSE file.";
+    check_documentation(&[
+        ("x.ts", &format!("{banner}\nfunction read() {{}}"), None),
+        (
+            "x.ts",
+            &format!("{banner}\n// Reads.\nfunction read() {{}}"),
+            Some("Reads."),
+        ),
+        (
+            "x.cpp",
+            "// Use of this source code is governed by a BSD-style\n// license that can be found in the LICENSE file.\n// Reads.\nint read() { return 1; }",
+            Some("Reads."),
+        ),
+        (
+            "x.js",
+            "/*\n * Helpers\n * Copyright (c) 2026 Example\n * Licensed under MIT\n */\nfunction read() {}",
+            None,
+        ),
+    ]);
+}
+
+#[test]
+fn documentation_across_coverage_directives() {
+    for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {
+        check_documentation(&[
+            (
+                path,
+                "/** Reads. */\n/* istanbul ignore next */\nfunction read() {}",
+                Some("Reads."),
+            ),
+            (
+                path,
+                "/** Reads. */\n/* c8 ignore next */\nfunction read() {}",
+                Some("Reads."),
+            ),
+            (
+                path,
+                "// c8 ignore next skips a line.\nfunction read() {}",
+                Some("c8 ignore next skips a line."),
+            ),
+        ]);
+    }
+}
+
+#[test]
+fn documentation_across_python_tool_directives() {
+    for marker in [
+        "fmt: off",
+        "fmt: on",
+        "ruff: noqa",
+        "ruff: noqa: F401",
+        "mypy: ignore-errors",
+        "pylint: disable=missing-function-docstring",
+    ] {
+        check_documentation(&[
+            ("x.py", &format!("# {marker}\ndef read(): pass"), None),
+            (
+                "x.py",
+                &format!("# Reads.\n# {marker}\ndef read(): pass"),
+                Some("Reads."),
+            ),
+            (
+                "x.py",
+                &format!("# {marker} is supported.\ndef read(): pass"),
+                Some(&format!("{marker} is supported.")),
+            ),
+        ]);
+    }
+}
+
+#[test]
+fn documentation_after_nested_cpp_attributes() {
+    for (prefix, body) in [
+        (
+            "/// Outer.\ntemplate<class T>",
+            "int read(T x) { return int(x); }\nint result = read(3);",
+        ),
+        (
+            "struct Receipt {\n/// Outer.",
+            "int read() const { return 1; }\nint amount() const { return read(); } };",
+        ),
+    ] {
+        for (gap, expected) in [
+            ("", Some("Outer.")),
+            ("\n", None),
+            ("/// Reads.\n", Some("Reads.")),
+            ("/** Reads. */\n", Some("Reads.")),
+            ("/// Reads.\n\n", None),
+        ] {
+            let source = format!("{prefix}\n[[nodiscard]]\n{gap}{body}");
+            check_documentation(&[("x.cpp", &source, expected)]);
+        }
+    }
+}

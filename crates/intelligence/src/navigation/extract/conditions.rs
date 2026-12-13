@@ -62,7 +62,7 @@ fn declarator_name(mut node: Node<'_>) -> Option<Node<'_>> {
 pub(super) struct Bindings {
     pub loops: HashMap<usize, u32>,
     pub uncertain: HashSet<u32>,
-    // Map the start of a retried typedef back to its original declaration.
+    // Map the start of a retried typedef to the original keyword offset.
     pub typedefs: HashMap<usize, usize>,
 }
 
@@ -321,9 +321,7 @@ fn callback_typedefs(
                         .is_some_and(|ty| ty.start_byte() == candidate.first)))
         {
             let start = statement.start_byte();
-            bindings
-                .typedefs
-                .insert(start, start.min(candidate.keyword));
+            bindings.typedefs.insert(start, candidate.keyword);
             broken.remove(&params.end_byte());
         }
     })?;

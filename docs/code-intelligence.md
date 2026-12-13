@@ -395,7 +395,8 @@ The parser takes the nearest group of leading line comments or one leading
 block comment, including JSDoc. It follows exports and templates and looks
 back at most 64 syntax siblings. A blank line, intervening code or a trailing
 comment ends the search, even between decorators or attributes. A comment
-below a decorator takes precedence over one above it.
+below a decorator or C++ attribute takes precedence over one above it,
+including inside a template.
 
 - Each member of a Go `const`, `var` or `type` group gets only its own
   leading comments. The group description belongs to the group.
@@ -414,7 +415,8 @@ below a decorator takes precedence over one above it.
 The parser recognizes common copyright and license notices, SPDX lines,
 Python encoding declarations in the first two lines and JSDoc `@module`
 blocks. It skips continuation lines in common multiline licenses such as
-Apache, MIT and GPL, and recognizes license banners starting with `/*!` in
+Apache, MIT, GPL and the Chromium BSD notice. It recognizes a copyright
+year below a title in an ordinary block and license banners starting with `/*!` in
 JavaScript and TypeScript. A banner can include a copyright year such as
 `©2026`, a separate attribution field such as `| (c) Contributors`, or a
 product version followed by a license name or identifier such as `MIT` or
@@ -444,10 +446,14 @@ between that header and the declaration still appears.
 
 Directives follow the language of the file. Go skips `//go:noinline`,
 `//line tax.go:20` and `//nolint:errcheck` so the description above them
-survives. Python skips `# type: ignore` but keeps descriptions starting
-with `Type:`. JavaScript and TypeScript skip line and block directives such
-as `// prettier-ignore` and `/* eslint-disable-next-line */` between the
-description and declaration. They also recognize standalone file pragmas
+survives. Python skips `# type: ignore`, `# fmt: off`, `# fmt: on`, `# ruff: noqa`
+and `# mypy: ignore-errors` but keeps descriptions starting with `Type:`.
+It also skips rule lists such as `# ruff: noqa: F401` and
+`# pylint: disable=missing-function-docstring`.
+JavaScript and TypeScript skip line and block directives such as
+`// prettier-ignore`, `/* eslint-disable-next-line */`, `/* istanbul ignore next */`
+and `/* c8 ignore next */` between the description and declaration.
+They also recognize standalone file pragmas
 such as `@format`, `@flow strict` and `@jsxImportSource preact`.
 TypeScript and TSX also skip triple-slash
 `reference`, `amd-module` and `amd-dependency` directives. A reference can
@@ -591,8 +597,8 @@ has its own parameters, including in `const & noexcept(...)` and in the
 trailing return type. Navigation checks that the parameter list and
 statement end at the same source positions in the new parse. The names
 still declare type aliases. The documentation card uses comments above
-the original declaration, before the `typedef` keyword and any leading
-attributes. A comment between the keyword and the type stays inside the
+the original `typedef` keyword, including comments between a leading
+attribute and the keyword. A comment between the keyword and the type stays inside the
 declaration. Navigation omits an unverified suffix so a
 use in `noexcept` cannot be mistaken for a new parameter.
 In `template<int (*F)(int Number)>`, the body can use

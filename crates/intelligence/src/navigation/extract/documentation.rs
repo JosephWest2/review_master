@@ -41,6 +41,7 @@ fn multiline_license(text: &str) -> bool {
     starts_with_any(
         text,
         &[
+            "use of this source code is governed by a bsd-style",
             "licensed to the apache software foundation",
             "permission is hereby granted",
             "redistribution and use in source",
@@ -58,6 +59,8 @@ fn license_end(text: &str) -> bool {
         || starts_with_any(
             text,
             &[
+                "found in the license file.",
+                "license that can be found in the license file.",
                 "limitations under the license.",
                 "permissions and limitations under the license.",
                 "software.",
@@ -355,13 +358,33 @@ fn js_pragma(text: &str) -> bool {
                 None
             )
             | (Some("@jsxImportSource"), Some(_), None)
+            | (Some("istanbul" | "c8"), Some("ignore"), Some("next"))
+            if words.next().is_none()
     )
 }
 
 fn directive(grammar: Grammar, text: &str) -> bool {
     let trimmed = text.trim_start();
     match grammar {
-        Grammar::Python => trimmed.starts_with("type:") || starts_with_any(trimmed, &["noqa"]),
+        Grammar::Python => {
+            let text = trimmed.trim_end();
+            text.starts_with("type:")
+                || starts_with_any(text, &["noqa"])
+                || matches!(
+                    text,
+                    "fmt: off" | "fmt: on" | "ruff: noqa" | "mypy: ignore-errors"
+                )
+                || text
+                    .strip_prefix("ruff: noqa:")
+                    .or_else(|| text.strip_prefix("pylint: disable="))
+                    .is_some_and(|rules| {
+                        rules.split(',').all(|rule| {
+                            let rule = rule.trim();
+                            !rule.is_empty()
+                                && rule.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        })
+                    })
+        }
         Grammar::Javascript | Grammar::Jsx | Grammar::Typescript | Grammar::Tsx => {
             trimmed.starts_with("eslint-")
                 || trimmed.starts_with("@ts-")
@@ -390,7 +413,12 @@ fn directive(grammar: Grammar, text: &str) -> bool {
 fn annotation(node: Node<'_>) -> bool {
     matches!(
         node.kind(),
-        "decorator" | "attribute_list" | "annotation" | "marker_annotation" | "attribute_group"
+        "decorator"
+            | "attribute_declaration"
+            | "attribute_list"
+            | "annotation"
+            | "marker_annotation"
+            | "attribute_group"
     )
 }
 
@@ -457,7 +485,6 @@ impl Site<'_, '_, '_> {
                 edge.node.kind(),
                 "decorated_definition"
                     | "export_statement"
-                    | "template_declaration"
                     | "lexical_declaration"
                     | "variable_declaration"
                     | "field_declaration"
@@ -488,7 +515,11 @@ impl Site<'_, '_, '_> {
         node = declaration_start(root)?;
         // The C++ retry blanks the typedef keyword. Check adjacency in the
         // saved source and skip any comments inside that declaration.
-        let mut typedef = self.typedefs.get(&node.start_byte()).copied();
+        let mut typedef = self
+            .typedefs
+            .get(&root.start_byte())
+            .copied()
+            .filter(|&keyword| keyword <= node.start_byte());
         let mut lines: Vec<&str> = Vec::new();
         let mut explicit = false;
         // Keep the nearest ordinary Rust group as a fallback. Stop
@@ -521,7 +552,15 @@ impl Site<'_, '_, '_> {
             } else {
                 prev
             };
-            if !annotation(prev)
+            // C++ nests the attributed declaration inside the template.
+            // Check the gap below its header just like an attribute.
+            let template_header =
+                matches!(prev.kind(), "template_parameter_list" | "requires_clause")
+                    && node
+                        .parent()
+                        .is_some_and(|p| p.kind() == "template_declaration");
+            if !template_header
+                && !annotation(prev)
                 && !matches!(
                     prev.kind(),
                     "attribute_item"
@@ -543,6 +582,13 @@ impl Site<'_, '_, '_> {
             let gap = source.get(prev.start_byte() + raw.len()..end)?;
             if gap.matches('\n').count() > 1 || !gap.trim().is_empty() {
                 break;
+            }
+            if template_header {
+                if !lines.is_empty() {
+                    break;
+                }
+                node = prev.parent()?;
+                continue;
             }
             node = prev;
             if annotation(node) {
@@ -620,6 +666,9 @@ impl Site<'_, '_, '_> {
                     || body.clone().any(|s| {
                         (banner || s.starts_with('@')) && header(s, documented)
                             || banner && embedded_notice(s)
+                            || !documented
+                                && starts_with_any(s, &["copyright "])
+                                && embedded_notice(s)
                     })
                 {
                     if rust && !marked {
