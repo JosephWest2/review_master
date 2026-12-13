@@ -181,12 +181,24 @@ fn callback_typedefs(
     let mut current = None;
     let mut broken = HashMap::new();
     let mut depth = 0;
+    let mut braces = 0;
     let mut open = None;
     let mut close = None;
     let mut previous = "";
     cpp_tokens(tree, deadline, |token, _| {
         let pos = token.start_byte();
         let kind = token.kind();
+        // An initializer or lambda can occur inside a parameter, noexcept
+        // or trailing return type. Its semicolons and nested declarations
+        // belong to the expression, not to the enclosing typedef.
+        if braces != 0 {
+            match kind {
+                "{" => braces += 1,
+                "}" => braces -= 1,
+                _ => {}
+            }
+            return;
+        }
         // A leading attribute can turn the keyword into a type name.
         if kind == "typedef" || (is_name(kind) && &source[token.byte_range()] == "typedef") {
             current = Some(Candidate {
@@ -225,6 +237,10 @@ fn callback_typedefs(
             open = None;
         }
         match kind {
+            "{" if depth > 0 || candidate.params_end.is_some() => {
+                braces = 1;
+                close = None;
+            }
             "{" | "}" => current = None,
             ";" => {
                 if let Some(mut candidate) = current.take()

@@ -512,7 +512,9 @@ returning a function pointer, the returned type can also use those
 names. A callback's own parameters go out of scope at the end of its
 declarator.
 When the parser cuts a callback `typedef` short, navigation retries the
-whole declaration without `typedef`. In a member pointer such as
+whole declaration without `typedef`. An initializer such as
+`decltype(int{value})` or a nested lambda still belongs to the callback.
+In a member pointer such as
 `(Reader::*F)` the retry also leaves out `Reader::`. This can omit a
 reference to the owner. Each callback in a comma-separated declaration
 has its own parameters, including in `const & noexcept(...)` and in the

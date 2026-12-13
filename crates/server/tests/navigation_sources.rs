@@ -1994,12 +1994,17 @@ fn attributes_do_not_hide_callback_aliases() {
 
 #[test]
 fn sibling_callback_typedefs_keep_their_own_parameters_and_type_names() {
-    for second in ["(*F)", "(Reader::*F)", "F"] {
+    for (first, second) in [
+        ("value", "(*F)"),
+        ("value", "(Reader::*F)"),
+        ("value", "F"),
+        ("double{value}", "(Reader::*F)"),
+    ] {
         let source = format!(
             "struct Reader {{
     long value;
     typedef auto (*A)(double value)
-        -> decltype(value),
+        -> decltype({first}),
         {second}(int value)
         noexcept(sizeof(value) == sizeof(int))
         -> decltype(value);
@@ -2067,4 +2072,50 @@ fn unverified_typedef_suffix_does_not_introduce_a_parameter() {
     assert_scoped(&index, source, 6, "value", 5);
     assert_scoped(&index, source, 7, "value", 2);
     assert_scoped(&index, source, 8, "Good", 5);
+}
+
+#[test]
+fn braced_expressions_stay_inside_the_callback_declaration() {
+    for suffix in [
+        "noexcept(sizeof(value) == sizeof(int)) -> decltype(int{value})",
+        "noexcept(noexcept(int{value})) -> decltype(value)",
+        "-> decltype(int{value})",
+        "-> decltype([] { return 1; }() + value)",
+        "-> decltype([] { typedef int T; return T{}; }() + value)",
+        "noexcept(requires { int{value}; }) -> decltype(value)",
+    ] {
+        let source = format!(
+            "struct Reader {{
+    long value;
+    typedef auto (*F)(int value)
+        {suffix};
+    long read() const {{ return value; }}
+    using Alias = F;
+}};"
+        );
+        let (index, _) = build(
+            &[
+                ("run.h", source.as_bytes()),
+                ("other.h", b"struct Other { typedef void (*F)(int); };"),
+            ],
+            Budgets::default(),
+        );
+        for (pos, _) in suffix.match_indices("value") {
+            let answer = index.lookup("run.h", 4, 9 + pos as u32);
+            let Answer::Jump {
+                target,
+                badge: Badge::Scoped,
+            } = &answer
+            else {
+                panic!("{source} at 4:{} got {answer:?}", 9 + pos)
+            };
+            assert_eq!(
+                (target.path, target.span.line, target.span.columns[0]),
+                ("run.h", 3, 27),
+                "{source}"
+            );
+        }
+        assert_scoped(&index, &source, 5, "value", 2);
+        assert_scoped(&index, &source, 6, "F", 3);
+    }
 }
