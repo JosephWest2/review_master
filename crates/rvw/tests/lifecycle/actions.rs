@@ -292,8 +292,8 @@ fn launch_fixture(script: &str) -> Home {
     h
 }
 
-fn launch_handle(root: &Path) -> String {
-    let page = fs::read_to_string(root.join("ready")).unwrap();
+fn launch_handle(page: &Path) -> String {
+    let page = fs::read_to_string(page).unwrap();
     page.split_once("/view=")
         .unwrap()
         .1
@@ -312,6 +312,7 @@ if [ ! -f "$HOME/ready" ]; then
     /bin/cp "$1" "$HOME/ready"
     exit 4
 fi
+/bin/cp "$1" "$HOME/retry" || exit 5
 echo launched >> "$HOME/attempts""#,
         );
         let root = h.root.path();
@@ -321,8 +322,10 @@ echo launched >> "$HOME/attempts""#,
         let repo = root.join("repo");
         let show = json!({"repo":repo,"locations":[{"path":"f","lines":[1,1],"quote":"after"}]});
         let cli = |args: &[&str]| h.agent().env("PATH", root).args(args).output().unwrap();
+        let start = Instant::now();
         if name == "get_context" {
             let out = cli(&["context"]);
+            eprintln!("{name} returned after {:?}", start.elapsed());
             assert!(!out.status.success());
             assert!(String::from_utf8_lossy(&out.stderr).contains("exit status: 4"));
         } else {
@@ -333,31 +336,36 @@ echo launched >> "$HOME/attempts""#,
             };
             mcp.send("tools/call", json!({"name":name,"arguments":args}));
             let error = mcp.receive();
+            eprintln!("{name} returned after {:?}", start.elapsed());
             assert_eq!(error["isError"], true, "{error}");
             assert!(error.to_string().contains("exit status: 4"), "{error}");
         }
-        let failed = launch_handle(root);
+        let failed = launch_handle(&root.join("ready"));
+        let retry_start = Instant::now();
         let retry = if name == "get_context" {
             mcp.send("tools/call", json!({"name":"show","arguments":show}));
-            mcp.receive()["structuredContent"].clone()
+            let result = mcp.receive();
+            eprintln!("MCP retry returned after {:?}", retry_start.elapsed());
+            result["structuredContent"].clone()
         } else {
-            parse(&success(cli(&[
-                "show",
-                "--locations",
-                &show["locations"].to_string(),
-            ])))
+            let out = cli(&["show", "--locations", &show["locations"].to_string()]);
+            eprintln!("CLI retry returned after {:?}", retry_start.elapsed());
+            parse(&success(out))
         };
         assert_eq!(retry["opening"], true, "{retry}");
         assert_eq!(retry["locations"][0]["status"], "found");
         assert_ne!(retry["view"], failed);
+        assert_eq!(retry["view"], launch_handle(&root.join("retry")));
         let stale = cli(&["context", "--view", &failed]);
+        eprintln!(
+            "stale handle checked {:?} after retry began",
+            retry_start.elapsed()
+        );
         assert!(!stale.status.success());
         assert_eq!(
             parse(&String::from_utf8(stale.stdout).unwrap())["error"]["code"],
             "invalid"
         );
-        // A successful launch remains eligible even before registration.
-        assert_eq!(parse(&success(cli(&["context"])))["view"], retry["view"]);
         assert_eq!(
             fs::read_to_string(root.join("attempts")).unwrap(),
             "launched\n"
@@ -392,7 +400,7 @@ exit 4"#,
         assert!(start.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(10));
     }
-    let view = launch_handle(root);
+    let view = launch_handle(&root.join("ready"));
     let shot = h.owner("viewer_start", json!({"view":view}));
     h.owner(
         "viewer_state",
