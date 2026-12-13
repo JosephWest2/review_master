@@ -1,4 +1,5 @@
 mod bindings;
+mod conditions;
 use super::*;
 use crate::{
     Limit,
@@ -180,19 +181,23 @@ impl Grammar {
             None
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
-            if !tree.root_node().has_error() {
+            if !(tree.root_node().has_error()
+                || source.contains('=') && conditions::possible(&tree, deadline)?)
+            {
                 return Grammar::C.extract(source, &tree, deadline);
             }
             Some(tree)
         };
         let cpp = Grammar::Cpp.parse(source, deadline)?;
-        let recovered = cpp_direct_captures(source, &cpp, deadline)?;
+        let (recovered, bindings) = conditions::recover(source, &cpp, deadline)?;
         let tree = recovered.as_ref().unwrap_or(&cpp);
         // Prefer a clean alternative to C error recovery, even for a
         // condition declaration with no brackets or namespace keywords.
         let clean_cpp = !tree.root_node().has_error();
-        if c.is_some() && clean_cpp {
-            return Grammar::Cpp.extract_tree(source, &cpp, recovered, deadline);
+        if !bindings.is_empty()
+            || c.as_ref().is_some_and(|t| t.root_node().has_error()) && clean_cpp
+        {
+            return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
         }
 
         // When macros or other errors break both parses, check the syntax
@@ -203,6 +208,15 @@ impl Grammar {
         cpp_tokens(tree, deadline, |node, parents| {
             let Some(parent) = parents.last() else { return };
             match (node.kind(), parent.kind()) {
+                ("(", "condition_clause")
+                    if !parent.has_error()
+                        && (parent.child_by_field_name("initializer").is_some()
+                            || parent
+                                .child_by_field_name("value")
+                                .is_some_and(|n| n.kind() == "declaration")) =>
+                {
+                    cpp_only = true
+                }
                 ("namespace", "namespace_definition")
                 | ("template", "template_declaration")
                 | ("[", "lambda_capture_specifier")
@@ -214,14 +228,14 @@ impl Grammar {
             }
         })?;
         if cpp_only {
-            return Grammar::Cpp.extract_tree(source, &cpp, recovered, deadline);
+            return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
         }
         let c = match c {
             Some(c) => c,
             None => Grammar::C.parse(source, deadline)?,
         };
         if c.root_node().has_error() && (clean_cpp || namespace_use) {
-            Grammar::Cpp.extract_tree(source, &cpp, recovered, deadline)
+            Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline)
         } else {
             Grammar::C.extract(source, &c, deadline)
         }
@@ -236,13 +250,14 @@ impl Grammar {
         let alternate = if self == Grammar::Rust && source.contains('|') && source.contains("!(") {
             imports::closure_arguments(source, tree, deadline)
         } else if self == Grammar::Cpp {
-            cpp_direct_captures(source, tree, deadline)?
+            let (recovered, bindings) = conditions::recover(source, tree, deadline)?;
+            return self.extract_tree(source, tree, recovered, bindings, deadline);
         } else if self == Grammar::CSharp && tree.root_node().has_error() {
             csharp::extension_blocks(source, tree, deadline)?
         } else {
             None
         };
-        self.extract_tree(source, tree, alternate, deadline)
+        self.extract_tree(source, tree, alternate, HashMap::new(), deadline)
     }
 
     fn extract_tree(
@@ -250,6 +265,7 @@ impl Grammar {
         source: &str,
         tree: &Tree,
         alternate: Option<Tree>,
+        loops: HashMap<usize, u32>,
         deadline: Instant,
     ) -> Result<Symbols, Limit> {
         let tree = alternate.as_ref().unwrap_or(tree);
@@ -281,7 +297,7 @@ impl Grammar {
         let mut call_writes = HashMap::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
-        let mut query_bindings = HashMap::new();
+        let mut binding_scopes = HashMap::new();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -299,8 +315,13 @@ impl Grammar {
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
                 if kind == "query_expression" {
-                    out.csharp.query(node, &mut query_bindings);
+                    out.csharp.query(node, &mut binding_scopes);
                 }
+            }
+            if kind == "for_statement"
+                && let Some(&name) = loops.get(&node.start_byte())
+            {
+                binding_scopes.insert(name, range(node));
             }
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
@@ -433,7 +454,7 @@ impl Grammar {
                         &mut pool,
                         &mut out,
                         write_key,
-                        query_bindings.remove(&n.byte),
+                        binding_scopes.remove(&n.byte),
                     ) {
                         if def.js_member && site.field == "key" {
                             // The literal declares the property at this position.

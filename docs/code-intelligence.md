@@ -471,17 +471,25 @@ short-circuit conditions and the matching branch. For example, in
 `if (!(x instanceof String text)) return;` the rest of the block sees `text`.
 When a more complex exit might bypass the match, navigation offers candidates.
 
-A C++ variable declared in a switch or while condition ends with that statement.
+In C++, a name declared in an `if`, `switch`, `while` or `for` condition
+is visible through the end of the statement, including an `else` branch or
+loop update. An initializer before the condition still sees the enclosing name.
+The parser lacks declarations in ordinary `for` conditions, so navigation
+checks those headers as `if (init; condition)` and keeps the original loop
+scope and source positions.
 In a range-based `for`, the initializer's locals last through the loop. The
 iteration variable or structured binding is visible in the body. The range
 expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
 return x; }`, the initializer reads the enclosing `x` and the body uses the
 new capture. A simple capture such as `[x]` follows the enclosing declaration.
 A lowercase `.h` file can stand alone. When the C parser reports errors,
-navigation uses a clean C++ parse if available. It also recognizes range-based
+navigation uses a clean C++ parse if available. It also recognizes intact
+condition declarations and init-statements, range-based
 loops, namespaces (including aliases and using directives), templates and
 lambda captures in the syntax tree even if other code has errors. Comments
-and quoted text do not select C++.
+and quoted text do not select C++. When C reads a pointer or reference
+declaration as arithmetic followed by assignment, navigation checks the
+C++ condition before choosing the grammar.
 For direct initialization with braces or parentheses, navigation retries a
 failed parse with `=` at the same position. Inside braces the parser can read
 `[&x = y]` as an array designator, so the retry also blanks the `&` of a

@@ -413,3 +413,122 @@ inline int run(int value) {
     assert_scoped(&index, header, 6, "value", 5);
     assert_scoped(&index, header, 7, "value", 3);
 }
+
+#[test]
+fn header_condition_bindings_survive_unrelated_parse_errors() {
+    for statement in [
+        "if (int value = 7)",
+        "while (int value{7})",
+        "if (int value = {7})",
+        "if (int (value) = 7)",
+        "for (; int value = {7}; )",
+        "switch (const int value = 7)",
+        "if (int value = 7; value > 0)",
+        "switch (int value{7}; value)",
+        "if (auto seed = 7; int value = seed)",
+        "for (; int value = 7; )",
+    ] {
+        let label = if statement.starts_with("switch") {
+            "default: "
+        } else {
+            ""
+        };
+        let header = format!(
+            "#define DECLARE(name) int name;
+DECLARE(counter)
+inline int run(int value) {{
+    int result = value;
+    {statement} {{
+        {label}return value;
+    }}
+    return result + value;
+}}"
+        );
+        let mut files = vec![("run.h", header.as_bytes())];
+        for paired in [false, true] {
+            if paired {
+                files.push((
+                    "main.cpp",
+                    b"#include \"run.h\"\nint main() { return run(4) != 7; }",
+                ));
+            }
+            let (index, stats) = build(&files, Budgets::default());
+            assert_eq!(stats.skipped, 0);
+            for (line, expected) in [(4, 3), (6, 5), (8, 3)] {
+                assert_scoped(&index, &header, line, "value", expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn for_condition_shadows_after_initializer_through_update() {
+    let header = "inline int run(int value) {
+    for (int seed = value;
+         int value = seed;
+         ++value) {
+        return value;
+    }
+    return value;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    for (line, expected) in [(2, 1), (4, 3), (5, 3), (7, 1)] {
+        assert_scoped(&index, header, line, "value", expected);
+    }
+    assert_scoped(&index, header, 3, "seed", 2);
+}
+
+#[test]
+fn header_pointer_condition_can_look_like_c_multiplication() {
+    let header = "inline int run(int value, int *ptr) {
+    if (int *value = ptr)
+        return *value;
+    return value;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_scoped(&index, header, 3, "value", 2);
+    assert_scoped(&index, header, 4, "value", 1);
+}
+
+#[test]
+fn c_header_assignments_do_not_introduce_condition_bindings() {
+    let header = "#define DECLARE(name) int name;
+DECLARE(counter)
+#define bool(x) (x)
+static inline int run(int value) {
+    const int class = 7;
+    int items[2] = { [1] = class };
+    if (bool(value) = items[1])
+        return value;
+    for (; value = class; )
+        return value;
+    return value;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_eq!(index.symbols("run.h").unwrap().grammar(), Grammar::C);
+    for line in [8, 10, 11] {
+        assert_scoped(&index, header, line, "value", 4);
+    }
+    assert_scoped(&index, header, 9, "class", 5);
+}
+
+#[test]
+fn header_initializer_reaches_condition_and_else_inside_linkage_guard() {
+    let header = r#"#ifdef __cplusplus
+extern "C" {
+#endif
+inline int run(int value) {
+    if (int value = 7;
+        value < 0)
+        return 0;
+    else
+        return value;
+}
+#ifdef __cplusplus
+}
+#endif"#;
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    for line in [6, 9] {
+        assert_scoped(&index, header, line, "value", 5);
+    }
+}

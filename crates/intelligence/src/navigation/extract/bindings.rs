@@ -441,10 +441,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         pool: &mut Pool<'s>,
         out: &mut Symbols,
         write_key: bool,
-        query: Option<std::ops::Range<u32>>,
+        binding_scope: Option<std::ops::Range<u32>>,
     ) -> Option<Definition> {
         use Kind::*;
-        let (i, mut kind) = query
+        let (i, mut kind) = binding_scope
             .as_ref()
             .map(|_| (self.ancestors.len() - 1, Variable))
             .or_else(|| self.declarator(n))
@@ -648,6 +648,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         let mut uncertain_from = u32::MAX;
         let pattern_scope = match (g, k) {
+            (Grammar::Cpp, _) if binding_scope.is_some() => {
+                Some((binding_scope?, 0..self.node.end_byte() as u32))
+            }
             (
                 Grammar::Java,
                 "instanceof_expression" | "type_pattern" | "record_pattern_component",
@@ -683,7 +686,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     .then(|| (self.csharp_local_scope(), 0..p.end_byte() as u32))
             }
             (Grammar::CSharp, _) if kind == Variable => {
-                let region = query.unwrap_or_else(|| self.csharp_local_scope());
+                let region = binding_scope.unwrap_or_else(|| self.csharp_local_scope());
                 Some((region, 0..self.node.end_byte() as u32))
             }
             (Grammar::Java, "resource") => {
