@@ -322,7 +322,10 @@ may normalize line endings on the clipboard. Soft wraps and the gutter add no te
 
 The green track beside the scrollbar marks changes and the amber track marks requested
 ranges. Their positions follow display rows across the file, with mark heights limited
-to 3–24 pixels for legibility. Both the marks and the next item's first page come from
+to 3–24 pixels for legibility. Clicking an amber mark targets its first row on the
+marked side, even on a shared line. Where amber marks overlap, clicking the overlap
+leaves the target in place. The green track still jumps to the change.
+Both the marks and the next item's first page come from
 the [viewer API](viewer-api.md). The explorer loads in pages after the file opens.
 
 In the gutter and margins:

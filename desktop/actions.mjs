@@ -583,3 +583,106 @@ export async function viewerWindows(browser, first, root, env, rvw, { agent, pat
     await second.close();
   }
 }
+
+// Click the painted range, including when the viewport overlays the canvas.
+async function amber(page) {
+  const canvas = page.locator(".marks canvas:not(.findMarks)");
+  const point = await canvas.evaluate((canvas) => {
+    const x = canvas.width - 5;
+    const pixels = canvas.getContext("2d").getImageData(x, 0, 1, canvas.height).data;
+    for (let y = canvas.height - 1; y >= 0; y--) {
+      const [r, g, b] = pixels.subarray(y * 4, y * 4 + 3);
+      if (r === 239 && g === 188 && b === 104) return { x, y: y - 1 };
+    }
+  });
+  assert.ok(point);
+  await page.locator(".marks").click({ position: point });
+}
+
+export async function checkedRanges(page, root, env, rvw, { agent }) {
+  const { repo, mcp } = tools(root, env, rvw);
+  const path = "selection-offset.txt";
+  const file = join(repo, path);
+  const earlier = readFileSync(file, "utf8").replace("stable 800", "total = net");
+  writeFileSync(file, earlier);
+  const { review_id, url } = agent("submit", {
+    repo,
+    base: "HEAD",
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  writeFileSync(file, `extra row\n${earlier.replace("total = net", "total = gross")}`);
+  agent("revise", {
+    review_id,
+    head: "WORKTREE",
+    items: [
+      {
+        path,
+        lines: [
+          [1, 1],
+          [701, 701],
+        ],
+        base_lines: [[700, 700]],
+      },
+    ],
+  });
+  const press = (key) => page.keyboard.press(key);
+  const ready = reported(page, "extra row");
+  await page.goto(url);
+  await ready;
+  const { view } = agent("context", { review_id });
+  const destination = { review_id, view };
+  // The last amber mark covers two sides of the same row.
+  await report(page, () => amber(page));
+  assert.equal(agent("context", destination).target.text, "extra row");
+  for (const [layout, compare, side, line, quote] of [
+    ["Split", 1, "base", 800, "total = net"],
+    ["Split", "base", "head", 801, "total = gross"],
+    ["Unified", "base", "base", 700, "stable 700"],
+    ["Unified", 1, "head", 721, "stable 720"],
+  ]) {
+    const body = `${layout} ${compare} ${side}`;
+    await page.getByRole("button", { name: layout, exact: true }).click();
+    const lines = [line, line];
+    const shown = reported(page, quote);
+    const result = mcp("show", {
+      ...destination,
+      compare,
+      locations: [{ path, side, lines, quote }],
+    });
+    assert.equal(result.locations[0].status, "found");
+    await shown;
+    const end = reported(page, "stable 1000");
+    await press("End");
+    await end;
+    await report(
+      page,
+      () => amber(page),
+      (c) => c.target && c.target.text !== "stable 1000",
+    );
+    for (const c of [agent("context", destination), mcp("get_context", destination)]) {
+      assert.equal(c.snapshot.revision, 2);
+      assert.equal(c.snapshot.base_revision ?? "base", compare);
+      assert.deepEqual(c.target, { path, side, line, column: 1, text: quote }, body);
+    }
+    await press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(body);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+    const thread = agent("wait", { reviews: [review_id] }).events.find(
+      (e) => e.type === "thread.created" && e.thread.comments[0].body === body,
+    ).thread;
+    const previous = compare === 1 && side === "base";
+    assert.equal(thread.revision, previous ? 1 : 2);
+    assert.deepEqual(thread.original.data, {
+      path,
+      side: previous ? "head" : side,
+      lines,
+      columns: null,
+    });
+    assert.equal(thread.original.quote, quote);
+  }
+  agent("withdraw", { review_id });
+}

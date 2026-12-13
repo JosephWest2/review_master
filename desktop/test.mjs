@@ -14,7 +14,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
-import { viewerActions, viewerComparison, viewerWindows } from "./actions.mjs";
+import { checkedRanges, viewerActions, viewerComparison, viewerWindows } from "./actions.mjs";
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
@@ -362,6 +362,7 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
   await exploration(tab, root, env, rvw, pairBrowser, submission);
   await viewerComparison(tab, root, env, rvw, submission);
+  await checkedRanges(tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
   const before = sessions().length;
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative

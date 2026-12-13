@@ -74,14 +74,17 @@ export function renderCode(
     : "jump";
   let nameTarget = false;
   let origin: typeof pointer;
-  const rail = strip(marks, page, jump);
+  function stripJump(row: number, side?: Side) {
+    jump(row, side, side ? "marker" : undefined);
+  }
+  const rail = strip(marks, page, stripJump);
   const find = findLayer(marks, rows, lines);
   const markers = markerLayer(
     marks,
     rows,
     lines,
     split,
-    (row, side) => jump(row, side, "marker"),
+    stripJump,
     options.fail,
     signal,
   );
