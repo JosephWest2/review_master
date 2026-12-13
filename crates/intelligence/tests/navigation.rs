@@ -1929,6 +1929,51 @@ fn documentation_across_exported_functions() {
 }
 
 #[test]
+fn documentation_on_each_javascript_variable() {
+    for path in ["x.ts", "x.tsx", "x.js", "x.jsx"] {
+        for keyword in ["const", "let", "var"] {
+            for export in ["", "export "] {
+                let source = format!(
+                    "/** Before tax. */\n{export}{keyword} subtotal = 5,\n  /** With tax. */\n  price = subtotal + 1,\n  // In cents.\n  cents = price * 100;\nconst bill = [subtotal, price, cents];"
+                );
+                let mut index = Index::default();
+                add(&mut index, path, &source, false);
+                for (name, line, doc) in [
+                    ("subtotal", 2, "Before tax."),
+                    ("price", 4, "With tax."),
+                    ("cents", 6, "In cents."),
+                ] {
+                    let Answer::Jump { target, .. } = lookup(&index, path, &source, name) else {
+                        panic!("unresolved {name} in {path} {source}");
+                    };
+                    assert_eq!(target.span.line, line);
+                    assert_eq!(target.documentation, Some(doc), "{name} in {path} {source}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn documentation_stops_at_a_javascript_variable_separator() {
+    for path in ["x.ts", "x.tsx", "x.js", "x.jsx"] {
+        for (prefix, expected) in [
+            ("let first = 1,", None),
+            ("export const first = 1,\n\n", None),
+            ("var first = 1,\n// Detached.\n\n", None),
+            ("const first = 1, // trailing\n", None),
+            ("let first = 1,\n// Second.\nsecond = 2,\n", None),
+            ("export const\n/** Nearest. */\n", Some("Nearest.")),
+            ("export const\n\n", None),
+            ("export const\n/* prettier-ignore */\n", Some("Outer.")),
+        ] {
+            let source = format!("/** Outer. */\n{prefix} read = 5;\nconst due = read;");
+            check_documentation(&[(path, &source, expected)]);
+        }
+    }
+}
+
+#[test]
 fn documentation_between_exported_class_decorators() {
     for path in ["x.ts", "x.tsx", "x.js", "x.jsx"] {
         for (gap, expected) in [

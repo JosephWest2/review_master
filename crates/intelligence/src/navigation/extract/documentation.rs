@@ -479,6 +479,11 @@ impl Site<'_, '_, '_> {
         {
             return Some(text);
         }
+        // Walk back from the individual variable. The first can reach the
+        // statement's comment through its keyword. A comma stops the rest.
+        let declarator = (node.kind() == "variable_declarator"
+            && resolve::family(self.grammar) == Grammar::Typescript)
+            .then_some(node);
         let mut export = None;
         for edge in self.ancestors[..i].iter().rev() {
             // Start inside the export. Comments, gaps and decorators can
@@ -517,7 +522,7 @@ impl Site<'_, '_, '_> {
             node = edge.node;
         }
         let root = export.unwrap_or(node);
-        node = declaration_start(node)?;
+        node = declaration_start(declarator.unwrap_or(node))?;
         // The C++ retry blanks the typedef keyword. Check adjacency in the
         // saved source and skip any comments inside that declaration.
         let mut typedef = self
@@ -540,7 +545,8 @@ impl Site<'_, '_, '_> {
                 continue;
             }
             let in_export = export.is_some() && node.parent() == export;
-            let prev = if in_export {
+            let in_declaration = declarator.is_some() && node != root;
+            let prev = if in_export || in_declaration {
                 node.prev_sibling()
             } else {
                 node.prev_named_sibling()
@@ -572,14 +578,15 @@ impl Site<'_, '_, '_> {
                         .is_some_and(|p| p.kind() == "template_declaration");
             // With a newline before the first decorator, the JS grammars
             // can parse a bare export as a separate expression statement.
-            let export_keyword = in_export && matches!(prev.kind(), "export" | "default")
+            let keyword = in_export && matches!(prev.kind(), "export" | "default")
+                || in_declaration && matches!(prev.kind(), "const" | "let" | "var" | "declare")
                 || prev.kind() == "expression_statement"
                     && node == root
                     && root.kind() == "class_declaration"
                     && root.child(0).is_some_and(|n| n.kind() == "decorator")
                     && &source[prev.byte_range()] == "export";
             if !template_header
-                && !export_keyword
+                && !keyword
                 && !annotation(prev)
                 && !matches!(
                     prev.kind(),
@@ -603,7 +610,7 @@ impl Site<'_, '_, '_> {
             if gap.matches('\n').count() > 1 || !gap.trim().is_empty() {
                 break;
             }
-            if template_header || export_keyword {
+            if template_header || keyword {
                 if !lines.is_empty() {
                     break;
                 }

@@ -398,6 +398,9 @@ comment ends the search, even between decorators or attributes. A comment
 below a decorator or C++ attribute takes precedence over one above it,
 including inside a template.
 
+- In JavaScript and TypeScript, a comment above a `const`, `let` or `var`
+  statement describes the first variable. Each later variable can have
+  its own leading comment after the comma.
 - Each member of a Go `const`, `var` or `type` group gets only its own
   leading comments. The group description belongs to the group.
 - Python comments must line up with the declaration, including comments
