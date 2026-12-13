@@ -971,3 +971,86 @@ static class Helpers {
         &[&[("App.cs", 2), ("App.cs", 10)]],
     );
 }
+
+#[test]
+fn implicit_accessor_value_shadows_members_across_spellings() {
+    for (member, incoming) in [
+        ("value", "@value"),
+        ("@value", "value"),
+        ("value", r"v\u0061lue"),
+    ] {
+        let app = format!(
+            r#"class Settings {{
+    string {member};
+    string Current {{
+        get => §{incoming};
+        set => this.§value = §{incoming};
+    }}
+    string Initial {{ init {{ this.§@value = §{incoming}; }} }}
+    string this[int i] {{ set => this.value = §{incoming}; }}
+    string Change(string value) => §{incoming};
+    string Existing() => §{incoming};
+}}"#
+        );
+        let field = &[("App.cs", 2)][..];
+        check(
+            &app,
+            &[],
+            &[field, field, &[], field, &[], &[], &[("App.cs", 9)], field],
+        );
+    }
+    check(
+        "class Settings {
+    string value;
+    string Current {
+        set {
+            System.Func<string,string> f = (string @value) => §value;
+            this.§value = f(§@value);
+        }
+    }
+}",
+        &[],
+        &[&[("App.cs", 5)], &[("App.cs", 2)], &[]],
+    );
+    check(
+        "class Events {
+    System.Action @value;
+    event System.Action Changed {
+        add { this.§value += §@value; }
+        remove => this.§@value -= §value;
+    }
+}",
+        &[],
+        &[&[("App.cs", 2)], &[], &[("App.cs", 2)], &[]],
+    );
+}
+
+#[test]
+fn backing_field_keyword_depends_on_source_spelling_and_property_body() {
+    check(
+        r#"class Settings {
+    string @field;
+    string Current {
+        get => §field;
+        set => §field = value;
+    }
+    string Other => §field;
+    string Explicit => §@field;
+    string Qualified => this.§field;
+    string Existing() => §field;
+    string Local { get { string @field = ""; return §@field; } }
+    string Escaped => §f\u0069eld;
+}"#,
+        &[],
+        &[
+            &[],
+            &[],
+            &[],
+            &[("App.cs", 2)],
+            &[("App.cs", 2)],
+            &[("App.cs", 2)],
+            &[("App.cs", 11)],
+            &[("App.cs", 2)],
+        ],
+    );
+}

@@ -466,6 +466,13 @@ lookup reaches `Domain`. A `using` above the namespace comes after both. A quali
 name follows its namespace, type or alias one segment at a time. If a qualifier is
 unclear, navigation offers matching names instead of jumping on the last name alone.
 
+Inside a C# setter, `init` or event accessor, the incoming `value` parameter
+has no declaration to jump to, even when spelled `@value`. The same holds
+for bare `field` in a property body, where C# 14 can supply a backing field.
+An explicit inner parameter can shadow `value`. A getter can still read a
+member named `value`, and `this.value`, `this.field` and `@field` keep their
+ordinary lookup rules.
+
 For `using static`, a jump needs a public static member, public constant, enum
 member or public nested type. Extension methods do not supply a bare call. If
 the import matches a name but the declaration does not establish eligibility,

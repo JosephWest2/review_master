@@ -205,6 +205,12 @@ impl Grammar {
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);
                         n.definition = true;
+                    } else if self == Grammar::CSharp
+                        && n.receiver.is_none()
+                        && n.role != Role::Type
+                        && site.implicit_accessor(&n.name, token)
+                    {
+                        out.csharp.implicit_accessors.push(n.byte);
                     }
                     out.names.push(n);
                 }
@@ -615,6 +621,36 @@ struct Site<'a, 't, 's> {
     grammar: Grammar,
 }
 impl<'t, 's> Site<'_, 't, 's> {
+    // "value" is an ordinary parameter name, including its escaped spellings.
+    // Only literal "field" can be the contextual backing-field keyword.
+    fn implicit_accessor(&self, name: &str, token: &str) -> bool {
+        if name != "value" && token != "field" {
+            return false;
+        }
+        for pair in self.ancestors.windows(2).rev() {
+            let parent = pair[0].node;
+            let child = &pair[1];
+            match parent.kind() {
+                "accessor_declaration" if child.field != "body" => return false,
+                "accessor_declaration" if name == "value" => {
+                    return matches!(
+                        field_text(parent, "name", self.source),
+                        Some("set" | "init" | "add" | "remove")
+                    );
+                }
+                "property_declaration" => {
+                    return token == "field"
+                        && matches!(
+                            child.node.kind(),
+                            "accessor_list" | "arrow_expression_clause"
+                        );
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     // A method body and its defaults bind this. Computed keys run in the
     // surrounding context, as do arrows. Object methods, ordinary functions
     // and class expressions give no evidence for a class declaration.

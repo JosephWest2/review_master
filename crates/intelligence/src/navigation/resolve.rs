@@ -325,8 +325,21 @@ impl Index {
             let latest = scoped.last()?.1.hidden.end;
             scoped.retain(|(_, d)| d.hidden.end == latest);
         }
-        if g == CSharp && scoped.is_empty() {
-            return self.csharp_definitions(f, n);
+        if g == CSharp {
+            // An inner parameter can shadow value. Otherwise the implicit
+            // binding has no declaration span and hides same-named members.
+            if (name == "field" || name == "value" && scoped.is_empty())
+                && f.symbols
+                    .csharp
+                    .implicit_accessors
+                    .binary_search(&n.byte)
+                    .is_ok()
+            {
+                return Some(Answer::None);
+            }
+            if scoped.is_empty() {
+                return self.csharp_definitions(f, n);
+            }
         }
         let shared = matches!(g, Go | Java | Php);
         if family(g) == Typescript

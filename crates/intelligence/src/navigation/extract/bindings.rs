@@ -291,7 +291,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 break;
             }
             let block = e.node.kind();
-            if function(block) {
+            if function(block) || g == Grammar::CSharp && block == "accessor_declaration" {
                 inside_fn = true;
                 if !scoped
                     || matches!(kind, Parameter | Label)

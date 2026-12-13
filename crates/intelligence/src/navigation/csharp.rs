@@ -141,6 +141,8 @@ pub(super) struct Facts {
     methods: HashMap<u32, Method>,
     this_calls: HashMap<u32, u32>,
     derived: Vec<u32>,
+    // Uses of implicit accessor bindings in source order.
+    pub(super) implicit_accessors: Vec<u32>,
     // Name offsets of members eligible for using static.
     static_imports: HashSet<u32>,
 }
@@ -270,7 +272,7 @@ impl Facts {
     pub fn estimated_bytes(&self) -> usize {
         (self.arities.capacity() + self.static_imports.capacity() + self.this_calls.capacity()) * 16
             + self.methods.capacity() * 24
-            + self.derived.capacity() * 4
+            + (self.derived.capacity() + self.implicit_accessors.capacity()) * 4
             + self.directives.len() * 24
             + self
                 .scopes
