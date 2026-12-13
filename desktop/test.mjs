@@ -205,18 +205,39 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await page.waitForURL(`${origin}/r/rv_1`);
   phase("desktop directory");
   await checkHandoff(t, page, window, async (state) => {
+    // Layout and focus can precede the first frame, when Chromium can still
+    // drop input. Tag the actual text before paint, as in measure.mjs.
+    const timing = await page.addInitScript(() => {
+      new MutationObserver(() => {
+        document
+          .querySelector(".source, .launcher .queue h2")
+          ?.setAttribute("elementtiming", "handoff");
+      }).observe(document, { childList: true, subtree: true });
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.identifier === "handoff" && entry.renderTime > 0) {
+            entry.element?.setAttribute("data-presented", "");
+          }
+        }
+      }).observe({ type: "element" });
+    });
     assert.match(cli("."), /window/);
     await page.waitForURL((url) => url.hash.startsWith("#explore="));
-    await page.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
+    state.directoryLoaded = true;
+    await page
+      .locator(".source[data-presented]")
+      .filter({ hasText: /^Plain directory$/ })
+      .waitFor();
     await checkWindow();
     phase("queue focus");
     assert.match(cli("open"), /window/);
     await page.waitForURL(`${origin}/`);
-    await page.locator(".launcher .queue").waitFor();
+    state.queueLoaded = true;
+    await page.locator(".launcher .queue:has(h2[data-presented])").waitFor();
+    await timing.dispose();
     await checkWindow();
 
-    // A click waits for stable animation frames and can itself give the window
-    // focus. Check the focus from the handoff even when Xvfb stalls frames.
+    // Check the focus from the handoff without clicking to give it focus.
     await page.waitForFunction(
       () => document.visibilityState === "visible" && document.hasFocus(),
       undefined,
@@ -458,6 +479,10 @@ async function checkHandoff(t, page, window, run) {
             workspace: !!document.querySelector(".workspace"),
             messages: document.querySelectorAll(".messages > *").length,
             sources: document.querySelectorAll(".source").length,
+            expectedSource: document.querySelector(".source")?.textContent === "Plain directory",
+            presented: document
+              .querySelector('[elementtiming="handoff"]')
+              ?.hasAttribute("data-presented"),
           })),
         ),
       ]),
