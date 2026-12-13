@@ -460,7 +460,13 @@ impl<'a> Aliases<'a> {
         }
     }
 
-    pub(super) fn record(&mut self, token: Node<'_>, parents: &[Node<'_>], source: &'a str) {
+    pub(super) fn record(
+        &mut self,
+        token: Node<'_>,
+        parents: &[Node<'_>],
+        source: &'a str,
+        typedefs: &HashSet<usize>,
+    ) {
         if matches!(token.kind(), "{" | ":" | "::") && parents.len() <= 256 {
             self.record_owner(token, parents, source);
             return;
@@ -588,7 +594,10 @@ impl<'a> Aliases<'a> {
             "alias_declaration" if decl.child_by_field_name("name") == Some(token) => {
                 Binding::Direct(Evidence::Type)
             }
-            "type_definition" if decl.child_by_field_name("type") != Some(token) => {
+            "type_definition" | "declaration" | "field_declaration"
+                if (decl.kind() == "type_definition" || typedefs.contains(&decl.start_byte()))
+                    && decl.child_by_field_name("type") != Some(token) =>
+            {
                 Binding::Direct(Evidence::Type)
             }
             "using_declaration"

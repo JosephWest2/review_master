@@ -1871,3 +1871,92 @@ int detail::run(int *value) {{
         assert_scoped(&index, &source, 8, "value", 3);
     }
 }
+
+#[test]
+fn member_typedef_parameters_shadow_fields_only_in_their_own_declarator() {
+    for (container, name) in [("struct", "(*F)"), ("class", "F"), ("struct", "(&F)")] {
+        for (ty, suffix) in [
+            ("auto", "-> decltype(value)"),
+            ("int", "noexcept(sizeof(value) == sizeof(int))"),
+            (
+                "auto",
+                "noexcept(sizeof(value) == sizeof(int)) -> decltype(value)",
+            ),
+        ] {
+            let source = format!(
+                "{container} Reader {{
+    long value;
+    typedef {ty} {name}(int value)
+        {suffix};
+    long read(){{return value;}}
+    using Alias = F;
+}};"
+            );
+            let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+            for (pos, _) in suffix.match_indices("value") {
+                let answer = index.lookup("run.h", 4, 9 + pos as u32);
+                let Answer::Jump {
+                    target,
+                    badge: Badge::Scoped,
+                } = &answer
+                else {
+                    panic!("{source}: {answer:?}");
+                };
+                assert_eq!(target.span.line, 3, "{source}: {target:?}");
+                assert_eq!(
+                    target.span.columns[0],
+                    source.lines().nth(2).unwrap().find("value").unwrap() as u32 + 1
+                );
+            }
+            assert_scoped(&index, &source, 5, "value", 2);
+            let answer = index.lookup("run.h", 6, 19);
+            let Answer::Jump { target, .. } = &answer else {
+                panic!("{source}: {answer:?}")
+            };
+            assert_eq!(target.span.line, 3);
+            assert_eq!(target.kind, Some(rvw_intelligence::navigation::Kind::Type));
+        }
+    }
+}
+
+#[test]
+fn nested_callback_typedefs_keep_separate_parameters_and_aliases() {
+    let source = "class Outer {
+    struct Reader {
+        long value;
+        typedef auto (*F)(short value,
+            auto (*child)(int value)
+                -> decltype(value))
+            noexcept(sizeof(value) == sizeof(short))
+            -> decltype(value);
+        F callback;
+        long read(){return value;}
+    };
+};";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (line, target) in [(6, 5), (7, 4), (8, 4), (10, 3)] {
+        assert_scoped(&index, source, line, "value", target);
+    }
+    assert_scoped(&index, source, 9, "F", 4);
+}
+
+#[test]
+fn unverified_typedef_suffix_does_not_introduce_a_parameter() {
+    let source = "struct Reader {
+    long value;
+    typedef auto (*Bad)(int value)
+        noexcept(sizeof(value) == ) -> decltype(value);
+    typedef auto (*Good)(int value)
+        -> decltype(value);
+    long read(){return value;}
+    Good callback;
+};";
+    let (index, _) = build(&[("run.h", source.as_bytes())], Budgets::default());
+    for (pos, _) in source.lines().nth(3).unwrap().match_indices("value") {
+        let answer = index.lookup("run.h", 4, pos as u32 + 1);
+        assert!(!matches!(answer, Answer::Jump { .. }), "{answer:?}");
+    }
+    assert_scoped(&index, source, 6, "value", 5);
+    assert_scoped(&index, source, 7, "value", 2);
+    assert_scoped(&index, source, 8, "Good", 5);
+}

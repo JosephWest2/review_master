@@ -511,9 +511,12 @@ the `noexcept` expression and the trailing return type. In a function
 returning a function pointer, the returned type can also use those
 names. A callback's own parameters go out of scope at the end of its
 declarator.
-If the parser cuts a `typedef` short, the reader checks the same
-declaration without `typedef` to find that boundary. It keeps the type
-alias and every source position from the original parse.
+If the parser cuts a callback `typedef` short, navigation reads the
+declaration again without `typedef`, including inside a class or struct.
+When the declaration and parameter list line up, the second parse supplies
+both definitions and uses. The name still declares a type alias and all
+source positions stay the same. Navigation omits an unverified suffix so
+a use in `noexcept` cannot be mistaken for a new parameter.
 In `template<int (*F)(int Number)>`, the body can use
 `F`, while the callback's `Number` leaves an outer type of that name
 visible. If `api` in `using api::Number` is itself

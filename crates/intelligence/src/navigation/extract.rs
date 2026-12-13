@@ -49,70 +49,6 @@ fn cpp_prototype<'t>(mut outer: impl Iterator<Item = Node<'t>>) -> Option<Node<'
     Some(prototype)
 }
 
-// The C++ grammar can end a typedef at ')' and parse its noexcept or
-// trailing return type as a separate statement. Read just the scope end
-// from a normal declaration with the same offsets. Keep the original
-// tree for the alias, its uses and all other declarations.
-fn cpp_typedef_ends(
-    source: &str,
-    tree: &Tree,
-    deadline: Instant,
-) -> Result<HashMap<std::ops::Range<u32>, u32>, Limit> {
-    let mut ends = HashMap::new();
-    if !tree.root_node().has_error()
-        || !source.contains("typedef")
-        || !(source.contains("noexcept") || source.contains("->"))
-    {
-        return Ok(ends);
-    }
-    let mut edited = None;
-    let mut broken = HashSet::new();
-    cpp_tokens(tree, deadline, |token, parents| {
-        if token.kind() == "typedef"
-            && let Some(decl) = parents.last()
-            && decl.kind() == "type_definition"
-            && decl.has_error()
-        {
-            let text = edited.get_or_insert_with(|| source.to_owned());
-            text.replace_range(token.byte_range(), "       ");
-        }
-        if token.kind() == ")"
-            && let [outer @ .., decl, params] = parents
-            && params.kind() == "parameter_list"
-            && decl.kind() == "function_declarator"
-            && decl.end_byte() == params.end_byte()
-            && outer
-                .iter()
-                .rev()
-                .take(2)
-                .any(|p| p.kind() == "type_definition" && p.has_error())
-        {
-            broken.insert(range(*params));
-        }
-    })?;
-    if let Some(text) = edited
-        && !broken.is_empty()
-    {
-        let parsed = Grammar::Cpp.parse(&text, deadline)?;
-        cpp_tokens(&parsed, deadline, |token, parents| {
-            if token.kind() == ")"
-                && let [.., statement, decl, params] = parents
-                && params.kind() == "parameter_list"
-                && decl.kind() == "function_declarator"
-                && statement.kind() == "declaration"
-                && !statement.has_error()
-                && decl.end_byte() > params.end_byte()
-            {
-                let original = range(*params);
-                if broken.contains(&original) {
-                    ends.insert(original, range(*decl).end);
-                }
-            }
-        })?;
-    }
-    Ok(ends)
-}
-
 // The C++ grammar only accepts '=' in an init-capture. On a broken parse,
 // try [x(expr)] and [x{expr}] as [x=expr ], keeping every source offset.
 // Inside braces even [&x=expr] can parse as a subscript designator. The
@@ -303,7 +239,7 @@ impl Grammar {
         // Prefer a clean alternative to C error recovery, even for a
         // condition declaration with no brackets or namespace keywords.
         let clean_cpp = !tree.root_node().has_error();
-        if !bindings.typedef_ends.is_empty()
+        if !bindings.typedefs.is_empty()
             || !bindings.loops.is_empty()
             || !bindings.uncertain.is_empty()
             || c.as_ref().is_some_and(|t| t.root_node().has_error()) && clean_cpp
@@ -444,6 +380,7 @@ impl Grammar {
                 field,
                 node,
                 grammar: self,
+                typedefs: &conditions.typedefs,
             };
             if js {
                 if kind == "class_heritage"
@@ -574,11 +511,6 @@ impl Grammar {
                         }
                         if conditions.uncertain.contains(&n.byte) {
                             def.uncertain_from = n.byte;
-                        }
-                        if def.kind == Kind::Parameter
-                            && let Some(end) = conditions.typedef_ends.get(&def.scope)
-                        {
-                            def.scope.end = *end;
                         }
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);
@@ -1726,6 +1658,7 @@ struct Site<'a, 't, 's> {
     field: &'static str,
     node: Node<'t>,
     grammar: Grammar,
+    typedefs: &'a HashSet<usize>,
 }
 impl<'t, 's> Site<'_, 't, 's> {
     // "value" is an ordinary parameter name, including its escaped spellings.

@@ -62,7 +62,8 @@ fn declarator_name(mut node: Node<'_>) -> Option<Node<'_>> {
 pub(super) struct Bindings {
     pub loops: HashMap<usize, u32>,
     pub uncertain: HashSet<u32>,
-    pub typedef_ends: HashMap<std::ops::Range<u32>, u32>,
+    // Statement starts in the retry where the typedef keyword was blanked.
+    pub typedefs: HashSet<usize>,
 }
 
 // T(*x) = p can be a call returning an lvalue, and T *(x){p} can
@@ -148,10 +149,120 @@ fn recover_conditions(
     tree: &Tree,
     deadline: Instant,
 ) -> Result<(Option<Tree>, Bindings), Limit> {
-    let mut bindings = Bindings {
-        typedef_ends: cpp_typedef_ends(source, tree, deadline)?,
-        ..Default::default()
-    };
+    let mut bindings = Bindings::default();
+    if tree.root_node().has_error()
+        && source.contains("typedef")
+        && (source.contains("noexcept") || source.contains("->"))
+        && let Some((text, parsed)) = callback_typedefs(source, tree, deadline, &mut bindings)?
+    {
+        let (recovered, bindings) = conditions(&text, &parsed, deadline, bindings)?;
+        return Ok((Some(recovered.unwrap_or(parsed)), bindings));
+    }
+    conditions(source, tree, deadline, bindings)
+}
+
+// A typedef can end at ')' in the C++ grammar. Its suffix may even
+// parse as a second function declaring a parameter inside sizeof.
+// Retry all such declarations together, keeping byte positions intact.
+fn callback_typedefs(
+    source: &str,
+    tree: &Tree,
+    deadline: Instant,
+    bindings: &mut Bindings,
+) -> Result<Option<(String, Tree)>, Limit> {
+    struct Candidate {
+        keyword: std::ops::Range<usize>,
+        first: usize,
+        suffix: std::ops::Range<usize>,
+    }
+    let mut pending = None;
+    let mut broken = HashMap::new();
+    let mut keyword = None;
+    let mut start = None;
+    let mut suffix = None;
+    cpp_tokens(tree, deadline, |token, parents| {
+        if let Some(pos) = keyword.take() {
+            start = Some((pos, token.start_byte()));
+        }
+        if token.kind() == "typedef" {
+            keyword = Some(token.byte_range());
+        }
+        if let Some((params, keyword, first)) = pending.take()
+            && matches!(&source[token.byte_range()], "noexcept" | "->")
+        {
+            suffix = Some((params, keyword, first, token.start_byte()));
+        }
+        if token.kind() == ";"
+            && let Some((params, keyword, first, from)) = suffix.take()
+        {
+            broken.insert(
+                params,
+                Candidate {
+                    keyword,
+                    first,
+                    suffix: from..token.start_byte(),
+                },
+            );
+        }
+        if token.kind() == ")"
+            && let [outer @ .., decl, params] = parents
+            && params.kind() == "parameter_list"
+            && decl.kind() == "function_declarator"
+            && decl.end_byte() == params.end_byte()
+            && let Some(def) = outer
+                .iter()
+                .rev()
+                .take(2)
+                .find(|p| p.kind() == "type_definition" && p.has_error())
+            && let Some((pos, first)) = &start
+            && pos.start == def.start_byte()
+        {
+            pending = Some((range(*params), pos.clone(), *first));
+        }
+    })?;
+    if broken.is_empty() {
+        return Ok(None);
+    }
+    let mut text = source.to_owned();
+    for candidate in broken.values() {
+        text.replace_range(candidate.keyword.clone(), "       ");
+    }
+    let parsed = Grammar::Cpp.parse(&text, deadline)?;
+    cpp_tokens(&parsed, deadline, |token, parents| {
+        if token.kind() == ")"
+            && let [.., statement, decl, params] = parents
+            && params.kind() == "parameter_list"
+            && decl.kind() == "function_declarator"
+            && matches!(statement.kind(), "declaration" | "field_declaration")
+            && !statement.has_error()
+            && decl.end_byte() > params.end_byte()
+            && let Some(candidate) = broken.get(&range(*params))
+            && candidate.first == statement.start_byte()
+        {
+            bindings.typedefs.insert(candidate.first);
+            broken.remove(&range(*params));
+        }
+    })?;
+    if broken.is_empty() {
+        return Ok(Some((text, parsed)));
+    }
+    // Keep the alias but omit an unverified suffix from navigation.
+    let mut bytes = text.into_bytes();
+    for candidate in broken.into_values() {
+        bytes[candidate.keyword].copy_from_slice(b"typedef");
+        blank(&mut bytes[candidate.suffix]);
+    }
+    let text = String::from_utf8(bytes).unwrap();
+    let parsed = Grammar::Cpp.parse(&text, deadline)?;
+    Ok(Some((text, parsed)))
+}
+
+fn conditions(
+    source: &str,
+    tree: &Tree,
+    deadline: Instant,
+    mut bindings: Bindings,
+) -> Result<(Option<Tree>, Bindings), Limit> {
     let fallback = || cpp_direct_captures(source, tree, deadline);
     if !source.contains(['=', '*', '&']) && !source.contains("for") {
         return Ok((fallback()?, bindings));
@@ -165,7 +276,7 @@ fn recover_conditions(
         let pos = token.start_byte();
         let kind = token.kind();
         let (prev, start) = previous;
-        aliases.record(token, parents, source);
+        aliases.record(token, parents, source, &bindings.typedefs);
         if let Some(Some(header)) = stack.last_mut() {
             // Both grammars can parse `Node *node = next` as arithmetic
             // without an error. Probe a possible initializer between the

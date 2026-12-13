@@ -280,6 +280,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | "enum_member_declaration",
                 "name",
             ) => Constant,
+            ("declaration" | "field_declaration", "declarator")
+                if self.typedefs.contains(&p.start_byte()) =>
+            {
+                Type
+            }
             ("field_declaration", "name" | "declarator")
             | (
                 "property_declaration"
