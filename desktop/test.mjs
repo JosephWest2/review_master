@@ -14,7 +14,13 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
-import { checkedRanges, viewerActions, viewerComparison, viewerWindows } from "./actions.mjs";
+import {
+  checkedRanges,
+  openingShow,
+  viewerActions,
+  viewerComparison,
+  viewerWindows,
+} from "./actions.mjs";
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
@@ -388,6 +394,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await tab.waitForURL((url) => url.hash.startsWith("#explore="));
   await viewerActions(tab, root, env, rvw, submission, t, true);
   await viewerWindows(browser, tab, root, env, rvw, submission);
+  await openingShow(browser, root, env, rvw, submission);
   const browserStart = performance.now();
   await tab.goto(review);
   await tab.locator("#root > *").first().waitFor();

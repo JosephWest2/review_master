@@ -282,13 +282,14 @@ export function App() {
         true,
       );
   }
-  function move(next: Place, replace = false, focus = true) {
-    navigation++;
-    if (!replace) {
+  function move(next: Place, initial = false) {
+    // Filling in the explorer's default file must not cancel a pending open.
+    if (!initial) {
+      navigation++;
       save();
       dismissSidebar();
     }
-    focusNext = focus;
+    focusNext = !initial;
     batch(() => {
       setExpanded(false);
       setRendered(undefined);
@@ -296,7 +297,7 @@ export function App() {
       setReady(false);
       setPlace(next);
     });
-    remember(next, replace);
+    remember(next, initial);
   }
   function go(item: Item) {
     move(itemPlace(snapshot(), item));
@@ -613,7 +614,7 @@ export function App() {
   );
   const session = agents(
     snapshot,
-    path,
+    () => place()?.target,
     () => current()?.note,
     viewer,
     explorer,
@@ -1090,7 +1091,7 @@ export function App() {
                   }}
                   first={(path) => {
                     if (!place()?.target)
-                      move({ ...snapshot(), target: { path } }, true, false);
+                      move({ ...snapshot(), target: { path } }, true);
                   }}
                 />
               </aside>

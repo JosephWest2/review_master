@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -516,6 +516,93 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
     });
   }
   agent("withdraw", { review_id });
+}
+
+// A show can open a window before the explorer has chosen its default file.
+export async function openingShow(browser, root, env, rvw, { agent }) {
+  const { mcp } = tools(root, env, rvw);
+  for (const order of ["tree first", "open first", "reader click"]) {
+    const repo = join(root, order);
+    mkdirSync(repo);
+    writeFileSync(join(repo, "a.txt"), "Default file\n");
+    writeFileSync(join(repo, "z.txt"), "First line\nChecked line\n");
+    const location = { path: "z.txt", lines: [2, 2], quote: "Checked line", reason: "Read Z" };
+    const files = { include: "txt$" };
+    const show = order === "open first" ? mcp : agent;
+    const result = show("show", { repo, locations: [location], files });
+    assert.equal(result.opening, true);
+    assert.equal(result.locations[0].status, "found");
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const tree = Promise.withResolvers();
+    const open = Promise.withResolvers();
+    let delivered = false;
+    try {
+      // Let startup load the snapshot. Hold only the open caused by the delivered show.
+      await page.route("**/owner/events", async (route) => {
+        if (delivered) return route.continue();
+        const response = await route.fetch();
+        delivered = !!(await response.json()).show;
+        await route.fulfill({ response });
+      });
+      await page.route("**/owner/file_tree", async (route) => {
+        await tree.promise;
+        await route.continue();
+      });
+      await page.route("**/owner/get_exploration", async (route) => {
+        if (delivered) await open.promise;
+        await route.continue();
+      });
+      const file = readFileSync(join(env.HOME, "launch"), "utf8");
+      await Promise.all([
+        page.waitForRequest((r) => delivered && r.url().endsWith("/owner/get_exploration")),
+        page.goto(pathToFileURL(file).href, { waitUntil: "commit" }),
+      ]);
+      const manual = order === "reader click";
+      if (order !== "open first") {
+        tree.resolve();
+        await page.getByRole("treeitem", { name: "z.txt" }).waitFor();
+        if (manual) {
+          // Even a click on the requested path supersedes the checked jump.
+          await page.getByRole("treeitem", { name: "z.txt" }).click();
+          await page.locator(".row.active").filter({ hasText: "First line" }).waitFor();
+        }
+      }
+      const settled = page.waitForResponse((r) => {
+        if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+        const { ack, context } = r.request().postDataJSON();
+        return ack > 0 && !!context.target;
+      });
+      open.resolve();
+      const response = await settled;
+      assert.equal(response.request().postDataJSON().context.file, location.path, order);
+      tree.resolve();
+      await page.locator('.file.current[data-path="z.txt"]').waitFor();
+      const text = manual ? "First line" : location.quote;
+      const target = { repo, view: result.view };
+      for (const c of [agent("context", target), mcp("get_context", target)]) {
+        assert.equal(c.file, location.path, order);
+        assert.deepEqual(c.target, {
+          path: location.path,
+          side: "head",
+          line: manual ? 1 : 2,
+          column: 1,
+          text,
+        });
+        assert.deepEqual(c.files, manual ? {} : files);
+      }
+      await page.locator(".row.active").filter({ hasText: text }).waitFor();
+      assert.equal(
+        await page.locator(".agentBanner").getByText(location.reason).count(),
+        manual ? 0 : 1,
+      );
+      assert.equal(await page.locator(".code .range").count(), manual ? 0 : 1);
+    } finally {
+      tree.resolve();
+      open.resolve();
+      await page.close();
+    }
+  }
 }
 
 // Start a second, independently paired browser. Drop a response carrying a

@@ -623,8 +623,11 @@ A call can include `view` (`--view`) to keep using the same window. A closed han
 outside the requested repository or review gives an error. A call without a handle opens a
 matching window if necessary. The result then has `opening: true` and a handle that works
 while the window loads. The file and pointer details arrive when the window reports them.
-The daemon keeps shows in order until the window acknowledges them. A brief disconnect
-can resume on the same handle. Leaving the snapshot discards undelivered moves for it.
+The daemon keeps shows in order until the window acknowledges them. A new window can show
+the first file while a checked location loads. If you choose a file during that time, the
+viewer keeps your choice and skips the pending jump, its reason and its filters.
+A brief disconnect can resume on the same handle. Leaving the snapshot discards undelivered
+moves for it.
 
 For example, an agent can show a list of places in the window the owner has open.
 
