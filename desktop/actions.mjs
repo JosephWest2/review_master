@@ -518,15 +518,22 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   agent("withdraw", { review_id });
 }
 
+function openingFixture(root, order) {
+  const repo = join(root, order);
+  mkdirSync(repo);
+  writeFileSync(join(repo, "a.txt"), "Default file\n");
+  writeFileSync(join(repo, "mid.txt"), "Reader pick\n");
+  writeFileSync(join(repo, "z.txt"), "First line\nChecked line\n");
+  const location = { path: "z.txt", lines: [2, 2], quote: "Checked line", reason: "Read Z" };
+  return { repo, location };
+}
+
 // A show can open a window before the explorer has chosen its default file.
 export async function openingShow(browser, root, env, rvw, { agent }) {
   const { mcp } = tools(root, env, rvw);
+  await openingDelivery(browser, root, env, agent, mcp);
   for (const order of ["tree first", "open first", "reader click"]) {
-    const repo = join(root, order);
-    mkdirSync(repo);
-    writeFileSync(join(repo, "a.txt"), "Default file\n");
-    writeFileSync(join(repo, "z.txt"), "First line\nChecked line\n");
-    const location = { path: "z.txt", lines: [2, 2], quote: "Checked line", reason: "Read Z" };
+    const { repo, location } = openingFixture(root, order);
     const files = { include: "txt$" };
     const show = order === "open first" ? mcp : agent;
     const result = show("show", { repo, locations: [location], files });
@@ -600,6 +607,90 @@ export async function openingShow(browser, root, env, rvw, { agent }) {
     } finally {
       tree.resolve();
       open.resolve();
+      await page.close();
+    }
+  }
+}
+
+// Delay the command itself, before it can start loading the checked file.
+async function openingDelivery(browser, root, env, agent, mcp) {
+  for (const [order, choice] of [
+    ["held", "mid.txt"],
+    ["retry", "z.txt"],
+    ["retry default", null],
+    ["context first", "mid.txt"],
+  ]) {
+    const { repo, location } = openingFixture(root, order);
+    const files = { include: "^z" };
+    const contextFirst = order === "context first";
+    const result = contextFirst
+      ? mcp("get_context", { repo })
+      : agent("show", { repo, locations: [location], files });
+    assert.equal(result.opening, true);
+    const handle = { repo, view: result.view };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const release = Promise.withResolvers();
+    const acknowledged = (seq) =>
+      page.waitForResponse((r) => {
+        if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+        const { ack, context } = r.request().postDataJSON();
+        return ack === seq && !!context.target;
+      });
+    try {
+      let intercepted = false;
+      await page.route("**/owner/events", async (route) => {
+        if (intercepted) return route.continue();
+        const response = await route.fetch();
+        if ((await response.json()).show) {
+          intercepted = true;
+          await release.promise;
+          if (order.startsWith("retry")) return route.abort();
+        }
+        await route.fulfill({ response });
+      });
+      const file = readFileSync(join(env.HOME, "launch"), "utf8");
+      await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+      await page.locator(".row.active").filter({ hasText: "Default file" }).waitFor();
+      if (choice) {
+        const clicked = reported(page, choice === "z.txt" ? "First line" : "Reader pick");
+        await page.getByRole("treeitem", { name: choice, exact: true }).click();
+        await clicked;
+      }
+      const first = acknowledged(1);
+      // A window opened by get_context also receives sequence one, after the click.
+      if (contextFirst) mcp("show", { ...handle, locations: [location], files });
+      const cancelled = choice && !contextFirst;
+      const next = () => {
+        const complete = acknowledged(2);
+        mcp("show", {
+          ...handle,
+          locations: [{ ...location, reason: "Fresh request" }],
+          files: { exclude: "^a" },
+        });
+        return complete;
+      };
+      // Queue a second command behind a lost delivery, or send it after cancellation.
+      const queued = order === "retry" ? next() : undefined;
+      release.resolve();
+      const { context } = (await first).request().postDataJSON();
+      assert.equal(intercepted, true);
+      assert.equal(context.file, cancelled ? choice : location.path, order);
+      assert.equal(context.target.line, cancelled ? 1 : 2, order);
+      assert.deepEqual(context.files, cancelled ? {} : files);
+      if (cancelled) {
+        if (!queued) assert.equal(await page.locator(".agentBanner, .code .range").count(), 0);
+        await (queued ?? next());
+      }
+      const reason = cancelled ? "Fresh request" : location.reason;
+      await page.locator(".agentBanner").getByText(reason).waitFor();
+      await page.locator(".row.active").filter({ hasText: location.quote }).waitFor();
+      for (const c of [agent("context", handle), mcp("get_context", handle)]) {
+        assert.equal(c.target.text, location.quote);
+        assert.deepEqual(c.files, cancelled ? { exclude: "^a" } : files);
+      }
+    } finally {
+      release.resolve();
       await page.close();
     }
   }

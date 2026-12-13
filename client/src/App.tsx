@@ -286,6 +286,7 @@ export function App() {
     // Filling in the explorer's default file must not cancel a pending open.
     if (!initial) {
       navigation++;
+      session.cancelOpeningJump();
       save();
       dismissSidebar();
     }

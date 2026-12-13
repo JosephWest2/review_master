@@ -132,6 +132,8 @@ impl Windows {
             }
             w.last += 1;
             command["seq"] = json!(w.last);
+            // A window opened by get_context has no opening command.
+            command["opening"] = json!(opening);
             w.queue.push_back(Arc::new(command));
             update_context(&mut w.context, shot, files);
             self.wake.send_modify(|_| {});

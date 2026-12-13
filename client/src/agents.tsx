@@ -45,6 +45,7 @@ interface Notes extends Author {
 }
 export interface ShowAction extends Author {
   seq: number;
+  opening: boolean;
   title?: string;
   title_events?: MarkdownEvent[];
   tour: boolean;
@@ -232,6 +233,11 @@ export function agents(
   function start() {
     if (requested) return request<Comparison>("viewer_start", { view });
   }
+  // The reader may choose a file before the opening command arrives or retries.
+  let openingJumpCancelled = false;
+  function cancelOpeningJump() {
+    openingJumpCancelled = true;
+  }
   async function show(action: ShowAction) {
     if (!same(snapshot(), action.from)) return;
     const list = action.locations.map(entry);
@@ -240,6 +246,7 @@ export function agents(
       !action.title &&
       !action.tour &&
       list[0].status !== "unverified";
+    if (single && action.opening && openingJumpCancelled) return;
     if (single || !same(snapshot(), action.snapshot)) {
       const target = single ? list[0].target : undefined;
       await change(action.snapshot, target);
@@ -457,6 +464,7 @@ export function agents(
     view,
     epoch,
     start,
+    cancelOpeningJump,
     receive,
     marks,
     commands,
