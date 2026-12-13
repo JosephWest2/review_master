@@ -14,22 +14,24 @@ fn cpp_direct_captures(
     deadline: Instant,
 ) -> Result<Option<Tree>, Limit> {
     // Track delimiters in parser tokens, so comments and strings cannot end
-    // an initializer. Only consider brackets in a damaged construct.
+    // an initializer. Recovery can split a list across unrelated nodes,
+    // including intact designators and names parsed as types. Decide by
+    // token order here and check the actual binding in the retry below.
     let mut stack = Vec::new();
     let mut edits = HashMap::new();
-    let mut previous = ["", "", ""];
-    cpp_tokens(tree, deadline, |node, parents| {
+    let mut previous = [""; 4];
+    cpp_tokens(tree, deadline, |node, _| {
         let k = node.kind();
         match k {
-            "[" => {
-                let damaged = parents.last().is_some_and(Node::has_error);
-                stack.push((k, node.start_byte(), damaged));
-            }
+            "[" => stack.push((k, node.start_byte(), false)),
             "(" | "{" => {
-                let capture = matches!(stack.last(), Some(("[", _, true)))
+                let capture = matches!(stack.last(), Some(("[", ..)))
+                    && is_name(previous[3])
                     && matches!(
                         previous,
-                        [_, "[" | ",", "identifier"] | ["[" | ",", "&", "identifier"]
+                        [_, _, "[" | ",", _]
+                            | [_, "[" | ",", "&" | "...", _]
+                            | ["[" | ",", "&", "...", _]
                     );
                 stack.push((k, node.start_byte(), capture));
             }
@@ -43,7 +45,7 @@ fn cpp_direct_captures(
             }
             _ => {}
         }
-        previous = [previous[1], previous[2], k];
+        previous = [previous[1], previous[2], previous[3], k];
     })?;
 
     // A broken subscript or array bound can also look like [f(i)]. Keep

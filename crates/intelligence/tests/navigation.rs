@@ -1385,6 +1385,79 @@ fn cpp_damaged_capture_lists_possible_bindings() {
 }
 
 #[test]
+fn cpp_direct_captures_in_braced_declarations() {
+    for declaration in [
+        "auto f{",
+        "std::function<int()> f{",
+        "auto f = std::function<int()>{",
+    ] {
+        for init in ["value(§value + 1)", "value{§value + 1}"] {
+            scoped_uses(
+                "demo.cpp",
+                &format!(
+                    "int run(int value) {{
+    {declaration}[{init}] {{ return §value; }}}};
+    return f() + §value;
+}}"
+                ),
+                &[(1, 13), (2, declaration.len() as u32 + 6), (1, 13)],
+            );
+        }
+    }
+}
+
+#[test]
+fn cpp_direct_captures_across_recovery_nodes() {
+    scoped_uses(
+        "demo.cpp",
+        "int run(int value) {
+    auto f = std::bind([value{§value + 1},
+        copy /* ] */ {§value}] { return §value + §copy; });
+    return f() + §value;
+}",
+        &[(1, 13), (1, 13), (2, 25), (3, 9), (1, 13)],
+    );
+}
+
+#[test]
+fn cpp_nested_direct_captures_and_subscripts() {
+    scoped_uses(
+        "demo.cpp",
+        "int run(int value) {
+    int a[width()]{};
+    auto f{[value{
+        [value(§value + a[index(§value)])] { return §value; }()
+    }, copy(§value)] { return §value + §copy; }};
+    return f() + §value;
+}",
+        &[(1, 13), (1, 13), (4, 10), (1, 13), (3, 13), (5, 8), (1, 13)],
+    );
+}
+
+#[test]
+fn cpp_direct_captures_with_a_pack() {
+    for pack in ["...xs(xs)", "&...xs{xs}"] {
+        scoped_uses(
+            "demo.cpp",
+            &format!(
+                "template<class... T> int run(int value, T... xs) {{
+    auto f{{[value{{§value}}, {pack}] {{
+        return §value + (§xs + ...);
+    }}}};
+    return f() + §value;
+}}"
+            ),
+            &[
+                (1, 34),
+                (2, 13),
+                (2, if pack.starts_with('&') { 31 } else { 30 }),
+                (1, 34),
+            ],
+        );
+    }
+}
+
+#[test]
 fn cpp_lambda_direct_initialization() {
     for init in ["value{§value + 1}", "value(§value + 1)", "&value(§value)"] {
         scoped_uses(
