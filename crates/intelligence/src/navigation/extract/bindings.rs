@@ -35,8 +35,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "if_statement" if matches!(field, "consequence" | "alternative") => {
                     return range(child);
                 }
+                // The grammar leaves the embedded statement of lock and fixed
+                // unnamed. The lock expression itself declares into the outer block.
+                "lock_statement" | "fixed_statement" if child.kind().ends_with("_statement") => {
+                    return range(child);
+                }
                 "foreach_statement" | "while_statement" | "do_statement" | "for_statement"
-                | "using_statement" | "lock_statement" | "fixed_statement"
+                | "using_statement"
                     if field == "body" =>
                 {
                     return range(child);
@@ -408,7 +413,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                 break;
             }
             let block = e.node.kind();
-            if function(block) || g == Grammar::CSharp && block == "accessor_declaration" {
+            if function(block)
+                || g == Grammar::CSharp
+                    && matches!(
+                        block,
+                        "accessor_declaration" | "anonymous_method_expression"
+                    )
+            {
                 inside_fn = true;
                 if !scoped
                     || matches!(kind, Parameter | Label)
@@ -511,6 +522,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         if k == "catch_clause" {
             scope = range(p);
             local = true;
+        } else if g == Grammar::CSharp && k == "catch_declaration" {
+            // The parameter belongs to the filter and handler, even at top level.
+            scope = self.csharp_local_scope();
+            local = true;
         } else if kind == Parameter
             && g == Grammar::Cpp
             && outer
@@ -530,7 +545,16 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
         }
         let pattern_scope = match (g, k) {
-            (Grammar::CSharp, _) if kind == Variable && k != "variable_declarator" => {
+            // Ordinary locals share the statement boundaries of pattern locals,
+            // but remain hidden through their own initializer. Keep fields on
+            // the member lookup path.
+            (Grammar::CSharp, "variable_declarator") => {
+                let statement = outer.iter().rev().nth(1);
+                statement
+                    .is_some_and(|e| e.node.kind().ends_with("_statement"))
+                    .then(|| (self.csharp_local_scope(), 0..p.end_byte() as u32))
+            }
+            (Grammar::CSharp, _) if kind == Variable => {
                 let region = query.unwrap_or_else(|| self.csharp_local_scope());
                 Some((region, 0..self.node.end_byte() as u32))
             }

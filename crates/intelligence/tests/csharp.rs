@@ -1336,3 +1336,95 @@ fn sibling_initializers_and_query_keys_have_independent_locals() {
         ],
     );
 }
+
+#[test]
+fn handler_parameters_and_filter_locals_end_with_the_catch_clause() {
+    let problem = &[("App.cs", 3)][..];
+    let count = &[("App.cs", 4)][..];
+    check(
+        r#"using System;
+class Settings {
+    Exception problem = new Exception("field");
+    int count = 77;
+    void Read() {
+        try { throw new Exception("42"); }
+        catch (Exception problem) when (int.TryParse(§problem.Message, out var count)) {
+            Console.WriteLine(§problem.Message + §count);
+        }
+        catch (Exception problem) { Console.WriteLine(§problem.Message + §count); }
+        finally { Console.WriteLine(§problem.Message + §count); }
+        Console.WriteLine(§problem.Message + §count);
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 7)],
+            &[("App.cs", 7)],
+            &[("App.cs", 7)],
+            &[("App.cs", 10)],
+            count,
+            problem,
+            count,
+            problem,
+            count,
+        ],
+    );
+}
+
+#[test]
+fn resource_statements_and_declarations_have_different_endpoints() {
+    let field = &[("App.cs", 3)][..];
+    check(
+        r#"using System.IO;
+class Settings {
+    MemoryStream stream = new MemoryStream();
+    void Read() {
+        using (var stream = new MemoryStream()) §stream.Flush();
+        §stream.Flush();
+        using (var stream = new MemoryStream()) {
+            §stream.Flush();
+            this.§stream.Flush();
+        }
+        §stream.Flush();
+        {
+            using var stream = new MemoryStream();
+            §stream.Flush();
+        }
+        §stream.Flush();
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 5)],
+            field,
+            &[("App.cs", 7)],
+            field,
+            field,
+            &[("App.cs", 13)],
+            field,
+        ],
+    );
+}
+
+#[test]
+fn embedded_statements_and_anonymous_methods_keep_their_locals() {
+    let field = &[("App.cs", 3)][..];
+    check(
+        r#"using System;
+class Settings {
+    int n = 77;
+    void Read() {
+        Action<int> show = delegate(int n) { Console.WriteLine(§n); };
+        show(§n);
+        lock (this) int.TryParse("4", out var n);
+        Console.WriteLine(§n);
+    }
+    unsafe void Pin(int[] data) {
+        fixed (int* n = data) Console.WriteLine(*§n);
+        Console.WriteLine(§n);
+    }
+}"#,
+        &[],
+        &[&[("App.cs", 5)], field, field, &[("App.cs", 11)], field],
+    );
+}

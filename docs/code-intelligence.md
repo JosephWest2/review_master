@@ -468,7 +468,10 @@ unclear, navigation offers matching names instead of jumping on the last name al
 
 C# `out` declarations, patterns and deconstruction introduce locals. A guard
 such as `if (x is not int n) return;` leaves `n` in the enclosing block.
-A switch arm or a `foreach` binding ends with that arm or loop. Navigation
+A switch arm or a `foreach` binding ends with that arm or loop. A catch
+parameter is visible in its filter and handler. A resource in `using (...)`
+and a pointer in `fixed (...)` end with the statement. A `using var`
+declaration stays visible through the rest of its block. Navigation
 uses lexical scope without proving definite assignment. Competing declarations
 in the same scope give a list, even in unfinished code.
 
