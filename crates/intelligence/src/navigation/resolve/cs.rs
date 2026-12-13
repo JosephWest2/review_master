@@ -88,6 +88,7 @@ impl Index {
         let mut lookup = Lookup {
             index: self,
             remaining: 1024,
+            uncertain: false,
         };
         let binding = match n.receiver.as_deref() {
             Some("this") => lookup.direct(f, site.scope(), &n.name, count, n.role),
@@ -97,6 +98,9 @@ impl Index {
             }
             None => lookup.simple(site, &n.name, count, n.role, false),
         }?;
+        if lookup.uncertain {
+            return None;
+        }
         match binding {
             Binding::Definitions(mut hits) => {
                 hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
@@ -126,6 +130,8 @@ struct Lookup<'a> {
     // A directive may itself use an alias from an outer namespace. Bound
     // work across all such paths, including repeated imports.
     remaining: usize,
+    // Doubt about a qualifier or import carries through to the final name.
+    uncertain: bool,
 }
 
 impl<'a> Lookup<'a> {
@@ -201,6 +207,22 @@ impl<'a> Lookup<'a> {
             if !alias_only && let Some(hit) = self.direct(site.file, &scope, name, count, role) {
                 return Some(hit);
             }
+            // An inherited member would win before we leave this type.
+            // We don't resolve base chains, so keep possible members in the list.
+            if !alias_only
+                && self.index.cs_derived.contains(&scope)
+                && self.index.candidates(site.file, name).any(|(other, d)| {
+                    // Constructors are never inherited.
+                    d.owner
+                        .as_deref()
+                        .is_some_and(|owner| d.kind != Kind::Method || owner != name)
+                        && accepts(role, d.kind)
+                        && other.cs_accepts(d, count)
+                })
+            {
+                self.uncertain = true;
+                return None;
+            }
             scope.owner.truncate(scope.owner.rfind('.')?);
         }
         loop {
@@ -257,6 +279,12 @@ impl<'a> Lookup<'a> {
                 continue;
             };
             for hit in found {
+                if i.name == "static" && !hit.0.cs_static_import(hit.1, count, role) {
+                    // Another import or an outer declaration could supply the
+                    // name. Rank all matches instead of picking either one.
+                    self.uncertain = true;
+                    return None;
+                }
                 if !hits
                     .iter()
                     .any(|&(f, d)| std::ptr::eq(f, hit.0) && std::ptr::eq(d, hit.1))

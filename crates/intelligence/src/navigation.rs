@@ -249,6 +249,7 @@ pub struct Index {
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
     cs_namespaces: HashSet<String>,
+    cs_derived: HashSet<csharp::Scope>,
     pub incomplete: bool,
 }
 
@@ -271,6 +272,8 @@ impl Index {
                 ns = ns.rsplit_once('.').map_or("", |(parent, _)| parent);
             }
         }
+        // A base list on any part applies to all parts of a partial type.
+        self.cs_derived.extend(symbols.csharp.derived().cloned());
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
         for (name, defs) in &symbols.definitions {

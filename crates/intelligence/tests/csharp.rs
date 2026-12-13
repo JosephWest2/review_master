@@ -20,6 +20,14 @@ fn build(source: &str, others: &[(&str, &str)]) -> Index {
 }
 
 fn check(source: &str, others: &[(&str, &str)], expected: &[&[(&str, u32)]]) {
+    check_answers(source, others, expected, false);
+}
+
+fn best_matches(source: &str, others: &[(&str, &str)], expected: &[&[(&str, u32)]]) {
+    check_answers(source, others, expected, true);
+}
+
+fn check_answers(source: &str, others: &[(&str, &str)], expected: &[&[(&str, u32)]], ranked: bool) {
     let index = build(source, others);
     let mut expected = expected.iter();
     for (row, line) in source.lines().enumerate() {
@@ -27,6 +35,23 @@ fn check(source: &str, others: &[(&str, &str)], expected: &[&[(&str, u32)]]) {
             let column = (line[..offset].chars().count() - i + 1) as u32;
             let result = index.lookup("App.cs", row as u32 + 1, column);
             let want = *expected.next().unwrap();
+            if ranked {
+                let Answer::Matches {
+                    badge: Badge::BestMatches,
+                    targets,
+                    ..
+                } = &result
+                else {
+                    panic!("{line} at {column}: expected best matches, got {result:?}");
+                };
+                for &(path, row) in want {
+                    assert!(
+                        targets.iter().any(|t| t.path == path && t.span.line == row),
+                        "{line} at {column}: expected {path}:{row} in {result:?}"
+                    );
+                }
+                continue;
+            }
             let targets = match &result {
                 Answer::Jump { target, .. } if want.len() == 1 => std::slice::from_ref(target),
                 Answer::Matches {
@@ -373,4 +398,152 @@ namespace Local { class Item {} }";
             "{answer:?}"
         );
     }
+}
+
+#[test]
+fn static_imports_need_evidence_of_accessible_static_members() {
+    let lib = "namespace Root;
+public class Item {}
+public static class Defaults {
+    public static string Label() => \"outer\";
+    public static int Price() => 1;
+    public static int Value => 2;
+    public static int Count;
+}
+public class Local {
+    private class Item {}
+    public string Label() => \"instance\";
+    private static int Price() => 3;
+    public int Value => 4;
+    static int Count;
+    public static int Total() => 5;
+    public const int Limit = 6;
+    public static int Sum, Average;
+}
+public enum Color { Blue }";
+    let imports = "using static Root.Defaults;
+namespace Root.View;
+using static Local;";
+    best_matches(
+        &format!(
+            "{imports}
+class App {{
+    System.Type Model => typeof(§Item);
+    string Name() => §Label();
+    int Cost() => §Price() + §Value + §Count;
+}}"
+        ),
+        &[("Lib.cs", lib)],
+        &[
+            &[("Lib.cs", 2)],
+            &[("Lib.cs", 4)],
+            &[("Lib.cs", 5)],
+            &[("Lib.cs", 6)],
+            &[("Lib.cs", 7)],
+        ],
+    );
+    check(
+        &format!(
+            "{imports}
+using static Color;
+class App {{ int Cost() => §Total() + §Limit + §Average + (int)§Blue; }}"
+        ),
+        &[("Lib.cs", lib)],
+        &[
+            &[("Lib.cs", 15)],
+            &[("Lib.cs", 16)],
+            &[("Lib.cs", 17)],
+            &[("Lib.cs", 19)],
+        ],
+    );
+}
+
+#[test]
+fn a_base_member_can_hide_an_enclosing_declaration() {
+    best_matches(
+        "class Base { public class Widget {} }
+class Outer {
+    public class Widget {}
+    public class Derived : Base { System.Type Model => typeof(§Widget); }
+}",
+        &[],
+        &[&[("App.cs", 1), ("App.cs", 3)]],
+    );
+}
+
+#[test]
+fn base_lists_apply_across_partial_declarations_and_enclosing_scopes() {
+    let other = "namespace N;
+class Base<T> {
+    public class Item {}
+    public static int Price() => 1;
+}
+partial class Panel<T> : Base<T> {}";
+    best_matches(
+        "namespace N;
+class Item {}
+partial class Panel<T> {
+    class Child { §Item item; int Cost() => §Price(); }
+}",
+        &[
+            ("Other.cs", other),
+            (
+                "Globals.cs",
+                "global using static Defaults;
+static class Defaults { public static int Price() => 2; }",
+            ),
+        ],
+        &[
+            &[("App.cs", 2), ("Other.cs", 3)],
+            &[("Other.cs", 4), ("Globals.cs", 2)],
+        ],
+    );
+    check(
+        "namespace N;
+partial class Panel<T> { public new class Item {} §Item item; }
+class Panel { class Item {} class Child { §Item item; } }",
+        &[("Other.cs", other)],
+        &[&[("App.cs", 2)], &[("App.cs", 3)]],
+    );
+}
+
+#[test]
+fn static_imports_do_not_turn_extensions_or_wrong_arities_into_calls() {
+    best_matches(
+        "using static Defaults;
+namespace App {
+    using static Local;
+    class Program {
+        int Cost() => §Discount(1) + §Price<int>() + §Fee();
+    }
+}",
+        &[(
+            "Lib.cs",
+            "static class Defaults {
+    public static int Discount(int x) => x;
+    public static int Price<T>() => 1;
+    public static int Fee() => 2;
+}
+static class Local {
+    public static int Discount(this int x) => 3;
+    public static int Price() => 4;
+    public class Fee {}
+}",
+        )],
+        &[&[("Lib.cs", 2)], &[("Lib.cs", 3)], &[("Lib.cs", 4)]],
+    );
+}
+
+#[test]
+fn a_base_type_reference_does_not_inherit_methods_or_constructors() {
+    check(
+        "class Derived : §Base { bool Check(object x) => x is §Widget; }",
+        &[(
+            "Other.cs",
+            "class Base {}
+class Widget { public Widget() {} }
+class Other { void Base() {} }",
+        )],
+        &[&[("Other.cs", 1)], &[("Other.cs", 2)]],
+    );
 }

@@ -4,7 +4,7 @@ use super::*;
 use crate::{Limit, tree_sitter::Node};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub(super) struct Scope {
     pub namespace: String,
     // Include enclosing types and their arities. Panel and Panel<T> are distinct.
@@ -23,6 +23,14 @@ pub(super) struct Facts {
     scopes: BTreeMap<u32, Scope>,
     directives: BTreeMap<u32, u32>,
     arities: HashMap<u32, u32>,
+    derived: Vec<u32>,
+    // Name offset to generic arity for members eligible for using static.
+    static_imports: HashMap<u32, u32>,
+}
+
+fn modifier(node: Node<'_>, src: &str, keyword: &str) -> bool {
+    node.named_children(&mut node.walk())
+        .any(|n| n.kind() == "modifier" && &src[n.byte_range()] == keyword)
 }
 
 fn arity(node: Node<'_>) -> u32 {
@@ -61,6 +69,10 @@ pub(super) fn path(node: Node<'_>, src: &str) -> Option<String> {
 }
 
 impl Facts {
+    pub fn derived(&self) -> impl Iterator<Item = &Scope> {
+        self.derived.iter().map(|byte| &self.scopes[byte])
+    }
+
     pub fn namespaces(&self) -> impl Iterator<Item = &str> {
         self.scopes
             .values()
@@ -69,11 +81,13 @@ impl Facts {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        self.arities.capacity() * 16
+        (self.arities.capacity() + self.static_imports.capacity()) * 16
+            + self.derived.capacity() * 4
             + self.directives.len() * 24
             + self
                 .scopes
                 .values()
+                .chain(self.derived())
                 .map(|s| 96 + s.namespace.len() + s.owner.len())
                 .sum::<usize>()
     }
@@ -101,6 +115,40 @@ impl Facts {
         self.arities.get(&byte).copied().unwrap_or(0)
     }
 
+    fn record_static(&mut self, node: Node<'_>, src: &str) {
+        // Assembly boundaries and protected access are unknown to the index.
+        if node.kind() != "enum_member_declaration"
+            && !(modifier(node, src, "public")
+                && (modifier(node, src, "static") || modifier(node, src, "const")))
+        {
+            return;
+        }
+        // A using static brings extension methods into extension lookup only.
+        if let Some(parameters) = node.child_by_field_name("parameters")
+            && let Some(first) = parameters
+                .named_children(&mut parameters.walk())
+                .find(|n| n.kind() == "parameter")
+            && modifier(first, src, "this")
+        {
+            return;
+        }
+        if let Some(name) = node.child_by_field_name("name") {
+            self.static_imports
+                .insert(name.start_byte() as u32, arity(node));
+        } else if let Some(fields) = node
+            .named_children(&mut node.walk())
+            .find(|n| n.kind() == "variable_declaration")
+        {
+            for field in fields.named_children(&mut fields.walk()) {
+                if field.kind() == "variable_declarator"
+                    && let Some(name) = field.child_by_field_name("name")
+                {
+                    self.static_imports.insert(name.start_byte() as u32, 0);
+                }
+            }
+        }
+    }
+
     pub fn record(&mut self, node: Node<'_>, src: &str, is_type: bool) -> Result<(), Limit> {
         let start = node.start_byte() as u32;
         let kind = node.kind();
@@ -109,6 +157,16 @@ impl Facts {
         }
         if kind == "generic_name" {
             self.arities.insert(start, arity(node));
+            return Ok(());
+        }
+        if matches!(
+            kind,
+            "method_declaration"
+                | "property_declaration"
+                | "field_declaration"
+                | "enum_member_declaration"
+        ) {
+            self.record_static(node, src);
             return Ok(());
         }
         if !is_type
@@ -130,16 +188,23 @@ impl Facts {
             if count != 0 {
                 self.arities.insert(name.start_byte() as u32, count);
             }
-            if node
-                .named_children(&mut node.walk())
-                .any(|n| n.kind() == "modifier" && &src[n.byte_range()] == "file")
-            {
+            // A public nested type needs no static modifier.
+            if !outer.owner.is_empty() && modifier(node, src, "public") {
+                self.static_imports.insert(name.start_byte() as u32, count);
+            }
+            if modifier(node, src, "file") {
                 inner.file_local = true;
                 self.scopes.insert(start, inner.clone());
             }
             inner.enter_type(text, count);
             if inner.owner.len() > 512 {
                 return Err(Limit::Captures);
+            }
+            if node
+                .named_children(&mut node.walk())
+                .any(|n| n.kind() == "base_list")
+            {
+                self.derived.push(name.end_byte() as u32);
             }
             // Type parameters belong to the type too. Its own name is
             // declared in the enclosing scope.
@@ -176,6 +241,18 @@ impl File {
         self.symbols
             .csharp
             .arity(self.symbols.names[d.pos as usize].byte)
+    }
+
+    pub(super) fn cs_static_import(&self, d: &Definition, count: u32, role: Role) -> bool {
+        let byte = self.symbols.names[d.pos as usize].byte;
+        self.symbols
+            .csharp
+            .static_imports
+            .get(&byte)
+            .is_some_and(|&arity| {
+                // A call may infer method type arguments. An explicit list must match.
+                (count == 0 || arity == count) && !(role == Role::Call && d.kind == Kind::Type)
+            })
     }
 
     pub(super) fn cs_accepts(&self, d: &Definition, count: u32) -> bool {

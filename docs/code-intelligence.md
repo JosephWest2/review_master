@@ -466,6 +466,18 @@ lookup reaches `Domain`. A `using` above the namespace comes after both. A quali
 name follows its namespace, type or alias one segment at a time. If a qualifier is
 unclear, navigation offers matching names instead of jumping on the last name alone.
 
+For `using static`, a jump needs a public static member, public constant, enum
+member or public nested type. Extension methods do not supply a bare call. If
+the import matches a name but the declaration does not establish eligibility,
+*Best matches* includes alternatives from other scopes. The parser does not
+check assembly access or choose between overloads.
+
+A C# base list on any part of a type can also change lookup. A declaration
+in the type itself still takes precedence. Before continuing to an enclosing
+type or namespace, navigation lists matches if an indexed member could be
+inherited. It does not trace base chains, so the list can include unrelated
+members.
+
 In Rust, a binding in an `if let` or `while let` is visible in later conditions and the
 body. Its initializer and any `else` branch still see the outer name. A match pattern
 binds names in its own guard and arm. If alternatives bind the same name in different

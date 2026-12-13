@@ -480,7 +480,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     n.role = Role::Type;
                     return;
                 }
-                ("qualified_name" | "using_directive" | "type_argument_list", _) => {
+                ("qualified_name" | "using_directive" | "type_argument_list" | "base_list", _) => {
                     n.role = Role::Type;
                     return;
                 }
