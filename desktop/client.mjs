@@ -529,12 +529,7 @@ Count all three.`,
     [true, ["Home", "ArrowLeft", "ArrowDown", "Home", "Control+a"], oldSide],
     [true, ["Home", "ArrowRight", "ArrowDown", "Home", "Control+a"], newSide],
   ]) {
-    await page.goto(comparison.url);
-    await find(".code:focus .active .base.range").waitFor();
-    if (split) {
-      await press("s");
-      await find(".code:focus.split .range").first().waitFor();
-    }
+    // The viewer can prefetch distant rows as soon as the comparison opens.
     const pending = Promise.withResolvers();
     const match = "**/owner/file_rows";
     const pause = async (route) => {
@@ -544,15 +539,22 @@ Count all three.`,
     };
     await page.route(match, pause);
     try {
+      await page.goto(comparison.url);
+      await find(".code:focus .active .base.range").waitFor();
+      if (split) {
+        await press("s");
+        await find(".code:focus.split .range").first().waitFor();
+      }
       for (const key of keys) await press(key);
       assert.equal(await find("#row-0").count(), 0);
       await press("Control+c");
     } finally {
       pending.resolve();
+      // Let paused handlers continue their requests before Playwright removes them.
+      await page.unrouteAll({ behavior: "wait" });
     }
     await page.waitForFunction(() => typeof window.copied === "string");
     assert.equal(await page.evaluate(() => window.copied), expected, keys.join(" "));
-    await page.unroute(match, pause);
   }
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
