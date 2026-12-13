@@ -93,7 +93,7 @@ impl Index {
             uncertain: false,
         };
         let binding = match n.receiver.as_deref() {
-            Some("this") => lookup.this_member(site, n, count),
+            Some("this") if !n.qualified => lookup.this_member(site, n, count),
             Some(path) => {
                 let scope = lookup.path(site, path)?.container()?;
                 lookup.direct(f, &scope, &n.name, count, Role::Type)
@@ -176,7 +176,7 @@ impl<'a> Lookup<'a> {
             return None;
         }
         let (mut binding, tail) = if let Some((alias, tail)) = path.split_once("::") {
-            let root = if alias == "global" {
+            let root = if alias.is_empty() {
                 Binding::Namespace(String::new())
             } else {
                 self.simple(site, alias, 0, Role::Type, true)?

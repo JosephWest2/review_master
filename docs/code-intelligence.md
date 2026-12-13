@@ -494,6 +494,14 @@ could change the choice, *Best matches* includes the competing methods.
 This can include extensions from unrelated namespaces or for other receivers.
 Bare calls such as `Render()` do not use extension lookup.
 
+Both `Render(this Canvas source, ...)` and methods inside
+`extension<T>(Canvas<T> source)` count as extensions. Explicit type arguments
+cover the block's type parameters first, then the method's. If the grammar
+loses the enclosing class at a generic block, navigation reparses the header
+as a generic method to recover the block and its neighbours. A call to
+`Load` can match a declaration spelled `@Load` or `\u004Coad`. The location
+and signature still show the original spelling.
+
 In Rust, a binding in an `if let` or `while let` is visible in later conditions and the
 body. Its initializer and any `else` branch still see the outer name. A match pattern
 binds names in its own guard and arm. If alternatives bind the same name in different

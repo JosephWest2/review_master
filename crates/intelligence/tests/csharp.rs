@@ -796,3 +796,178 @@ fn a_parameterless_instance_method_wins_without_argument_or_type_inference() {
         &[&[("App.cs", 2), ("Helpers.cs", 2)]],
     );
 }
+
+#[test]
+fn generic_extension_blocks_keep_their_methods_and_their_neighbours() {
+    let app = r#"class Canvas<T> {
+    public string Render(int n) => "direct";
+    public string Print(int n) => "direct";
+    public string Format(int n) => "direct";
+    void Run() { this.§Render("a"); this.§Print("b"); this.§Format("c"); }
+}"#;
+    let block = r#"    extension<T>(Canvas<T> source) {
+        public string Render(string value) => "block";
+    }"#;
+    let classic = r#"    public static string Print<T>(this Canvas<T> source, string value) => "classic";
+    public static string Format<T>(this Canvas<T> source, params string[] values) => "params";"#;
+    best_matches(
+        app,
+        &[
+            ("Block.cs", &format!("static class Helpers {{\n{block}\n}}")),
+            (
+                "Classic.cs",
+                &format!("static class Classic {{\n{classic}\n}}"),
+            ),
+        ],
+        &[
+            &[("App.cs", 2), ("Block.cs", 3)],
+            &[("App.cs", 3), ("Classic.cs", 2)],
+            &[("App.cs", 4), ("Classic.cs", 3)],
+        ],
+    );
+    let together = format!("{app}\nstatic class Helpers {{\n{block}\n{classic}\n}}");
+    best_matches(
+        &together,
+        &[],
+        &[
+            &[("App.cs", 2), ("App.cs", 9)],
+            &[("App.cs", 3), ("App.cs", 11)],
+            &[("App.cs", 4), ("App.cs", 12)],
+        ],
+    );
+}
+
+#[test]
+fn escaped_identifiers_match_at_calls_and_declarations() {
+    for (direct, call, extension) in [
+        ("Open", "Open", "@Open"),
+        ("@Open", "@Open", "Open"),
+        ("@Open", "Open", "Open"),
+        ("Open", "@Open", "Open"),
+        ("Open", "Open", r"\u004Fpen"),
+        ("Open", r"O\U00000070en", "Open"),
+    ] {
+        let app = format!(
+            r#"class Grid {{
+    public void {direct}(int n) {{}}
+    void Run() {{ this.§{call}("file"); }}
+}}"#
+        );
+        let helper = format!(
+            "static class Helpers {{ public static void {extension}(this Grid g, string s) {{}} }}"
+        );
+        best_matches(
+            &app,
+            &[("Helpers.cs", &helper)],
+            &[&[("App.cs", 2), ("Helpers.cs", 1)]],
+        );
+    }
+    check(
+        "class Grid {
+    void @Open(int n) {}
+    void Run() { this.§Open(1); this.@§Open(1); }
+}",
+        &[],
+        &[&[("App.cs", 2)], &[("App.cs", 2)]],
+    );
+}
+
+#[test]
+fn multiple_extension_blocks_preserve_arity_and_direct_calls() {
+    let helpers = r#"static class Helpers {
+    public static void @Save<L,R>(this Grid<L,R> target, string name) {}
+    extension<L,R>(Grid<L,R> target) {
+        public void Trace(string text) {}
+        public void Open(string text) {}
+        public void Close() {}
+    }
+    extension<L,R>(Grid<L,R> source) {
+        public void Read<U>(U value) {}
+    }
+}"#;
+    let app = r#"class Grid<L,R> {
+    void Trace(int n) {}
+    void @Open(int n) {}
+    void Save(int n) {}
+    void Read<A,B,C>(int n) {}
+    void Run() {
+        this.§Trace("file"); this.@§Open("file"); this.§Open(1);
+        this.§Save("file"); this.§Read<L,R,string>("file");
+    }
+}"#;
+    best_matches(
+        app,
+        &[("Helpers.cs", helpers)],
+        &[
+            &[("App.cs", 2), ("Helpers.cs", 4)],
+            &[("App.cs", 3), ("Helpers.cs", 5)],
+            &[("App.cs", 3), ("Helpers.cs", 5)],
+            &[("App.cs", 4), ("Helpers.cs", 2)],
+            &[("App.cs", 5), ("Helpers.cs", 9)],
+        ],
+    );
+    check(
+        "class Grid<L,R> {
+    void Close(int n) {}
+    void Trace(int n) {}
+    void Run() { this.§Close(1); §Trace(1); }
+}",
+        &[("Helpers.cs", helpers)],
+        &[&[("App.cs", 2)], &[("App.cs", 3)]],
+    );
+}
+
+#[test]
+fn escaped_qualifiers_stay_distinct_from_keywords() {
+    check(
+        "using @global = Custom;
+class Test {}
+namespace Custom { public class Test {} }
+class @this { public class Test {} }
+class Program {
+    class Test {}
+    void Run() {
+        _ = typeof(@global::§Test);
+        _ = typeof(global::§Test);
+        _ = typeof(@this.§Test);
+    }
+}",
+        &[],
+        &[&[("App.cs", 3)], &[("App.cs", 2)], &[("App.cs", 4)]],
+    );
+}
+
+#[test]
+fn extension_headers_are_not_method_names() {
+    check(
+        "static class Helpers {
+    static void extension<T>() {}
+    static void Run() { §extension<int>(); }
+    // A constrained extension alongside the ordinary method.
+    exten§sion /* parameters */ <T>(Canvas<T> c) where T : class {
+        public void Read(string text) {}
+    }
+}
+class Canvas<T> {}",
+        &[],
+        &[&[("App.cs", 2)], &[]],
+    );
+    best_matches(
+        r#"class Canvas<T> where T : class {
+    void Read(int n) {}
+    void Run() { this.§Read("file"); }
+}
+static class Helpers {
+#if ENABLED
+    // A constrained extension.
+    extension /* parameters */ <T>(Canvas<T> c) where T : class {
+#if OTHER
+        public void Read(string text) {}
+#endif
+    }
+#endif
+}"#,
+        &[],
+        &[&[("App.cs", 2), ("App.cs", 10)]],
+    );
+}

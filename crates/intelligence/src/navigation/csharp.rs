@@ -1,8 +1,123 @@
 //! C# namespaces and partial types can each occupy several disjoint regions.
 //! Record transitions at declaration boundaries so lookup only needs a byte offset.
 use super::*;
-use crate::{Limit, tree_sitter::Node};
-use std::collections::BTreeMap;
+use crate::{
+    Limit,
+    tree_sitter::{Node, Tree},
+};
+use std::{borrow::Cow, collections::BTreeMap, time::Instant};
+
+// Keep source spans and signatures verbatim. Only the lookup key loses
+// the verbatim prefix and Unicode escapes.
+pub(super) fn identifier(text: &str) -> Cow<'_, str> {
+    let text = text.strip_prefix('@').unwrap_or(text);
+    if !text.contains('\\') {
+        return Cow::Borrowed(text);
+    }
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some((prefix, escape)) = rest.split_once('\\') {
+        let len = match escape.as_bytes().first() {
+            Some(b'u') => 4,
+            Some(b'U') => 8,
+            _ => return Cow::Borrowed(text),
+        };
+        let Some(ch) = escape
+            .get(1..=len)
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+            .and_then(char::from_u32)
+        else {
+            return Cow::Borrowed(text);
+        };
+        result.push_str(prefix);
+        result.push(ch);
+        rest = &escape[len + 1..];
+    }
+    result.push_str(rest);
+    Cow::Owned(result)
+}
+
+// A generic extension header can make the grammar end the surrounding
+// class at the first block's closing brace. Parse it as a generic method
+// instead, preserving byte offsets, type parameters and constraints.
+pub(super) fn extension_blocks(
+    src: &str,
+    tree: &Tree,
+    deadline: Instant,
+) -> Result<Option<Tree>, Limit> {
+    let mut headers = Vec::new();
+    let mut rewritten = None;
+    for (start, keyword) in src.match_indices("extension") {
+        let end = start + keyword.len();
+        if Instant::now() >= deadline {
+            return Err(Limit::Timeout);
+        }
+        if src[end..].trim_start().starts_with(['<', '/'])
+            && tree
+                .root_node()
+                .descendant_for_byte_range(start, end)
+                .is_some_and(|n| n.kind() == "identifier" && n.byte_range() == (start..end))
+        {
+            rewritten
+                .get_or_insert_with(|| src.to_owned())
+                .replace_range(start..end, "void ____");
+            headers.push(start..end);
+        }
+    }
+    let Some(mut rewritten) = rewritten else {
+        return Ok(None);
+    };
+    let parsed = Grammar::CSharp.parse(&rewritten, deadline)?;
+    // A file can also call or declare an ordinary method named extension.
+    // Restore every occurrence that didn't produce a block in a static class.
+    let mut blocks = 0;
+    for range in &headers {
+        if parsed
+            .root_node()
+            .descendant_for_byte_range(range.start, range.end)
+            .is_some_and(|n| {
+                generic_block(n, src)
+                    && in_static_class(n, src)
+                    && n.child_by_field_name("body")
+                        .is_some_and(|body| body.kind() == "block")
+            })
+        {
+            blocks += 1;
+        } else {
+            rewritten.replace_range(range.clone(), "extension");
+        }
+    }
+    if blocks == 0 {
+        return Ok(None);
+    }
+    Ok(Some(if blocks == headers.len() {
+        parsed
+    } else {
+        Grammar::CSharp.parse(&rewritten, deadline)?
+    }))
+}
+
+// A conditional compilation branch doesn't introduce a new owner.
+fn enclosing_declaration(node: Node<'_>) -> Option<Node<'_>> {
+    let mut body = node.parent()?;
+    while body.kind().starts_with("preproc_") {
+        body = body.parent()?;
+    }
+    body.parent()
+}
+
+fn in_static_class(node: Node<'_>, src: &str) -> bool {
+    enclosing_declaration(node)
+        .is_some_and(|class| class.kind() == "class_declaration" && modifier(class, src, "static"))
+}
+
+pub(super) fn generic_block(node: Node<'_>, src: &str) -> bool {
+    node.kind() == "method_declaration"
+        && src[node.byte_range()].starts_with("extension")
+        && node
+            .child_by_field_name("name")
+            .is_some_and(|n| n.end_byte() == node.start_byte() + "extension".len())
+}
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub(super) struct Scope {
@@ -112,7 +227,7 @@ pub(super) fn path(node: Node<'_>, src: &str) -> Option<String> {
         return None;
     }
     Some(match node.kind() {
-        "identifier" => src[node.byte_range()].to_owned(),
+        "identifier" => identifier(&src[node.byte_range()]).into_owned(),
         "generic_name" => format!("{}`{}", path(node.named_child(0)?, src)?, arity(node)),
         "qualified_name" => format!(
             "{}.{}",
@@ -120,12 +235,24 @@ pub(super) fn path(node: Node<'_>, src: &str) -> Option<String> {
             path(node.child_by_field_name("name")?, src)?
         ),
         "alias_qualified_name" => format!(
-            "{}::{}",
-            path(node.child_by_field_name("alias")?, src)?,
+            "{}{}",
+            qualifier(node, src)?,
             path(node.child_by_field_name("name")?, src)?
         ),
         _ => return None,
     })
+}
+
+pub(super) fn qualifier(node: Node<'_>, src: &str) -> Option<String> {
+    if let Some(alias) = node.child_by_field_name("alias") {
+        // Only literal global:: means the root. @global:: names an alias.
+        return Some(if &src[alias.byte_range()] == "global" {
+            "::".into()
+        } else {
+            format!("{}::", path(alias, src)?)
+        });
+    }
+    path(node.child_by_field_name("qualifier")?, src)
 }
 
 impl Facts {
@@ -184,16 +311,16 @@ impl Facts {
         self.methods.get(&byte).is_some_and(|m| m.extension)
     }
 
-    fn record_method(&mut self, node: Node<'_>, src: &str, in_extension: bool) {
+    fn record_method(&mut self, node: Node<'_>, src: &str, block_arity: Option<u32>) {
         let Some(name) = node.child_by_field_name("name") else {
             return;
         };
         let byte = name.start_byte() as u32;
-        let count = arity(node);
+        let count = arity(node) + block_arity.unwrap_or_default();
         if count != 0 {
             self.arities.insert(byte, count);
         }
-        if let Some(method) = Method::parameters(node, src, in_extension) {
+        if let Some(method) = Method::parameters(node, src, block_arity.is_some()) {
             self.methods.insert(byte, method);
         }
         // A using static brings extensions into extension lookup only.
@@ -253,27 +380,27 @@ impl Facts {
                 .insert(name.start_byte() as u32, count as u32);
         }
         if kind == "method_declaration" {
-            self.record_method(node, src, false);
+            if !generic_block(node, src) {
+                self.record_method(node, src, None);
+            }
             return Ok(());
         }
-        // The bundled grammar parses extension(Canvas c) as a constructor
-        // and its methods as local functions. A static class cannot have
-        // an instance constructor, even if the class is named extension.
-        if kind == "constructor_declaration"
+        // The grammar treats a non-generic extension as a constructor.
+        // Both shapes expose the immediate members as local functions.
+        // A static class cannot have an instance constructor, even if it
+        // is named extension.
+        if kind == "local_function_statement"
             && !modifier(node, src, "static")
-            && node
-                .child_by_field_name("name")
-                .is_some_and(|n| &src[n.byte_range()] == "extension")
-            && let Some(class) = node.parent().and_then(|body| body.parent())
-            && class.kind() == "class_declaration"
-            && modifier(class, src, "static")
-            && let Some(body) = node.child_by_field_name("body")
+            && let Some(block) = enclosing_declaration(node)
+            && (generic_block(block, src)
+                || block.kind() == "constructor_declaration"
+                    && !modifier(block, src, "static")
+                    && block
+                        .child_by_field_name("name")
+                        .is_some_and(|n| &src[n.byte_range()] == "extension"))
+            && in_static_class(block, src)
         {
-            for member in body.named_children(&mut body.walk()) {
-                if member.kind() == "local_function_statement" && !modifier(member, src, "static") {
-                    self.record_method(member, src, true);
-                }
-            }
+            self.record_method(node, src, Some(arity(block)));
             return Ok(());
         }
         if matches!(
@@ -310,7 +437,7 @@ impl Facts {
                 inner.file_local = true;
                 self.scopes.insert(start, inner.clone());
             }
-            inner.enter_type(text, count);
+            inner.enter_type(&identifier(text), count);
             if inner.owner.len() > 512 {
                 return Err(Limit::Captures);
             }

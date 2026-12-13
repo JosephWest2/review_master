@@ -38,6 +38,8 @@ impl Grammar {
         // punctuation with a space preserves every position, including Unicode.
         let alternate = if self == Grammar::Rust && source.contains('|') && source.contains("!(") {
             imports::closure_arguments(source, tree, deadline)
+        } else if self == Grammar::CSharp && tree.root_node().has_error() {
+            csharp::extension_blocks(source, tree, deadline)?
         } else {
             None
         };
@@ -87,6 +89,9 @@ impl Grammar {
             }
             if node.is_named()
                 && !node.is_missing()
+                // The placeholder name in a recovered C# header isn't a symbol.
+                && !(self == Grammar::CSharp && alternate.is_some() && field == "name"
+                    && node.parent().is_some_and(|p| csharp::generic_block(p, source)))
                 && (is_name(kind)
                     || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
                 && node.end_byte() > node.start_byte()
@@ -108,7 +113,14 @@ impl Grammar {
                     };
                     column += width;
                     last = node.end_byte();
-                    let name = intern(&mut pool, token);
+                    let name = if self == Grammar::CSharp {
+                        match csharp::identifier(token) {
+                            std::borrow::Cow::Borrowed(key) => intern(&mut pool, key),
+                            std::borrow::Cow::Owned(key) => key.into(),
+                        }
+                    } else {
+                        intern(&mut pool, token)
+                    };
                     let mut n = Occurrence {
                         name,
                         span,
@@ -678,19 +690,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         if self.grammar == Grammar::CSharp {
             match (k, field) {
                 ("qualified_name" | "alias_qualified_name", "name") => {
-                    let prefix = if k == "alias_qualified_name" {
-                        "alias"
-                    } else {
-                        "qualifier"
-                    };
-                    let mut path = p
-                        .child_by_field_name(prefix)
-                        .and_then(|q| csharp::path(q, self.source))
-                        .unwrap_or_default();
-                    if prefix == "alias" {
-                        path.push_str("::");
-                    }
-                    n.receiver = Some(path.into());
+                    n.receiver = Some(csharp::qualifier(p, self.source).unwrap_or_default().into());
                     n.qualified = true;
                     n.role = Role::Type;
                     return;

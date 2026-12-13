@@ -286,7 +286,7 @@ impl Symbols {
                         .and_then(|n| csharp::path(n, src))
                         .unwrap_or_default();
                     if let Some(alias) = field("name") {
-                        add(&target, "alias", alias)
+                        add(&target, "alias", &csharp::identifier(alias))
                     } else if node
                         .children(&mut node.walk())
                         .any(|n| n.kind() == "static")
