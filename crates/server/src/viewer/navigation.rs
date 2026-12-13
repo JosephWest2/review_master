@@ -146,12 +146,6 @@ enum Action {
     References,
     Links,
 }
-#[derive(Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum Which {
-    Base,
-    Head,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {

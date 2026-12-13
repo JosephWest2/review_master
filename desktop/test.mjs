@@ -14,6 +14,14 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
+import {
+  checkedRanges,
+  desktopOverlap,
+  openingShow,
+  viewerActions,
+  viewerComparison,
+  viewerWindows,
+} from "./actions.mjs";
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
@@ -380,8 +388,28 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   cli("open", code.review.review_id);
   await followNames(page);
   const submission = fixture(root, env, rvw);
+  cli("open");
+  await page.waitForURL(`${origin}/`);
+  await page.locator("#root > *").first().waitFor();
+  const registered = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.ok() &&
+      r.request().postDataJSON().context.file === submission.path,
+  );
+  const opening = submission.agent("context", { repo: join(root, "thread-test") });
+  assert.equal(opening.opening, true);
+  await registered;
+  await page.locator(".source").filter({ hasText: "new value" }).waitFor();
+  const shown = submission.agent("context", { repo: join(root, "thread-test") });
+  assert.equal(shown.file, submission.path);
+  assert.equal(shown.view, opening.view);
+  assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
   await desktopComment(page);
+  await viewerActions(page, root, env, rvw, submission, t);
+  await desktopOverlap(page, root, env, rvw, submission);
+  await checkWindow();
   await app.close();
   app = null;
 
@@ -394,6 +422,12 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   code.withdraw();
   await browserSelections(tab, submission);
   await browserComments(tab, submission);
+  cli(join(root, "thread-test"));
+  await pairBrowser();
+  await tab.waitForURL((url) => url.hash.startsWith("#explore="));
+  await viewerActions(tab, root, env, rvw, submission, t, true);
+  await viewerWindows(browser, tab, root, env, rvw, submission);
+  await openingShow(browser, root, env, rvw, submission);
   const browserStart = performance.now();
   await tab.goto(review);
   await tab.locator("#root > *").first().waitFor();
@@ -411,6 +445,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
   phase("exploration");
   await exploration(tab, root, env, rvw, pairBrowser, submission);
+  await viewerComparison(tab, root, env, rvw, submission);
+  await checkedRanges(tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
   const before = sessions().length;
   phase("desktop relaunch and revocation");

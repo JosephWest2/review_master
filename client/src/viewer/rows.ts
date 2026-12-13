@@ -70,6 +70,7 @@ export function query(
     lines: target.lines,
     base_lines:
       snapshot.base_revision === undefined ||
+      target.checked?.side === "base" ||
       (inComparison && snapshot.base_revision)
         ? target.base_lines
         : undefined,

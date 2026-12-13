@@ -199,6 +199,13 @@ async fn handle(
                             api.grant(target)
                         }
                     }
+                    _ if command.starts_with("launched ")
+                        || command.starts_with("launch-failed ") =>
+                    {
+                        let (outcome, view) = command.split_once(' ')?;
+                        api.finish_launch(view, outcome == "launched");
+                        Ok("ok".to_owned())
+                    }
                     "history" => api.history().await,
                     "revoke all" => api.revoke(None).await,
                     _ if command.starts_with("revoke ") => {

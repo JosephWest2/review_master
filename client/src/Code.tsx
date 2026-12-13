@@ -190,6 +190,7 @@ export function Code(props: {
         start,
         position: pos,
         active: row,
+        checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
         delay: props.delay,

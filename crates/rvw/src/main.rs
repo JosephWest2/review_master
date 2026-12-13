@@ -109,6 +109,15 @@ fn operation(
                 }),
         );
     }
+    if op.action == Action::Show {
+        for name in ["include", "exclude", "contains"] {
+            cmd = cmd.arg(Arg::new(name).long(name));
+        }
+        cmd = cmd.arg(flag("changed")).arg(
+            flag("no-filters")
+                .conflicts_with_all(["include", "exclude", "contains", "changed", "files"]),
+        );
+    }
     if op.action == Action::Wait {
         cmd = cmd.arg(flag("response"));
     }
@@ -229,11 +238,18 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         if m.value_source(name) != Some(clap::parser::ValueSource::CommandLine) {
             continue;
         }
-        let value = if matches!(name, "open_threads" | "claim" | "modified") {
+        let value = if matches!(
+            name,
+            "open_threads" | "claim" | "modified" | "tour" | "clear"
+        ) {
             json!(true)
         } else {
             let s = m.get_one::<String>(name).unwrap();
             match name {
+                "locations" | "notes" if op.viewer() && !s.trim_start().starts_with('[') => {
+                    read(s)?
+                }
+                "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
                 "items" if !s.trim_start().starts_with('[') => read(s)?,
                 "base" if s == "null" => Value::Null,
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
@@ -292,7 +308,30 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     if op.action == Action::Wait && m.get_flag("response") {
         fields.insert("until".into(), json!("response"));
     }
-    if op.required.contains(&"repo") {
+    if op.action == Action::Show {
+        if m.get_flag("no-filters") {
+            fields.insert("files".into(), Value::Null);
+        } else {
+            for name in ["include", "exclude", "contains", "changed"] {
+                if m.value_source(name) == Some(clap::parser::ValueSource::CommandLine) {
+                    let filters = fields
+                        .entry("files")
+                        .or_insert(json!({}))
+                        .as_object_mut()
+                        .context("Expected files to be an object")?;
+                    filters.insert(
+                        name.into(),
+                        if name == "changed" {
+                            json!(true)
+                        } else {
+                            json!(m.get_one::<String>(name))
+                        },
+                    );
+                }
+            }
+        }
+    }
+    if op.required.contains(&"repo") || (op.viewer() && !fields.contains_key("review_id")) {
         fields.entry("repo").or_insert(json!("."));
     }
     if let Some(repo) = fields.get_mut("repo")

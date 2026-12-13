@@ -3,7 +3,10 @@
 use crate::Api;
 use anyhow::{Result, ensure};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -77,6 +80,13 @@ impl Api {
     pub async fn open_window(&self, target: &str) -> bool {
         let path = if target.is_empty() {
             "/".to_owned()
+        } else if target.starts_with("view=vw_") {
+            // Even if the previous viewer is still starting, load a new
+            // document so pagehide retires it and startup reads the new handle.
+            // Only the navigation number belongs in the HTTP request.
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let navigation = NEXT.fetch_add(1, Ordering::Relaxed);
+            format!("/?view={navigation}#{target}")
         } else if target.starts_with("explore=") {
             format!("/#{target}")
         } else {

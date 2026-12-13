@@ -134,42 +134,57 @@ export class Heights {
 export function strip(
   root: HTMLElement,
   page: Page,
-  jump: (row: number) => void,
+  jump: (row: number, side?: Side) => void,
 ) {
   const canvas = document.createElement("canvas");
   const vp = element("div", "viewport");
   root.replaceChildren(canvas, vp);
   const { total, marks } = page;
+  const ranges: { row: number; side: Side; top: number; bottom: number }[] = [];
+  const amberLeft = () => canvas.width - 6;
+  const amberWidth = 3;
   function draw() {
+    ranges.length = 0;
     canvas.width = root.clientWidth;
     canvas.height = root.clientHeight;
     const ctx = canvas.getContext("2d");
     if (!ctx || !marks) return;
     const ratio = canvas.height / total;
-    function bars(ranges: Interval[], color: string, x: number, width: number) {
+    function bars(
+      intervals: Interval[],
+      x: number,
+      width: number,
+      side?: Side,
+    ) {
       if (!ctx) return;
-      ctx.fillStyle = color;
-      for (const [start, end] of ranges)
-        ctx.fillRect(
-          x,
-          Math.min(canvas.height - 3, Math.floor(start * ratio)),
-          width,
-          Math.max(3, Math.min(24, (end - start + 1) * ratio)),
-        );
+      ctx.fillStyle = side ? "#efbc68" : "#509f79";
+      for (const [start, end] of intervals) {
+        const top = Math.min(canvas.height - 3, Math.floor(start * ratio));
+        const height = Math.max(3, Math.min(24, (end - start + 1) * ratio));
+        ctx.fillRect(x, top, width, height);
+        if (side) ranges.push({ row: start, side, top, bottom: top + height });
+      }
     }
-    bars(marks.changes, "#509f79", 2, 5);
-    bars(marks.base, "#efbc68", canvas.width - 6, 3);
-    bars(marks.head, "#efbc68", canvas.width - 6, 3);
+    bars(marks.changes, 2, 5);
+    bars(marks.base, amberLeft(), amberWidth, "base");
+    bars(marks.head, amberLeft(), amberWidth, "head");
   }
   root.onclick = (e) => {
-    const { top, height } = root.getBoundingClientRect();
-    const pos = ((e.clientY - top) / height) * total;
+    const { left, top, height } = canvas.getBoundingClientRect();
+    // A click reports a whole pixel, but the canvas can start between
+    // pixels. Test the pixel's intersection with the painted rectangle.
+    const x = e.clientX - left;
+    const y = e.clientY - top;
+    if (x + 1 > amberLeft() && x < amberLeft() + amberWidth) {
+      // The minimum paint height can put several ranges under one pixel.
+      // Only jump to an exact cell when the click identifies one range.
+      const hits = ranges.filter((r) => y + 1 > r.top && y < r.bottom);
+      if (hits.length > 1) return;
+      if (hits.length) return jump(hits[0].row, hits[0].side);
+    }
+    const pos = (y / height) * total;
     const near = (r: Interval) => (Math.abs(pos - r[0]) * height) / total < 3;
-    const hit =
-      marks &&
-      (marks.head.find(near) ??
-        marks.base.find(near) ??
-        marks.changes.find(near));
+    const hit = marks?.changes.find(near);
     jump(hit?.[0] ?? Math.floor(pos));
   };
   return {

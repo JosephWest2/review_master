@@ -12,6 +12,7 @@ import {
   Switch,
 } from "solid-js";
 import { AnswerButtons, Gate, Hold, Policy, Respond, Summary } from "./Answers";
+import { agents } from "./agents";
 import {
   type Choice,
   type Comparison,
@@ -22,6 +23,7 @@ import {
   type Item,
   removeItem,
   request,
+  transient,
   type View,
 } from "./api";
 import { Code, markdown, openRows } from "./Code";
@@ -103,7 +105,7 @@ export function App() {
   const [messages, setMessages] = createSignal<Message[]>([]);
   const [ready, setReady] = createSignal(false);
   const [previousBase, setPreviousBase] = createSignal<string>();
-  let explorer: ExplorerActions | undefined;
+  const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
   let navigation = 0,
     refreshId = 0,
@@ -323,15 +325,17 @@ export function App() {
     const here = place();
     if (here) remember(from ?? state(here), true);
   }
-  function move(next: Place, replace = false, focus = true, from?: Place) {
-    navigation++;
+  function move(next: Place, initial = false, from?: Place) {
     const item = selectedItem();
     if (!next.item && item) next.reading = { id: item.id, target: item.target };
-    if (!replace) {
+    // Filling in the explorer's default file must not cancel a pending open.
+    if (!initial) {
+      navigation++;
+      session.cancelOpeningJump();
       save(from);
       dismissSidebar();
     }
-    focusNext = focus;
+    focusNext = !initial;
     batch(() => {
       setExpanded(false);
       setRendered(undefined);
@@ -340,7 +344,7 @@ export function App() {
       if (next.changes !== undefined) setChanges(next.changes);
       setPlace(next);
     });
-    remember(next, replace);
+    remember(next, initial);
   }
   function go(item: Item) {
     move(itemPlace(snapshot(), item));
@@ -371,16 +375,54 @@ export function App() {
       );
     else changeSnapshot(submitted);
   }
-  async function open(route: Partial<Place>, replace = false, restore = false) {
+  let interrupted: { seq: number; id: number; failures: number } | undefined;
+  async function open(
+    route: Partial<Place>,
+    mode?: "replace" | "restore" | "startup" | { show: number },
+  ) {
+    const restore = mode === "restore";
+    const startup = mode === "startup";
+    const replace = restore || startup || mode === "replace";
+    const seq = typeof mode === "object" ? mode.show : undefined;
+    const retry = interrupted?.seq === seq ? interrupted : undefined;
+    // A file choice during reconnect cancels only the interrupted command.
+    if (retry && retry.id !== navigation) return;
     follow.close();
     const id = ++navigation;
-    if (!route.review_id && !route.exploration_id) {
-      setLauncher(true);
-      return;
+    // Before registration there is no show for the event stream to replay.
+    // Retry only the failed read, keeping the same navigation and snapshot.
+    async function read<T>(load: () => Promise<T>): Promise<T> {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await load();
+        } catch (error) {
+          if (
+            !startup ||
+            !transient(error) ||
+            attempt >= 3 ||
+            navigation !== id
+          )
+            throw error;
+          await new Promise((resolve) =>
+            setTimeout(resolve, 250 * 2 ** attempt),
+          );
+          if (navigation !== id) throw error;
+        }
+      }
     }
     try {
+      if (startup && session.requested) {
+        route = await read(() =>
+          request<Comparison>("viewer_start", { view: session.view }),
+        );
+        if (navigation !== id) return;
+      }
+      if (!route.review_id && !route.exploration_id) {
+        setLauncher(true);
+        return;
+      }
       let observed = refreshId;
-      let { view: data, shot: exploration } = await loadView(route);
+      let { view: data, shot: exploration } = await read(() => loadView(route));
       if (navigation !== id) return;
       let layoutSetting: string | undefined;
       const repo = data.entry?.review.scope ?? exploration?.repo;
@@ -432,7 +474,9 @@ export function App() {
       // Keep the selected revision and include any newer notices and list edits.
       while (observed !== refreshId) {
         observed = refreshId;
-        ({ view: data, shot: exploration } = await loadView(snapshot));
+        ({ view: data, shot: exploration } = await read(() =>
+          loadView(snapshot),
+        ));
         if (navigation !== id) return;
       }
       const revision = data.revision;
@@ -495,7 +539,8 @@ export function App() {
         closePanel();
       });
       document.title = `${revision.title} · Review Master`;
-      if (route.review_id && !route.exploration_id)
+      // A show can open a review directly on a custom comparison.
+      if (route.review_id && (!here || !route.exploration_id))
         request("opened", { review_id: route.review_id }).catch(fail);
       if (revision.revision > 1) {
         request<View>("get_review", {
@@ -510,6 +555,14 @@ export function App() {
       }
     } catch (error) {
       if (navigation === id) {
+        // Leave the show unacknowledged. The event stream backs off and
+        // redelivers it. Bound attempts if only this load keeps failing.
+        const failures = (retry?.failures ?? 0) + 1;
+        if (seq !== undefined && failures <= 3 && transient(error)) {
+          interrupted = { seq, id, failures };
+          throw error;
+        }
+        if (startup && session.requested) session.abandon();
         fail(error);
         if (!view()) setLauncher(true);
       }
@@ -524,18 +577,26 @@ export function App() {
       fail(e);
     }
   }
-  function changeSnapshot(next: Comparison, replace = false) {
+  function changeSnapshot(
+    next: Comparison,
+    mode?: "replace" | { show: number },
+  ) {
     const here = place();
     if (!here) return;
-    open(
+    // The checked range belongs to the history entry where it was
+    // verified. Carry the viewport, without reusing its coordinates.
+    const target = here.target?.checked
+      ? { path: source()?.path ?? here.target.path }
+      : here.target;
+    return open(
       {
         ...next,
         item: here.item,
         reading: here.reading,
-        target: here.target,
+        target,
         position: viewer()?.position() ?? here.position,
       },
-      replace,
+      mode,
     );
   }
   let lastComparison: Comparison | undefined;
@@ -622,7 +683,7 @@ export function App() {
         else
           changeSnapshot(
             { ...from, exploration_id: result.exploration_id },
-            true,
+            "replace",
           );
       } catch (e) {
         if (!stopped) setWatchError(String(e));
@@ -678,11 +739,11 @@ export function App() {
       }
     }
     batch(() => {
-      move(next, false, true, from);
+      move(next, false, from);
       setRendered(false);
     });
   }
-  const locations = locationLists(visit);
+  const locations = locationLists(() => place()?.target?.checked?.id, visit);
   const follow = followCode(
     snapshot,
     viewer,
@@ -709,6 +770,29 @@ export function App() {
       setChanges(false);
     },
     fail,
+  );
+  const session = agents(
+    snapshot,
+    () => place()?.target,
+    () => current()?.note,
+    viewer,
+    explorer,
+    locations,
+    search.stop,
+    async ({ snapshot: shot, seq }, target) => {
+      if (target) {
+        setChanges(false);
+        await open({ ...shot, target }, { show: seq });
+      } else {
+        lastScope = scope();
+        lastComparison = compared() ? snapshot() : undefined;
+        await changeSnapshot(shot, { show: seq });
+      }
+    },
+    fail,
+  );
+  createEffect(() =>
+    viewer()?.markers([...comments.marks(), ...session.marks()]),
   );
   function switchTo(n: number) {
     const item = place()?.item;
@@ -769,8 +853,8 @@ export function App() {
   });
   function reveal(filter = false) {
     setSidebar(true);
-    if (filter) explorer?.filter();
-    else explorer?.reveal();
+    if (filter) explorer()?.filter();
+    else explorer()?.reveal();
   }
   function toggleWrap() {
     preserve(() => setWrap(!wrap()));
@@ -784,6 +868,7 @@ export function App() {
     return [
       ...comments.commands(),
       ...follow.commands(),
+      ...session.commands(),
       ...search.commands(),
       { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
       ...(viewer()?.commands() ?? []),
@@ -907,7 +992,13 @@ export function App() {
     ];
   }
   function key(e: KeyboardEvent) {
-    if (panel() || e.isComposing || e.defaultPrevented || !document.hasFocus())
+    if (
+      panel() ||
+      session.open() ||
+      e.isComposing ||
+      e.defaultPrevented ||
+      !document.hasFocus()
+    )
       return;
     if (
       comments.visible() &&
@@ -939,16 +1030,17 @@ export function App() {
     }
     if (!launcher() && view()) dispatch(commands(), e);
   }
-  const back = (e: PopStateEvent) => open(e.state ?? link(), true, true);
+  const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
     narrow.addEventListener("change", resize);
     follow.settings().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     const controller = new AbortController();
-    stream(controller.signal, refresh, setting, setOffline);
-    open(history.state ?? link(), true);
+    stream(controller.signal, refresh, setting, setOffline, session);
+    open(history.state ?? link(), "startup");
     onCleanup(() => {
+      navigation++;
       controller.abort();
       narrow.removeEventListener("change", resize);
       document.removeEventListener("keydown", key);
@@ -1150,11 +1242,11 @@ export function App() {
                   membership={membership()}
                   open={file}
                   bind={(api) => {
-                    explorer = api;
+                    setExplorer(api);
                   }}
                   first={(path) => {
                     if (!place()?.target)
-                      move({ ...snapshot(), target: { path } }, true, false);
+                      move({ ...snapshot(), target: { path } }, true);
                   }}
                 />
               </aside>
@@ -1297,7 +1389,7 @@ export function App() {
                       onClick={() =>
                         changeSnapshot(
                           { ...snapshot(), exploration_id: pending() },
-                          true,
+                          "replace",
                         )
                       }
                     >
@@ -1305,6 +1397,7 @@ export function App() {
                     </button>
                   </div>
                 </Show>
+                <session.Banner />
                 <search.Bar />
                 <Code
                   place={place() as Place}
@@ -1352,6 +1445,7 @@ export function App() {
                 <kbd>?</kbd> Commands
               </button>
               <comments.Controls />
+              <session.Controls />
               <button type="button" onClick={() => search.start("all")}>
                 Search
               </button>
@@ -1376,6 +1470,7 @@ export function App() {
               </span>
             </footer>
             <comments.Popup />
+            <session.Popup />
             <Switch>
               <Match when={panel() === "policy"}>
                 <Policy view={data() as View} close={closePanel} />

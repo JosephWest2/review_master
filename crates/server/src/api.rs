@@ -20,7 +20,17 @@ use std::{
 use constant_time_eq::constant_time_eq;
 use tokio::time::Instant;
 
+const MAX_PENDING_VIEWERS: usize = 64;
+
+#[derive(PartialEq)]
+enum Launch {
+    Browser,
+    Desktop,
+    Viewer(String),
+}
+
 struct Grant {
+    launch: Launch,
     ticket: String,
     expires: Instant,
     _file: Option<tempfile::TempPath>,
@@ -42,8 +52,7 @@ pub struct Api {
     pub(super) settings: Arc<settings::Manager>,
     agent: Arc<str>,
     pub(super) directory: PathBuf,
-    grant: Arc<Mutex<Option<Grant>>>,
-    window_grant: Arc<Mutex<Option<Grant>>>,
+    grants: Arc<Mutex<Vec<Grant>>>,
     pub(super) desktop: desktop::Desktop,
 }
 
@@ -77,8 +86,7 @@ impl Api {
             directory: dir.to_owned(),
             origin: format!("http://{}", address(port)),
             wait_limit: None,
-            grant: Default::default(),
-            window_grant: Default::default(),
+            grants: Default::default(),
             desktop: Default::default(),
         })
     }
@@ -97,6 +105,9 @@ impl Api {
     pub fn grant(&self, review: &str) -> Result<String> {
         anyhow::ensure!(
             review.is_empty()
+                || review
+                    .strip_prefix("view=vw_")
+                    .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
                 || review.strip_prefix("explore=").is_some_and(|path| path
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'%'))
@@ -117,50 +128,78 @@ impl Api {
         )?;
         let file = file.into_temp_path();
         let name = file.file_name().unwrap().to_str().unwrap().to_owned();
-        self.remember(&self.grant, ticket, Some(file));
+        let launch = match review.strip_prefix("view=") {
+            Some(id) => Launch::Viewer(id.to_owned()),
+            None => Launch::Browser,
+        };
+        self.remember(launch, ticket, Some(file))?;
         Ok(name)
     }
 
     pub(super) fn desktop_ticket(&self) -> Result<String> {
         let ticket = format!("rvwt_{}", random_key()?);
-        self.remember(&self.window_grant, ticket.clone(), None);
+        self.remember(Launch::Desktop, ticket.clone(), None)?;
         Ok(ticket)
     }
 
     fn remember(
         &self,
-        slot: &Arc<Mutex<Option<Grant>>>,
+        launch: Launch,
         ticket: String,
         file: Option<tempfile::TempPath>,
-    ) {
+    ) -> Result<()> {
         let expires = Instant::now()
             + Duration::from_secs(self.settings.snapshot().number("browser.ticket_seconds") as u64);
-        *slot.lock().unwrap() = Some(Grant {
+        let mut grants = self.grants.lock().unwrap();
+        let now = Instant::now();
+        grants.retain(|g| g.expires > now && g.launch != launch);
+        // Never evict another pending viewer, even at capacity. Manual pairing
+        // and the desktop each keep their own replacement slot.
+        if matches!(launch, Launch::Viewer(_)) {
+            anyhow::ensure!(
+                grants
+                    .iter()
+                    .filter(|g| matches!(g.launch, Launch::Viewer(_)))
+                    .count()
+                    < MAX_PENDING_VIEWERS,
+                "Too many viewers waiting to open"
+            );
+        }
+        grants.push(Grant {
+            launch,
             ticket,
             expires,
             _file: file,
         });
-        let grant = Arc::downgrade(slot);
+        let pending = Arc::downgrade(&self.grants);
         tokio::spawn(async move {
             tokio::time::sleep_until(expires).await;
-            if let Some(grant) = grant.upgrade() {
-                grant
+            if let Some(grants) = pending.upgrade() {
+                grants
                     .lock()
                     .unwrap()
-                    .take_if(|g| g.expires <= Instant::now());
+                    .retain(|g| g.expires > Instant::now());
             }
         });
+        Ok(())
+    }
+
+    pub(crate) fn cancel_viewer_ticket(&self, id: &str) {
+        self.grants
+            .lock()
+            .unwrap()
+            .retain(|g| !matches!(&g.launch, Launch::Viewer(view) if view == id));
     }
 
     fn consume(&self, body: &[u8]) -> bool {
-        [&self.grant, &self.window_grant].iter().any(|slot| {
-            slot.lock()
-                .unwrap()
-                .take_if(|g| {
-                    Instant::now() < g.expires && constant_time_eq(g.ticket.as_bytes(), body)
-                })
-                .is_some()
-        })
+        let mut grants = self.grants.lock().unwrap();
+        let Some(index) = grants.iter().position(|g| {
+            Instant::now() < g.expires && constant_time_eq(g.ticket.as_bytes(), body)
+        }) else {
+            return false;
+        };
+        grants.swap_remove(index);
+        true
     }
 
     pub async fn sessions(&self) -> Result<String> {
@@ -171,8 +210,7 @@ impl Api {
     }
     pub async fn revoke(&self, id: Option<i64>) -> Result<String> {
         if id.is_none() {
-            self.grant.lock().unwrap().take();
-            self.window_grant.lock().unwrap().take();
+            self.grants.lock().unwrap().clear();
         }
         Ok(json!({"revoked":self.store.revoke_browsers(id).await?}).to_string())
     }
@@ -522,6 +560,56 @@ mod tests {
         time::{sleep, timeout},
     };
 
+    fn viewer_file(api: &Api, n: usize) -> PathBuf {
+        api.directory
+            .join(api.grant(&format!("view=vw_{n:032x}")).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overlapping_viewers_expire_and_redeem_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let first = viewer_file(&api, 1);
+        sleep(Duration::from_secs(30)).await;
+        let second = viewer_file(&api, 2);
+        let manual = dir.path().join(api.grant("").unwrap());
+        let third = viewer_file(&api, 3);
+        let next = dir.path().join(api.grant("rv_ab").unwrap());
+        assert!(!manual.exists());
+        assert!(first.exists() && second.exists() && third.exists());
+        let html = std::fs::read_to_string(&third).unwrap();
+        let ticket = html.split_once('#').unwrap().1.split('/').next().unwrap();
+        assert!(api.consume(ticket.as_bytes()));
+        assert!(!api.consume(ticket.as_bytes()));
+        assert!(!third.exists());
+        sleep(Duration::from_secs(31)).await;
+        tokio::task::yield_now().await;
+        assert!(!first.exists());
+        assert!(second.exists() && next.exists());
+        api.finish_launch(&format!("vw_{:032x}", 2), false);
+        assert!(!second.exists() && next.exists());
+    }
+
+    #[tokio::test]
+    async fn full_viewer_queue_preserves_pending_files_until_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let files: Vec<_> = (0..MAX_PENDING_VIEWERS)
+            .map(|n| viewer_file(&api, n))
+            .collect();
+        assert!(
+            api.grant(&format!("view=vw_{:032x}", MAX_PENDING_VIEWERS))
+                .is_err()
+        );
+        let manual = dir.path().join(api.grant("").unwrap());
+        let desktop = api.desktop_ticket().unwrap();
+        assert!(files.iter().all(|f| f.exists()));
+        api.revoke(None).await.unwrap();
+        assert!(files.iter().all(|f| !f.exists()));
+        assert!(!manual.exists() && !api.consume(desktop.as_bytes()));
+        assert!(viewer_file(&api, 0).exists());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn independent_single_use_desktop_tickets() {
         let dir = tempfile::tempdir().unwrap();
@@ -545,8 +633,8 @@ mod tests {
         let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
         let path = dir.path().join(api.grant("").unwrap());
         let ticket = {
-            let mut guard = api.grant.lock().unwrap();
-            let grant = guard.as_mut().unwrap();
+            let mut guard = api.grants.lock().unwrap();
+            let grant = guard.first_mut().unwrap();
             grant.expires = Instant::now();
             grant.ticket.clone()
         };

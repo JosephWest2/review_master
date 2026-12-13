@@ -593,7 +593,76 @@ carried over.
 
 ### show and annotate
 
-*(Proposed shapes.)* To show a list of places in the window the owner has open:
+All three viewer tools take either `repo` or `review_id`. A repository matches both exploration
+and review windows. A review matches only that review. The CLI uses the current directory
+unless you give `--repo` or `--review`. As with review operations, identify the caller with
+`RVW_SESSION`, `--session` or `caller`. An optional `agent` on `show` and `annotate` supplies
+a display name alongside that session.
+
+`get_context` (`rvw context`) returns the most recently used matching window's `view` handle,
+`repo`, `snapshot` (the saved exploration or review and revision, or both), `at`, `compare`,
+`head_commit`, `base_commit`, and configured `files`. A live side has no commit id. The file
+and current item's note are `file` and `note`. In source view, `visible` gives the first and
+last visible line on each side. `target` gives the active path, side, line, column and line
+text. `selection` gives the source `side` used for copying, even when the pointer is on the
+other side. Its `start` and `end` use one-based lines and Unicode scalar columns. The end is
+exclusive, so selecting through the newline on line 5 ends at line 6, column 1. With
+`whole: true`, both line numbers are inclusive and both columns are 1. This includes the
+last line ending if present. Absent targets and selections are null. While rows load,
+the viewer reports the visible lines it has and a null target or selection if the
+corresponding row or selection boundary is missing. It updates the current view as
+the rows arrive.
+The viewer marks code locally as the pointer moves. It reports the new target
+and visible lines after 100 ms of quiet, so a call during movement can still see the previous
+position. Switching files and acknowledging a `show` do not wait for the pointer to stop.
+If a report is lost, the viewer sends its current position on the next successful event
+poll after input settles. A newer report supersedes the lost one. Closing the window
+stops retries.
+When `show` changes the snapshot, both `show` and `get_context` report the new pickers and
+filters immediately. The file, note, visible lines, target and selection are null until the
+viewer reports them for that snapshot.
+
+A call can include `view` (`--view`) to keep using the same window. A closed handle or one
+outside the requested repository or review gives an error. A call without a handle opens a
+matching window if necessary. The result then has `opening: true` and a handle that works
+while the window loads. The file and pointer details arrive when the window reports them.
+
+The desktop app has one window. If another launch arrives while it is still opening
+a destination, the window opens the last destination it receives and retires the
+earlier handle. A later call can reopen the earlier destination with a new handle.
+
+Browser launches for different windows can overlap. Each keeps its own destination
+and queued commands. Up to 64 viewer launch files can await pairing at once. If all
+64 are pending, the next launch fails and the earlier files remain available.
+
+If the system opener fails, the CLI or MCP call returns its error. The daemon retires
+that handle immediately unless the viewer has already registered. A concurrent call
+waits for the launch result or registration, then checks which window the reader is
+using again. If the launch result is lost, automatic routing waits at most five seconds
+from the initial request before choosing another window.
+
+While a window opens, the viewer retries a failed launch request, snapshot read or
+initial registration up to three times for connection and server errors. The delays are
+250 ms, 500 ms and one second. Navigation supersedes a pending read. If startup still
+fails, the viewer reports the error and closes the handle so another call can open a
+fresh window. If that close is lost, a window that has not registered within five seconds
+drops out of automatic routing. Its handle still works for up to a minute from launch.
+
+The daemon keeps shows in order until the window acknowledges them. A window opened
+by `show` starts on the comparison used to check its locations. It can display the first
+file while a checked location loads. In a new or existing window, choosing a file during
+the load cancels the pending jump, its reason and its filters. If you stay on the same
+snapshot, later shows still open the comparisons their locations were checked against
+and apply their filter changes to the filters you kept. Leaving the snapshot discards
+undelivered moves for it.
+
+A brief disconnect can resume on the same handle. If the connection drops while a
+comparison loads, the viewer retries that show when it reconnects. Choosing a file
+during the interruption still cancels the jump. A lost acknowledgement alone does
+not repeat a move. If the load repeatedly loses its connection or gets a server error,
+the viewer reports the error after three retries and moves on to the next show.
+
+For example, an agent can show a list of places in the window the owner has open.
 
 ```json
 {
@@ -648,7 +717,24 @@ shows, an agent can set while the owner is looking at it
 
 `view` is the handle `get_context` returned, and is optional. One location with no title opens
 that place. Adding `narration` to each location and `"tour": true` makes the list a tour. The
-result says, for each location, whether it was found as given, corrected, or left unverified.
+result returns `locations` in order, each with a `status` of `found`, `corrected` or `unverified`.
+The same check applies to the `notes` returned by `annotate`.
+
+Give a repository-relative path, an inclusive pair of one-based lines and optionally `side`
+(`head` by default, or `base` for the left side). A quote starts anywhere on the first line and
+can span lines within the range. The daemon checks the displayed snapshot after applying the
+pickers. It matches exact text with CRLF and LF treated alike. A unique match within 80 lines
+can move the start while keeping the range length. A missing, blank or repeated quote, an
+invalid range, an unavailable file or a missing comparison side leaves an unverified entry.
+The viewer skips those entries when stepping through a list. Lists retain the snapshot they
+were checked against.
+
+The CLI accepts `--locations` and `--notes` as JSON arrays, file names or `-` for stdin. Each
+call can send up to 256 places. Use `--title` for a list, `--tour` for a narrated tour, and
+`--set` for notes. Sending notes again replaces the named set. The same caller session can
+clear it with `--set NAME --clear`. Set names belong to a review or, in exploration, to the
+repository. The daemon saves them outside the repository and checks them again when the
+displayed snapshot changes. Clearing a set also removes its unverified notes.
 
 To leave notes on code, and to clear them:
 

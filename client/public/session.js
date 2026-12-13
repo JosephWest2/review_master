@@ -12,7 +12,7 @@ export async function pair() {
   });
   if (!response.ok) throw Error("Pairing failed");
   localStorage.setItem(storageKey, (await response.json()).session);
-  if (/^explore=[a-z0-9%]+$/i.test(review)) {
+  if (/^(explore=[a-z0-9%]+|view=vw_[a-f0-9]{32})$/i.test(review)) {
     location.replace(`/#${review}`);
     return;
   }
@@ -24,6 +24,7 @@ export async function owner(action, input, signal) {
   if (!session) throw Error("Run rvw open --browser to pair this browser.");
   const response = await fetch(`/owner/${encodeURIComponent(action)}`, {
     signal,
+    keepalive: action === "viewer_close",
     method: "POST",
     mode: "same-origin",
     credentials: "omit",

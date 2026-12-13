@@ -41,6 +41,21 @@ pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<V
         }
     };
     let value = request(op.name, args, Some(&session)).await?;
+    if op.viewer() && value["opening"] == true {
+        let view = value["view"].as_str().context("Missing window handle")?;
+        let launch = crate::install::launch(&format!("view={view}"), false, false).await;
+        // A lost reply falls back to registration or expiry. Never replace
+        // the opener's diagnostic with a control socket error.
+        if let Ok(dir) = data::directory() {
+            let outcome = if launch.is_ok() {
+                "launched"
+            } else {
+                "launch-failed"
+            };
+            let _ = control::endpoint(&dir, &format!("{outcome} {view}")).await;
+        }
+        launch?;
+    }
     if op.action == Action::Wait
         && let Some(ms) = value["retry_after_ms"].as_u64()
     {

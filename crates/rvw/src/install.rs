@@ -503,12 +503,17 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
     Ok(())
 }
 pub async fn open(target: &str, browser: bool) -> Result<()> {
+    launch(target, browser, true).await
+}
+pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
     daemon::ensure_running().await?;
     let dir = data::directory()?;
     let action = if browser { "pair" } else { "open" };
     let file = control::endpoint(&dir, &format!("{action} {target}")).await?;
     if file == "window" {
-        println!("Opened in the Review Master window.");
+        if announce {
+            println!("Opened in the Review Master window.");
+        }
         return Ok(());
     }
     ensure!(
@@ -521,10 +526,12 @@ pub async fn open(target: &str, browser: bool) -> Result<()> {
         "xdg-open"
     };
     let path = dir.join(file);
-    println!(
-        "To pair manually, open {} in your browser within 60 seconds.",
-        path.display()
-    );
+    if announce {
+        println!(
+            "To pair manually, open {} in your browser within 60 seconds.",
+            path.display()
+        );
+    }
     let mut command = std::process::Command::new(opener);
     for (key, _) in env::vars_os() {
         if key.as_encoded_bytes().starts_with(b"RVW_") {
@@ -539,7 +546,9 @@ pub async fn open(target: &str, browser: bool) -> Result<()> {
         .status()
         .with_context(|| format!("Could not run {opener}"))?;
     ensure!(status.success(), "{opener} failed with {status}");
-    println!("Asked the desktop to open the browser for pairing.");
+    if announce {
+        println!("Asked the desktop to open the browser for pairing.");
+    }
     Ok(())
 }
 
