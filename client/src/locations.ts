@@ -1,9 +1,12 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Comparison, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
+import type { Place } from "./navigation";
 
 export interface Location {
   target: Target;
+  column?: number;
+  badge?: string;
   preview?: string;
   reason?: string;
   group?: string;
@@ -17,6 +20,9 @@ export interface LocationList {
   snapshot: Comparison;
   locations: Location[];
   status?: string;
+  badge?: string;
+  origin?: () => Place | undefined;
+  more?: () => void;
   by?: string;
   tour?: boolean;
   titleEvents?: MarkdownEvent[];
@@ -25,7 +31,7 @@ export interface LocationList {
 // Producers can replace a streaming list without making each batch a history entry.
 export function locationLists(
   checkedId: () => string | undefined,
-  visit: (snapshot: Comparison, location: Location) => void,
+  visit: (snapshot: Comparison, location: Location, from?: Place) => void,
 ) {
   const [list, setList] = createSignal<LocationList>();
   const [earlier, setEarlier] = createSignal<LocationList[]>([]);
@@ -58,7 +64,7 @@ export function locationLists(
     if (!current?.locations[i] || current.locations[i].status === "unverified")
       return;
     setCursor(i);
-    visit(current.snapshot, current.locations[i]);
+    visit(current.snapshot, current.locations[i], current.origin?.());
   }
   function step(delta: number) {
     const entries = list()?.locations ?? [];

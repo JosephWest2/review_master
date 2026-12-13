@@ -25,6 +25,7 @@ import {
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
+import { codeFixture, followExploration, followNames, lateAnswers } from "./navigation.mjs";
 import { browserSelections } from "./selections.mjs";
 
 const mac = process.platform === "darwin";
@@ -439,6 +440,9 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.equal(app.windows().length, 1);
   phase("desktop review");
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
+  const code = codeFixture(root, env, rvw);
+  cli("open", code.review.review_id);
+  await followNames(page);
   const submission = fixture(root, env, rvw);
   cli("open");
   await page.waitForURL(`${origin}/`);
@@ -468,6 +472,11 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   installMain(original);
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
+  await tab.goto(code.review.items[0].url);
+  await followNames(tab);
+  await followExploration(tab, code);
+  await lateAnswers(tab, code.review);
+  code.withdraw();
   await browserSelections(tab, submission);
   await browserComments(tab, submission);
   cli(join(root, "thread-test"));

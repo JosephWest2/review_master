@@ -1,0 +1,390 @@
+//! C# name lookup walks enclosing types, then namespace segments. A using
+//! belongs to one namespace body, even when another body has the same name.
+use super::*;
+use crate::navigation::csharp::Scope;
+
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    file: &'a File,
+    byte: u32,
+    in_using: bool,
+    definition: bool,
+}
+
+impl<'a> Site<'a> {
+    fn imports(
+        self,
+        index: &'a Index,
+        namespace: &str,
+    ) -> impl Iterator<Item = (&'a File, &'a Import)> + Clone {
+        self.file
+            .symbols
+            .imports
+            .iter()
+            .filter(move |i| i.scope.contains(&self.byte))
+            .map(move |i| (self.file, i))
+            .chain(index.globals.iter().filter_map(move |&(id, j)| {
+                let other = &index.files[id];
+                (!std::ptr::eq(self.file, other)).then(|| (other, &other.symbols.imports[j]))
+            }))
+            .filter(move |(f, i)| f.symbols.csharp.scope(i.byte).namespace == namespace)
+    }
+
+    fn scope(self) -> &'a Scope {
+        self.file.symbols.csharp.scope(self.byte)
+    }
+}
+
+enum Binding<'a> {
+    Namespace(String),
+    Definitions(Vec<Hit<'a>>),
+    Outside(&'a File, &'a Import),
+}
+
+impl Binding<'_> {
+    // Partial declarations may denote the same container. Distinct imports
+    // cannot be disambiguated by trying the next component on each of them.
+    fn container(self) -> Option<Scope> {
+        match self {
+            Self::Namespace(namespace) => Some(Scope {
+                namespace,
+                ..Scope::default()
+            }),
+            Self::Definitions(hits) => {
+                let (file, def) = *hits.first()?;
+                let mut scope = file.cs_scope(def).clone();
+                if !hits
+                    .iter()
+                    .all(|(f, d)| d.kind == Kind::Type && f.cs_scope(d) == &scope)
+                {
+                    return None;
+                }
+                let name = &file.symbols.names[def.pos as usize].name;
+                scope.enter_type(name, file.cs_arity(def));
+                Some(scope)
+            }
+            Self::Outside(..) => None,
+        }
+    }
+}
+
+fn component(s: &str) -> (&str, u32) {
+    s.split_once('`').map_or((s, 0), |(name, count)| {
+        (name, count.parse().unwrap_or_default())
+    })
+}
+
+impl Index {
+    pub(super) fn csharp_definitions<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+    ) -> Option<Answer<'a>> {
+        let site = Site {
+            file: f,
+            byte: n.byte,
+            in_using: f.symbols.csharp.in_using(n.byte),
+            definition: n.definition,
+        };
+        let count = f.symbols.csharp.arity(n.byte);
+        let mut lookup = Lookup {
+            index: self,
+            remaining: 1024,
+            uncertain: false,
+        };
+        let binding = match n.receiver.as_deref() {
+            Some("this") if !n.qualified => lookup.this_member(site, n, count),
+            Some(path) => {
+                let scope = lookup.path(site, path)?.container()?;
+                lookup.direct(f, &scope, &n.name, count, Role::Type)
+            }
+            None => lookup.simple(site, &n.name, count, n.role, false),
+        }?;
+        if lookup.uncertain {
+            return None;
+        }
+        match binding {
+            Binding::Definitions(mut hits) => {
+                hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
+                let badge = if self.incomplete || lookup.remaining == 0 {
+                    Badge::BestMatches
+                } else if std::ptr::eq(hits.last()?.0, f) {
+                    Badge::Scoped
+                } else {
+                    Badge::Resolved
+                };
+                Some(answer(hits, badge))
+            }
+            Binding::Outside(origin, i) if !self.incomplete && lookup.remaining != 0 => {
+                Some(Answer::Outside {
+                    path: Some(&origin.path),
+                    line: Some(i.line),
+                    statement: &i.statement,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+struct Lookup<'a> {
+    index: &'a Index,
+    // A directive may itself use an alias from an outer namespace. Bound
+    // work across all such paths, including repeated imports.
+    remaining: usize,
+    // Doubt about a qualifier or import carries through to the final name.
+    uncertain: bool,
+}
+
+impl<'a> Lookup<'a> {
+    fn direct(
+        &self,
+        from: &'a File,
+        scope: &Scope,
+        name: &'a str,
+        count: u32,
+        role: Role,
+    ) -> Option<Binding<'a>> {
+        if scope.owner.is_empty() && count == 0 {
+            let ns = if scope.namespace.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{}.{name}", scope.namespace)
+            };
+            if self.index.cs_namespaces.contains(&ns) {
+                return Some(Binding::Namespace(ns));
+            }
+        }
+        let hits: Vec<_> = self
+            .index
+            .candidates(from, name)
+            .filter(|(other, d)| {
+                let found = other.cs_scope(d);
+                found.namespace == scope.namespace
+                    && found.owner == scope.owner
+                    && (scope.owner.is_empty() || found.file_local == scope.file_local)
+                    && accepts(role, d.kind)
+                    && other.cs_accepts(d, count)
+            })
+            .take(LIMIT + 1)
+            .collect();
+        (!hits.is_empty()).then_some(Binding::Definitions(hits))
+    }
+
+    fn path(&mut self, site: Site<'a>, path: &'a str) -> Option<Binding<'a>> {
+        if path.is_empty() {
+            return None;
+        }
+        let (mut binding, tail) = if let Some((alias, tail)) = path.split_once("::") {
+            let root = if alias.is_empty() {
+                Binding::Namespace(String::new())
+            } else {
+                self.simple(site, alias, 0, Role::Type, true)?
+            };
+            (root, tail)
+        } else {
+            let (head, tail) = path.split_once('.').unwrap_or((path, ""));
+            let (name, count) = component(head);
+            (self.simple(site, name, count, Role::Type, false)?, tail)
+        };
+        if !tail.is_empty() {
+            for part in tail.split('.') {
+                let (name, count) = component(part);
+                binding = self.direct(site.file, &binding.container()?, name, count, Role::Type)?;
+            }
+        }
+        Some(binding)
+    }
+
+    fn this_member(
+        &mut self,
+        site: Site<'a>,
+        n: &'a Occurrence,
+        count: u32,
+    ) -> Option<Binding<'a>> {
+        let binding = self.member(site, site.scope(), &n.name, count, n.role)?;
+        if let Binding::Definitions(hits) = &binding
+            && (n.role == Role::Call || hits.iter().any(|(_, d)| d.kind == Kind::Method))
+        {
+            // Only an explicit receiver permits extension lookup. Argument
+            // counts can rule a method out, but cannot settle conversions,
+            // named arguments or the target type of a method group.
+            let args = site.file.symbols.csharp.this_arguments(n.byte);
+            if args == Some(0)
+                && hits
+                    .iter()
+                    .any(|(f, d)| f.cs_method(d).is_some_and(|m| m.parameterless_instance))
+            {
+                return Some(binding);
+            }
+            let incompatible = args.is_some_and(|a| {
+                hits.iter()
+                    .all(|(f, d)| f.cs_method(d).is_some_and(|m| !m.accepts(a)))
+            });
+            if incompatible
+                || self.index.candidates(site.file, &n.name).any(|(f, d)| {
+                    f.cs_method(d).is_some_and(|m| {
+                        m.extension
+                            && (count == 0 || f.cs_arity(d) == count)
+                            && args.is_none_or(|a| m.accepts(a))
+                    })
+                })
+            {
+                return None;
+            }
+        }
+        Some(binding)
+    }
+
+    fn member(
+        &mut self,
+        site: Site<'a>,
+        scope: &Scope,
+        name: &'a str,
+        count: u32,
+        role: Role,
+    ) -> Option<Binding<'a>> {
+        let binding = self.direct(site.file, scope, name, count, role)?;
+        if !site.definition
+            && let Binding::Definitions(hits) = &binding
+        {
+            // A call can infer type arguments, but an explicit list must fit.
+            // Keep incompatible hits as evidence of doubt, never filter an
+            // overload set down to a jump.
+            if count != 0 && hits.iter().any(|(f, d)| f.cs_arity(d) != count) {
+                self.uncertain = true;
+            }
+            // Even a direct hit may not apply to the arguments or delegate.
+            // Without tracing base chains any other type could supply a method.
+            if (role == Role::Call || hits.iter().any(|(_, d)| d.kind == Kind::Method))
+                && self.index.cs_derived.contains(scope)
+                && self.index.candidates(site.file, name).any(|(other, d)| {
+                    d.kind == Kind::Method
+                        && d.owner.as_deref() != Some(name)
+                        && other.cs_scope(d) != scope
+                })
+            {
+                self.uncertain = true;
+            }
+        }
+        Some(binding)
+    }
+
+    fn simple(
+        &mut self,
+        site: Site<'a>,
+        name: &'a str,
+        count: u32,
+        role: Role,
+        alias_only: bool,
+    ) -> Option<Binding<'a>> {
+        let mut scope = site.scope().clone();
+        while !scope.owner.is_empty() {
+            if !alias_only && let Some(hit) = self.member(site, &scope, name, count, role) {
+                return Some(hit);
+            }
+            // An inherited member would win before we leave this type.
+            // We don't resolve base chains, so keep possible members in the list.
+            if !alias_only
+                && self.index.cs_derived.contains(&scope)
+                && self.index.candidates(site.file, name).any(|(other, d)| {
+                    // Constructors are never inherited.
+                    d.owner
+                        .as_deref()
+                        .is_some_and(|owner| d.kind != Kind::Method || owner != name)
+                        && accepts(role, d.kind)
+                        && other.cs_accepts(d, count)
+                })
+            {
+                self.uncertain = true;
+                return None;
+            }
+            scope.owner.truncate(scope.owner.rfind('.')?);
+        }
+        loop {
+            if !alias_only && let Some(hit) = self.direct(site.file, &scope, name, count, role) {
+                return Some(hit);
+            }
+            // Directives at this level are peers, never in scope for one another.
+            if !site.in_using || scope.namespace != site.scope().namespace {
+                let imports = site.imports(self.index, &scope.namespace);
+                if count == 0 {
+                    let mut aliases = imports.clone().filter(|(_, i)| i.alias == name);
+                    if let Some((origin, i)) = aliases.next() {
+                        if aliases.next().is_some() {
+                            return None;
+                        }
+                        return self.target(origin, i).or(Some(Binding::Outside(origin, i)));
+                    }
+                }
+                if !alias_only && let Some(found) = self.imported(site, imports, name, count, role)
+                {
+                    return Some(found);
+                }
+            }
+            if scope.namespace.is_empty() {
+                return None;
+            }
+            scope
+                .namespace
+                .truncate(scope.namespace.rfind('.').unwrap_or(0));
+        }
+    }
+
+    fn imported(
+        &mut self,
+        site: Site<'a>,
+        imports: impl Iterator<Item = (&'a File, &'a Import)>,
+        name: &'a str,
+        count: u32,
+        role: Role,
+    ) -> Option<Binding<'a>> {
+        // A namespace import exposes types, never child namespaces. Static
+        // imports expose members and nested types of their exact owner.
+        let mut hits: Vec<Hit> = Vec::new();
+        for (origin, i) in imports.filter(|(_, i)| i.alias == "*") {
+            let Some(target) = self.target(origin, i).and_then(Binding::container) else {
+                continue;
+            };
+            if (i.name == "static") == target.owner.is_empty() {
+                continue;
+            }
+            let Some(Binding::Definitions(found)) =
+                self.direct(site.file, &target, name, count, role)
+            else {
+                continue;
+            };
+            for hit in found {
+                if i.name == "static" && !hit.0.cs_static_import(hit.1, count, role) {
+                    // Another import or an outer declaration could supply the
+                    // name. Rank all matches instead of picking either one.
+                    self.uncertain = true;
+                    return None;
+                }
+                if !hits
+                    .iter()
+                    .any(|&(f, d)| std::ptr::eq(f, hit.0) && std::ptr::eq(d, hit.1))
+                {
+                    hits.push(hit);
+                }
+                if hits.len() > LIMIT {
+                    return Some(Binding::Definitions(hits));
+                }
+            }
+        }
+        (!hits.is_empty()).then_some(Binding::Definitions(hits))
+    }
+
+    fn target(&mut self, file: &'a File, i: &'a Import) -> Option<Binding<'a>> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        self.path(
+            Site {
+                file,
+                byte: i.byte,
+                in_using: true,
+                definition: false,
+            },
+            &i.module,
+        )
+    }
+}

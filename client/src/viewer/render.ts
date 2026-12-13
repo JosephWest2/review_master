@@ -2,6 +2,7 @@ import type { Side } from "../api";
 import type { Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
+import { hover } from "./hover";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import { type Page, Rows } from "./rows";
@@ -20,6 +21,9 @@ interface Options {
   position?: Position;
   active?: number;
   checkedSide?: Side;
+  follow: () => void;
+  moved: () => void;
+  delay: () => number;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
 }
@@ -72,10 +76,13 @@ export function renderCode(
   let pinned: "jump" | "marker" | "change" | false = restored?.marker
     ? "marker"
     : "jump";
+  let blank = false;
   let nameTarget = false;
   let origin: typeof pointer;
+  const hint = hover(rows, lines, options.delay);
+  let previous: Point | undefined;
   function stripJump(row: number, side?: Side) {
-    jump(row, side, side ? "marker" : undefined);
+    jump(row, side, 1, side ? "marker" : undefined);
   }
   const rail = strip(marks, page, stripJump);
   const find = findLayer(marks, rows, lines);
@@ -219,7 +226,8 @@ export function renderCode(
   function target() {
     // A row can be cached before the new page has actually been drawn.
     // Don't act on it until the active side has been chosen and painted.
-    if (selection?.pendingSide || !lines.has(active)) return;
+    if (selection?.pendingSide || !lines.has(active) || (!pinned && blank))
+      return;
     const cell = rows.data.get(active)?.[side];
     if (cell)
       return {
@@ -231,17 +239,26 @@ export function renderCode(
         selection: selected(),
       };
   }
+  function markName() {
+    if (
+      !previous ||
+      previous.row !== active ||
+      previous.side !== side ||
+      previous.column !== column
+    ) {
+      previous = { row: active, side, column };
+      options.moved();
+    }
+    hint.show(
+      !drag && (pinned || pointer) && visible(active) ? target() : undefined,
+      !pinned,
+    );
+  }
   function inferSide() {
     if (pinned === "change") return true;
-    if (split || pinned === "marker") return false;
-    // A shared unified row normally targets the head. A verified jump
-    // can explicitly target its base copy, including for Shift selection.
-    return !(
-      pinned &&
-      side === "base" &&
-      options.checkedSide === "base" &&
-      rows.data.get(active)?.base?.selected
-    );
+    // A marker or jump can pin the base copy of a shared line. Keep
+    // that choice when selecting text and when the row is repainted.
+    return !split && (!pinned || !rows.data.get(active)?.[side]);
   }
   function announce() {
     const data = rows.data.get(active);
@@ -279,6 +296,7 @@ export function renderCode(
       if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
     } else host.removeAttribute("aria-activedescendant");
+    markName();
   }
   function load(first: number, end: number) {
     fetching = rows.ensure(first, end);
@@ -398,7 +416,11 @@ export function renderCode(
         Math.max(0, Math.min(host.clientHeight - 1, y - box.top)),
     );
     const data = rows.data.get(row);
-    if (!data) return;
+    if (
+      !data ||
+      (!boundary && y - box.top + host.scrollTop >= heights.top(total))
+    )
+      return;
     // In unified view the only visible cell can be on the other side.
     // It still gives the selection a display boundary. The anchor chooses
     // the source and selectedRange skips cells missing from that source.
@@ -416,6 +438,7 @@ export function renderCode(
       shade(rows, lines, selection);
     }
     const p = at(x, y, drag?.side, !!drag);
+    blank = !p;
     if (!p) {
       if (!drag) {
         active = heights.row(
@@ -428,6 +451,7 @@ export function renderCode(
         column = 1;
         host.querySelector(".active")?.classList.remove("active");
         host.removeAttribute("aria-activedescendant");
+        markName();
       }
       return;
     }
@@ -447,8 +471,10 @@ export function renderCode(
     if (!selection && inferSide()) {
       const row = active;
       const data = rows.data.get(row);
-      if (data) anchor.side = data.head ? "head" : "base";
-      else
+      if (data) {
+        anchor.side = data.head ? "head" : "base";
+        side = anchor.side;
+      } else
         pendingSide = rows.ensure(row, row + 1).then(() => {
           const loaded = rows.data.get(row);
           if (!loaded) throw Error("Cannot locate the selection row.");
@@ -474,7 +500,12 @@ export function renderCode(
       announce();
     }, options.fail);
   }
-  function jump(row: number, which?: Side, mode?: "marker" | "extend") {
+  function jump(
+    row: number,
+    which?: Side,
+    col = 1,
+    mode?: "marker" | "extend",
+  ) {
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
     if (mode === "extend") {
@@ -486,7 +517,8 @@ export function renderCode(
     // carries a side as a hint, whereas a marker identifies an exact cell.
     pinned = mode === "marker" ? "marker" : which ? "jump" : "change";
     side = selection?.anchor.side ?? which ?? "head";
-    column = 1;
+    column = col;
+    nameTarget = false;
     const start = heights.top(active);
     if (
       start < host.scrollTop ||
@@ -519,6 +551,7 @@ export function renderCode(
     "scroll",
     () => {
       markers.hide();
+      hint.clear();
       draw();
     },
     { signal },
@@ -526,18 +559,33 @@ export function renderCode(
   host.addEventListener(
     "pointerleave",
     () => {
-      if (!drag && !document.querySelector("dialog[open]")) pointer = undefined;
+      if (!drag && !document.querySelector("dialog[open]")) {
+        pointer = undefined;
+        hint.clear();
+        options.moved();
+      }
     },
     { signal },
   );
   host.addEventListener(
     "pointerdown",
     (e) => {
-      if (e.button !== 0 || (e.shiftKey && selection?.pendingSide)) return;
+      if (e.button !== 0 || (e.ctrlKey && navigator.platform.startsWith("Mac")))
+        return;
+      if (e.metaKey || e.ctrlKey) {
+        pinned = false;
+        e.preventDefault();
+        pointer = { x: e.clientX, y: e.clientY };
+        point(e.clientX, e.clientY);
+        if (at(e.clientX, e.clientY)) options.follow();
+        return;
+      }
+      if (e.shiftKey && selection?.pendingSide) return;
       const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
       const p = at(e.clientX, e.clientY, anchor?.side, true);
       if (!p) return;
       pinned = false;
+      blank = false;
       e.preventDefault();
       focus();
       host.setPointerCapture(e.pointerId);
@@ -593,9 +641,15 @@ export function renderCode(
     () => {
       drag = undefined;
       cancelAnimationFrame(frame);
+      if (pointer) point(pointer.x, pointer.y);
     },
     { signal },
   );
+  // Moving by row keeps the pane in split view. In unified view the new
+  // row chooses its side, even after a marker pinned a particular copy.
+  function moveToRow(row: number) {
+    jump(row, split ? side : undefined);
+  }
   function moveLine(direction: number, extend: boolean) {
     if (!pinned && !extend) {
       host.scrollBy(0, direction * heights.line);
@@ -612,8 +666,8 @@ export function renderCode(
       )
         row += direction;
       if (row < 0 || row >= total) return;
-      jump(row, which, "extend");
-    } else jump(row, side);
+      jump(row, which, 1, "extend");
+    } else moveToRow(row);
   }
   function moveName(direction: number) {
     if (!pinned) {
@@ -627,24 +681,34 @@ export function renderCode(
       return;
     }
     if (!cell) return;
-    const cols: number[] = [];
+    const names = rows.links.names(side, cell.line);
+    const cols = names.map((link) => link.columns[0]);
     let unit = 0,
       scalar = 1;
-    for (const m of cell.text.matchAll(
-      /[\p{ID_Start}_$][\p{ID_Continue}$]*/gu,
-    )) {
-      scalar += Array.from(cell.text.slice(unit, m.index)).length;
-      unit = m.index;
-      cols.push(scalar);
-    }
+    // Retain ordinary word movement before the index is ready and on
+    // lines without parsed names.
+    if (!cols.length)
+      for (const m of cell.text.matchAll(
+        /[\p{ID_Start}_$][\p{ID_Continue}$]*/gu,
+      )) {
+        scalar += Array.from(cell.text.slice(unit, m.index)).length;
+        unit = m.index;
+        cols.push(scalar);
+      }
     if (direction < 0) cols.reverse();
     const found = cols.find((n) => (n - column) * direction > 0);
     if (found !== undefined) {
       column = found;
       nameTarget = true;
+      selection = undefined;
+      announce();
+      const start = { row: active, side, column };
+      const link = rows.links.at(side, cell.line, column);
       shade(rows, lines, {
-        anchor: { row: active, side, column },
-        focus: word({ row: active, side, column }, cell.text).focus,
+        anchor: start,
+        focus: link
+          ? { ...start, column: link.columns[1] + 1 }
+          : word(start, cell.text).focus,
         whole: false,
       });
     } else if (split) jump(active, direction > 0 ? "head" : "base");
@@ -678,34 +742,34 @@ export function renderCode(
       {
         name: "Select to start",
         key: "Shift-Home",
-        run: () => jump(0, side, "extend"),
+        run: () => jump(0, side, 1, "extend"),
       },
       {
         name: "Select to end",
         key: "Shift-End",
-        run: () => jump(total - 1, side, "extend"),
+        run: () => jump(total - 1, side, 1, "extend"),
       },
       {
         name: "Select page above",
         key: "Shift-PageUp",
-        run: () => jump(active - pageSize(), side, "extend"),
+        run: () => jump(active - pageSize(), side, 1, "extend"),
       },
       {
         name: "Select page below",
         key: "Shift-PageDown",
-        run: () => jump(active + pageSize(), side, "extend"),
+        run: () => jump(active + pageSize(), side, 1, "extend"),
       },
-      { name: "First line", key: "Home", run: () => jump(0, side) },
-      { name: "Last line", key: "End", run: () => jump(total - 1, side) },
+      { name: "First line", key: "Home", run: () => moveToRow(0) },
+      { name: "Last line", key: "End", run: () => moveToRow(total - 1) },
       {
         name: "Page up",
         key: "PageUp",
-        run: () => jump(active - pageSize(), side),
+        run: () => moveToRow(active - pageSize()),
       },
       {
         name: "Page down",
         key: "PageDown",
-        run: () => jump(active + pageSize(), side),
+        run: () => moveToRow(active + pageSize()),
       },
       {
         name: "Select all source",
@@ -729,6 +793,7 @@ export function renderCode(
         enabled: !!selection,
         run: () => {
           selection = undefined;
+          if (pinned && !split) pinned = "change";
           announce();
           shade(rows, lines);
         },
@@ -763,6 +828,37 @@ export function renderCode(
     : heights.top(options.start) + (options.position?.offset ?? 0);
   host.scrollLeft = options.position?.left ?? 0;
   draw();
+  rows.links.watch(
+    rows.input,
+    page,
+    () => {
+      hint.clear();
+      markName();
+    },
+    signal,
+    options.fail,
+  );
+  window.addEventListener(
+    "blur",
+    () => {
+      hint.clear();
+      options.moved();
+    },
+    { signal },
+  );
+  document.addEventListener(
+    "focusin",
+    (e) => {
+      if (
+        e.target instanceof HTMLElement &&
+        e.target.matches("input,select,textarea")
+      ) {
+        hint.clear();
+        options.moved();
+      }
+    },
+    { signal },
+  );
   let width = host.clientWidth;
   const observer = new ResizeObserver(() => {
     const line = parseFloat(getComputedStyle(host).lineHeight);
@@ -797,6 +893,7 @@ export function renderCode(
     context,
     change,
     destroy() {
+      hint.clear();
       find.clear();
       controller.abort();
       observer.disconnect();

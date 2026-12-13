@@ -2,6 +2,7 @@ import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { request } from "./api";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
+import { subject } from "./viewer/links";
 import { renderCode } from "./viewer/render";
 import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
@@ -28,6 +29,7 @@ export function markdown(path?: string) {
 
 export function Code(props: {
   place: Place;
+  badge?: string;
   input: Query | undefined;
   wrap: boolean;
   rendered?: boolean;
@@ -37,10 +39,14 @@ export function Code(props: {
   mode: (rendered: boolean) => void;
   fail: (error: unknown) => void;
   ready: () => void;
+  follow: () => void;
+  moved: () => void;
+  delay: () => number;
 }) {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   const [message, setMessage] = createSignal("");
-  const [banner, setBanner] = createSignal("");
+  const [notices, setNotices] = createSignal("");
+  const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
@@ -59,7 +65,7 @@ export function Code(props: {
     });
     setDoc(undefined);
     setVisible(false);
-    setBanner("");
+    setNotices("");
     props.report("");
     if (!input || place.target?.missing) {
       setMessage(
@@ -87,7 +93,7 @@ export function Code(props: {
         info.push(
           `Mode ${page.before.mode.toString(8)} → ${page.after.mode.toString(8)}`,
         );
-      setBanner(info.join(" · "));
+      setNotices(info.join(" · "));
       const side = page.after ? "head" : "base";
       const asDocument =
         markdown(page.path) &&
@@ -97,17 +103,9 @@ export function Code(props: {
       props.mode(asDocument);
       if (asDocument) {
         try {
-          const { review_id, revision, base_revision, exploration_id } = input;
           const { events } = await request<{ events: MarkdownEvent[] }>(
             "markdown",
-            {
-              review_id,
-              revision,
-              base_revision,
-              exploration_id,
-              path: input.path,
-              side,
-            },
+            { ...subject(input), path: input.path, side },
             abort.signal,
           );
           if (abort.signal.aborted) return;
@@ -122,7 +120,7 @@ export function Code(props: {
         } catch (error) {
           if (abort.signal.aborted) return;
           props.mode(false);
-          setBanner([...info, String(error)].join(" · "));
+          setNotices([...info, String(error)].join(" · "));
         }
       }
       props.source(page);
@@ -142,7 +140,13 @@ export function Code(props: {
         droppedRange && page.head.lines
           ? { side: "head", line: 1 }
           : place.position;
-      if (pos && page.head.lines && pos.baseId !== page.before?.id) {
+      // An explicit jump already names a line in the destination snapshot.
+      // Only positions captured from a previous base need translation.
+      if (
+        pos?.baseId !== undefined &&
+        page.head.lines &&
+        pos.baseId !== page.before?.id
+      ) {
         // Base coordinates belong to one blob. Only carry an active cell
         // across to the head if it was on the same display row.
         const active = pos.active;
@@ -172,7 +176,9 @@ export function Code(props: {
       const active = pos?.active;
       let row: number | undefined;
       if (active && active.line <= page[active.side].lines) {
-        row = await file.locate(active.side, active.line);
+        row =
+          file.loaded(active.side, active.line) ??
+          (await file.locate(active.side, active.line));
         if (row !== undefined && !file.data.has(row))
           await file.ensure(row, row + 1);
       }
@@ -185,6 +191,9 @@ export function Code(props: {
         position: pos,
         active: row,
         checkedSide: place.target?.checked?.side,
+        follow: props.follow,
+        moved: props.moved,
+        delay: props.delay,
         fail: props.fail,
         report: (line, side) =>
           props.report(`${language} · ${side} line ${line}`),

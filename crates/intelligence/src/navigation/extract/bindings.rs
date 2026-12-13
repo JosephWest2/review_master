@@ -1,0 +1,975 @@
+//! Identify declaration edges, then compute the enclosing visibility region.
+use super::*;
+impl<'t, 's> Site<'_, 't, 's> {
+    // In an is-expression the grammar parses `is var (x, y)` as
+    // an invocation. Only plain tuple elements are designations.
+    fn csharp_var_tuple(&self) -> bool {
+        for edge in self.ancestors.iter().rev() {
+            match edge.node.kind() {
+                "argument" | "tuple_expression" | "argument_list" => {}
+                "invocation_expression" => {
+                    return edge
+                        .node
+                        .child_by_field_name("function")
+                        .filter(|f| f.kind() == "is_expression")
+                        .and_then(|f| f.child_by_field_name("right"))
+                        .is_some_and(|t| t.kind() == "implicit_type");
+                }
+                _ => break,
+            }
+        }
+        false
+    }
+
+    // An if condition declares into the surrounding block. A guard
+    // returning early can leave the name usable after the statement.
+    fn csharp_local_scope(&self) -> std::ops::Range<u32> {
+        let mut child = self.node;
+        let mut field = self.field;
+        for edge in self.ancestors.iter().rev() {
+            let node = edge.node;
+            match node.kind() {
+                "foreach_statement" if field == "left" => {
+                    return node.child_by_field_name("body").map_or(0..0, range);
+                }
+                "if_statement" if matches!(field, "consequence" | "alternative") => {
+                    return range(child);
+                }
+                // The grammar leaves the embedded statement of lock and fixed
+                // unnamed. The lock expression itself declares into the outer block.
+                "lock_statement" | "fixed_statement" if child.kind().ends_with("_statement") => {
+                    return range(child);
+                }
+                "foreach_statement" | "while_statement" | "do_statement" | "for_statement"
+                | "using_statement"
+                    if field == "body" =>
+                {
+                    return range(child);
+                }
+                // Case patterns and guards belong to their section. Statements
+                // directly under a label share the surrounding switch block.
+                "switch_section" if child.kind().ends_with("_statement") => {}
+                "switch_body"
+                | "block"
+                | "property_declaration"
+                | "foreach_statement"
+                | "switch_section"
+                | "switch_expression_arm"
+                | "catch_clause"
+                | "for_statement"
+                | "while_statement"
+                | "do_statement"
+                | "using_statement"
+                | "fixed_statement"
+                | "arrow_expression_clause"
+                | "anonymous_method_expression"
+                | "accessor_declaration"
+                | "compilation_unit" => return range(node),
+                // The initial source and each join source are evaluated
+                // outside the query lambdas. Other expressions have their
+                // own scope, including each side of a join key.
+                "group_clause" | "order_by_clause" => return range(child),
+                "from_clause" if node.prev_named_sibling().is_some() => return range(node),
+                "join_clause"
+                    if node
+                        .children(&mut node.walk())
+                        .take_while(|part| part.start_byte() < child.start_byte())
+                        .any(|part| part.kind() == "on") =>
+                {
+                    return range(child);
+                }
+                "query_expression" if !matches!(child.kind(), "from_clause" | "join_clause") => {
+                    return range(child);
+                }
+                k if function(k) => return range(node),
+                "variable_declaration"
+                    if node.parent().is_some_and(|p| {
+                        matches!(p.kind(), "field_declaration" | "event_field_declaration")
+                    }) =>
+                {
+                    return range(child);
+                }
+                _ => {}
+            }
+            field = edge.field;
+            child = node;
+        }
+        0..0
+    }
+
+    // Track the truth value that guarantees a match. Only a short-circuit
+    // operand evaluated on that path, and the matching branch, see the name.
+    fn java_pattern_scope(
+        &self,
+        i: usize,
+        uncertain_from: &mut u32,
+    ) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+        let mut scope = range(self.node);
+        let mut gap = 0..0;
+        let mut positive = true;
+        for j in (0..i).rev() {
+            let node = self.ancestors[j].node;
+            let field = self.ancestors[j + 1].field;
+            match node.kind() {
+                "record_pattern_body"
+                | "record_pattern"
+                | "pattern"
+                | "instanceof_expression"
+                | "switch_label"
+                | "parenthesized_expression" => {}
+                "switch_rule" | "switch_block_statement_group" => {
+                    scope.end = range(node).end;
+                    break;
+                }
+                "guard" if positive => {}
+                "unary_expression" if field_text(node, "operator", self.source) == Some("!") => {
+                    positive = !positive;
+                }
+                "binary_expression"
+                    if field_text(node, "operator", self.source)
+                        == Some(if positive { "&&" } else { "||" }) =>
+                {
+                    if field == "left" {
+                        scope.end = range(node).end;
+                    }
+                }
+                "if_statement" | "ternary_expression" if field == "condition" => {
+                    let yes = node.child_by_field_name("consequence");
+                    let no = node.child_by_field_name("alternative");
+                    let (matched, other) = if positive { (yes, no) } else { (no, yes) };
+                    if let Some(branch) = matched {
+                        scope.end = range(branch).end;
+                    }
+                    if let Some(other) = other {
+                        gap = range(other);
+                        if node.kind() == "if_statement" {
+                            java_after_guard(node, other, &mut scope, uncertain_from);
+                        }
+                    }
+                    break;
+                }
+                "while_statement" | "for_statement" | "do_statement" if field == "condition" => {
+                    if positive && node.kind() != "do_statement" {
+                        scope.end = range(node).end;
+                    } else if !positive && let Some(body) = node.child_by_field_name("body") {
+                        gap = range(self.ancestors[j + 1].node).end..range(node).end;
+                        java_after_guard(node, body, &mut scope, uncertain_from);
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        (scope, gap)
+    }
+
+    fn declarator(&self, n: &Occurrence) -> Option<(usize, Kind)> {
+        use Kind::*;
+        let g = self.grammar;
+        let mut i = self.ancestors.len().checked_sub(1)?;
+        let mut field = self.field;
+        let mut p = self.ancestors[i].node;
+        if g == Grammar::CSharp {
+            match (p.kind(), field) {
+                (
+                    "declaration_expression"
+                    | "declaration_pattern"
+                    | "var_pattern"
+                    | "recursive_pattern"
+                    | "list_pattern"
+                    | "parenthesized_variable_designation"
+                    | "tuple_pattern",
+                    "name",
+                ) => {
+                    return (&self.source[self.node.byte_range()] != "_").then_some((i, Variable));
+                }
+                ("argument", "") if self.csharp_var_tuple() => {
+                    return (&self.source[self.node.byte_range()] != "_").then_some((i, Variable));
+                }
+                _ => {}
+            }
+        }
+        let mut callable = false;
+        // Follow declarator and binding patterns only on their binding edge.
+        while i > 0
+            && match p.kind() {
+                "parenthesized_declarator"
+                | "variable_name"
+                | "self_parameter"
+                | "expression_list"
+                | "tuple_pattern"
+                | "list_pattern"
+                | "pattern_list"
+                | "object_pattern"
+                | "array_pattern"
+                | "rest_pattern"
+                | "ref_pattern"
+                | "mut_pattern"
+                | "reference_declarator" => true,
+                "attributed_declarator"
+                | "structured_binding_declarator"
+                | "variadic_declarator"
+                    if g == Grammar::Cpp =>
+                {
+                    true
+                }
+                "list_splat_pattern"
+                | "dictionary_splat_pattern"
+                | "as_pattern_target"
+                | "tuple"
+                | "list"
+                | "list_splat"
+                | "parenthesized_expression"
+                    if g == Grammar::Python =>
+                {
+                    true
+                }
+                "as_pattern" if g == Grammar::Python => field == "alias",
+                "tuple_struct_pattern" | "struct_pattern" if g == Grammar::Rust => field != "type",
+                "field_pattern" if g == Grammar::Rust => {
+                    field == "pattern" || self.node.kind() == "shorthand_field_identifier"
+                }
+                "slice_pattern" | "reference_pattern" | "captured_pattern" | "or_pattern"
+                    if g == Grammar::Rust =>
+                {
+                    true
+                }
+                "pair"
+                    if g == Grammar::Php
+                        && self.ancestors[i - 1].node.kind() == "foreach_statement" =>
+                {
+                    true
+                }
+                "pair_pattern" => field == "value",
+                "assignment_pattern" | "object_assignment_pattern" => field == "left",
+                "function_declarator" if field == "declarator" => {
+                    callable = true;
+                    true
+                }
+                "pointer_declarator" | "array_declarator" | "init_declarator" => {
+                    field == "declarator"
+                }
+                _ => false,
+            }
+        {
+            field = self.ancestors[i].field;
+            i -= 1;
+            p = self.ancestors[i].node;
+        }
+        let k = p.kind();
+        let kind = match (k, field) {
+            ("function_definition", "declarator")
+            | ("function_signature" | "method_signature" | "method_elem", "name") => Function,
+            (k, "name") if function(k) => Function,
+            (
+                "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier",
+                "name",
+            ) if p.child_by_field_name("body").is_none() => return None,
+            ("class", "name") if resolve::family(g) == Grammar::Typescript => Type,
+            (k, "name") if ty(k) => Type,
+            (
+                "type_alias_declaration" | "type_item" | "alias_declaration" | "type_parameter",
+                "name",
+            )
+            | ("type_definition", "declarator") => Type,
+            ("macro_definition" | "preproc_function_def" | "preproc_def", "name") => Macro,
+            ("mod_item", "name") => Module,
+            (
+                "const_item"
+                | "static_item"
+                | "const_spec"
+                | "enum_variant"
+                | "enumerator"
+                | "enum_constant"
+                | "enum_member_declaration",
+                "name",
+            ) => Constant,
+            ("declaration" | "field_declaration", "declarator")
+                if self.typedefs.contains(&p.start_byte()) =>
+            {
+                Type
+            }
+            ("field_declaration", "name" | "declarator")
+            | (
+                "property_declaration"
+                | "property_signature"
+                | "public_field_definition"
+                | "field_definition"
+                | "property_element"
+                | "property_promotion_parameter",
+                "name" | "property",
+            ) => Field,
+            ("labeled_statement", "label") => Label,
+            (
+                "parameters"
+                | "formal_parameters"
+                | "lambda_parameters"
+                | "closure_parameters"
+                | "inferred_parameters",
+                _,
+            )
+            | ("arrow_function", "parameter")
+            | (
+                "parameter"
+                | "formal_parameter"
+                | "simple_parameter"
+                | "required_parameter"
+                | "optional_parameter"
+                | "catch_formal_parameter"
+                | "parameter_declaration"
+                | "default_parameter"
+                | "typed_default_parameter"
+                | "catch_declaration",
+                "name" | "pattern" | "declarator",
+            )
+            | ("typed_parameter", "") => Parameter,
+            ("optional_parameter_declaration" | "variadic_parameter_declaration", "declarator")
+                if g == Grammar::Cpp =>
+            {
+                Parameter
+            }
+            ("catch_clause", "parameter")
+                if matches!(
+                    g,
+                    Grammar::Javascript | Grammar::Jsx | Grammar::Typescript | Grammar::Tsx
+                ) =>
+            {
+                Parameter
+            }
+            ("let_condition", "pattern") | ("match_pattern", "") if g == Grammar::Rust => {
+                // A bare path can also be a constant or unit variant (e.g. None).
+                if n.name.starts_with(char::is_uppercase) {
+                    return None;
+                }
+                Variable
+            }
+            ("for_in_clause", "left") | ("with_item" | "except_clause", "alias")
+                if g == Grammar::Python =>
+            {
+                Variable
+            }
+            ("with_item" | "except_clause", "value")
+                if g == Grammar::Python
+                    && self
+                        .ancestors
+                        .get(i + 1)
+                        .is_some_and(|e| e.node.kind() == "as_pattern") =>
+            {
+                Variable
+            }
+            ("resource" | "instanceof_expression", "name") if g == Grammar::Java => Variable,
+            ("type_pattern" | "record_pattern_component", "")
+                if g == Grammar::Java && self.node.kind() == "identifier" =>
+            {
+                Variable
+            }
+            ("for_range_loop", "declarator") if g == Grammar::Cpp => Variable,
+            ("lambda_capture_initializer", "left") if g == Grammar::Cpp => Variable,
+            // Recovery can leave a direct initializer looking like a simple
+            // capture followed by a missing ']'. Keep both possible targets.
+            ("lambda_capture_specifier", _)
+                if g == Grammar::Cpp && p.has_error() && self.node.kind() == "identifier" =>
+            {
+                Variable
+            }
+            ("let_declaration" | "for_expression", "pattern")
+            | ("var_spec" | "variable_declarator", "name")
+            | (
+                "short_var_declaration" | "range_clause" | "for_statement" | "for_in_statement",
+                "left",
+            )
+            | ("enhanced_for_statement", "name")
+            | ("foreach_statement", "left") => Variable,
+            ("foreach_statement", "")
+                if g == Grammar::Php
+                    && p.named_child(0)
+                        .is_some_and(|first| first.end_byte() <= self.node.start_byte()) =>
+            {
+                Variable
+            }
+            ("attribute", "attribute")
+                if g == Grammar::Python
+                    && self.ancestors[i].field == "left"
+                    && self.ancestors[..i].last().is_some_and(|e| {
+                        matches!(e.node.kind(), "assignment" | "augmented_assignment")
+                    })
+                    && n.receiver.as_deref() == Some("self") =>
+            {
+                Field
+            }
+            ("assignment", "left") if g == Grammar::Python => Variable,
+            ("delete_statement", _) if g == Grammar::Python => Variable,
+            ("assignment_expression", "left") if g == Grammar::Php => Variable,
+            ("declaration", "declarator") => {
+                if callable {
+                    Declaration
+                } else {
+                    Variable
+                }
+            }
+            ("lambda_expression", "parameters") if matches!(g, Grammar::CSharp | Grammar::Java) => {
+                Parameter
+            }
+            ("arrow_function", "parameters") => Parameter,
+            ("pair", "key")
+                if resolve::family(g) == Grammar::Typescript
+                    && p.child_by_field_name("value").is_some_and(|v| {
+                        matches!(
+                            v.kind(),
+                            "arrow_function" | "function_expression" | "generator_function"
+                        )
+                    }) =>
+            {
+                Field
+            }
+            ("member_expression", "property")
+                if matches!(
+                    g,
+                    Grammar::Javascript | Grammar::Jsx | Grammar::Typescript | Grammar::Tsx
+                ) && self.ancestors[i].field == "left" =>
+            {
+                let obj = n.receiver.as_deref()?;
+                if !matches!(obj, "exports" | "module.exports" | "this")
+                    && !obj.ends_with(".prototype")
+                    && !self.ancestors[..i].iter().rev().take(3).any(|e| {
+                        e.node.kind() == "assignment_expression"
+                            && e.node.child_by_field_name("right").is_some_and(|v| {
+                                matches!(
+                                    v.kind(),
+                                    "function_expression"
+                                        | "arrow_function"
+                                        | "assignment_expression"
+                                )
+                            })
+                    })
+                {
+                    return None;
+                }
+                if obj == "this" { Field } else { Function }
+            }
+            _ => return None,
+        };
+        Some((i, kind))
+    }
+    pub(super) fn binding(
+        &self,
+        n: &Occurrence,
+        pool: &mut Pool<'s>,
+        out: &mut Symbols,
+        write_key: bool,
+        binding_scope: Option<std::ops::Range<u32>>,
+    ) -> Option<Definition> {
+        use Kind::*;
+        let (i, mut kind) = binding_scope
+            .as_ref()
+            .map(|_| (self.ancestors.len() - 1, Variable))
+            .or_else(|| self.declarator(n))
+            .or_else(|| write_key.then(|| (self.ancestors.len() - 1, Field)))?;
+        let p = self.ancestors[i].node;
+        let k = p.kind();
+        let g = self.grammar;
+        if g == Grammar::CSharp
+            && k == "local_function_statement"
+            && out.csharp.is_extension(n.byte)
+        {
+            kind = Method;
+        }
+        // A bare parameter sits directly on the lambda. Include that
+        // function in the same scope walk used for a parameter list.
+        let outer = if kind == Parameter && k == "lambda_expression" {
+            &self.ancestors[..=i]
+        } else {
+            &self.ancestors[..i]
+        };
+        let js = resolve::family(g) == Grammar::Typescript;
+        let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");
+        let private_name =
+            js && matches!(k, "function_expression" | "generator_function" | "class");
+        let mut owner = outer
+            .iter()
+            .rev()
+            .find_map(|e| container(g, e.node, self.source))
+            .or_else(|| container(g, p, self.source).filter(|_| kind == Function));
+        let mut scope = 0..u32::MAX;
+        let mut local = false;
+        let mut inside_fn = false;
+        let mut scoped = false;
+        let mut class = None;
+        let js_member = write_key
+            || js
+                && matches!(
+                    self.node.kind(),
+                    "property_identifier" | "private_property_identifier"
+                );
+        if js_member {
+            if matches!(
+                k,
+                "method_definition" | "field_definition" | "public_field_definition"
+            ) && let Some(receiver) = self.javascript_this()
+            {
+                out.js_this.insert(n.byte, receiver);
+            } else if n.receiver.as_deref() == Some("this") && !out.js_this.contains_key(&n.byte) {
+                owner = None;
+            }
+        }
+        for (depth, e) in outer.iter().enumerate().rev() {
+            if js_variable || private_name {
+                break;
+            }
+            let block = e.node.kind();
+            if function(block)
+                || g == Grammar::CSharp
+                    && matches!(
+                        block,
+                        "accessor_declaration" | "anonymous_method_expression"
+                    )
+            {
+                inside_fn = true;
+                if !scoped
+                    || matches!(kind, Parameter | Label)
+                    || matches!(g, Grammar::Python | Grammar::Php)
+                {
+                    scope = scope_range(g, e.node);
+                    // A parameter can shadow an expression's private name.
+                    if js
+                        && kind == Parameter
+                        && let Some(params) = e.node.child_by_field_name("parameters")
+                    {
+                        scope.start = params.start_byte() as u32;
+                    }
+                }
+                local = true;
+                break;
+            }
+            if js
+                && matches!(block, "class" | "object")
+                && matches!(
+                    k,
+                    "method_definition" | "field_definition" | "public_field_definition" | "pair"
+                )
+            {
+                owner = field_text(e.node, "name", self.source);
+                if kind == Function {
+                    kind = Method;
+                }
+                scope = range(e.node);
+                break;
+            }
+            if ty(block) || block == "impl_item" {
+                scope = scope_range(g, e.node);
+                if g == Grammar::Python {
+                    let suite = outer.iter().rev().find(|e| e.node.kind() == "block")?;
+                    class = Some(ClassBinding {
+                        depth: depth as u8,
+                        suite_end: suite.node.end_byte() as u32,
+                    });
+                }
+                break;
+            }
+            if block == "namespace_declaration" {
+                break;
+            }
+            if block == "namespace_definition" && g == Grammar::Cpp {
+                scope = range(e.node);
+                break;
+            }
+            // Python suites do not create a scope, including at module level.
+            if g != Grammar::Python
+                && !scoped
+                && (matches!(
+                    block,
+                    "block"
+                        | "compound_statement"
+                        | "statement_block"
+                        | "for_statement"
+                        | "for_in_statement"
+                        | "catch_clause"
+                        | "if_statement"
+                        | "match_arm"
+                        | "mod_item"
+                        | "namespace_definition"
+                        | "switch_body"
+                        | "switch_block"
+                ) || g == Grammar::Cpp
+                    && matches!(
+                        block,
+                        "switch_statement" | "while_statement" | "for_range_loop"
+                    ))
+            {
+                scoped = true;
+                scope = range(e.node);
+                local = true;
+            }
+        }
+        if k == "delete_statement" {
+            out.record_deletion(n, class?, scope, p.end_byte() as u32);
+            return None;
+        }
+        if private_name {
+            // A named expression introduces a private lexical scope.
+            // Parameters and locals can shadow the name inside it.
+            scope = range(p);
+            local = true;
+        } else if js_variable {
+            scope = javascript_scope(p, outer.iter().rev().map(|e| e.node))?;
+            local = scope.end != u32::MAX;
+        } else if g != Grammar::Python
+            && matches!(
+                k,
+                "for_statement"
+                    | "for_expression"
+                    | "for_in_statement"
+                    | "enhanced_for_statement"
+                    | "foreach_statement"
+                    | "arrow_function"
+            )
+        {
+            scope = range(p);
+            local = true;
+        }
+        // Only the handler's own parameter binds here. C++ wraps it in a
+        // parameter list, unlike Java and C#. A nested function keeps its own.
+        let handler = match (g, k, outer) {
+            (Grammar::Java, "catch_formal_parameter", [.., clause])
+            | (Grammar::CSharp, "catch_declaration", [.., clause]) => Some(clause.node),
+            (Grammar::Cpp, "parameter_declaration", [.., clause, params])
+                if params.field == "parameters" && clause.node.kind() == "catch_clause" =>
+            {
+                Some(clause.node)
+            }
+            _ => None,
+        };
+        if k == "catch_clause" {
+            scope = range(p);
+            local = true;
+        } else if let Some(handler) = handler {
+            scope = range(handler);
+        } else if kind == Parameter
+            && g == Grammar::Cpp
+            && let Some(prototype) = cpp_prototype(outer.iter().rev().map(|e| e.node))
+        {
+            scope = range(outer.last()?.node).start..range(prototype).end;
+            local = true;
+        } else if kind == Parameter
+            && g == Grammar::Cpp
+            && outer
+                .last()
+                .is_some_and(|e| e.node.kind() == "template_parameter_list")
+            && let Some(t) = outer
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() == "template_declaration")
+        {
+            scope = range(t.node);
+            local = true;
+        } else if kind == Parameter {
+            local = true;
+            if !inside_fn && k != "arrow_function" {
+                return None;
+            }
+        }
+        let mut uncertain_from = u32::MAX;
+        let pattern_scope = match (g, k) {
+            (Grammar::Cpp, _) if kind == Parameter => {
+                // A name in an earlier parameter or in this parameter's
+                // own type still sees the enclosing binding.
+                p.child_by_field_name("declarator")
+                    .map(|name| (scope.clone(), 0..range(name).end))
+            }
+            (Grammar::Cpp, _) if binding_scope.is_some() => {
+                Some((binding_scope?, 0..self.node.end_byte() as u32))
+            }
+            (
+                Grammar::Java,
+                "instanceof_expression" | "type_pattern" | "record_pattern_component",
+            ) => Some(self.java_pattern_scope(i, &mut uncertain_from)),
+            (
+                Grammar::Cpp,
+                "for_range_loop" | "lambda_capture_initializer" | "lambda_capture_specifier",
+            ) => {
+                // Both the range expression and all capture initializers see
+                // enclosing names. Only the body sees the new binding.
+                let statement = if k == "for_range_loop" {
+                    p
+                } else {
+                    outer
+                        .iter()
+                        .rev()
+                        .find(|e| e.node.kind() == "lambda_expression")?
+                        .node
+                };
+                let body = range(statement.child_by_field_name("body")?);
+                if k != "for_range_loop" && statement.child_by_field_name("captures")?.has_error() {
+                    uncertain_from = body.start;
+                }
+                Some((n.byte..body.end, range(self.node).end..body.start))
+            }
+            // Ordinary locals share the statement boundaries of pattern locals,
+            // but remain hidden through their own initializer. Keep fields on
+            // the member lookup path.
+            (Grammar::CSharp, "variable_declarator") => {
+                let statement = outer.iter().rev().nth(1);
+                statement
+                    .is_some_and(|e| e.node.kind().ends_with("_statement"))
+                    .then(|| (self.csharp_local_scope(), 0..p.end_byte() as u32))
+            }
+            (Grammar::CSharp, _) if kind == Variable => {
+                let region = binding_scope.unwrap_or_else(|| self.csharp_local_scope());
+                Some((region, 0..self.node.end_byte() as u32))
+            }
+            (Grammar::Java, "resource") => {
+                // Later resources and the try body see the name. Handlers do not.
+                let [.., statement, _resources] = outer else {
+                    return None;
+                };
+                let body = statement.node.child_by_field_name("body")?;
+                Some((
+                    p.start_byte() as u32..body.end_byte() as u32,
+                    0..p.end_byte() as u32,
+                ))
+            }
+            (Grammar::Python, "for_in_clause") => {
+                // The result is written first but evaluated last. Each target is
+                // visible there and in the clauses following its own iterable.
+                let comprehension = outer.last()?.node;
+                let end = comprehension.child_by_field_name("body")?.end_byte() as u32;
+                Some((range(comprehension), end..p.end_byte() as u32))
+            }
+            (Grammar::Rust, "let_condition") => {
+                // A successful let extends through later conditions and the body,
+                // excluding the initializer and any else branch.
+                let parent = outer
+                    .iter()
+                    .rev()
+                    .find(|e| e.node.kind() != "let_chain")?
+                    .node;
+                let body = match parent.kind() {
+                    "if_expression" => parent.child_by_field_name("consequence")?,
+                    "while_expression" => parent.child_by_field_name("body")?,
+                    "match_pattern" => parent.parent()?.child_by_field_name("value")?,
+                    _ => return None,
+                };
+                Some((
+                    p.start_byte() as u32..body.end_byte() as u32,
+                    0..p.end_byte() as u32,
+                ))
+            }
+            (Grammar::Rust, "match_pattern") => {
+                let start = p
+                    .child_by_field_name("condition")
+                    .map_or(p.end_byte(), |guard| guard.start_byte())
+                    as u32;
+                Some((range(outer.last()?.node), 0..start))
+            }
+            _ => None,
+        };
+        if pattern_scope.is_some() || handler.is_some() {
+            class = None;
+            local = true;
+        } else if owner.is_some() && !inside_fn && !js_variable && !private_name {
+            if kind == Function {
+                kind = Method
+            }
+            if kind == Variable {
+                kind = Field
+            }
+            local = false;
+        }
+        if kind == Field || kind == Method || write_key {
+            local = false
+        }
+        if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) {
+            local = false;
+            scope = 0..u32::MAX
+        }
+        if !js_variable
+            && matches!(
+                k,
+                "for_expression" | "enhanced_for_statement" | "for_in_statement"
+            )
+            && let Some(body) = p.child_by_field_name("body")
+        {
+            scope = range(body)
+        }
+        let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
+            || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"));
+        let hint = field_text(p, "type", self.source)
+            .or_else(|| {
+                if matches!(k, "variable_declarator" | "property_element") {
+                    field_text(outer.last()?.node, "type", self.source)
+                } else {
+                    None
+                }
+            })
+            .map(simple)
+            .filter(|s| !s.is_empty() && *s != "var")
+            .map(|s| intern(pool, s));
+        let exception_alias = g == Grammar::Python && k == "except_clause";
+        let mut suite_end = 0;
+        let hidden = if let Some((region, gap)) = pattern_scope {
+            scope = region;
+            gap
+        } else if g == Grammar::Python && k == "for_statement" {
+            // The iterable is evaluated before the first assignment. A normal
+            // for target, unlike a comprehension target, stays in this scope.
+            let body = range(p.child_by_field_name("body")?);
+            suite_end = body.end;
+            if let Some(class) = &mut class {
+                class.suite_end = body.end;
+            }
+            0..body.start
+        } else if g == Grammar::Python && k == "with_item" {
+            // Earlier context managers are already bound in later items.
+            let statement = outer
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() == "with_statement")?;
+            suite_end = statement.node.end_byte() as u32;
+            0..p.end_byte() as u32
+        } else if exception_alias {
+            // A closure can already exist when the handler runs. Python
+            // clears the alias on leaving the handler.
+            let block = p
+                .named_children(&mut p.walk())
+                .find(|child| child.kind() == "block")?;
+            suite_end = block.end_byte() as u32;
+            if let Some(mut class) = class {
+                // The handler may never run. If it does, its alias is
+                // cleared on exit, even if a value existed beforehand.
+                class.suite_end = suite_end;
+                out.record_deletion(n, class, scope.clone(), suite_end);
+            }
+            local = true;
+            kind = Variable;
+            0..block.start_byte() as u32
+        } else if class.is_some() && k == "assignment" && p.child_by_field_name("right").is_none() {
+            // A bare annotation declares a field for self.name but never
+            // installs a value in the executing class dictionary.
+            0..scope.end
+        } else if g == Grammar::Python && !local {
+            0..p.end_byte() as u32
+        } else if matches!(g, Grammar::C | Grammar::Cpp) && kind == Variable && k == "declaration" {
+            // The name becomes visible after its own declarator, including
+            // array bounds, but before its initializer or the next declarator.
+            let declarator = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
+            let end = if declarator.kind() == "init_declarator" {
+                declarator.child_by_field_name("declarator")?.end_byte()
+            } else {
+                declarator.end_byte()
+            };
+            0..end as u32
+        } else if kind == Variable
+            && matches!(
+                g,
+                Grammar::Javascript | Grammar::Typescript | Grammar::Jsx | Grammar::Tsx
+            )
+        {
+            // A lexical binding shadows the whole block, including closures
+            // written before its initializer. var is also hoisted.
+            0..0
+        } else if kind == Variable
+            && !matches!(g, Grammar::Python | Grammar::Php)
+            && !matches!(
+                k,
+                "for_expression" | "for_statement" | "for_in_statement" | "enhanced_for_statement"
+            )
+        {
+            0..p.end_byte() as u32
+        } else {
+            0..0
+        };
+        let start = self.node.start_byte() - self.node.start_position().column;
+        let line = self.source[start..].split('\n').next()?.trim();
+        let signature = if line.len() > 320 {
+            line.chars().take(160).collect::<String>().into()
+        } else {
+            intern(pool, line)
+        };
+        let owner = owner.or_else(|| {
+            if g != Grammar::Cpp || kind == Macro {
+                return None;
+            }
+            field_text(
+                outer
+                    .iter()
+                    .rev()
+                    .find(|e| e.node.kind() == "namespace_definition")?
+                    .node,
+                "name",
+                self.source,
+            )
+        });
+        let owner = if k == "member_expression"
+            && kind == Function
+            && !matches!(n.receiver.as_deref(), Some("exports" | "module.exports"))
+        {
+            n.receiver.clone()
+        } else {
+            owner.map(|s| intern(pool, s))
+        };
+        Some(Definition {
+            kind,
+            pos: 0,
+            scope,
+            hidden,
+            suite_end,
+            exception_alias,
+            uncertain_from,
+            class,
+            owner,
+            hint,
+            signature,
+            local,
+            exported,
+            js_member,
+            js_value_name: private_name
+                || js
+                    && matches!(
+                        k,
+                        "class_declaration"
+                            | "function_declaration"
+                            | "generator_function_declaration"
+                    ),
+        })
+    }
+}
+
+// A guard that exits on a failed match leaves the binding in scope for
+// the rest of its block. More complex control flow only supplies a candidate.
+fn java_after_guard(
+    node: Node<'_>,
+    other: Node<'_>,
+    scope: &mut std::ops::Range<u32>,
+    uncertain_from: &mut u32,
+) {
+    let Some(block) = node.parent().filter(|p| {
+        matches!(
+            p.kind(),
+            "block" | "constructor_body" | "switch_block_statement_group"
+        )
+    }) else {
+        return;
+    };
+    // A break can bypass the loop condition on the way out.
+    if node.kind() != "if_statement" {
+        *uncertain_from = range(node).end;
+        scope.end = range(block).end;
+        return;
+    }
+    let mut last = other;
+    while last.kind() == "block" {
+        let mut tail = last.named_child(last.named_child_count().saturating_sub(1) as u32);
+        while let Some(comment) = tail.filter(|n| n.is_extra()) {
+            tail = comment.prev_named_sibling();
+        }
+        let Some(stmt) = tail else { return };
+        last = stmt;
+    }
+    match last.kind() {
+        "return_statement" | "throw_statement" | "continue_statement" | "break_statement"
+        | "yield_statement" => {}
+        "expression_statement" | "local_variable_declaration" | "assert_statement" => return,
+        _ => *uncertain_from = range(node).end,
+    }
+    scope.end = range(block).end;
+}

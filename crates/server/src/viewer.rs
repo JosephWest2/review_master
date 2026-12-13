@@ -3,6 +3,12 @@
 mod actions;
 mod exploration;
 mod markdown;
+mod navigation;
+use axum::{
+    body::Body,
+    response::{IntoResponse, Response},
+};
+use futures_util::{StreamExt, stream};
 mod rows;
 mod search;
 mod tree;
@@ -26,6 +32,7 @@ pub(super) struct Viewer {
     searches: Arc<tokio::sync::Semaphore>,
     capacity: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
+    background: navigation::Background,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
 }
 
@@ -36,6 +43,7 @@ impl Default for Viewer {
             searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             cache: Default::default(),
+            background: Default::default(),
             quotes: Default::default(),
         }
     }
@@ -59,7 +67,7 @@ fn read_error(e: anyhow::Error) -> Error {
 }
 
 impl Api {
-    pub(super) async fn viewer_request(&self, name: &str, mut input: Value) -> Result<Vec<u8>> {
+    pub(super) async fn viewer_request(&self, name: &str, mut input: Value) -> Result<Response> {
         // Keep the permit in the blocking task even on disconnect.
         let permit = self
             .viewer
@@ -79,31 +87,80 @@ impl Api {
             let text: String = decode(text)?;
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                markdown::render(&text)
+                markdown::render(&text).map(reply)
             })
             .await
             .map_err(|_| invalid("Cannot render Markdown"))?;
         }
         let (scope, revision) = self.viewer_subject(fields).await?;
         let tree = name == "file_tree";
+        let lookup = name == "navigation";
+        let stream_rows = name == "file_rows"
+            && decode::<bool>(fields.remove("navigation").unwrap_or(Value::Bool(false)))?;
         let code = self.code.clone();
         let viewer = self.viewer.clone();
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
             if document {
-                viewer.cache.document(&reader, &revision, decode(input)?)
+                let _permit = permit;
+                return viewer
+                    .cache
+                    .document(&reader, &revision, decode(input)?)
+                    .map(reply);
+            }
+            let job = viewer
+                .background
+                .schedule(scope, &reader, &revision, !tree)?;
+            if lookup {
+                let _permit = permit;
+                job.request(decode(input)?).map(reply)
             } else if tree {
+                let _permit = permit;
                 with_view(&reader, &revision, |view| {
-                    tree::page(view, &revision, decode(input)?)
+                    tree::page(view, &revision, decode(input)?).map(reply)
                 })
             } else {
-                viewer.cache.page(&reader, &revision, decode(input)?)
+                let (mut bytes, head, base) =
+                    viewer.cache.page(&reader, &revision, decode(input)?)?;
+                if !stream_rows {
+                    return Ok(reply(bytes));
+                }
+                // Yield the complete row page before starting resolution, even
+                // on a warm index. The second record can be consumed later.
+                bytes.push(b'\n');
+                let first = stream::once(async move { Ok::<_, std::io::Error>(bytes) });
+                let tail = stream::once(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        job.both(&head, &base).map_err(std::io::Error::other)
+                    })
+                    .await
+                    .map_err(std::io::Error::other)?
+                });
+                Ok((
+                    [
+                        ("content-type", "application/x-ndjson"),
+                        ("cache-control", "no-store"),
+                    ],
+                    Body::from_stream(first.chain(tail)),
+                )
+                    .into_response())
             }
         })
         .await
         .map_err(|_| invalid("Cannot prepare viewer data"))?
     }
+}
+
+fn reply(bytes: Vec<u8>) -> Response {
+    (
+        [
+            ("content-type", "application/json"),
+            ("cache-control", "no-store"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 fn with_view<T>(
@@ -116,6 +173,10 @@ fn with_view<T>(
         let view = reader.compare(&at, base.as_ref()).map_err(read_error)?;
         f(&view)
     };
+    trim();
+    result
+}
+fn trim() {
     // Large manifests and parser trees leave tens of MiB in glibc's worker
     // arenas even after drop. Return free pages after a cold load, never
     // on a row cache hit. Other allocators manage this themselves.
@@ -124,5 +185,4 @@ fn with_view<T>(
     unsafe {
         libc::malloc_trim(0);
     }
-    result
 }

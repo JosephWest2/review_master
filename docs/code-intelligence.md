@@ -333,12 +333,14 @@ flowchart TB
     s1 -->|"yes"| r1["Jump<br/>marked scoped"]
     s1 -->|"no"| s2{"Defined at the top level<br/>of this file?"}
     s2 -->|"yes"| r1
-    s2 -->|"no"| s3{"Defined in the same package<br/>or module?"}
+    s2 -->|"no"| named{"Explicit type import binds this<br/>simple name in Java or PHP?"}
+    named -->|"yes"| s4
+    named -->|"no"| s3{"Defined in the same package<br/>or module?"}
     s3 -->|"yes"| r2["Jump to the definition"]
     s3 -->|"no"| s4{"Imported?<br/>Resolve the import to a file<br/>in the snapshot"}
     s4 -->|"resolved"| r2
     s4 -->|"points outside the repository"| r5["Say it is defined outside<br/>show the import"]
-    s4 -->|"not imported"| s5["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
+    s4 -->|"no import or unresolved"| s5["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
     s5 --> r3["Show a ranked list<br/>never jump on a guess"]
 ```
 
@@ -375,10 +377,35 @@ language server is the exception: it answers when asked, and its speed is its ow
 
 ### Tier 0: the parser
 
-Always on, no setup, works on both the base and the head side. The head snapshot is indexed in
-the background. On the base side, the files the change touches are parsed with it, and the rest
-are parsed when a base-side lookup first needs them. Most of them have the same contents as at
-the head and are already in the cache.
+The [viewer API](viewer-api.md#opening-a-file-with-navigation) starts the head index on the
+first tree or file request. A file or navigation request with a comparison also schedules
+the base. Each side has its own names and paths. They share parsed facts by content id and
+grammar, including when an unchanged file moves. Opening a file can race the index. The
+viewer receives rows first and can use partial links while the index fills.
+This applies to a review, an exploration and a custom comparison in either one.
+The viewer paints the first page before decoding the link record. Opening the
+next prefetched item reuses that record. The open file refreshes pending links
+from the beginning and appends continuation pages once the index settles.
+Pointer movement and signature display use the loaded spans. Following a ready
+jump needs no resolution request. Reading a destination outside the row cache
+can still require a file request.
+
+One background worker reads regular files in batches of up to 1,024 paths or 4 MiB.
+Up to four parsers run at once. Each file has the highlighting size and line limits, a
+500 ms deadline, a depth limit of 256, and limits of 100,000 names and 1,024 imports.
+An identifier can use up to 512 bytes. The index stops at an estimated 1 GiB per side.
+Two recent comparisons can stay in memory. Idle entries expire after about a minute.
+A partial index marks its answers incomplete and keeps package and import candidates in
+lists where missing files might change a jump. Source files identified by their path
+count as skipped if capture or reader limits prevent access or they exceed 1 MiB.
+Files identified as source by their path or a readable first line also count as
+skipped if they contain NUL bytes or invalid UTF-8. An unseen overload in another
+file can change the answer.
+
+On Linux with glibc, the daemon sets a 1 MiB heap trim threshold at startup. This
+keeps large index allocations from raising the threshold and leaving free pages
+resident after eviction. The release test `navigation_idle_memory` measures daemon
+RSS after 75 seconds of inactivity and checks that navigation rebuilds on demand.
 
 For each blob the daemon extracts, with tree-sitter queries:
 
@@ -391,7 +418,11 @@ For each blob the daemon extracts, with tree-sitter queries:
 - **references**: identifier occurrences, with a syntactic role where the grammar gives one (call,
   type position, field access).
 
-Resolution follows the steps in the diagram. Each step is narrower and more certain than the next:
+Resolution follows the steps in the diagram. For a simple type name, a Java single-type
+import or a PHP class `use` (including an alias) takes precedence over another file in
+the same package or namespace. The resolver goes straight from step 2 to step 4 for
+that binding. If the target is missing, it cannot substitute a sibling or a wildcard
+match. Java package wildcards still come after the same package.
 
 1. **Local binding.** The name is a parameter or local variable in an enclosing scope. The result
    is marked *scoped*. It is right in the great majority of cases, and wrong where a language's
@@ -428,12 +459,337 @@ name, a name shadowed in a way the syntax does not settle, an alias, a type decl
 across files (C#'s partial types), a definition that exists under more than one build condition
 (`#ifdef`, `cfg`), and a name re-exported from more than one place.
 
+In Java and C++, a catch parameter belongs to its own handler. A Java resource
+declared in a `try` header is visible to later resources and the try body. Its
+scope ends before any `catch` or `finally` clause. Java locals declared directly
+under a switch label end with the switch block. A case pattern instead binds
+in its guard and its own arm. A Java lambda parameter belongs to that lambda,
+with or without parentheses.
+
+For Java `instanceof`, navigation follows the match through parentheses, `!`,
+short-circuit conditions and the matching branch. For example, in
+`if (!(x instanceof String text)) return;` the rest of the block sees `text`.
+When a more complex exit might bypass the match, navigation offers candidates.
+
+In C++, a name declared in an `if`, `switch`, `while` or `for` condition
+is visible through the end of the statement, including an `else` branch or
+loop update. An initializer before the condition still sees the enclosing name.
+The parser lacks declarations in ordinary `for` conditions, so navigation
+checks a possible initializer between the two semicolons as
+`if (init; condition)` and keeps the original loop scope and source positions.
+This check also runs when the parser reads `Node *node = next` as arithmetic
+without reporting an error. For `int (*value) = ptr` and similar conditions,
+navigation checks the declarator through comments and parentheses. When
+the same spelling could assign to a call, as in `Number(*value) = ptr`,
+navigation checks whether `Number` names a type or a value. A method sees
+members declared anywhere in its class, including below the method. A closer
+class, union, enum or template type parameter can hide a callable. A use of
+a type, such as a function's return type, does not declare it again. For
+a `using` declaration, a base class or an out-of-line method, navigation
+checks simple qualifiers with a unique owner in the file. A local
+`using namespace` applies from the directive to the end of its block.
+Names from that namespace participate at the nearest namespace enclosing
+both, after closer declarations. Navigation follows namespace aliases in the
+file and checks each parent of a compact definition such as `namespace a::b`.
+Reopening a namespace sees its earlier declarations and directives. Inline
+and unnamed namespaces make their names visible in the enclosing namespace.
+In `using api::Number`, navigation looks up `api` where the declaration
+appears. Inside an out-of-line definition such as `int detail::Reader::run()`,
+lookup checks local scopes first, including the function's own template
+parameters, then `detail::Reader`, `detail` and its parents. For example,
+in `template<class Number> int d::run(int *value)`, the type parameter
+hides a function named `Number` in the namespace named by `d`. With
+`template<auto Number>`, the value parameter hides a namespace type.
+A class template's inline methods see class members before the class
+template parameters. Names declared inside a template-template parameter
+stay inside its parameter list. The local parameters in a C++20
+`requires(T value) { ... }` expression are visible in its requirements.
+An outer `value` is visible again after the closing brace.
+A function parameter, including a defaulted
+parameter or pack, is visible after its declarator in later parameters,
+the `noexcept` expression and the trailing return type. In a function
+returning a function pointer, the returned type can also use those
+names. A callback's own parameters go out of scope at the end of its
+declarator.
+When the parser cuts a callback `typedef` short, navigation retries the
+whole declaration without `typedef`. An initializer such as
+`decltype(int{value})` or a nested lambda still belongs to the callback.
+A lambda inside a typedef can declare callbacks of its own. Their parameters
+stay within their respective declarators, and the enclosing callback's
+parameters are visible again after the lambda. If a nested suffix fails
+to parse, navigation retries the enclosing declaration without that suffix.
+In a member pointer such as
+`(Reader::*F)` the retry also leaves out `Reader::`. This can omit a
+reference to the owner. Each callback in a comma-separated declaration
+has its own parameters, including in `const & noexcept(...)` and in the
+trailing return type. Navigation checks that the parameter list and
+statement end at the same source positions in the new parse. The names
+still declare type aliases. Navigation omits an unverified suffix so a
+use in `noexcept` cannot be mistaken for a new parameter.
+In `template<int (*F)(int Number)>`, the body can use
+`F`, while the callback's `Number` leaves an outer type of that name
+visible. If `api` in `using api::Number` is itself
+a template parameter, navigation keeps both interpretations instead of
+following an outer namespace named `api`. The definition's owner also
+determines where a local namespace directive contributes. Navigation
+resolves the qualifier at the definition, component by component, so a
+namespace alias or a reopened namespace keeps its identity.
+When lookup needs an owner it cannot establish, navigation keeps both
+interpretations. This can happen with a class alias, a template argument,
+a macro in the qualifier or a missing closing brace on the function.
+A directive in a sibling namespace or a block that has ended does not
+contribute. Later components of a qualified name follow the
+named namespace's own directives, including nested inline and unnamed
+namespaces. The search visits each namespace once per step and checks
+up to 256 directives per step. Conflicting owners, missing targets, a
+transitive import that could change the enclosing scope or an exhausted
+search can leave both interpretations possible. In that case navigation
+offers candidates for the condition name. A callable named `Number` hides
+the alias within its scope. For example,
+a callable declared in an `if` initializer stops hiding the alias when the
+`if` and its optional `else` end. A function-like macro in the file can
+also make the spelling look like a call. An unconditional `#undef` ends
+that evidence. Comments can separate `#`, `undef` and the macro name,
+or follow the name without a space. When the macro change depends on a
+preprocessor condition, navigation keeps both candidates. It does not
+expand the macro or read build flags.
+Only a declaration introduces a new name.
+In a range-based `for`, the initializer's locals last through the loop. The
+iteration variable or structured binding is visible in the body. The range
+expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
+return x; }`, the initializer reads the enclosing `x` and the body uses the
+new capture. A simple capture such as `[x]` follows the enclosing declaration.
+A lowercase `.h` file can stand alone. When the C parser reports errors,
+navigation uses a clean C++ parse if available. It also recognizes intact
+condition declarations and init-statements, range-based
+loops, namespaces (including aliases and using directives), `decltype`, templates and
+lambda captures in the syntax tree even if other code has errors. Comments
+and quoted text do not select C++. When C reads a pointer or reference
+declaration as arithmetic followed by assignment, navigation checks the
+C++ condition before choosing the grammar.
+For direct initialization with braces or parentheses, navigation retries a
+failed parse with `=` at the same position. Inside braces the parser can read
+`[&x = y]` as an array designator, so the retry also blanks the `&` of a
+reference initializer. Both forms bind the same name in the body. Navigation
+keeps only edits that parse as initializers in the matching lambda capture list. Array bounds,
+subscripts and errors elsewhere in the file do not need to change for this
+to work. When the capture list itself is damaged, a body use can list both
+the possible capture and the enclosing declaration.
+
+In C#, a simple type name is looked up in each enclosing type, then in each enclosing
+namespace. At each namespace, declarations and aliases come before namespace imports.
+For example, inside `Domain.View`, a `using` in that block can supply a type before
+lookup reaches `Domain`. A `using` above the namespace comes after both. A qualified
+name follows its namespace, type or alias one segment at a time. If a qualifier is
+unclear, navigation offers matching names instead of jumping on the last name alone.
+
+C# `out` declarations, patterns and deconstruction introduce locals. A guard
+such as `if (x is not int n) return;` leaves `n` in the enclosing block.
+Locals and local functions declared directly under a switch label share the
+switch block across sections. Braces give a section its own inner block.
+A case pattern or guard introduces names only in that section. A switch
+expression arm or a `foreach` binding ends with that arm or loop. A catch
+parameter is visible in its filter and handler. A resource in `using (...)`
+and a pointer in `fixed (...)` end with the statement. A `using var`
+declaration stays visible through the rest of its block. Navigation
+uses lexical scope without proving definite assignment. Competing declarations
+in the same scope give a list, even in unfinished code.
+
+In a LINQ query, a range variable becomes visible after its source and a
+continuation (`into` after `select` or `group`) starts a new set of variables.
+A join uses the earlier variables on the left of `equals` and the joined
+variable on the right. A group join keeps the group name in place of the
+joined variable. An explicit `this.name` still looks up the member.
+
+Inside a C# setter, `init` or event accessor, the incoming `value` parameter
+has no declaration to jump to, even when spelled `@value`. The same holds
+for bare `field` in a property body, where C# 14 can supply a backing field.
+A lambda parameter shadows an outer name only within that lambda. Both
+`value => value` and `(@value) => value` lead to the parameter, even in a
+setter. A getter can still read a member named `value`, and `this.value`,
+`this.field` and `@field` keep their ordinary lookup rules.
+
+For `using static`, a jump needs a public static member, public constant, enum
+member or public nested type. Extension methods do not supply a bare call. If
+the import matches a name but the declaration does not establish eligibility,
+*Best matches* includes alternatives from other scopes. The parser does not
+check assembly access or choose between overloads.
+
+A C# base list on any part of a type can also change lookup. Before continuing
+to an enclosing type or namespace, navigation lists matches if an indexed
+member could be inherited. A directly declared nested type still takes
+precedence in a type reference.
+
+For a call or method group, a declaration in the derived type can leave an
+inherited overload in play. For example, `Render(int)` does not settle
+`Render()` or `this.Render()`. If another indexed type could supply the
+method, navigation lists the candidates. It also lists matches when explicit
+type arguments do not fit a direct declaration. The parser does not trace
+base chains, so the list can include unrelated methods.
+
+Even without a base list, `this.Render()` can use an extension method if
+`Render(int)` is the only direct overload. Navigation checks the argument
+count against direct methods and indexed extensions, allowing for optional
+parameters and `params`. An extension taking only the receiver cannot supply
+`this.Render(1)`. A non-generic instance method with no parameters takes
+precedence for `this.Render()`. When argument types, names or a delegate
+could change the choice, *Best matches* includes the competing methods.
+This can include extensions from unrelated namespaces or for other receivers.
+Bare calls such as `Render()` do not use extension lookup.
+
+Both `Render(this Canvas source, ...)` and methods inside
+`extension<T>(Canvas<T> source)` count as extensions. Explicit type arguments
+cover the block's type parameters first, then the method's. If the grammar
+loses the enclosing class at a generic block, navigation reparses the header
+as a generic method to recover the block and its neighbours. A call to
+`Load` can match a declaration spelled `@Load` or `\u004Coad`. The location
+and signature still show the original spelling.
+
+In Rust, a binding in an `if let` or `while let` is visible in later conditions and the
+body. Its initializer and any `else` branch still see the outer name. A match pattern
+binds names in its own guard and arm. If alternatives bind the same name in different
+places, navigation lists those places.
+
+In Python, a comprehension evaluates its first iterable in the enclosing scope. Each
+`for` target is visible in later clauses and in the result expression, including both
+the key and the value of a dictionary comprehension. These names stay inside the
+comprehension.
+
+Python defaults use the scope that defines the function. A class body sees earlier
+class bindings, including in method defaults. Methods themselves skip that scope.
+A name declared anywhere in the class falls back to the module when it has no
+class value yet, even inside an enclosing function. A bare annotation such as
+`rate: int` declares a field for `self.rate` and leaves the value of `rate`
+unchanged. Deleting a name removes its class value until the next binding.
+If the deletion depends on a branch or an exception handler, navigation lists
+the possible destinations.
+
+A closure can see later assignments and imports in an enclosing function or module.
+For `api.read()`, navigation checks which scope binds `api` before following a
+module import. If an inner scope imports an object with that name, the receiver
+type is unknown and navigation lists matches for `read`. A `with` target stays in
+the surrounding scope, while an `except` alias is cleared when the handler ends.
+
+In JavaScript and TypeScript, a `let` or `const` declaration shadows the outer name
+throughout its block. A closure written before that declaration can use the binding
+when it runs. The cases of a `switch` share a block. The expression that selects
+the case runs outside it. A `var` in a branch or loop belongs to the whole function
+body, excluding parameter defaults, or to the surrounding script, module or
+class static block. Named function, generator and class expressions bind their
+names only inside the expression. Parameter defaults, class fields and method
+bodies can use that name. Parameters and local declarations can shadow it.
+The constructor in `new Model()` uses the value binding of `Model`, which can
+also be a parameter or local variable.
+
+Following a method or field name at its declaration selects that declaration.
+A bare name in the body still uses lexical scope. In a class declaration,
+`this.get()` looks for a member of that class, distinguishing instance and
+static members. When only the other kind is present, navigation lists matches
+because a base class may supply `get`. An arrow function keeps the surrounding
+`this`. A computed method or field name such as `[this.key()]` also uses the
+surrounding `this`. Inside a class expression, an object method or an ordinary
+nested function, `this.get()` lists matches for `get`, including methods on
+the inner class or object.
+
+A write to `this.get` can replace a class method. Navigation lists matches
+for that property, including the replacement when its key is visible. A write
+to `Reader.prototype.get` affects instances, while a write to `Reader.get`
+affects static calls. An instance field or a property set by a base constructor
+can also hide a method on a derived prototype. For a derived class, navigation
+lists matches when an indexed instance property could compete. It does not
+follow the base chain, so unrelated classes can contribute matches.
+A computed class key such as `[key]` can match any public name on that
+receiver. A computed instance field can also hide a derived method.
+A computed method stays on the prototype, so it does not hide a derived
+override. Literal keys such as `['read']` compete only for that name.
+
+For `api.read()`, hoisting `var api` says where to find the variable. Following
+`read` into a CommonJS module also needs a literal `require` initializer for
+that exact binding. Navigation uses it after the initializer within the same
+block or switch clause. It lists candidates before initialization, across
+branches, or when another declaration or assignment could change the value.
+That includes assignments in closures. A shadowed `require` supplies no module
+evidence.
+
+A write to `api.read` or `api["read"]` also makes navigation list matches for
+`read` on that binding, including when the write is in a branch or closure.
+Updates, deletions and destructuring assignments count as writes, including
+parenthesized targets such as `({fn: (api.read)} = source)` and
+`[...[(api["read"])]] = values`.
+
+For both modules and classes, navigation also checks the target and keys of
+`Object.assign`, `Object.defineProperty`, `Object.defineProperties` and
+`Reflect.defineProperty`, as well as `Reflect.set` with its optional receiver.
+Parentheses, literal brackets and global qualifiers work here too, as in
+`(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
+spread arrays written in the call, such as `Object.assign(...[api, patch])`.
+This includes arrays built with `Array.of` and `concat` on a visible array.
+It follows `call`, `apply` and `Reflect.apply`. An applied object literal
+supplies arguments by index, even when the properties are written out of
+order. Numeric keys and lengths include forms such as `0x0` and `2e0`.
+Fractional lengths round down to a whole number of slots. When a computed
+key or length is uncertain, navigation considers the possible positions of
+the visible values. An unknown spread can fill a slot or leave it for a
+visible argument.
+
+Navigation checks the possible functions and argument lists in a call.
+For example, `Object.assign(...(ok ? [api, patch] : []))` can change
+`api`, while `Object.assign(...(ok ? [api] : [{}, patch]))` cannot.
+Each branch keeps its own arguments. Calls with more alternatives or
+nested wrappers than the extraction limit allows leave the file unindexed.
+
+Creating a bound function performs no write. When the same expression invokes
+it, as in `Object.assign.bind(null, api)(patch)`, navigation combines the
+bound arguments with the arguments of the call. An opaque applied list can
+still supply unknown sources for a bound target. Navigation does not follow
+a bound function stored in a variable or infer a target hidden inside a
+variable holding an argument array.
+
+For property writes and built-in targets, navigation follows the expressions
+that can supply the object. Both branches of a conditional count, as do both
+operands of `||` and `??`. Only the right operand of `&&` can supply an object.
+For example, `Object.assign(api ?? {}, patch)` and
+`(enabled && api || {}).read = fn` both make `api.read` uncertain. The test
+of a conditional and earlier operands of a comma expression are not targets.
+
+A write through a call that returns its target counts against that target.
+For example, `Object.assign(api, {version: 2}).read = fn` changes both
+`version` and `read`. This works through nested calls, including the Object
+descriptor methods, `Object(obj)`, `new Object(obj)`, `seal`, `freeze`, `preventExtensions` and
+`setPrototypeOf`. The Reflect methods that return booleans end the chain.
+A dynamic method name on Object or Reflect can mean a write to any public
+key. Navigation does not infer the return value of a user-defined function.
+An unknown source or computed key can affect every public property on that receiver.
+Navigation checks the whole file without trying to predict execution order or
+track aliases of the object.
+
 Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
 constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of
 the things the first spike measures.
 
-The name index maps a name to the blobs that define it. Asking "where is `load` defined at this
-commit" intersects that list with the snapshot's set of blob ids. Nothing is rebuilt per commit.
+Each snapshot indexes its parsed blobs by language family and name. References point back
+to occurrences in those same blobs. Indexing another snapshot reuses the extracted facts
+while the earlier index is resident. Resolution stays specific to the snapshot and path.
+
+**Current import coverage.** These are parser rules. The proposed first-class levels below
+still need larger measurements.
+
+| Language | Evidence used for cross-file definitions |
+| --- | --- |
+| Rust | Simple and grouped `use` paths from `crate`, `self` and `super`, including aliases, with conventional source paths |
+| TypeScript and JavaScript | Relative named exports and namespace imports, including index files, and literal CommonJS bindings |
+| Python | Relative imports and modules at the repository or `src` root, including package initializers |
+| Go | Same-directory packages and direct imports under the root `go.mod` module or matching directories |
+| C and C++ | Direct quoted includes relative to the source. Header declarations are valid targets. |
+| Java | Same package, class imports and package wildcards |
+| C# | Global and declared namespaces across directories, including file-scoped declarations, aliases, global and static using directives and partial types |
+| PHP | Declared namespaces, explicit class uses and aliases, and literal relative includes |
+
+Unresolved paths, build-specific search paths, generated symbols, complex re-exports and
+dynamic imports can fall back to a list or no target. The current index does not evaluate
+TypeScript project aliases or Composer autoload maps. A receiver type hint helps order a
+list. It cannot turn a name match into a jump. Syntactic uses are ordered by changed file
+first. They can include homonyms. A known local narrows uses to its scope.
 
 **What this costs to build.** Most tree-sitter grammars ship a query for definitions. Few ship a
 complete one for scopes, and none ship type relations or import resolution in the form needed here.
@@ -445,7 +801,7 @@ reached through an explicit import. In typical code that is most of what a revie
 
 **What it cannot know.** It has no types. For `x.load()` it cannot tell which of several `load`
 methods is meant, so it shows all of them, ranked. It does not see definitions generated by macros
-or build steps. It follows simple re-exports but not long chains of them. It does not see inside
+or build steps. Re-exports can require a name lookup. It does not see inside
 dependencies that are not in the repository.
 
 **How ambiguity is shown.** The list has each candidate's signature and path, best guess first,

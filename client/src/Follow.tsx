@@ -1,0 +1,327 @@
+import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { type Comparison, type Interval, request, type Side } from "./api";
+import type { Command } from "./commands";
+import type { Location, LocationList, Locations } from "./locations";
+import type { Place } from "./navigation";
+import {
+  type Badge,
+  badges,
+  type Destination,
+  type Lookup,
+} from "./viewer/links";
+import { highlight } from "./viewer/paint";
+import type { Cell, Page } from "./viewer/rows";
+import { units, type Viewer } from "./viewer/target";
+import "./follow.css";
+
+function location(
+  target: Destination,
+  side: Side,
+  badge: Badge,
+  name: string,
+): Location {
+  const lines: Interval[] = [[target.line, target.line]];
+  return {
+    target: {
+      path: target.path,
+      ...(side === "base" ? { base_lines: lines } : { lines }),
+    },
+    preview:
+      target.signature ??
+      [name, `column ${target.columns[0]}`].filter(Boolean).join(" · "),
+    reason: [target.container, target.changed && "Changed"]
+      .filter(Boolean)
+      .join(" · "),
+    column: target.columns[0],
+    badge: badges[badge],
+  };
+}
+
+interface Peek {
+  location: Location;
+  origin: () => Place | undefined;
+  side: Side;
+  cells: Cell[];
+}
+type Action = "definition" | "peek" | "references";
+
+export function followCode(
+  snapshot: () => Comparison,
+  viewer: () => Viewer | undefined,
+  lists: Locations,
+  originFor: (column: number) => () => Place | undefined,
+  visit: (at: Comparison, location: Location, from?: Place) => void,
+  fail: (error: unknown) => void,
+) {
+  const [peek, setPeek] = createSignal<Peek>();
+  const [message, setMessage] = createSignal("");
+  let task: AbortController | undefined;
+  let delay = 500;
+  const setting = "viewer.signature_delay_ms";
+  async function settings() {
+    const { settings } = await request<{ settings: { value: number }[] }>(
+      "get_setting",
+      { setting },
+    );
+    delay = settings[0].value;
+  }
+  function moved() {
+    task?.abort();
+    task = undefined;
+    setMessage("");
+  }
+  function close() {
+    moved();
+    setPeek();
+  }
+  createEffect(on(viewer, close));
+  onCleanup(close);
+
+  async function follow(action: Action = "definition") {
+    close();
+    const v = viewer(),
+      point = v?.target();
+    if (!v || !point) return;
+    const at = snapshot();
+    const { cell, path, side } = point;
+    const { link, column, incomplete, complete, pending } =
+      v.rows.links.name(point);
+    const origin = originFor(column);
+    const name = link
+      ? cell.text.slice(
+          units(cell.text, link.columns[0]),
+          units(cell.text, link.columns[1] + 1),
+        )
+      : "";
+    const uses = action === "references";
+    const controller = new AbortController();
+    task = controller;
+    const { signal } = controller;
+    const input = {
+      ...at,
+      path,
+      side,
+      line: cell.line,
+      column,
+      action: uses ? "references" : "definition",
+    };
+    const lookup = (offset = 0) =>
+      request<Lookup>("navigation", { ...input, offset }, signal);
+    try {
+      let result: Lookup;
+      if (!uses && !pending && link && link.answer.kind !== "name_only") {
+        result = {
+          answer: link.answer,
+          pending: false,
+          incomplete: !!incomplete,
+        };
+      } else if (complete && !link) {
+        setMessage("Point at a name or use the arrow keys to select one.");
+        return;
+      } else {
+        result = await lookup();
+        let retry = 125;
+        while (result.pending && !signal.aborted) {
+          setMessage("Indexing this snapshot…");
+          await new Promise((resolve) => setTimeout(resolve, retry));
+          if (signal.aborted) return;
+          retry = Math.min(1500, retry * 2);
+          result = await lookup();
+        }
+      }
+      if (signal.aborted) return;
+      setMessage("");
+      const answer = result.answer;
+      if (answer.kind === "jump") {
+        const found = location(answer.target, side, answer.badge, name);
+        if (action !== "peek") {
+          visit(at, found, origin());
+          return;
+        }
+        const page = await request<Page>(
+          "file_rows",
+          { ...at, ...found.target, layout: "unified", limit: 18 },
+          signal,
+        );
+        if (signal.aborted) return;
+        const cells = page.rows.flatMap((row) => row[side] ?? []);
+        setPeek({ location: found, origin, side, cells });
+      } else if (answer.kind === "matches") {
+        const rows = answer.targets.map((t) =>
+          location(t, side, answer.badge, name),
+        );
+        const limited = result.incomplete ? "Index incomplete" : "";
+        let list: LocationList = {
+          snapshot: at,
+          origin,
+          title: [uses ? "Where used" : "Definitions", name, side]
+            .filter(Boolean)
+            .join(" · "),
+          badge: badges[answer.badge],
+          locations: rows,
+          status: [
+            limited,
+            !rows.length && (uses ? "No uses found" : "No matches"),
+            !uses && answer.truncated && "Top matches only",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        };
+        async function more() {
+          if (lists.list() !== list || !list.more) return;
+          list = { ...list, more: undefined, status: "Loading…" };
+          lists.update(list);
+          try {
+            const result = await request<Lookup>("navigation", {
+              ...input,
+              offset: list.locations.length,
+            });
+            if (lists.list() !== list) return;
+            if (result.pending || result.answer.kind !== "matches") {
+              list = {
+                ...list,
+                status: "Index changed. Run Where used again.",
+              };
+            } else {
+              const next = result.answer;
+              list = {
+                ...list,
+                status: limited,
+                locations: list.locations.concat(
+                  next.targets.map((t) => location(t, side, next.badge, name)),
+                ),
+                more: next.truncated ? more : undefined,
+              };
+            }
+          } catch (e) {
+            if (lists.list() !== list) return;
+            list = { ...list, status: String(e), more };
+          }
+          lists.update(list);
+        }
+        if (uses && answer.truncated) list.more = more;
+        task = undefined;
+        lists.show(list);
+      } else if (answer.kind === "outside") {
+        setMessage(
+          [
+            "Defined outside this repository",
+            answer.statement,
+            answer.path && `${answer.path}:${answer.line}`,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        );
+      } else {
+        setMessage(
+          [
+            uses ? "No uses found" : "No definition found",
+            result.incomplete && "Index incomplete",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        );
+      }
+    } catch (e) {
+      if (!signal.aborted) {
+        setMessage("");
+        fail(e);
+      }
+    } finally {
+      if (task === controller) task = undefined;
+    }
+  }
+
+  const commands = (): Command[] => [
+    {
+      name: "Go to definition",
+      key: "g",
+      enabled: !!viewer(),
+      run: () => follow(),
+    },
+    {
+      name: "Peek definition",
+      key: "v",
+      enabled: !!viewer(),
+      run: () => follow("peek"),
+    },
+    {
+      name: "Where used",
+      key: "w",
+      enabled: !!viewer(),
+      run: () => follow("references"),
+    },
+    {
+      name: "Close definition",
+      key: "Escape",
+      enabled: !!peek() || !!message() || !!task,
+      run: close,
+    },
+  ];
+  const Panel = () => (
+    <>
+      <Show when={message()}>
+        <div role="status" class="followMessage">
+          {message()}
+        </div>
+      </Show>
+      <Show when={peek()} keyed>
+        {({ location, origin, side, cells }) => (
+          <section class="peek" aria-label="Peek definition">
+            <div class="locationHeader">
+              <span class="provenance">{location.badge}</span>
+              <strong class="cut" title={location.target.path}>
+                {location.target.path}
+              </strong>
+              <small>
+                {side} · line {cells[0]?.line}
+              </small>
+              <div class="spacer" />
+              <button
+                type="button"
+                class="link"
+                onClick={() => {
+                  close();
+                  visit(snapshot(), location, origin());
+                }}
+              >
+                Open definition
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  viewer()?.focus();
+                }}
+              >
+                <kbd>Esc</kbd> Close
+              </button>
+            </div>
+            <div class="excerpt">
+              <For each={cells}>
+                {(cell) => (
+                  <div>
+                    <span>{cell.line}</span>
+                    <code
+                      ref={(node) => highlight(node, cell.text, cell.tokens)}
+                    />
+                  </div>
+                )}
+              </For>
+            </div>
+          </section>
+        )}
+      </Show>
+    </>
+  );
+  return {
+    commands,
+    Panel,
+    follow,
+    moved,
+    close,
+    settings,
+    setting,
+    delay: () => delay,
+  };
+}

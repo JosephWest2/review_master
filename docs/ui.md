@@ -439,25 +439,42 @@ the left hand, so the right hand stays on the mouse.
 
 ### Navigation
 
-- **Go to definition** on the target. A result the code itself determines (a local, an import)
-  jumps. A match by name alone opens a list in place, best match first, with each candidate's
-  signature and path. A badge says how the answer was found. See
-  [code-intelligence.md](code-intelligence.md#go-to-definition-in-tiers).
-- **Go to implementation** on an interface, a trait or one of its methods lists the implementing
-  types or methods.
-- **Peek** shows the definition in an inline panel without leaving the file.
-- **Where used** lists uses of a name, with those inside the change first. The results open in
-  the location list.
-- **Back and forward** walk the jump history. A jump never loses your place in the review: the
-  reading list keeps its selection, and one key returns to the current item.
-- **The signature** of a name's definition appears when the pointer rests on the name for a moment,
-  when there is exactly one definition. The delay is a setting, so the code is not covered with
-  pop-ups as you move across it.
+Point at a name, or jump to a line and use the left and right arrows to move among
+its names. A single selected name takes precedence while the pointer is on that
+line. The same commands work in a review and when exploring a snapshot by itself
+or with any comparison.
 
-**Open: should a plain click follow a name?** A plain click is the fastest way to follow a name,
-and it is how a link behaves. Against it: a double-click selects a word and a drag selects a range,
-so a plain click that navigates leads to jumps you did not mean. The default is therefore
-`Ctrl`-click and the `g` key, with plain click as a setting to try.
+- **Go to definition** with `g`, `Ctrl`-click or `Cmd`-click on macOS. A plain click
+  leaves you in the file. The viewer underlines the name and shows a single
+  definition's signature after a pause. The global setting
+  `viewer.signature_delay_ms` defaults to 500 milliseconds.
+- **Scoped** and **Resolved** identify answers found through local scope and
+  cross-file resolution. A single such definition opens directly. Several answers
+  open in the location list with signatures and paths, in the order returned by
+  the [index](code-intelligence.md#go-to-definition-in-tiers). **Best matches**
+  always lets you choose, even for one result. A name defined outside the
+  repository shows the import or a description of the built-in.
+- **Peek** with `v` opens an excerpt on the same side below the code. Open the
+  definition from there or press `Escape` to close it. An ambiguous name offers
+  the same list as `g`.
+- **Where used** with `w` opens **Syntactic uses** in the location list. Changed
+  files come first. Uses show the name and column, and may include other symbols
+  with the same name. *More uses* fetches the next page. Use `F8` and `Shift-F8`
+  to step through results.
+- A name on the base side stays in that snapshot, even on an unchanged line in
+  split view. A jump outside the loaded rows opens the whole file so that a
+  definition hidden by *Changes only* is visible. The browser's Back and Forward
+  buttons and `Alt-Left` and `Alt-Right` restore the comparison, layout, scroll
+  position and targeted name. Back returns to the name you followed, including
+  a selected name or the name that opened a peek or list. As you step through
+  a list, Back returns to the previous location. The banner identifies the
+  destination of each jump, even within a file. The reading list keeps its
+  selection. Press `b` to return to the item.
+- You can read while indexing runs. A request that needs the index waits for it
+  and shows progress. Moving to a different target cancels that request. An
+  incomplete index is marked on the list.
+
+**Go to implementation** on an interface, a trait or one of its methods is planned.
 
 ### Finding things
 

@@ -21,6 +21,10 @@ export interface Place extends Comparison {
   item?: string;
   target?: Target;
   position?: Position;
+  reading?: Pick<Item, "id" | "target">;
+  changes?: boolean;
+  split?: boolean;
+  badge?: string;
 }
 
 export function itemPlace(snapshot: Comparison, item: Item): Place {

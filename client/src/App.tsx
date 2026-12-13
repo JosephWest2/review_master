@@ -5,6 +5,7 @@ import {
   createSignal,
   For,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -32,7 +33,8 @@ import { Explorer, type ExplorerActions } from "./Explorer";
 import { type Notice, stream } from "./events";
 import { capture, type Exploration, loadView, type Workspace } from "./explore";
 import { Finder } from "./Finder";
-import { locationLists } from "./locations";
+import { followCode } from "./Follow";
+import { type Location, locationLists } from "./locations";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
 import "./explore.css";
@@ -62,7 +64,14 @@ export function App() {
   const waiting = () => inbox().queue.filter((e) => e.review.scope === scope());
   const payload = () => shot()?.revision.payload ?? rev()?.payload;
   const git = () => shot()?.git ?? true;
-  const [place, setPlace] = createSignal<Place>();
+  const [place, setFilePlace] = createSignal<Place>();
+  // A jump within loaded rows changes the banner without reopening the file.
+  const [arrival, setArrival] =
+    createSignal<Pick<Place, "position" | "badge">>();
+  function setPlace(next: Place) {
+    setArrival(next);
+    setFilePlace(next);
+  }
   const [source, setSource] = createSignal<FileInfo>();
   const [viewer, setViewer] = createSignal<Viewer>();
   const [inbox, setInbox] = createSignal<Inbox>({
@@ -108,13 +117,18 @@ export function App() {
   const rev = () => view()?.revision;
   const items = () => rev()?.items ?? [];
   const path = () => place()?.target?.path;
-  const current = createMemo(() =>
-    items().find(
-      (i) =>
-        i.id === place()?.item &&
-        JSON.stringify(i.target) === JSON.stringify(place()?.target),
-    ),
-  );
+  // A jump keeps the reading-list position but does not make the new file
+  // checkable. An amendment can also reuse the ID for a different target.
+  const selectedItem = createMemo(() => {
+    const here = place();
+    const id = here?.item ?? here?.reading?.id;
+    if (!id) return;
+    const target = here?.item ? here.target : here?.reading?.target;
+    return items().find(
+      (i) => i.id === id && JSON.stringify(i.target) === JSON.stringify(target),
+    );
+  });
+  const current = () => (place()?.item ? selectedItem() : undefined);
   const compared = createMemo(() =>
     place()?.base_revision === undefined
       ? !!payload()?.base
@@ -153,7 +167,7 @@ export function App() {
   });
   const input = createMemo(() => {
     const target = place()?.target;
-    if (target) return query(snapshot(), target, layout());
+    if (target) return query(snapshot(), target, layout(), !place()?.item);
   });
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
@@ -178,6 +192,8 @@ export function App() {
     fail,
   );
   function setting(event: Notice) {
+    if (event.changes?.some((c) => c.key === follow.setting))
+      follow.settings().catch(fail);
     if (event.name === "settings.warning") {
       notify(
         `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
@@ -275,20 +291,48 @@ export function App() {
     setChoice(option);
     modal("respond");
   }
-  function save() {
-    const here = place();
-    if (here)
-      remember(
-        { ...here, position: viewer()?.position() ?? here.position },
-        true,
-      );
+  function state(here: Place, column?: number): Place {
+    const position = viewer()?.position() ?? here.position;
+    const active = position?.active;
+    const landed = arrival()?.position?.active;
+    const atDestination =
+      active &&
+      landed &&
+      active.side === landed.side &&
+      active.line === landed.line &&
+      (column ?? active.column) === landed.column;
+    return {
+      ...here,
+      position:
+        active && column !== undefined
+          ? { ...position, active: { ...active, column } }
+          : position,
+      badge: atDestination ? arrival()?.badge : undefined,
+      changes: changes(),
+      split: split(),
+    };
   }
-  function move(next: Place, initial = false) {
+  // A selection can supply a different name than the pointer. Capture it
+  // before a peek or a list takes the pointer away. Later steps in a list
+  // start from the last visit, not the original lookup.
+  function originFor(column: number) {
+    const id = navigation;
+    const here = place();
+    const from = here && state(here, column);
+    return () => (id === navigation ? from : undefined);
+  }
+  function save(from?: Place) {
+    const here = place();
+    if (here) remember(from ?? state(here), true);
+  }
+  function move(next: Place, initial = false, from?: Place) {
+    const item = selectedItem();
+    if (!next.item && item) next.reading = { id: item.id, target: item.target };
     // Filling in the explorer's default file must not cancel a pending open.
     if (!initial) {
       navigation++;
       session.cancelOpeningJump();
-      save();
+      save(from);
       dismissSidebar();
     }
     focusNext = !initial;
@@ -297,6 +341,7 @@ export function App() {
       setRendered(undefined);
       setDocumentMode(false);
       setReady(false);
+      if (next.changes !== undefined) setChanges(next.changes);
       setPlace(next);
     });
     remember(next, initial);
@@ -310,12 +355,13 @@ export function App() {
   function preserve(action: () => void) {
     const here = place();
     if (!here) return;
-    const position = viewer()?.position();
     const focused = document.activeElement?.classList.contains("code") ?? false;
     batch(() => {
       action();
       focusNext = focused;
-      setPlace({ ...here, position });
+      const next = state(here);
+      setPlace(next);
+      remember(next, true);
     });
   }
   function comparison(base_revision?: number | null) {
@@ -341,6 +387,7 @@ export function App() {
     const retry = interrupted?.seq === seq ? interrupted : undefined;
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
+    follow.close();
     const id = ++navigation;
     // Before registration there is no show for the event stream to replay.
     // Retry only the failed read, keeping the same navigation and snapshot.
@@ -446,6 +493,10 @@ export function App() {
               target: initial,
               item: route.item,
               position: route.position,
+              reading: route.reading,
+              badge: route.badge,
+              changes: route.changes,
+              split: route.split,
             }
           : target
             ? itemPlace(snapshot, target)
@@ -473,6 +524,8 @@ export function App() {
           setSplit(layoutSetting === "split");
           setChanges(layoutSetting === "changes_only");
         }
+        if (next.changes !== undefined) setChanges(next.changes);
+        if (next.split !== undefined) setSplit(next.split);
         setShot(exploration);
         setPending();
         setWatchError("");
@@ -482,7 +535,6 @@ export function App() {
         setReady(false);
         if (seq === undefined) session.navigate(next);
         setPlace(next);
-        setLastItem(next.item);
         setLauncher(false);
         setSummary(false);
         closePanel();
@@ -541,6 +593,7 @@ export function App() {
       {
         ...next,
         item: here.item,
+        reading: here.reading,
         target,
         position: viewer()?.position() ?? here.position,
       },
@@ -554,6 +607,7 @@ export function App() {
     compare?: string | null;
     restore?: Comparison;
   }) {
+    follow.close();
     const from = snapshot(),
       id = ++navigation;
     try {
@@ -643,17 +697,68 @@ export function App() {
       clearInterval(timer);
     });
   });
-  const locations = locationLists(
-    () => place()?.target?.checked?.id,
-    (at, location) => {
-      setChanges(false);
-      if (JSON.stringify(at) !== JSON.stringify(snapshot()))
-        open({ ...at, target: location.target });
-      else {
-        move({ ...at, target: location.target });
-        setRendered(false);
+  function visit(at: Comparison, location: Location, from?: Place) {
+    const { target, column = 1, badge } = location;
+    const side = target.base_lines ? "base" : "head";
+    const line = (target.base_lines ?? target.lines)?.[0]?.[0] ?? 1;
+    const position = {
+      side,
+      line,
+      active: { side, line, column, offset: 0 },
+    } as const;
+    const next: Place = {
+      ...at,
+      target,
+      position,
+      split: split(),
+      changes: false,
+      badge: badge && [badge, side, `line ${line}`].join(" · "),
+    };
+    if (JSON.stringify(at) !== JSON.stringify(snapshot())) {
+      open(next);
+      return;
+    }
+    const here = place(),
+      v = viewer(),
+      page = v?.rows.page;
+    if (
+      badge &&
+      here &&
+      v &&
+      page &&
+      target.path ===
+        (side === "base" ? (page.previous ?? page.path) : page.path)
+    ) {
+      const row = v.rows.loaded(side, line);
+      if (row !== undefined) {
+        navigation++;
+        save(from);
+        setArrival(next);
+        v.jump(row, side, column);
+        remember(state(here));
+        return;
       }
-    },
+    }
+    batch(() => {
+      move(next, false, from);
+      setRendered(false);
+    });
+  }
+  const locations = locationLists(() => place()?.target?.checked?.id, visit);
+  const follow = followCode(
+    snapshot,
+    viewer,
+    locations,
+    originFor,
+    visit,
+    fail,
+  );
+  createEffect(
+    on(snapshot, (at) => {
+      const list = locations.list();
+      if (list?.badge && JSON.stringify(list.snapshot) !== JSON.stringify(at))
+        locations.show();
+    }),
   );
   const search = searchTools(
     snapshot,
@@ -696,7 +801,7 @@ export function App() {
   }
   function nextItem(direction: number, skipRead = false) {
     const list = items();
-    const start = list.findIndex((i) => i.id === place()?.item);
+    const start = list.findIndex((i) => i.id === selectedItem()?.id);
     for (let i = start + direction; i >= 0 && i < list.length; i += direction) {
       const item = list[i];
       if (!(hidden() || skipRead) || !checked(view()?.checks ?? {}, item))
@@ -763,6 +868,7 @@ export function App() {
     const compareOn = compared();
     return [
       ...comments.commands(),
+      ...follow.commands(),
       ...session.commands(),
       ...search.commands(),
       { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
@@ -796,7 +902,7 @@ export function App() {
         name: "Return to current item",
         key: "b",
         run: () => {
-          const item = items().find((i) => i.id === lastItem());
+          const item = selectedItem();
           if (item) go(item);
         },
       },
@@ -886,11 +992,6 @@ export function App() {
       })),
     ];
   }
-  const [lastItem, setLastItem] = createSignal<string>();
-  createEffect(() => {
-    const id = place()?.item;
-    if (id) setLastItem(id);
-  });
   function key(e: KeyboardEvent) {
     if (
       panel() ||
@@ -933,6 +1034,7 @@ export function App() {
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
     narrow.addEventListener("change", resize);
+    follow.settings().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     const controller = new AbortController();
@@ -1108,7 +1210,7 @@ export function App() {
                     checks={data().checks}
                     changed={data().revision.changed}
                     threads={data().threads}
-                    selected={current()?.id}
+                    selected={selectedItem()?.id}
                     editable={editable()}
                     hidden={hidden()}
                     toggle={() => setHidden(!hidden())}
@@ -1300,6 +1402,7 @@ export function App() {
                 <search.Bar />
                 <Code
                   place={place() as Place}
+                  badge={arrival()?.badge}
                   input={input()}
                   wrap={wrap()}
                   rendered={rendered()}
@@ -1324,7 +1427,11 @@ export function App() {
                     setReady(true);
                     setPainted(snapshot());
                   }}
+                  follow={() => follow.follow()}
+                  moved={follow.moved}
+                  delay={follow.delay}
                 />
+                <follow.Panel />
                 <search.Panel />
               </main>
               <Show when={summary()}>

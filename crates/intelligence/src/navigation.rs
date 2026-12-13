@@ -1,0 +1,384 @@
+//! Snapshot-independent syntax facts, and a side-specific, in-memory name index.
+//! A blob may appear at several paths. Never cache an import destination on the blob.
+mod csharp;
+mod extract;
+mod imports;
+mod python;
+mod resolve;
+use crate::Grammar;
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+type Name = Arc<str>;
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Function,
+    Method,
+    Type,
+    Constant,
+    Module,
+    Field,
+    Variable,
+    Parameter,
+    Label,
+    Macro,
+    Declaration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Read,
+    Call,
+    Type,
+    // The left side of a Java access can denote either a value or a type.
+    Qualifier,
+    Label,
+    Macro,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Span {
+    pub line: u32,
+    pub columns: [u32; 2],
+}
+
+struct Occurrence {
+    name: Name,
+    span: Span,
+    byte: u32,
+    // Within a containing byte range the class's tree depth identifies it
+    // uniquely. Zero is the module. The walk allows at most 256 ancestors.
+    python_class: u8,
+    // Function body starts are distinct from zero, even at the first statement.
+    python_closure: u32,
+    role: Role,
+    // Some("") for complex receivers. These must never fall through to locals.
+    receiver: Option<Name>,
+    definition: bool,
+    qualified: bool,
+}
+
+// A class suite runs immediately inside its enclosing closure. After a
+// conditional suite ends the name can still refer to an outer binding.
+#[derive(Clone, Copy)]
+struct ClassBinding {
+    depth: u8,
+    suite_end: u32,
+}
+
+struct Definition {
+    pos: u32,
+    kind: Kind,
+    scope: std::ops::Range<u32>,
+    // Usually the prefix before a declaration takes effect. A Python
+    // comprehension also has a visible result expression before this gap.
+    hidden: std::ops::Range<u32>,
+    // Python for, with and except targets shadow earlier bindings in the suite.
+    suite_end: u32,
+    exception_alias: bool,
+    // A Java guard may exit without establishing a definite binding.
+    uncertain_from: u32,
+    // Only class bindings participate in class-body lookup.
+    class: Option<ClassBinding>,
+    owner: Option<Name>,
+    hint: Option<Name>,
+    signature: Name,
+    local: bool,
+    exported: bool,
+    // Class and function names that shadow a JavaScript value binding.
+    js_value_name: bool,
+    // Members do not introduce bare names in the enclosing lexical scope.
+    js_member: bool,
+}
+
+impl Definition {
+    fn hidden_at(&self, n: &Occurrence) -> bool {
+        if self.exception_alias && n.byte >= self.suite_end {
+            return true;
+        }
+        if let Some(class) = self.class {
+            return n.python_class != class.depth || self.hidden.contains(&n.byte);
+        }
+        // A closure can run after a later enclosing assignment. A
+        // comprehension's own gap still applies.
+        self.hidden.contains(&n.byte)
+            && !(self.hidden.start == 0 && n.python_closure > self.scope.start)
+    }
+
+    fn visible_at(&self, n: &Occurrence) -> bool {
+        !self.js_member && self.scope.contains(&n.byte) && !self.hidden_at(n)
+    }
+}
+
+struct Import {
+    module: String,
+    name: String,
+    alias: String,
+    line: u32,
+    byte: u32,
+    statement: String,
+    global: bool,
+    commonjs: bool,
+    local: bool,
+    // Beyond a conditional class import's suite, lookup might still reach
+    // an outer binding.
+    class: Option<ClassBinding>,
+    scope: std::ops::Range<u32>,
+}
+
+impl Import {
+    fn visible_at(&self, n: &Occurrence) -> bool {
+        self.scope.contains(&n.byte)
+            && self
+                .class
+                .is_none_or(|class| n.python_class == class.depth && self.byte <= n.byte)
+    }
+}
+
+// Only class declarations supply an identity for a jump (the byte of
+// the declared name). Class expressions can still supply instance fields.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct JsThis {
+    class: Option<u32>,
+    is_static: bool,
+}
+
+pub struct Symbols {
+    grammar: Grammar,
+    package: String,
+    csharp: csharp::Facts,
+    names: Vec<Occurrence>,
+    definitions: HashMap<Name, Vec<Definition>>,
+    containers: Vec<(std::ops::Range<u32>, Name)>,
+    imports: Vec<Import>,
+    // Binding position and property name, independent of statement order.
+    written_members: HashSet<(u32, Name)>,
+    js_this: HashMap<u32, JsThis>,
+    js_derived: HashSet<u32>,
+    js_dynamic_methods: HashSet<JsThis>,
+    js_writes: HashSet<(JsThis, Option<Name>)>,
+    class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
+}
+
+impl Symbols {
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+    pub fn grammar(&self) -> Grammar {
+        self.grammar
+    }
+    pub fn estimated_bytes(&self) -> usize {
+        self.names.capacity() * (size_of::<Occurrence>() + 48)
+            + self
+                .definitions
+                .values()
+                .map(|v| {
+                    112 + v.capacity() * size_of::<Definition>()
+                        + v.iter().map(|d| d.signature.len()).sum::<usize>()
+                })
+                .sum::<usize>()
+            + self
+                .imports
+                .iter()
+                .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
+                .sum::<usize>()
+            + self.written_members.capacity() * 32
+            + self.js_this.capacity() * 16
+            + self.js_derived.capacity() * 8
+            + self.js_dynamic_methods.capacity() * 16
+            + self.js_writes.capacity() * 32
+            + self.csharp.estimated_bytes()
+            + self
+                .class_deletions
+                .values()
+                .map(|v| 112 + v.capacity() * size_of::<python::ClassDeletion>())
+                .sum::<usize>()
+            + 512
+            + self.containers.capacity() * 64
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Badge {
+    Scoped,
+    Resolved,
+    BestMatches,
+    Syntactic,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Location<'a> {
+    pub path: &'a str,
+    #[serde(flatten)]
+    pub span: Span,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<&'a str>,
+    pub changed: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Answer<'a> {
+    Jump {
+        badge: Badge,
+        target: Location<'a>,
+    },
+    Matches {
+        badge: Badge,
+        targets: Vec<Location<'a>>,
+        truncated: bool,
+    },
+    Outside {
+        path: Option<&'a str>,
+        line: Option<u32>,
+        statement: &'a str,
+    },
+    // Defer the whole-snapshot search until asked.
+    NameOnly,
+    None,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Link<'a> {
+    #[serde(flatten)]
+    pub span: Span,
+    pub answer: Answer<'a>,
+}
+
+struct File {
+    path: String,
+    symbols: Arc<Symbols>,
+    changed: bool,
+}
+
+#[derive(Default)]
+pub struct Index {
+    files: Vec<File>,
+    paths: HashMap<String, usize>,
+    definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
+    go_module: Option<String>,
+    go_directories: HashSet<String>,
+    references: HashMap<Name, Vec<(u32, u32)>>,
+    globals: Vec<(usize, usize)>,
+    cs_namespaces: HashSet<String>,
+    cs_derived: HashSet<csharp::Scope>,
+    // An own property installed by a base constructor can hide a derived
+    // prototype method. None stands for a computed or otherwise unknown key.
+    js_instance_properties: HashSet<Option<Name>>,
+    pub incomplete: bool,
+}
+
+impl Index {
+    /// A module path from the root go.mod in the same snapshot.
+    pub fn set_go_module(&mut self, module: &str) {
+        if !module.is_empty() && module.len() <= 512 {
+            self.go_module = Some(module.to_owned());
+        }
+    }
+    /// Supply one entry per regular, parsed file in a single immutable tree.
+    pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        if symbols.grammar == Grammar::Go {
+            self.go_directories.insert(resolve::directory(&path).into());
+        }
+        // A.B.C also declares A and A.B, even if neither contains a type.
+        for mut ns in symbols.csharp.namespaces() {
+            while !ns.is_empty() && !self.cs_namespaces.contains(ns) {
+                self.cs_namespaces.insert(ns.to_owned());
+                ns = ns.rsplit_once('.').map_or("", |(parent, _)| parent);
+            }
+        }
+        // A base list on any part applies to all parts of a partial type.
+        self.cs_derived.extend(symbols.csharp.derived().cloned());
+        for (receiver, key) in &symbols.js_writes {
+            if !receiver.is_static {
+                self.js_instance_properties.insert(key.clone());
+            }
+        }
+        let id = self.files.len();
+        assert!(self.paths.insert(path.clone(), id).is_none());
+        for (name, defs) in &symbols.definitions {
+            if !symbols.js_this.is_empty()
+                && defs.iter().any(|d| {
+                    d.kind == Kind::Field
+                        && symbols
+                            .js_this
+                            .get(&symbols.names[d.pos as usize].byte)
+                            .is_some_and(|receiver| !receiver.is_static)
+                })
+            {
+                self.js_instance_properties.insert(Some(name.clone()));
+            }
+            if defs.iter().any(|d| !d.local) {
+                self.definitions
+                    .entry(resolve::family(symbols.grammar))
+                    .or_default()
+                    .entry(name.clone())
+                    .or_default()
+                    .push(id);
+            }
+        }
+        for (i, n) in symbols
+            .names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !n.definition)
+        {
+            self.references
+                .entry(n.name.clone())
+                .or_default()
+                .push((id as u32, i as u32));
+        }
+        for (i, import) in symbols.imports.iter().enumerate() {
+            if import.global {
+                self.globals.push((id, i));
+            }
+        }
+        self.files.push(File {
+            path,
+            symbols,
+            changed,
+        });
+    }
+    pub fn symbols(&self, path: &str) -> Option<&Symbols> {
+        Some(&self.files[*self.paths.get(path)?].symbols)
+    }
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+    fn at(&self, path: &str, line: u32, column: u32) -> Option<(&File, &Occurrence)> {
+        let file = &self.files[*self.paths.get(path)?];
+        let names = &file.symbols.names;
+        let n = names
+            .get(names.partition_point(|n| (n.span.line, n.span.columns[1]) < (line, column)))?;
+        (n.span.line == line && n.span.columns[0] <= column).then_some((file, n))
+    }
+    pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
+        self.at(path, line, column)
+            .map_or(Answer::None, |(file, n)| self.resolve(file, n, true))
+    }
+    pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
+        self.links_from(path, 0)
+    }
+    pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
+        self.paths.get(path).into_iter().flat_map(move |&id| {
+            let f = &self.files[id];
+            f.symbols.names.iter().skip(offset).map(move |n| Link {
+                span: n.span,
+                answer: self.resolve(f, n, false),
+            })
+        })
+    }
+}

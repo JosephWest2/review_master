@@ -34,7 +34,7 @@ export interface Viewer {
   selected(): Selection | undefined;
   position(): Position | undefined;
   context(refresh: () => void): object;
-  jump(row: number, side?: Side): void;
+  jump(row: number, side?: Side, column?: number): void;
   focus(): void;
   change(direction: number): void;
   destroy(): void;

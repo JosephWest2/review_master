@@ -50,7 +50,17 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
           {l.index() >= 0 ? `${l.index() + 1} / ` : ""}
           {rows().length}
         </span>
+        <Show when={l.list()?.badge}>
+          {(badge) => <span class="provenance">{badge()}</span>}
+        </Show>
         <small>{l.list()?.status}</small>
+        <Show when={l.list()?.more}>
+          {(more) => (
+            <button type="button" class="link" onClick={() => more()()}>
+              More uses
+            </button>
+          )}
+        </Show>
         <div class="spacer" />
         <Show when={l.earlier().length}>
           <select
@@ -217,7 +227,7 @@ export function searchTools(
     const row = await v.rows.locate(hit.side, hit.line);
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
-    v.jump(row, hit.side);
+    v.jump(row, hit.side, hit.start + 1);
     if (keep) field?.focus();
   }
   createEffect(() => {

@@ -1,0 +1,403 @@
+//! Import syntax is read once, without resolving relative paths until the
+//! file has a place in a snapshot. Only literal module names participate.
+use super::*;
+use crate::{
+    Limit,
+    tree_sitter::{Query, QueryCursor, QueryCursorOptions, StreamingIterator, Tree},
+};
+use std::{sync::OnceLock, time::Instant};
+
+fn query(g: Grammar) -> &'static Query {
+    macro_rules! statements {
+        ($q:literal) => {{
+            static Q: OnceLock<Query> = OnceLock::new();
+            Q.get_or_init(|| {
+                Query::new(&g.language(), concat!($q, " @statement")).expect("bundled import query")
+            })
+        }};
+    }
+    use Grammar::*;
+    match g {
+        Rust => statements!("(use_declaration)"),
+        Typescript => statements!(
+            "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
+        ),
+        Tsx => statements!(
+            "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
+        ),
+        Javascript | Jsx => {
+            statements!(
+                "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
+            )
+        }
+        Python => statements!("[(import_statement) (import_from_statement)]"),
+        Go => statements!("[(import_spec) (package_clause)]"),
+        C => statements!("(preproc_include)"),
+        Cpp => statements!("(preproc_include)"),
+        Java => statements!("[(package_declaration) (import_declaration)]"),
+        CSharp => statements!("(using_directive)"),
+        Php => statements!(
+            "[(namespace_definition) (namespace_use_declaration) (require_expression) (require_once_expression) (include_expression) (include_once_expression)]"
+        ),
+        _ => unreachable!(),
+    }
+}
+
+fn unquote(s: &str) -> Option<&str> {
+    let s = s.trim().trim_end_matches(';').trim();
+    let quote = s.chars().next()?;
+    if !matches!(quote, '\'' | '"' | '`') {
+        return None;
+    }
+    let value = s.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!value.contains([quote, '$', '\\'])).then_some(value)
+}
+
+impl Symbols {
+    // Collect the JavaScript receivers with a known identity in this pass.
+    // A closure that writes a class or module can precede its declaration.
+    pub(super) fn read_imports<'s>(
+        &mut self,
+        src: &'s str,
+        tree: &Tree,
+        deadline: Instant,
+    ) -> Result<HashSet<&'s str>, Limit> {
+        let mut receivers = HashSet::new();
+        let mut cursor = QueryCursor::new();
+        let mut check = |_: &crate::tree_sitter::QueryCursorState| crate::progress(deadline);
+        let mut statements = cursor.captures_with_options(
+            query(self.grammar),
+            tree.root_node(),
+            src.as_bytes(),
+            QueryCursorOptions::new().progress_callback(&mut check),
+        );
+        while let Some((m, i)) = statements.next() {
+            let node = m.captures[*i].node;
+            let field = |key: &str| node.child_by_field_name(key).map(|v| &src[v.byte_range()]);
+            let line = node.start_position().row as u32 + 1;
+            let k = node.kind();
+            if k == "class_declaration" {
+                if let Some(name) = field("name").filter(|name| name.len() <= 512) {
+                    receivers.insert(name);
+                }
+                continue;
+            }
+            if matches!(
+                k,
+                "namespace_definition" | "package_clause" | "package_declaration"
+            ) {
+                let package = field("name")
+                    .or_else(|| node.named_child(0).map(|n| &src[n.byte_range()]))
+                    .unwrap_or("");
+                if package.len() <= 512 {
+                    if self.package.is_empty() {
+                        self.package = package.into()
+                    } else if self.package != package {
+                        self.package = "?".into()
+                    }
+                }
+                continue;
+            }
+            if node.byte_range().len() > 8192 {
+                continue;
+            }
+            let text = src[node.byte_range()].trim().trim_end_matches(';');
+            let global = self.grammar == Grammar::CSharp
+                && node.child(0).is_some_and(|c| c.kind() == "global");
+            let mut scope = 0..u32::MAX;
+            let mut local = false;
+            let mut class = None;
+            let mut parent = node.parent();
+            if k == "variable_declarator" {
+                // Hoisting makes the name visible, not the value. Only later
+                // code in the same statement list has passed the initializer.
+                if !field("value").is_some_and(|v| v.starts_with("require("))
+                    || node
+                        .child_by_field_name("name")
+                        .is_none_or(|n| n.kind() != "identifier")
+                {
+                    continue;
+                }
+                let mut list = parent.and_then(|decl| decl.parent());
+                if let Some(export) = list.filter(|n| n.kind() == "export_statement") {
+                    list = export.parent();
+                }
+                let Some(list) = list else { continue };
+                if !matches!(
+                    list.kind(),
+                    "program"
+                        | "statement_block"
+                        | "switch_case"
+                        | "switch_default"
+                        | "for_statement"
+                ) {
+                    continue;
+                }
+                scope = node.end_byte() as u32..list.end_byte() as u32;
+                parent = None;
+            }
+            while let Some(p) = parent {
+                // Python control-flow suites do not create lexical scopes.
+                if (self.grammar != Grammar::Python || p.kind() != "block")
+                    && matches!(
+                        p.kind(),
+                        "block"
+                            | "statement_block"
+                            | "function_definition"
+                            | "class_definition"
+                            | "namespace_declaration"
+                            | "compound_statement"
+                    )
+                {
+                    scope = extract::scope_range(self.grammar, p);
+                    if self.grammar == Grammar::Python && p.kind() == "class_definition" {
+                        let depth = std::iter::successors(p.parent(), |a| a.parent())
+                            .take(256)
+                            .count();
+                        let depth = u8::try_from(depth).map_err(|_| Limit::Captures)?;
+                        class = node.parent().map(|suite| ClassBinding {
+                            depth,
+                            suite_end: suite.end_byte() as u32,
+                        });
+                    }
+                    local = matches!(
+                        (self.grammar, p.kind()),
+                        (Grammar::Rust, "block") | (Grammar::Python, "function_definition")
+                    );
+                    break;
+                }
+                parent = p.parent();
+            }
+            let mut add = |module: &str, name: &str, alias: &str| {
+                if self.imports.len() < 1024
+                    && module.len() <= 512
+                    && name.len() <= 512
+                    && alias.len() <= 512
+                {
+                    self.imports.push(Import {
+                        module: module.into(),
+                        name: name.into(),
+                        alias: alias.into(),
+                        line,
+                        byte: node.start_byte() as u32,
+                        statement: text.chars().take(240).collect(),
+                        global,
+                        commonjs: k == "variable_declarator",
+                        local,
+                        class,
+                        scope: scope.clone(),
+                    });
+                }
+            };
+            use Grammar::*;
+            match self.grammar {
+                Rust => {
+                    let Some(path) = field("argument") else {
+                        continue;
+                    };
+                    let (prefix, items) = path
+                        .split_once("::{")
+                        .map_or(("", path), |(p, r)| (p, r.trim_end_matches('}')));
+                    if items.contains(['{', '}']) {
+                        continue;
+                    }
+                    for item in items.split(',') {
+                        let (path, alias) = alias(item);
+                        let (sub, name) = path.rsplit_once("::").unwrap_or(("", path));
+                        let module = [prefix, sub]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        add(&module, name, alias.rsplit("::").next().unwrap_or(alias));
+                    }
+                }
+                Typescript | Tsx | Javascript | Jsx => {
+                    if k == "export_statement" {
+                        continue;
+                    }
+                    if k == "variable_declarator" {
+                        if let (Some(local), Some(v)) = (field("name"), field("value"))
+                            && let Some(rest) = v.strip_prefix("require(")
+                            && let Some((path, prop)) = rest.split_once(')')
+                            && let Some(module) = unquote(path)
+                            && (prop.is_empty() || prop.starts_with('.'))
+                        {
+                            receivers.extend(["require", local]);
+                            add(module, prop.trim_start_matches('.'), local)
+                        }
+                        continue;
+                    }
+                    let Some(module) = field("source").and_then(unquote) else {
+                        continue;
+                    };
+                    let Some((clause, _)) = text.rsplit_once("from") else {
+                        continue;
+                    };
+                    let clause = clause
+                        .split_once(char::is_whitespace)
+                        .map_or("", |(_, s)| s)
+                        .trim()
+                        .trim_start_matches("type ");
+                    let (default, named) = clause.split_once('{').unwrap_or((clause, ""));
+                    let default = default.trim().trim_end_matches(',').trim();
+                    if let Some(local) = default.strip_prefix("* as ") {
+                        add(module, "*", local)
+                    } else if !default.is_empty() {
+                        add(module, "default", default)
+                    }
+                    for spec in named.trim().trim_end_matches('}').split(',') {
+                        let (name, alias) = alias(spec.trim().trim_start_matches("type "));
+                        if !name.is_empty() {
+                            add(module, name, alias)
+                        }
+                    }
+                }
+                Python => {
+                    let module = field("module_name");
+                    let mut walk = node.walk();
+                    for item in node.children_by_field_name("name", &mut walk) {
+                        let (name, alias) = alias(&src[item.byte_range()]);
+                        if let Some(m) = module {
+                            add(m, name, alias)
+                        } else {
+                            add(name, "*", alias)
+                        }
+                    }
+                }
+                Go => {
+                    if let Some(path) = field("path").and_then(unquote) {
+                        add(
+                            path,
+                            "*",
+                            field("name")
+                                .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path)),
+                        )
+                    }
+                }
+                C | Cpp => {
+                    if let Some(path) = field("path").and_then(unquote) {
+                        add(path, "*", "*")
+                    }
+                }
+                Java => {
+                    let mut walk = node.walk();
+                    let mut parts = node.named_children(&mut walk).filter(|n| !n.is_extra());
+                    let Some(path) = parts.next() else { continue };
+                    if parts.next().is_some_and(|n| n.kind() == "asterisk") {
+                        add(&src[path.byte_range()], "*", "*")
+                    } else if let (Some(package), Some(name)) = (
+                        path.child_by_field_name("scope"),
+                        path.child_by_field_name("name"),
+                    ) {
+                        let name = &src[name.byte_range()];
+                        add(&src[package.byte_range()], name, name)
+                    }
+                }
+                CSharp => {
+                    let target = node
+                        .named_children(&mut node.walk())
+                        .filter(|n| !n.is_extra())
+                        .last()
+                        .and_then(|n| csharp::path(n, src))
+                        .unwrap_or_default();
+                    if let Some(alias) = field("name") {
+                        add(&target, "alias", &csharp::identifier(alias))
+                    } else if node
+                        .children(&mut node.walk())
+                        .any(|n| n.kind() == "static")
+                    {
+                        add(&target, "static", "*")
+                    } else {
+                        add(&target, "*", "*")
+                    }
+                }
+                Php if k == "namespace_use_declaration" => {
+                    if field("type").is_some() {
+                        continue;
+                    }
+                    let group = node.child_by_field_name("body");
+                    let prefix = group.and_then(|_| {
+                        node.named_children(&mut node.walk())
+                            .find(|p| p.kind() == "namespace_name")
+                            .map(|p| &src[p.byte_range()])
+                    });
+                    let mut walk = node.walk();
+                    for clause in group.unwrap_or(node).named_children(&mut walk) {
+                        if clause.kind() != "namespace_use_clause"
+                            || clause.child_by_field_name("type").is_some()
+                        {
+                            continue;
+                        }
+                        let Some(path) = clause
+                            .named_children(&mut clause.walk())
+                            .find(|p| matches!(p.kind(), "qualified_name" | "name"))
+                        else {
+                            continue;
+                        };
+                        let path = src[path.byte_range()].trim_start_matches('\\');
+                        let grouped = prefix.map(|p| format!("{p}\\{path}"));
+                        let path = grouped.as_deref().unwrap_or(path);
+                        let (ns, name) = path.rsplit_once('\\').unwrap_or(("", path));
+                        let alias = clause
+                            .child_by_field_name("alias")
+                            .map_or(name, |a| &src[a.byte_range()]);
+                        add(ns, name, alias)
+                    }
+                }
+                Php => {
+                    if let Some((_, s)) = text.split_once(char::is_whitespace)
+                        && let Some(path) = unquote(s)
+                    {
+                        add(path, "*", "*")
+                    }
+                }
+                _ => {}
+            }
+        }
+        drop(statements);
+        if Instant::now() >= deadline {
+            return Err(Limit::Timeout);
+        }
+        if self.imports.len() >= 1024 || cursor.did_exceed_match_limit() {
+            return Err(Limit::Captures);
+        }
+        Ok(receivers)
+    }
+}
+
+fn alias(s: &str) -> (&str, &str) {
+    let s = s.trim();
+    s.split_once(" as ")
+        .map_or((s, s), |(a, b)| (a.trim(), b.trim()))
+}
+
+pub(super) fn closure_arguments(src: &str, tree: &Tree, deadline: Instant) -> Option<Tree> {
+    static QUERY: OnceLock<Query> = OnceLock::new();
+    let q = QUERY.get_or_init(|| {
+        Query::new(
+            &Grammar::Rust.language(),
+            "(macro_invocation \"!\" @bang (token_tree) @args)",
+        )
+        .expect("Rust macro query")
+    });
+    let mut cursor = QueryCursor::new();
+    let mut check = |_: &crate::tree_sitter::QueryCursorState| crate::progress(deadline);
+    let mut matches = cursor.matches_with_options(
+        q,
+        tree.root_node(),
+        src.as_bytes(),
+        QueryCursorOptions::new().progress_callback(&mut check),
+    );
+    let mut rewritten = None;
+    while let Some(m) = matches.next() {
+        let args = &src[m.captures[1].node.byte_range()];
+        if args.starts_with('(') && args.contains('|') && args.contains('{') {
+            rewritten
+                .get_or_insert_with(|| src.to_owned())
+                .replace_range(m.captures[0].node.byte_range(), " ");
+        }
+    }
+    let tree = Grammar::Rust.parse(&rewritten?, deadline).ok()?;
+    (!tree.root_node().has_error()).then_some(tree)
+}

@@ -107,8 +107,15 @@ export function rowHit(
       line.children[Number(split && side === "head")]?.querySelector("code");
     if (!cell || !source) return;
     let measure: ReturnType<typeof geometry> | undefined;
+    let end: number | undefined;
     return (x: number, y: number, boundary: boolean) => {
       const box = source.getBoundingClientRect();
+      // Dragging into the gutter selects from the first column. Pointing
+      // there still targets the line, but must not follow its first name.
+      if (!boundary && x < box.left) {
+        end ??= Array.from(cell.text).length + 1;
+        return end;
+      }
       measure ??= geometry(source, cell.text, wrap, height);
       return measure(
         x - box.left + source.scrollLeft,
