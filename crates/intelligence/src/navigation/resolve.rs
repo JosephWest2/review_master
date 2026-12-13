@@ -143,7 +143,9 @@ impl Index {
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
             }
             if family(g) == Typescript && receiver == "this" {
-                if let Some(identity) = f.symbols.js_this.get(&n.byte) {
+                if let Some(identity) = f.symbols.js_this.get(&n.byte)
+                    && let Some(class) = identity.class
+                {
                     let hits = f
                         .named(name)
                         .filter(|d| {
@@ -154,7 +156,21 @@ impl Index {
                         })
                         .map(|d| (f, d))
                         .collect::<Vec<_>>();
-                    if !hits.is_empty() {
+                    // Class syntax identifies the receiver, but a write can
+                    // replace that member. An inherited own property also
+                    // wins over a method on the derived prototype.
+                    let key = Some(n.name.clone());
+                    let public = !name.starts_with('#');
+                    let written = f.symbols.js_writes.contains(&(*identity, key.clone()))
+                        || public && f.symbols.js_writes.contains(&(*identity, None));
+                    let inherited = public
+                        && !identity.is_static
+                        && f.symbols.js_derived.contains(&class)
+                        && hits.iter().any(|(_, d)| d.kind == Kind::Method)
+                        && (self.incomplete
+                            || self.js_instance_properties.contains(&key)
+                            || self.js_instance_properties.contains(&None));
+                    if !hits.is_empty() && !written && !inherited {
                         return answer(hits, Badge::Scoped);
                     }
                 }
@@ -471,6 +487,8 @@ impl Index {
         if hits.is_empty() {
             return Answer::None;
         }
+        let js_member = family(g) == Grammar::Typescript
+            && n.receiver.as_deref().is_some_and(|r| !r.is_empty());
         hits.sort_by_cached_key(|(other, d)| {
             let same_dir = directory(&other.path) == directory(&f.path);
             let common = other
@@ -480,6 +498,12 @@ impl Index {
                 .take_while(|(a, b)| a == b)
                 .count();
             (
+                // Keep a visible replacement and possible module sources
+                // ahead of unrelated methods when the list is capped.
+                Reverse((
+                    js_member && other.path == f.path,
+                    js_member && n.receiver.as_deref() != Some("this") && d.exported,
+                )),
                 Reverse(hint.is_some() && d.owner.as_deref() == hint),
                 Reverse(
                     n.receiver.is_some()

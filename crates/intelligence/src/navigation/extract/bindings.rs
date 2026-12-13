@@ -239,9 +239,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         n: &Occurrence,
         pool: &mut Pool<'s>,
         out: &mut Symbols,
+        write_key: bool,
     ) -> Option<Definition> {
         use Kind::*;
-        let (i, mut kind) = self.declarator(n)?;
+        let (i, mut kind) = self
+            .declarator(n)
+            .or_else(|| write_key.then(|| (self.ancestors.len() - 1, Field)))?;
         let p = self.ancestors[i].node;
         let k = p.kind();
         let g = self.grammar;
@@ -266,11 +269,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut inside_fn = false;
         let mut scoped = false;
         let mut class = None;
-        let js_member = js
-            && matches!(
-                self.node.kind(),
-                "property_identifier" | "private_property_identifier"
-            );
+        let js_member = write_key
+            || js
+                && matches!(
+                    self.node.kind(),
+                    "property_identifier" | "private_property_identifier"
+                );
         if js_member {
             if matches!(
                 k,
@@ -456,7 +460,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
             local = false;
         }
-        if kind == Field || kind == Method {
+        if kind == Field || kind == Method || write_key {
             local = false
         }
         if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) {

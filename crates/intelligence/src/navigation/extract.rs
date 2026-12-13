@@ -54,17 +54,20 @@ impl Grammar {
             imports: vec![],
             written_members: HashSet::new(),
             js_this: HashMap::new(),
+            js_derived: HashSet::new(),
+            js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
         };
         if !self.navigable() {
             return Ok(out);
         }
-        out.read_imports(source, tree, deadline)?;
+        let js_receivers = out.read_imports(source, tree, deadline)?;
         // A cursor retains the ancestry and field edges in one pass. In
         // particular, don't search from the root for each identifier's parent.
         let mut cursor = tree.walk();
         let mut stack = Vec::new();
-        let check_writes = out.imports.iter().any(|i| i.commonjs);
+        let js = resolve::family(self) == Grammar::Typescript;
+        let mut write_keys = HashSet::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
         let mut count = 0;
@@ -87,12 +90,57 @@ impl Grammar {
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
+            let site = Site {
+                source,
+                ancestors: &stack,
+                field,
+                node,
+                grammar: self,
+            };
+            if js {
+                if kind == "class_heritage"
+                    && let Some(class) = stack.last()
+                    && let Some(name) = class.node.child_by_field_name("name")
+                {
+                    out.js_derived.insert(name.start_byte() as u32);
+                }
+                // Quoted and computed class keys are not identifier nodes.
+                if matches!(field, "name" | "property")
+                    && matches!(kind, "string" | "computed_property_name")
+                    && stack.last().is_some_and(|e| {
+                        matches!(
+                            e.node.kind(),
+                            "field_definition" | "public_field_definition" | "method_definition"
+                        )
+                    })
+                    && let Some(receiver) = site.javascript_this()
+                    && let Some(key) = javascript_key(node, source)
+                {
+                    let key = Some(key);
+                    record_class_write(&mut out.js_writes, receiver, &[key], source);
+                    mark_write_keys(&mut write_keys, &[key]);
+                }
+                if kind == "this"
+                    && let Some(mut receiver) = site.javascript_this()
+                    && let Some(JavascriptWrite::Members { prototype, keys }) =
+                        site.javascript_write()
+                    && (!prototype || receiver.is_static)
+                {
+                    if prototype {
+                        receiver.is_static = false;
+                    }
+                    record_class_write(&mut out.js_writes, receiver, &keys, source);
+                    mark_write_keys(&mut write_keys, &keys);
+                }
+            }
+            let write_key = js && write_keys.remove(&node.id());
             if node.is_named()
                 && !node.is_missing()
                 // The placeholder name in a recovered C# header isn't a symbol.
                 && !(self == Grammar::CSharp && alternate.is_some() && field == "name"
                     && node.parent().is_some_and(|p| csharp::generic_block(p, source)))
-                && (is_name(kind)
+                && (write_key
+                    || is_name(kind)
                     || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
                 && node.end_byte() > node.start_byte()
                 && node.end_byte() - node.start_byte() <= 512
@@ -132,24 +180,24 @@ impl Grammar {
                         definition: false,
                         qualified: false,
                     };
-                    let site = Site {
-                        source,
-                        ancestors: &stack,
-                        field,
-                        node,
-                        grammar: self,
-                    };
                     site.usage(&mut n, &mut pool);
-                    if check_writes && let Some(write) = site.javascript_write() {
+                    if js
+                        && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
+                        && js_receivers.contains(token)
+                        && let Some(write) = site.javascript_write()
+                    {
+                        if let JavascriptWrite::Members { keys, .. } = &write {
+                            mark_write_keys(&mut write_keys, keys);
+                        }
                         writes.push((out.names.len(), write));
                     }
-                    if resolve::family(self) == Grammar::Typescript
+                    if js
                         && n.receiver.as_deref() == Some("this")
                         && let Some(receiver) = site.javascript_this()
                     {
                         out.js_this.insert(n.byte, receiver);
                     }
-                    if let Some(mut def) = site.binding(&n, &mut pool, &mut out) {
+                    if let Some(mut def) = site.binding(&n, &mut pool, &mut out, write_key) {
                         if def.js_member && site.field == "key" {
                             // The literal declares the property at this position.
                             n.receiver = None;
@@ -167,8 +215,8 @@ impl Grammar {
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
-                    if check_writes {
-                        out.check_requires(writes, deadline)?;
+                    if !js_receivers.is_empty() {
+                        out.check_javascript_writes(writes, source, deadline)?;
                     }
                     return Ok(out);
                 }
@@ -219,11 +267,50 @@ fn javascript_scope<'t>(
     Some(0..u32::MAX)
 }
 
-enum JavascriptWrite<'s> {
+enum JavascriptWrite<'t> {
     Binding,
-    // A computed key can affect every property.
-    Member(Option<&'s str>),
-    Assign(Vec<&'s str>),
+    Members {
+        prototype: bool,
+        keys: Vec<Option<Node<'t>>>,
+    },
+}
+
+impl JavascriptWrite<'_> {
+    // Only the immediate receiver is changed. The one nested receiver
+    // we can also identify is the prototype of a named class.
+    fn prototype(&self, source: &str) -> Option<bool> {
+        match self {
+            Self::Binding => Some(false),
+            Self::Members {
+                prototype: false,
+                keys,
+            } if matches!(keys.as_slice(), [Some(key)] if &source[key.byte_range()] == "prototype") => {
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn mark_write_keys(marked: &mut HashSet<usize>, keys: &[Option<Node<'_>>]) {
+    marked.extend(
+        keys.iter()
+            .flatten()
+            .filter(|k| k.kind() != "shorthand_property_identifier")
+            .map(Node::id),
+    );
+}
+
+fn record_class_write(
+    writes: &mut HashSet<(JsThis, Option<Name>)>,
+    receiver: JsThis,
+    keys: &[Option<Node<'_>>],
+    source: &str,
+) {
+    writes.extend(
+        keys.iter()
+            .map(|key| (receiver, key.map(|k| source[k.byte_range()].into()))),
+    );
 }
 
 fn javascript_recovered_target(node: Node<'_>) -> bool {
@@ -237,68 +324,91 @@ fn javascript_recovered_target(node: Node<'_>) -> bool {
     next.is_some_and(|n| matches!(n.kind(), "=" | "of"))
 }
 
-fn javascript_property<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
-    if node.kind() == "member_expression" {
-        return field_text(node, "property", source).filter(|s| !s.contains('\\'));
+fn javascript_ungroup(mut node: Node<'_>) -> Node<'_> {
+    while matches!(
+        node.kind(),
+        "parenthesized_expression"
+            | "non_null_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "type_assertion"
+    ) {
+        let Some(inner) = node
+            .named_children(&mut node.walk())
+            .find(|n| !matches!(n.kind(), "comment" | "type_arguments"))
+        else {
+            break;
+        };
+        node = inner;
     }
-    javascript_literal_key(node.child_by_field_name("index")?, source)
+    node
 }
 
-fn javascript_literal_key<'s>(key: Node<'_>, source: &'s str) -> Option<&'s str> {
+fn javascript_property<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
+    if let Some(property) = node.child_by_field_name("property") {
+        return javascript_key(property, source);
+    }
+    javascript_literal_key(node.child_by_field_name("index")?)
+}
+
+fn javascript_key<'t>(key: Node<'t>, source: &str) -> Option<Node<'t>> {
+    match key.kind() {
+        "property_identifier" | "private_property_identifier" | "shorthand_property_identifier"
+            if key.byte_range().len() <= 512 && !source[key.byte_range()].contains('\\') =>
+        {
+            Some(key)
+        }
+        "computed_property_name" => javascript_literal_key(
+            key.named_children(&mut key.walk())
+                .find(|n| n.kind() != "comment")?,
+        ),
+        _ => javascript_literal_key(key),
+    }
+}
+
+fn javascript_literal_key(key: Node<'_>) -> Option<Node<'_>> {
+    let key = javascript_ungroup(key);
     // A single literal fragment excludes escapes and interpolations.
     if matches!(key.kind(), "string" | "template_string") && key.named_child_count() == 1 {
         let text = key.named_child(0)?;
         if text.kind() == "string_fragment" && text.byte_range().len() <= 512 {
-            return Some(&source[text.byte_range()]);
+            return Some(text);
         }
     }
     None
 }
 
-// In Object.assign(target, ...sources) only the first argument is written.
-// A spread, unknown source or dynamic key may replace any member.
-fn javascript_assign_keys<'s, 't>(
+// Keep known keys even beside spreads or other unknown sources. They are
+// still useful destinations when a write forces a list.
+fn javascript_assign_keys<'t>(
     sources: impl Iterator<Item = Node<'t>>,
-    source: &'s str,
-) -> Option<Vec<&'s str>> {
+    source: &str,
+) -> Vec<Option<Node<'t>>> {
     let mut keys = Vec::new();
-    for object in sources {
+    for object in sources.map(javascript_ungroup) {
         if object.kind() != "object" {
-            return None;
+            keys.push(None);
+            continue;
         }
         for entry in object.named_children(&mut object.walk()) {
             let key = match entry.kind() {
                 "comment" => continue,
-                "pair" => entry.child_by_field_name("key")?,
-                "method_definition" => entry.child_by_field_name("name")?,
-                "shorthand_property_identifier" => entry,
-                _ => return None,
+                "pair" => entry.child_by_field_name("key"),
+                "method_definition" => entry.child_by_field_name("name"),
+                "shorthand_property_identifier" => Some(entry),
+                _ => None,
             };
-            let name = match key.kind() {
-                "property_identifier" | "shorthand_property_identifier"
-                    if key.byte_range().len() <= 512 =>
-                {
-                    let text = &source[key.byte_range()];
-                    if text.contains('\\') {
-                        return None;
-                    }
-                    text
-                }
-                "computed_property_name" if key.named_child_count() == 1 => {
-                    javascript_literal_key(key.named_child(0)?, source)?
-                }
-                _ => javascript_literal_key(key, source)?,
-            };
-            keys.push(name);
+            keys.push(key.and_then(|key| javascript_key(key, source)));
         }
     }
-    Some(keys)
+    keys
 }
 
 impl Symbols {
-    fn check_requires(
+    fn check_javascript_writes(
         &mut self,
         writes: Vec<(usize, JavascriptWrite<'_>)>,
+        source: &str,
         deadline: Instant,
     ) -> Result<(), Limit> {
         let definitions = |name: &str| self.definitions.get(name).into_iter().flatten();
@@ -333,23 +443,34 @@ impl Symbols {
                 }
                 continue;
             };
-            if !matches!(write, JavascriptWrite::Binding)
-                && !modules.contains(&self.names[d.pos as usize].byte)
-            {
-                continue;
-            }
+            let byte = self.names[d.pos as usize].byte;
             match write {
-                JavascriptWrite::Member(Some(key)) => {
-                    self.written_members.insert((d.pos, key.into()));
-                }
-                JavascriptWrite::Assign(keys) => {
-                    self.written_members
-                        .extend(keys.into_iter().map(|key| (d.pos, key.into())));
-                }
-                JavascriptWrite::Binding | JavascriptWrite::Member(None) => {
-                    // A dynamic property write leaves no member safe to follow.
+                JavascriptWrite::Binding => {
                     reassigned.insert(d.pos);
                 }
+                JavascriptWrite::Members { prototype, keys }
+                    if d.kind == Kind::Type && d.js_value_name =>
+                {
+                    let receiver = JsThis {
+                        class: Some(byte),
+                        is_static: !prototype,
+                    };
+                    record_class_write(&mut self.js_writes, receiver, &keys, source);
+                }
+                JavascriptWrite::Members {
+                    prototype: false,
+                    keys,
+                } if modules.contains(&byte) => {
+                    for key in keys {
+                        if let Some(key) = key {
+                            self.written_members
+                                .insert((d.pos, source[key.byte_range()].into()));
+                        } else {
+                            reassigned.insert(d.pos);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         self.imports.retain(|i| {
@@ -515,12 +636,18 @@ impl<'t, 's> Site<'_, 't, 's> {
                     let [.., class, body] = &self.ancestors[..i] else {
                         return None;
                     };
-                    if body.node.kind() != "class_body" || class.node.kind() != "class_declaration"
-                    {
+                    if body.node.kind() != "class_body" {
                         return None;
                     }
+                    let class = match class.node.kind() {
+                        "class_declaration" => {
+                            Some(class.node.child_by_field_name("name")?.start_byte() as u32)
+                        }
+                        "class" | "abstract_class_declaration" => None,
+                        _ => return None,
+                    };
                     return Some(JsThis {
-                        body: body.node.start_byte() as u32,
+                        class,
                         is_static: node.kind() == "class_static_block"
                             || node
                                 .children(&mut node.walk())
@@ -535,7 +662,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         None
     }
 
-    fn javascript_write(&self) -> Option<JavascriptWrite<'s>> {
+    fn javascript_write(&self) -> Option<JavascriptWrite<'t>> {
         let mut field = self.field;
         let mut write = JavascriptWrite::Binding;
         for (i, edge) in self.ancestors.iter().enumerate().rev() {
@@ -546,42 +673,45 @@ impl<'t, 's> Site<'_, 't, 's> {
                 ("for_in_statement", "left") => {
                     return node.child_by_field_name("kind").is_none().then_some(write);
                 }
-                ("unary_expression", "argument") if matches!(write, JavascriptWrite::Member(_)) => {
+                ("unary_expression", "argument")
+                    if matches!(write, JavascriptWrite::Members { .. }) =>
+                {
                     return (node.child_by_field_name("operator")?.kind() == "delete")
                         .then_some(write);
                 }
-                ("arguments", _)
-                    if matches!(write, JavascriptWrite::Binding)
-                        && self.node.kind() == "identifier" =>
-                {
+                ("arguments", _) => {
+                    let prototype = write.prototype(self.source)?;
                     let call = self.ancestors.get(i.checked_sub(1)?)?.node;
-                    let callee = call.child_by_field_name("function")?;
-                    if call.kind() != "call_expression"
-                        || field_text(callee, "object", self.source) != Some("Object")
-                        || javascript_property(callee, self.source) != Some("assign")
-                    {
-                        return None;
-                    }
+                    let callee = javascript_ungroup(call.child_by_field_name("function")?);
+                    let object = javascript_ungroup(callee.child_by_field_name("object")?);
+                    let method = javascript_property(callee, self.source)?;
                     let mut cursor = node.walk();
                     let mut args = node
                         .named_children(&mut cursor)
                         .filter(|a| a.kind() != "comment");
                     let target = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
-                    if args.next()? != target {
+                    if call.kind() != "call_expression" || args.next()? != target {
                         return None;
                     }
-                    return Some(
-                        javascript_assign_keys(args, self.source)
-                            .map_or(JavascriptWrite::Member(None), JavascriptWrite::Assign),
-                    );
+                    let keys = match (
+                        &self.source[object.byte_range()],
+                        &self.source[method.byte_range()],
+                    ) {
+                        ("Object", "assign" | "defineProperties") => {
+                            javascript_assign_keys(args, self.source)
+                        }
+                        ("Object" | "Reflect", "defineProperty") => {
+                            vec![javascript_literal_key(args.next()?)]
+                        }
+                        _ => return None,
+                    };
+                    return Some(JavascriptWrite::Members { prototype, keys });
                 }
-                // Only the immediate object is modified. Neither the key in
-                // api[key] nor api itself in api.cache[key] is a write target.
-                ("member_expression" | "subscript_expression", "object")
-                    if matches!(write, JavascriptWrite::Binding)
-                        && self.node.kind() == "identifier" =>
-                {
-                    write = JavascriptWrite::Member(javascript_property(node, self.source));
+                ("member_expression" | "subscript_expression", "object") => {
+                    write = JavascriptWrite::Members {
+                        prototype: write.prototype(self.source)?,
+                        keys: vec![javascript_property(node, self.source)],
+                    };
                 }
                 // With a grouped target, e.g. [(api.read)] = values,
                 // tree-sitter can recover a literal instead of a pattern.

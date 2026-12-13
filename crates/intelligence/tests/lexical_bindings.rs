@@ -1036,3 +1036,224 @@ class Invoice:
         &[(p, 1), (p, 4)],
     );
 }
+
+#[test]
+fn javascript_this_replacements_compete_only_on_the_written_receiver() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for write in [
+            "this['read'] = () => 1",
+            "(this).read = () => 1",
+            "((this.read)) = () => 1",
+            "(() => { this.read = () => 1; })()",
+            "Object.assign(this, {read: () => 1})",
+            "Object.assign(this, {...other, read: () => 1})",
+            "Object.assign((this), {['read']: () => 1}, {keep: 2})",
+            "(Object.assign)((this), ({['read']: () => 1}))",
+            "Object['assign'](this, {read() { return 1; }})",
+            "Object.defineProperty(this, ('read'), {value: () => 1})",
+            "Object.defineProperties(this, {read: {value: () => 1}})",
+            "Reflect.defineProperty(this, 'read', {value: () => 1})",
+        ] {
+            for (context, changed, original, intact, other) in
+                [("constructor()", 5, 2, 6, 3), ("static", 6, 3, 5, 2)]
+            {
+                let src = format!(
+                    "class Reader {{
+read() {{}}
+static read() {{}}
+{context} {{ {write}; }}
+load() {{ this.read(); }}
+static load() {{ this.read(); }}
+}}"
+                );
+                let index = index(p, &src);
+                let lookup = |line| index.lookup(p, line, if line == 5 { 15 } else { 22 });
+                let answer = lookup(changed);
+                assert!(
+                    matches!(&answer, Answer::Matches { targets, .. }
+                    if [original,4].iter().all(|line| targets.iter().any(|t| t.span.line == *line))),
+                    "{p} {src}: {answer:?}"
+                );
+                assert!(
+                    matches!(lookup(intact), Answer::Jump {target,..} if target.span.line == other),
+                    "{p} {src}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn javascript_class_and_prototype_writes_respect_the_receiver() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for (write, changed, intact, original) in [
+            ("Reader.prototype.read = () => 1", 4, 5, 3),
+            (
+                "Object.defineProperty((Reader.prototype), 'read', {value: () => 1})",
+                4,
+                5,
+                3,
+            ),
+            ("(Reader['prototype'])['read'] = () => 1", 4, 5, 3),
+            ("Object.assign(Reader.prototype, {read() {}})", 4, 5, 3),
+            ("Reader['read'] = () => 1", 5, 4, 2),
+            (
+                "Object.defineProperty(Reader, 'read', {value: () => 1})",
+                5,
+                4,
+                2,
+            ),
+        ] {
+            let src = format!(
+                "class Reader {{
+read() {{}}
+static read() {{}}
+load() {{ this.read(); }}
+static load() {{ this.read(); }}
+}}
+{write};"
+            );
+            let index = index(p, &src);
+            let lookup = |line| index.lookup(p, line, if line == 4 { 15 } else { 22 });
+            let answer = lookup(changed);
+            assert!(
+                matches!(&answer, Answer::Matches { targets, .. }
+                if targets.iter().any(|t| t.span.line == 7)),
+                "{p} {src}: {answer:?}"
+            );
+            assert!(
+                matches!(lookup(intact), Answer::Jump {target,..} if target.span.line == original),
+                "{p} {src}"
+            );
+        }
+    }
+}
+
+#[test]
+fn javascript_inherited_instance_properties_compete_with_prototype_methods() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for field in [
+            "read = () => 1;",
+            "['read'] = () => 1;",
+            "constructor() { this.read = () => 1; }",
+            "constructor() { Object.assign(this, {read: () => 1}); }",
+        ] {
+            for base in ["class Base", "const Base = class"] {
+                let src = format!(
+                    "{base} {{
+{field}
+}};
+class Reader extends Base {{
+read() {{}}
+load() {{ this.read(); }}
+}}"
+                );
+                let index = index(p, &src);
+                let answer = index.lookup(p, 6, 15);
+                assert!(
+                    matches!(&answer, Answer::Matches { targets, .. }
+                if [2,5].iter().all(|line| targets.iter().any(|t| t.span.line == *line))),
+                    "{p} {src}: {answer:?}"
+                );
+            }
+        }
+        jumps(
+            p,
+            "class Base { static read = () => 1; }
+class Reader extends Base {
+read() {}
+constructor() { super(); Object.assign(this, {keep() {}}); }
+load() { this.§read(); }
+}
+function other(Reader) { Reader.prototype.read = () => 2; }",
+            &[(p, 3)],
+        );
+    }
+}
+
+#[test]
+fn javascript_grouped_and_descriptor_writes_compete_with_require() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        let unrelated = "({ read() {} });".repeat(70);
+        for write in [
+            "(Object.assign)((api), patch)",
+            "(Object['assign'])((api), {read: patch.read})",
+            "Object.defineProperty(api, 'read', {value: patch.read})",
+            "((Object).defineProperty)(api, ('read'), {value: patch.read})",
+            "Object['defineProperties'](api, {['read']: {value: patch.read}})",
+            "Reflect.defineProperty(api, 'read', {value: patch.read})",
+        ] {
+            let src = format!(
+                "const api = require('./dep');
+const patch = require('./patch');
+{write};
+api.read();
+api.keep();
+patch.read();"
+            );
+            let index = with_files(&[
+                (p, &src),
+                ("dep.js", "exports.read = () => 1; exports.keep = () => 2;"),
+                ("patch.js", "exports.read = () => 3;"),
+                ("unrelated.js", &unrelated),
+            ]);
+            let answer = index.lookup(p, 4, 5);
+            assert!(
+                matches!(&answer, Answer::Matches { targets, .. }
+                if ["dep.js", "patch.js"].iter().all(|path| targets.iter().any(|t| t.path == *path))),
+                "{p} {src}: {answer:?}"
+            );
+            if !write.contains(", patch)") {
+                assert!(
+                    matches!(index.lookup(p, 5, 5), Answer::Jump {target,..} if target.path == "dep.js")
+                );
+            }
+            assert!(
+                matches!(index.lookup(p, 6, 7), Answer::Jump {target,..} if target.path == "patch.js")
+            );
+        }
+    }
+}
+
+#[test]
+fn javascript_unknown_writes_leave_private_and_other_receivers_intact() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for write in [
+            "this[key] = fn",
+            "Object.assign(this, source)",
+            "Object.defineProperty(this, key, descriptor)",
+        ] {
+            let src = format!(
+                "class Reader {{
+read() {{}}
+#read() {{}}
+constructor(key, fn, source, descriptor) {{ {write}; }}
+load() {{ this.read(); this.#read(); }}
+}}"
+            );
+            let index = index(p, &src);
+            assert!(
+                matches!(index.lookup(p, 5, 15), Answer::Matches { .. }),
+                "{p} {src}"
+            );
+            assert!(
+                matches!(index.lookup(p, 5, 28), Answer::Jump {target,..} if target.span.line == 3)
+            );
+        }
+        let src = "class Reader {
+read() {}
+static read() {}
+static { Object.assign(this.prototype, {read() {}}); }
+load() { this.read(); }
+static load() { this.read(); }
+}";
+        let index = index(p, src);
+        assert!(
+            matches!(index.lookup(p, 5, 15), Answer::Matches {targets,..}
+            if targets.iter().any(|t| t.span.line == 4))
+        );
+        assert!(
+            matches!(index.lookup(p, 6, 22), Answer::Jump {target,..} if target.span.line == 3)
+        );
+    }
+}

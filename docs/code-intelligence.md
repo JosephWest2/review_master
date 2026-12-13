@@ -548,6 +548,14 @@ surrounding `this`. Inside a class expression, an object method or an ordinary
 nested function, `this.get()` lists matches for `get`, including methods on
 the inner class or object.
 
+A write to `this.get` can replace a class method. Navigation lists matches
+for that property, including the replacement when its key is visible. A write
+to `Reader.prototype.get` affects instances, while a write to `Reader.get`
+affects static calls. An instance field or a property set by a base constructor
+can also hide a method on a derived prototype. For a derived class, navigation
+lists matches when an indexed instance property could compete. It does not
+follow the base chain, so unrelated classes can contribute matches.
+
 For `api.read()`, hoisting `var api` says where to find the variable. Following
 `read` into a CommonJS module also needs a literal `require` initializer for
 that exact binding. Navigation uses it after the initializer within the same
@@ -560,10 +568,13 @@ A write to `api.read` or `api["read"]` also makes navigation list matches for
 `read` on that binding, including when the write is in a branch or closure.
 Updates, deletions and destructuring assignments count as writes, including
 parenthesized targets such as `({fn: (api.read)} = source)` and
-`[...[(api["read"])]] = values`. A direct `Object.assign(api, {read: other.read})`
-also counts as a possible write to `read`. Navigation checks keys in each
-object literal passed as a source. An unknown source, spread or computed key
-that the parser cannot identify affects every property on the target binding.
+`[...[(api["read"])]] = values`.
+
+For both modules and classes, navigation also checks the target and keys of
+`Object.assign`, `Object.defineProperty`, `Object.defineProperties` and
+`Reflect.defineProperty`. Parentheses and literal brackets work here too,
+as in `(Object["assign"])(api, {read: other.read})`. An unknown source,
+spread or computed key can affect every public property on that receiver.
 Navigation checks the whole file without trying to predict execution order or
 track aliases of the object.
 

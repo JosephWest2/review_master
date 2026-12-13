@@ -138,11 +138,11 @@ impl Import {
     }
 }
 
-// Only direct members and uses of this in a JavaScript class declaration
-// have this identity. Two declarations can have the same class name.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// Only class declarations supply an identity for a jump (the byte of
+// the declared name). Class expressions can still supply instance fields.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct JsThis {
-    body: u32,
+    class: Option<u32>,
     is_static: bool,
 }
 
@@ -157,6 +157,8 @@ pub struct Symbols {
     // Binding position and property name, independent of statement order.
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
+    js_derived: HashSet<u32>,
+    js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
 }
 
@@ -187,6 +189,8 @@ impl Symbols {
                 .sum::<usize>()
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
+            + self.js_derived.capacity() * 8
+            + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
             + self
                 .class_deletions
@@ -267,6 +271,9 @@ pub struct Index {
     globals: Vec<(usize, usize)>,
     cs_namespaces: HashSet<String>,
     cs_derived: HashSet<csharp::Scope>,
+    // An own property installed by a base constructor can hide a derived
+    // prototype method. None stands for a computed or otherwise unknown key.
+    js_instance_properties: HashSet<Option<Name>>,
     pub incomplete: bool,
 }
 
@@ -291,9 +298,25 @@ impl Index {
         }
         // A base list on any part applies to all parts of a partial type.
         self.cs_derived.extend(symbols.csharp.derived().cloned());
+        for (receiver, key) in &symbols.js_writes {
+            if !receiver.is_static {
+                self.js_instance_properties.insert(key.clone());
+            }
+        }
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
         for (name, defs) in &symbols.definitions {
+            if !symbols.js_this.is_empty()
+                && defs.iter().any(|d| {
+                    d.kind == Kind::Field
+                        && symbols
+                            .js_this
+                            .get(&symbols.names[d.pos as usize].byte)
+                            .is_some_and(|receiver| !receiver.is_static)
+                })
+            {
+                self.js_instance_properties.insert(Some(name.clone()));
+            }
             if defs.iter().any(|d| !d.local) {
                 self.definitions
                     .entry(resolve::family(symbols.grammar))

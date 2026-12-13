@@ -19,10 +19,16 @@ fn query(g: Grammar) -> &'static Query {
     use Grammar::*;
     match g {
         Rust => statements!("(use_declaration)"),
-        Typescript => statements!("[(import_statement) (export_statement) (variable_declarator)]"),
-        Tsx => statements!("[(import_statement) (export_statement) (variable_declarator)]"),
+        Typescript => statements!(
+            "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
+        ),
+        Tsx => statements!(
+            "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
+        ),
         Javascript | Jsx => {
-            statements!("[(import_statement) (export_statement) (variable_declarator)]")
+            statements!(
+                "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
+            )
         }
         Python => statements!("[(import_statement) (import_from_statement)]"),
         Go => statements!("[(import_spec) (package_clause)]"),
@@ -48,12 +54,15 @@ fn unquote(s: &str) -> Option<&str> {
 }
 
 impl Symbols {
-    pub(super) fn read_imports(
+    // Collect the JavaScript receivers with a known identity in this pass.
+    // A closure that writes a class or module can precede its declaration.
+    pub(super) fn read_imports<'s>(
         &mut self,
-        src: &str,
+        src: &'s str,
         tree: &Tree,
         deadline: Instant,
-    ) -> Result<(), Limit> {
+    ) -> Result<HashSet<&'s str>, Limit> {
+        let mut receivers = HashSet::new();
         let mut cursor = QueryCursor::new();
         let mut check = |_: &crate::tree_sitter::QueryCursorState| crate::progress(deadline);
         let mut statements = cursor.captures_with_options(
@@ -67,6 +76,12 @@ impl Symbols {
             let field = |key: &str| node.child_by_field_name(key).map(|v| &src[v.byte_range()]);
             let line = node.start_position().row as u32 + 1;
             let k = node.kind();
+            if k == "class_declaration" {
+                if let Some(name) = field("name").filter(|name| name.len() <= 512) {
+                    receivers.insert(name);
+                }
+                continue;
+            }
             if matches!(
                 k,
                 "namespace_definition" | "package_clause" | "package_declaration"
@@ -208,6 +223,7 @@ impl Symbols {
                             && let Some(module) = unquote(path)
                             && (prop.is_empty() || prop.starts_with('.'))
                         {
+                            receivers.extend(["require", local]);
                             add(module, prop.trim_start_matches('.'), local)
                         }
                         continue;
@@ -346,7 +362,7 @@ impl Symbols {
         if self.imports.len() >= 1024 || cursor.did_exceed_match_limit() {
             return Err(Limit::Captures);
         }
-        Ok(())
+        Ok(receivers)
     }
 }
 
