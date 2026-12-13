@@ -394,6 +394,76 @@ export async function viewerActions(
   assert.deepEqual(agent("context", target).files, {});
 }
 
+async function viewerVisits(page, agent, url, review_id, path) {
+  // Hold the daemon's actual response while navigation and reports continue.
+  let held = Promise.withResolvers();
+  const events = "**/owner/events";
+  const intercept = async (route) => {
+    if (!held) return route.continue();
+    const response = await route.fetch();
+    const { show } = await response.json();
+    if (show) {
+      const gate = Promise.withResolvers();
+      held.resolve({ seq: show.seq, release: gate.resolve });
+      await gate.promise;
+    }
+    await route.fulfill({ response });
+  };
+  await page.route(events, intercept);
+  const reported = (ready) =>
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/viewer_state") &&
+        r.ok() &&
+        r.request().postDataJSON().context.snapshot.review_id === review_id &&
+        ready(r.request().postDataJSON()),
+    );
+  const submitted = () =>
+    reported(({ context: c }) => c.snapshot.revision === 2 && !c.snapshot.exploration_id);
+  const initial = submitted();
+  await page.goto(url);
+  const { view } = (await initial).request().postDataJSON();
+  const revision = page.getByLabel("Revision", { exact: true });
+  const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
+  await source("submitted version").waitFor();
+  for (const via of ["revision", "history"]) {
+    const result = agent("show", {
+      review_id,
+      view,
+      files: { include: "selection" },
+      locations: [{ path: "selection-changes.txt", lines: [1, 1], quote: "row 1\n" }],
+    });
+    assert.equal(result.locations[0].status, "found");
+    const { seq, release } = await held.promise;
+    held = via === "revision" ? Promise.withResolvers() : undefined;
+    if (via === "revision") {
+      const left = reported(({ context: c }) => c.snapshot.revision === 1);
+      await revision.selectOption("1");
+      await left;
+      await source("earlier version").waitFor();
+    } else {
+      const left = reported(({ context: c }) => c.snapshot.exploration_id);
+      await page.getByRole("button", { name: "At", exact: true }).click();
+      await page.locator(".picker .choices button").filter({ hasText: "Working tree" }).click();
+      await left;
+      await source("live version").waitFor();
+    }
+    const returned = submitted();
+    if (via === "revision") await revision.selectOption("2");
+    else await page.goBack();
+    await returned;
+    await source("submitted version").waitFor();
+    const acknowledged = reported(({ ack }) => ack === seq);
+    release();
+    await acknowledged;
+    const context = agent("context", { review_id, view });
+    assert.equal(context.file, path);
+    assert.deepEqual(context.files, {});
+    assert.equal(await page.locator(".agentBanner").count(), 0);
+  }
+  await page.unroute(events, intercept);
+}
+
 export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   const { repo, run, mcp } = tools(root, env, rvw);
   const write = (text) => writeFileSync(join(repo, path), `${text}\nshared line\nnext line\n`);
@@ -408,15 +478,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   agent("revise", { review_id, head: "WORKTREE" });
   write("live version");
   const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
-  const registered = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/owner/viewer_state") &&
-      r.ok() &&
-      r.request().postDataJSON().context.snapshot.review_id === review_id,
-  );
-  await page.goto(url);
-  await registered;
-  await source("submitted version").waitFor();
+  await viewerVisits(page, agent, url, review_id, path);
   const earlier = source("earlier version");
   const compare = page.getByRole("button", { name: "Compare with", exact: true });
   const { view } = mcp("show", { review_id, compare: 1 });
@@ -1191,13 +1253,30 @@ export async function viewerWindows(browser, first, root, env, rvw, { agent, pat
       }
       return route.fulfill({ response });
     });
-    const pending = mcp("show", { review_id, title: "Reconnect", locations: [location] });
+    const pending = mcp("show", {
+      review_id,
+      title: "Reconnect",
+      compare: "none",
+      files: { include: "labels" },
+      locations: [location],
+    });
     assert.equal(pending.opening, true);
+    mcp("show", {
+      review_id,
+      view: pending.view,
+      title: "Next list",
+      files: { exclude: "test" },
+      locations: [{ ...location, reason: "After reconnect" }],
+    });
     const file = readFileSync(join(env.HOME, "launch"), "utf8");
     await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
-    await second.locator(".locations").getByText("Retry this stop").waitFor();
+    await second.locator(".locations").getByText("After reconnect").waitFor();
     assert.equal(dropped, true);
-    assert.equal(await second.getByLabel("Earlier lists").count(), 0);
+    assert.deepEqual(await second.getByLabel("Earlier lists").locator("option").allTextContents(), [
+      "Earlier lists",
+      "Reconnect",
+    ]);
+    await second.locator(".filter b").filter({ hasText: "2" }).waitFor();
     await report(second, () =>
       second.locator(".code .source").filter({ hasText: "new value" }).hover(),
     );

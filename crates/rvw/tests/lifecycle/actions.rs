@@ -11,6 +11,32 @@ fn register(h: &Home, shot: &Value, report: u64) -> String {
 }
 
 #[test]
+fn round_trip_between_reports_drops_old_moves_and_keeps_new_ones() {
+    let h = Home::repo();
+    let receipt = h.rvw(&["submit", "--head", "HEAD"]);
+    let shot = json!({"review_id":receipt["review_id"],"revision":1});
+    let view = register(&h, &shot, 1);
+    h.rvw(&["show", "--view", &view, "--include", "old"]);
+    // The intermediate snapshot never reached the daemon.
+    let report = |n: u64, visit: u64, ack: u64| {
+        h.owner(
+            "viewer_state",
+            json!({"view":view,"report":n,"visit":visit,"ack":ack,
+                "context":{"snapshot":shot,"files":{},"file":"f"}}),
+        );
+    };
+    report(3, 2, 0);
+    let fresh = h.rvw(&["show", "--view", &view, "--exclude", "new"]);
+    assert_eq!(fresh["files"], json!({"exclude":"new"}));
+    report(2, 0, 0);
+    report(4, 2, 1);
+    assert_eq!(
+        h.rvw(&["context", "--view", &view])["files"],
+        fresh["files"]
+    );
+}
+
+#[test]
 fn context_drops_old_details_until_the_viewer_reports_the_new_snapshot() {
     let h = Home::repo();
     h.change("header\nprice second");
