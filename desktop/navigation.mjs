@@ -240,7 +240,22 @@ export async function followNames(page) {
             rect.bottom <= innerHeight,
         };
       });
-    assert.ok((await geometry()).beside);
+    // The desktop can be narrower than its requested size. Measure the
+    // space after the text in this short, fully visible unified file.
+    const space = await page.locator(".code").evaluate((code) => {
+      const text = document.createRange();
+      const ends = Array.from(code.querySelectorAll(".source"), (line) => {
+        text.selectNodeContents(line);
+        return text.getBoundingClientRect().right;
+      });
+      return code.getBoundingClientRect().left + code.clientWidth - Math.max(...ends);
+    });
+    const unified = await geometry();
+    // The side card needs its 16px offset, 320px width and 8px margin.
+    assert.ok(
+      unified.fits && (space >= 16 + 320 + 8 ? unified.beside : unified.above),
+      JSON.stringify({ space, ...unified }),
+    );
     await point(page, "math.compute", "local");
     assert.equal(await docs.count(), 0);
     assert.match(await card.textContent(), /Scoped/);
