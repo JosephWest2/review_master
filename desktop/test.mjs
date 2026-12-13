@@ -116,7 +116,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     );
   }
 
-  const launch = async () => {
+  const launch = async (startup = false) => {
     app = await _electron.launch({
       executablePath,
       env,
@@ -128,13 +128,13 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     assert.ok(!app.process().spawnargs.some((arg) => /rvwt_|rvwb_/.test(arg)));
     const page = await app.firstWindow({ timeout: 10000 });
     page.setDefaultTimeout(5000);
-    await page.locator("#root > *").first().waitFor();
+    if (!startup) await page.locator("#root > *").first().waitFor();
     assert.equal(app.windows().length, 1);
     return page;
   };
   phase("desktop launch and pairing");
   const start = performance.now();
-  const page = await launch();
+  let page = await launch();
   const cold = performance.now() - start;
   const origin = new URL(page.url()).origin;
   const data = JSON.parse(cli("desktop"));
@@ -171,6 +171,62 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
+  await app.close();
+  app = null;
+
+  // In this disposable installation hold the first load until the real CLI request
+  // reaches the control socket. Readline still buffers it for the normal loop.
+  phase("desktop startup overlap");
+  const main = join(resources, "app/main.cjs");
+  const original = readFileSync(main, "utf8");
+  const pair = "await pair(window.webContents, origin, ticket);";
+  assert.ok(original.includes(pair));
+  const installMain = (source) => {
+    writeFileSync(main, source);
+    if (mac)
+      execFileSync("codesign", ["--force", "--sign", "-", join(prefix, "Review Master.app")]);
+  };
+  installMain(
+    original.replace(
+      pair,
+      `const request = new Promise(resolve => socket.once("data", resolve)); ${pair} await request;`,
+    ),
+  );
+  page = await launch(true);
+  // A fragment change can sometimes succeed on the old build. Verify that
+  // the queue and the requested capture actually load separate documents.
+  let documents = 0;
+  const count = (request) => {
+    if (request.isNavigationRequest() && new URL(request.url()).pathname === "/") documents++;
+  };
+  page.on("request", count);
+  phase("startup folder to visible source");
+  const source = (text) => page.locator(".source").filter({ hasText: text }).first().waitFor();
+  assert.ok(cli(".").includes("window"));
+  await source("Plain directory");
+  page.off("request", count);
+  assert.equal(documents, 2);
+  phase("directory setup");
+  const other = join(root, "other");
+  mkdirSync(other);
+  writeFileSync(join(other, "a.txt"), "Another directory");
+  writeFileSync(join(other, "b.txt"), "Selected file");
+  phase("normal folder to visible source");
+  assert.match(cli(other), /window/);
+  await source("Another directory");
+  phase("navigation and rapid opens");
+  await page.locator('.file[data-path="b.txt"]').click();
+  await source("Selected file");
+  assert.match(cli(join(other, "a.txt")), /window/);
+  await source("Another directory");
+  assert.match(cli(join(other, "b.txt")), /window/);
+  assert.match(cli("."), /window/);
+  await source("Plain directory");
+  assert.match(cli("open"), /window/);
+  await page.locator(".launcher .queue h2").waitFor();
+  assert.equal(app.windows().length, 1);
+  assert.equal(await owner(page), 200);
+  phase("desktop permissions");
   if (!mac && process.env.RVW_TEST_XVFB === "1") {
     // Exercise Electron's permission policy on the private X server only.
     const sample = "Line 1 · 🍐\nLine 2";
@@ -409,6 +465,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await app.close();
   app = null;
 
+  installMain(original);
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
   await browserSelections(tab, submission);

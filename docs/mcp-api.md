@@ -922,7 +922,9 @@ renews claims.
 
 The table includes planned commands. Bare `rvw` currently starts the daemon and prints
 help. Use `rvw open --browser` for the browser. Opening a path captures the selected
-snapshot before handing off `/#explore=<id>` to the running window or a paired browser.
+snapshot. A paired browser opens `/#explore=<id>`. The running desktop window adds a
+navigation number before the fragment so each handoff loads a fresh document, even
+while the queue is starting. The capture id stays in the fragment.
 Use `--browser` to go directly to the browser. A fragment can only name an existing capture.
 
 A trailing `:number` selects a one-based line unless the literal path exists. Prefix names
