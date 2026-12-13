@@ -23,7 +23,8 @@ const mac = process.platform === "darwin";
 const flags = ["--password-store=basic", "--use-mock-keychain"];
 if (!mac) flags.push("--ozone-platform=x11");
 
-test("installed Review Master", { timeout: 120000 }, async (t) => {
+// The combined workflows share this watchdog. Each action keeps its own deadline.
+test("installed Review Master", { timeout: 300000 }, async (t) => {
   const root = realpathSync(mkdtempSync(join(process.env.RVW_TEST_PARENT ?? "/tmp", "rvw-")));
   const prefix = join(root, "Local Apps");
   const env = { PATH: `${root}:${process.env.PATH}`, RVW_PORT: "0", TMPDIR: root };
@@ -64,12 +65,22 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   writeFileSync(join(plain, "example.txt"), "Plain directory");
   const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: plain });
   let app, browser;
+  let current = "installation";
+  let since = performance.now();
+  const phase = (next) => {
+    const now = performance.now();
+    t.diagnostic(`${current} ${Math.round(now - since)} ms`);
+    current = next;
+    since = now;
+  };
   t.after(async () => {
+    phase("cleanup");
     try {
       await Promise.all([browser?.close(), app?.close()]);
     } finally {
       if (existsSync(rvw)) cli("stop");
       rmSync(root, { recursive: true, force: true });
+      phase();
     }
   });
 
@@ -113,6 +124,7 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
     assert.equal(app.windows().length, 1);
     return page;
   };
+  phase("desktop launch and pairing");
   const start = performance.now();
   const page = await launch();
   const cold = performance.now() - start;
@@ -176,6 +188,7 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   assert.equal(prefs.nodeIntegration, false);
   assert.ok((await app.evaluate(({ app }) => app.getPath("userData"))).startsWith(root));
   assert.ok(!existsSync(join(env.HOME, "launch")));
+  phase("desktop links");
   await window.evaluate((w) => w.hide());
   const review = `${origin}/r/rv_ab/Follow_Stock-Order_42`;
   for (const link of [`${origin}/r/rv_ab/it_1`, review]) {
@@ -189,41 +202,65 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   await checkWindow();
   assert.match(cli("open", "rv_1"), /window/);
   await page.waitForURL(`${origin}/r/rv_1`);
-  assert.match(cli("."), /window/);
-  await page.waitForURL((url) => url.hash.startsWith("#explore="));
-  await page.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
-  await checkWindow();
-  assert.match(cli("open"), /window/);
-  await page.waitForURL(`${origin}/`);
-  await page.locator(".launcher .queue").waitFor();
-  await checkWindow();
+  phase("desktop directory");
+  await checkHandoff(t, page, window, async (state) => {
+    assert.match(cli("."), /window/);
+    await page.waitForURL((url) => url.hash.startsWith("#explore="));
+    await page.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
+    await checkWindow();
+    phase("queue focus");
+    assert.match(cli("open"), /window/);
+    await page.waitForURL(`${origin}/`);
+    await page.locator(".launcher .queue").waitFor();
+    await checkWindow();
 
-  // A click waits for stable animation frames and can itself give the window
-  // focus. Check the focus from the handoff even when Xvfb stalls frames.
-  await page.waitForFunction(
-    () => document.visibilityState === "visible" && document.hasFocus(),
-    undefined,
-    { polling: 50 },
-  );
-  assert.equal(await window.evaluate((w) => w.isFocused() && w.webContents.isFocused()), true);
-  await page.evaluate(() => {
-    window.keys = [];
-    window.addEventListener("keydown", (event) => {
-      if (event.key === "Shift" || event.key === "Control") return;
-      if (!event.isTrusted || !document.hasFocus() || document.visibilityState !== "visible")
-        return;
-      window.keys.push([event.ctrlKey, event.shiftKey, event.code]);
-    });
+    // A click waits for stable animation frames and can itself give the window
+    // focus. Check the focus from the handoff even when Xvfb stalls frames.
+    await page.waitForFunction(
+      () => document.visibilityState === "visible" && document.hasFocus(),
+      undefined,
+      { polling: 50 },
+    );
+    const expected = [
+      [true, false, "KeyP"],
+      [true, true, "KeyP"],
+      [true, true, "KeyF"],
+      [false, false, "F12"],
+    ];
+    const observed = await page.evaluateHandle((expected) => {
+      const keys = [];
+      const delivery = [];
+      window.addEventListener("keydown", (event) => {
+        if (event.key === "Shift" || event.key === "Control") return;
+        const trusted = event.isTrusted;
+        const focused = document.hasFocus();
+        const visible = document.visibilityState === "visible";
+        const index = expected.findIndex(
+          ([ctrl, shift, code]) =>
+            ctrl === event.ctrlKey && shift === event.shiftKey && code === event.code,
+        );
+        // Number the four shortcuts in order. Zero means an unexpected key.
+        delivery.push({ shortcut: index + 1, trusted, focused, visible });
+        if (!trusted || !focused || !visible) return;
+        keys.push([event.ctrlKey, event.shiftKey, event.code]);
+      });
+      return { keys, delivery };
+    }, expected);
+    state.before = await nativeState(window);
+    assert.ok(state.before.focused && state.before.contentsFocused);
+    phase("trusted shortcuts");
+    state.pressed = 0;
+    for (const key of ["Control+p", "Control+Shift+p", "Control+Shift+f", "F12"]) {
+      await page.keyboard.press(key);
+      state.pressed++;
+    }
+    state.after = await nativeState(window);
+    const { keys, delivery } = await observed.jsonValue();
+    state.delivery = delivery;
+    assert.ok(state.after.focused && state.after.contentsFocused);
+    assert.deepEqual(keys, expected);
   });
-  for (const key of ["Control+p", "Control+Shift+p", "Control+Shift+f", "F12"]) {
-    await page.keyboard.press(key);
-  }
-  assert.deepEqual(await page.evaluate(() => window.keys), [
-    [true, false, "KeyP"],
-    [true, true, "KeyP"],
-    [true, true, "KeyF"],
-    [false, false, "F12"],
-  ]);
+  phase("permissions and link policy");
   assert.equal(await page.evaluate(() => Notification.requestPermission()), "denied");
   await app.evaluate(({ shell }) => {
     globalThis.links = [];
@@ -264,6 +301,7 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   assert.equal(await owner(page), 200);
 
   // A browser has its own session. Cross-site GETs never raise a window.
+  phase("browser pairing and handoff");
   browser = await chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args: flags });
   const tab = await browser.newPage();
   tab.setDefaultTimeout(5000);
@@ -314,6 +352,7 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   );
   assert.equal(await window.evaluate((w) => w.isVisible()), true);
   assert.equal(app.windows().length, 1);
+  phase("desktop review");
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
   const submission = fixture(root, env, rvw);
   cli("open", submission.review.review_id);
@@ -321,6 +360,7 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   await app.close();
   app = null;
 
+  phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
   await browserSelections(tab, submission);
   await browserComments(tab, submission);
@@ -331,14 +371,19 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
     `Browser-only link to visible client ${(performance.now() - browserStart).toFixed(0)} ms`,
   );
   assert.equal(tab.url(), review);
-  cli(".");
-  await pairBrowser();
-  await tab.waitForURL((url) => url.hash.startsWith("#explore="));
-  await tab.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
+  phase("browser directory");
+  await checkHandoff(t, tab, null, async () => {
+    cli(".");
+    await pairBrowser();
+    await tab.waitForURL((url) => url.hash.startsWith("#explore="));
+    await tab.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
+  });
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
+  phase("exploration");
   await exploration(tab, root, env, rvw, pairBrowser, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
   const before = sessions().length;
+  phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
   const reopened = await launch();
   assert.equal(reopened.url(), `${origin}/`);
@@ -350,5 +395,68 @@ test("installed Review Master", { timeout: 120000 }, async (t) => {
   await app.close();
   app = null;
   env.RVW_PORT = "0";
+  phase("client");
   await exerciseClient(tab, rvw, root, env);
 });
+
+function nativeState(window) {
+  return window.evaluate((w) => ({
+    visible: w.isVisible(),
+    focused: w.isFocused(),
+    contentsFocused: w.webContents.isFocused(),
+  }));
+}
+
+async function checkHandoff(t, page, window, run) {
+  const state = { exploration: {}, rows: {} };
+  const count = (request, event) => {
+    const url = request.url();
+    const counts = url.endsWith("/owner/get_exploration")
+      ? state.exploration
+      : url.endsWith("/owner/file_rows") && state.rows;
+    if (counts) counts[event] = (counts[event] ?? 0) + 1;
+  };
+  const listeners = {
+    request: (request) => count(request, "started"),
+    requestfinished: (request) => count(request, "finished"),
+    requestfailed: (request) => count(request, "failed"),
+    response: (response) => {
+      if (!response.ok()) count(response.request(), "nonSuccess");
+    },
+  };
+  for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
+  try {
+    await run(state);
+  } catch (error) {
+    // Either process may be stuck. Report what is available without logging
+    // URLs, page text, arbitrary keys or Playwright's locator call log.
+    state.pages = page.context().pages().length;
+    const report = async (name, probe) => {
+      state[name] = await probe.catch(() => false);
+    };
+    await Promise.race([
+      Promise.all([
+        window && report("native", nativeState(window)),
+        report(
+          "client",
+          page.evaluate(() => ({
+            exploring: location.hash.startsWith("#explore="),
+            loaded: document.readyState === "complete",
+            paints: performance.getEntriesByType("paint").length,
+            visible: document.visibilityState === "visible",
+            focused: document.hasFocus(),
+            queue: !!document.querySelector(".launcher .queue"),
+            workspace: !!document.querySelector(".workspace"),
+            messages: document.querySelectorAll(".messages > *").length,
+            sources: document.querySelectorAll(".source").length,
+          })),
+        ),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 500).unref()),
+    ]);
+    t.diagnostic(`Handoff ${JSON.stringify(state)}`);
+    throw new Error(error.name === "TimeoutError" ? "Handoff timed out" : "Handoff failed");
+  } finally {
+    for (const [event, listener] of Object.entries(listeners)) page.off(event, listener);
+  }
+}
