@@ -838,6 +838,13 @@ fn javascript_member_writes_make_require_targets_uncertain() {
         ];
         for write in [
             "$lib.run = replacement;",
+            "Object.assign($lib, {})[key] = replacement;",
+            "Object[method]($lib, source);",
+            "Reflect[method]({}, key, replacement, $lib);",
+            "Object.assign.call(...prefix, null, $lib, source);",
+            "Object.assign.call(...prefix, $lib, source);",
+            "Object.assign.apply(null, [...prefix, $lib, source]);",
+            "Object.assign(Object($lib), source);",
             "Object.assign($lib, other);",
             "Object.assign($lib, {run: replacement});",
             "Object.assign($lib, {[key]: replacement});",
@@ -900,6 +907,10 @@ lib['other'] = lib.run;
 lib.run.extra = value;
 lib['$other'] = value; Object.assign({}, lib); Object.assign(lib.cache, source);
 globalThis.Object.assign(...[{}, lib]); Reflect.set({}, 'keep', lib);
+Object.assign.call(lib, {}, lib); Object.assign.apply(lib, [{}, lib]);
+Reflect.apply(Object.assign, lib, [lib.cache, lib]); Object.assign(lib, {}).run();
+Reflect.defineProperty(lib, 'keep', descriptor).run = fn;
+other.assign.call(null, lib, source); Object.keys(lib).run = fn; (lib, other).run = fn;
 Reflect.set(lib, 'run', replacement, other); Reflect.get(lib, 'run');
 Object.assign(lib, {['keep']: lib.run}); other.assign(lib, source);
 lib.run();";
@@ -920,7 +931,7 @@ lib.run();";
         for (line, column, path) in [
             (6, 9, "inner.js"),
             (11, 20, "outer.js"),
-            (17, 5, "outer.js"),
+            (21, 5, "outer.js"),
         ] {
             let answer = index.lookup(p, line, column);
             assert!(
@@ -1061,6 +1072,9 @@ fn javascript_this_replacements_compete_only_on_the_written_receiver() {
             "Object.assign(...[this, ...[{read() {}}]])",
             "Reflect.set({}, 'read', fn, this)",
             "Reflect.set(...[{}, 'read', , this])",
+            "Object.assign(this, {version: 2}).read = fn",
+            "Object.defineProperty.call(null, this, 'read', descriptor)",
+            "Reflect.apply(Reflect.set, null, [{}, 'read', fn, Object.assign(this, {})])",
         ] {
             for (context, changed, original, intact, other) in
                 [("constructor()", 5, 2, 6, 3), ("static", 6, 3, 5, 2)]
@@ -1105,6 +1119,9 @@ fn javascript_class_and_prototype_writes_respect_the_receiver() {
             ("(Reader['prototype'])['read'] = () => 1", 4, 5, 3),
             ("Object.assign(Reader.prototype, {read() {}})", 4, 5, 3),
             ("Reflect.set(...[Reader.prototype, 'read', fn])", 4, 5, 3),
+            ("Object.assign(Reader.prototype, {}).read = fn", 4, 5, 3),
+            ("Object.assign.apply(null, [Reader, {read: fn}])", 5, 4, 2),
+            ("Object.assign(Reader, {}).prototype.read = fn", 4, 5, 3),
             ("Reader['read'] = () => 1", 5, 4, 2),
             (
                 "Object.defineProperty(Reader, 'read', {value: () => 1})",
@@ -1185,6 +1202,26 @@ fn javascript_grouped_and_descriptor_writes_compete_with_require() {
     for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
         let unrelated = "({ read() {} });".repeat(70);
         for write in [
+            "(0, Object.assign(api, {})).read = patch.read",
+            "Object.assign.apply(...prefix, null, [api, patch])",
+            "Reflect.apply(Object.assign, null, ...prefix, [api, patch])",
+            "Object.assign.apply(...prefix, [api, patch])",
+            "Object.assign(api, {version: 2}).read = patch.read",
+            "Object.assign(Object.assign(api, {version: 2}), patch)",
+            "Object.assign.apply(Object, [api, patch])",
+            "Object.defineProperty(api, 'version', {value: 2})['read'] = patch.read",
+            "Reflect.set(api, 'read', patch.read, Object.assign(api, {version: 2}))",
+            "Object.assign.call(null, api, patch)",
+            "Reflect.apply(Object.assign, null, [api, patch])",
+            "Object.assign((0, api), patch)",
+            "(globalThis.Object?.['assign'])?.call?.(null, ...[api, {read: patch.read}])",
+            "Reflect.apply(Object.defineProperties, null, [...[api], {read: {value: patch.read}}])",
+            "Object.assign.apply(null, [api, {version: 2}]).read = patch.read",
+            "Object.assign(Object.defineProperties(api, {}), {read: patch.read})",
+            "Reflect.apply.call(null, Object.assign, null, [api, patch])",
+            "Reflect.apply(Function.prototype.call, Object.assign, [null, api, patch])",
+            "Object.seal(api).read = patch.read",
+            "(0, Object.assign)(api, {read: patch.read})",
             "(Object.assign)((api), patch)",
             "(Object['assign'])((api), {read: patch.read})",
             "Object.defineProperty(api, 'read', {value: patch.read})",

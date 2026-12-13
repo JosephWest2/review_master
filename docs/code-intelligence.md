@@ -587,7 +587,17 @@ For both modules and classes, navigation also checks the target and keys of
 Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.
-An unknown spread can shift later arguments into a receiver position.
+It also follows `call`, `apply` and `Reflect.apply` when the function and
+argument list are visible, including literal arrays with spreads. An unknown
+spread can shift later arguments into a receiver position.
+
+A write through a call that returns its target counts against that target.
+For example, `Object.assign(api, {version: 2}).read = fn` changes both
+`version` and `read`. This works through nested calls, including the Object
+descriptor methods, `Object(obj)`, `seal`, `freeze`, `preventExtensions` and
+`setPrototypeOf`. The Reflect methods that return booleans end the chain.
+A dynamic method name on Object or Reflect can mean a write to any public
+key. Navigation does not infer the return value of a user-defined function.
 An unknown source or computed key can affect every public property on that receiver.
 Navigation checks the whole file without trying to predict execution order or
 track aliases of the object.

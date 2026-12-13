@@ -107,7 +107,7 @@ impl Grammar {
                     out.js_derived.insert(name.start_byte() as u32);
                 }
                 if kind == "call_expression" {
-                    javascript_call_writes(node, source, &mut call_writes, &mut write_keys);
+                    javascript_call_writes(&site, &mut call_writes, &mut write_keys);
                 }
                 // Quoted and computed class keys are not identifier nodes.
                 if matches!(field, "name" | "property")
@@ -135,17 +135,18 @@ impl Grammar {
                     mark_write_keys(&mut write_keys, &[key]);
                 }
                 if kind == "this"
-                    && let Some(mut receiver) = site.javascript_this()
-                    && let Some(JavascriptWrite::Members { prototype, keys }) = call_writes
-                        .remove(&node.id())
-                        .or_else(|| site.javascript_write())
-                    && (!prototype || receiver.is_static)
+                    && let Some(receiver) = site.javascript_this()
                 {
-                    if prototype {
-                        receiver.is_static = false;
+                    for write in site.javascript_writes(&mut call_writes) {
+                        if let JavascriptWrite::Members { prototype, keys } = write
+                            && (!prototype || receiver.is_static)
+                        {
+                            let mut receiver = receiver;
+                            receiver.is_static &= !prototype;
+                            record_class_write(&mut out.js_writes, receiver, &keys, source);
+                            mark_write_keys(&mut write_keys, &keys);
+                        }
                     }
-                    record_class_write(&mut out.js_writes, receiver, &keys, source);
-                    mark_write_keys(&mut write_keys, &keys);
                 }
             }
             let write_key = js && write_keys.remove(&node.id());
@@ -199,14 +200,13 @@ impl Grammar {
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
                         && js_receivers.contains(token)
-                        && let Some(write) = call_writes
-                            .remove(&node.id())
-                            .or_else(|| site.javascript_write())
                     {
-                        if let JavascriptWrite::Members { keys, .. } = &write {
-                            mark_write_keys(&mut write_keys, keys);
+                        for write in site.javascript_writes(&mut call_writes) {
+                            if let JavascriptWrite::Members { keys, .. } = &write {
+                                mark_write_keys(&mut write_keys, keys);
+                            }
+                            writes.push((out.names.len(), write));
                         }
-                        writes.push((out.names.len(), write));
                     }
                     if js
                         && n.receiver.as_deref() == Some("this")
@@ -408,7 +408,7 @@ fn javascript_arguments(args: Node<'_>) -> Vec<Node<'_>> {
     let mut result = Vec::new();
     while let Some(arg) = pending.pop() {
         let list = match arg.kind() {
-            "arguments" => Some(arg),
+            "arguments" | "array" if arg == args => Some(arg),
             "spread_element" => arg
                 .named_children(&mut arg.walk())
                 .find(|n| n.kind() != "comment")
@@ -444,93 +444,220 @@ fn javascript_arguments(args: Node<'_>) -> Vec<Node<'_>> {
     result
 }
 
+// A comma expression evaluates to its last operand.
+fn javascript_value(mut node: Node<'_>) -> Node<'_> {
+    loop {
+        node = javascript_ungroup(node);
+        if node.kind() != "sequence_expression" {
+            return node;
+        }
+        let Some(last) = node
+            .named_children(&mut node.walk())
+            .filter(|n| n.kind() != "comment")
+            .last()
+        else {
+            return node;
+        };
+        node = last;
+    }
+}
+
 enum JavascriptMutator {
     Properties,
     Define,
     Set,
+    Identity,
+    Unknown,
 }
 
-fn javascript_mutator(call: Node<'_>, source: &str) -> Option<JavascriptMutator> {
-    let callee = javascript_ungroup(call.child_by_field_name("function")?);
-    let object = javascript_ungroup(callee.child_by_field_name("object")?);
-    let object = if object.kind() == "identifier" {
-        object
-    } else {
-        let global = javascript_ungroup(object.child_by_field_name("object")?);
-        if !matches!(
-            &source[global.byte_range()],
-            "globalThis" | "window" | "global" | "self"
-        ) {
-            return None;
-        }
-        javascript_property(object, source)?
-    };
-    let method = javascript_property(callee, source)?;
-    match (&source[object.byte_range()], &source[method.byte_range()]) {
-        ("Object", "assign" | "defineProperties") => Some(JavascriptMutator::Properties),
-        ("Object" | "Reflect", "defineProperty") => Some(JavascriptMutator::Define),
-        ("Reflect", "set") => Some(JavascriptMutator::Set),
-        _ => None,
+struct JavascriptCall<'t> {
+    mutator: JavascriptMutator,
+    returns_target: bool,
+    args: Vec<Node<'t>>,
+    skip: usize,
+}
+
+fn javascript_builtin<'s>(object: Node<'_>, source: &'s str) -> Option<&'s str> {
+    if object.kind() == "identifier" {
+        return Some(&source[object.byte_range()]);
     }
+    let global = javascript_value(object.child_by_field_name("object")?);
+    if !matches!(
+        &source[global.byte_range()],
+        "globalThis" | "window" | "global" | "self"
+    ) {
+        return None;
+    }
+    Some(&source[javascript_property(object, source)?.byte_range()])
+}
+
+// An opaque spread can be empty or fill earlier slots. Look for a visible
+// array in the argument-list slot, without expanding possible spread lengths.
+fn javascript_apply_array<'t>(args: &[Node<'t>], slot: usize) -> Option<Node<'t>> {
+    let mut uncertain = false;
+    let mut position = 0;
+    for &arg in args {
+        if arg.kind() == "spread_element" {
+            uncertain = true;
+            continue;
+        }
+        if position > slot {
+            break;
+        }
+        if (position == slot || uncertain) && javascript_value(arg).kind() == "array" {
+            return Some(javascript_value(arg));
+        }
+        position += 1;
+    }
+    None
+}
+
+// Peel invocation wrappers before interpreting receiver and key slots.
+// Each step consumes a callee or enters a literal argument array.
+fn javascript_mutator<'t>(call: Node<'t>, source: &str) -> Option<JavascriptCall<'t>> {
+    use JavascriptMutator::*;
+    let mut callee = javascript_value(call.child_by_field_name("function")?);
+    let mut list = call.child_by_field_name("arguments")?;
+    let mut skip = 0;
+    let mut arguments = None;
+    // An applied call supplies its own `this`. For Function.prototype.call
+    // and .apply this is the next function to invoke.
+    let mut this_arg = None;
+    let (mutator, returns_target) = loop {
+        if javascript_builtin(callee, source) == Some("Object") {
+            break (Identity, true);
+        }
+        let object = javascript_value(callee.child_by_field_name("object")?);
+        let method = javascript_property(callee, source).map(|n| &source[n.byte_range()]);
+        let builtin = javascript_builtin(object, source);
+        match (builtin, method) {
+            (_, Some("call")) => {
+                let args = arguments.get_or_insert_with(|| javascript_arguments(list));
+                callee = this_arg.unwrap_or(object);
+                this_arg = Some(javascript_value(*args.get(skip)?));
+                skip += 1;
+            }
+            (_, Some("apply")) => {
+                let args = arguments
+                    .take()
+                    .unwrap_or_else(|| javascript_arguments(list));
+                if builtin == Some("Reflect") {
+                    callee = javascript_value(*args.get(skip)?);
+                    skip += 1;
+                } else {
+                    callee = this_arg.unwrap_or(object);
+                }
+                this_arg = Some(javascript_value(*args.get(skip)?));
+                list = javascript_apply_array(&args, skip + 1)?;
+                skip = 0;
+            }
+            (Some("Object"), Some("assign" | "defineProperties")) => break (Properties, true),
+            (Some("Object"), Some("defineProperty")) => break (Define, true),
+            (Some("Object"), Some("seal" | "freeze" | "preventExtensions" | "setPrototypeOf")) => {
+                break (Identity, true);
+            }
+            (Some("Reflect"), Some("defineProperty")) => break (Define, false),
+            (Some("Reflect"), Some("set")) => break (Set, false),
+            (Some("Object"), None) => break (Unknown, true),
+            (Some("Reflect"), None) => break (Unknown, false),
+            _ => return None,
+        }
+    };
+    Some(JavascriptCall {
+        mutator,
+        returns_target,
+        args: arguments.unwrap_or_else(|| javascript_arguments(list)),
+        skip,
+    })
 }
 
 fn javascript_write_target<'t>(arg: Node<'t>, source: &str) -> Option<(Node<'t>, bool)> {
-    let arg = javascript_ungroup(arg);
-    if matches!(arg.kind(), "identifier" | "this") {
-        return Some((arg, false));
-    }
-    let key = javascript_property(arg, source)?;
-    let object = javascript_ungroup(arg.child_by_field_name("object")?);
-    (&source[key.byte_range()] == "prototype" && matches!(object.kind(), "identifier" | "this"))
-        .then_some((object, true))
+    let arg = javascript_value(arg);
+    let prototype = javascript_property(arg, source)
+        .is_some_and(|key| &source[key.byte_range()] == "prototype");
+    let object = if prototype {
+        javascript_value(arg.child_by_field_name("object")?)
+    } else {
+        arg
+    };
+    matches!(object.kind(), "identifier" | "this" | "call_expression")
+        .then_some((object, prototype))
 }
 
-// Visit the call once, before its arguments. Only a direct receiver or
-// its prototype is a target, never every name inside an argument.
+type CallWrites<'t> = HashMap<usize, Vec<JavascriptWrite<'t>>>;
+
+// The cursor visits outer calls first. Move writes to the returned object
+// down to its target, keeping the inner call's own writes as well.
 fn javascript_call_writes<'t>(
-    call: Node<'t>,
-    source: &str,
-    writes: &mut HashMap<usize, JavascriptWrite<'t>>,
+    site: &Site<'_, 't, '_>,
+    writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
 ) {
-    let Some(mutator) = javascript_mutator(call, source) else {
+    let source = site.source;
+    let Some(JavascriptCall {
+        mutator,
+        returns_target,
+        args,
+        skip,
+    }) = javascript_mutator(site.node, source)
+    else {
         return;
     };
-    let Some(arguments) = call.child_by_field_name("arguments") else {
-        return;
-    };
-    let args = javascript_arguments(arguments);
-    let set = matches!(mutator, JavascriptMutator::Set);
+    let set = matches!(mutator, JavascriptMutator::Set)
+        || (!returns_target && matches!(mutator, JavascriptMutator::Unknown));
     // The optional fourth argument of Reflect.set receives the write.
     // With an opaque spread, a later argument can move into either slot.
     let spread = args.iter().position(|a| a.kind() == "spread_element");
-    let explicit = set && args.len() >= 4 && spread.is_none_or(|i| i >= 4);
+    let explicit = matches!(mutator, JavascriptMutator::Set)
+        && args.len() >= skip + 4
+        && spread.is_none_or(|i| i >= skip + 4);
     for (i, &arg) in args
         .iter()
         .filter(|a| a.kind() != "spread_element")
-        .take(if set { 4 } else { 1 })
+        .take(skip + if set { 4 } else { 1 })
         .enumerate()
     {
         let uncertain = spread.is_some_and(|first| first <= i);
-        let receiver = set && (i == 3 || uncertain);
-        if !receiver && (i != 0 || explicit) {
+        let receiver = set && (i == skip + 3 || uncertain);
+        if !receiver && ((i != skip && !uncertain) || explicit) {
             continue;
         }
         let Some((target, prototype)) = javascript_write_target(arg, source) else {
             continue;
         };
-        let keys = if uncertain {
-            vec![None]
-        } else if matches!(mutator, JavascriptMutator::Properties) {
-            javascript_assign_keys(args.iter().skip(1).copied(), source)
+        let mut pending = if returns_target && !uncertain {
+            site.javascript_writes(writes)
         } else {
-            vec![args.get(1).copied().and_then(javascript_literal_key)]
+            Vec::new()
+        };
+        if prototype {
+            pending.retain_mut(|write| match write {
+                JavascriptWrite::Members { prototype, .. } if !*prototype => {
+                    *prototype = true;
+                    true
+                }
+                _ => false,
+            });
+        }
+        let keys = if uncertain || matches!(mutator, JavascriptMutator::Unknown) {
+            vec![None]
+        } else if matches!(mutator, JavascriptMutator::Identity) {
+            Vec::new()
+        } else if matches!(mutator, JavascriptMutator::Properties) {
+            javascript_assign_keys(args.iter().skip(skip + 1).copied(), source)
+        } else {
+            vec![args.get(skip + 1).copied().and_then(javascript_literal_key)]
         };
         if receiver {
             // The key precedes the explicit receiver in traversal order.
             mark_write_keys(marked, &keys);
         }
-        writes.insert(target.id(), JavascriptWrite::Members { prototype, keys });
+        if !keys.is_empty() {
+            pending.push(JavascriptWrite::Members { prototype, keys });
+        }
+        if !pending.is_empty() {
+            writes.insert(target.id(), pending);
+        }
     }
 }
 
@@ -848,6 +975,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         None
     }
 
+    fn javascript_writes(&self, pending: &mut CallWrites<'t>) -> Vec<JavascriptWrite<'t>> {
+        let mut writes = pending.remove(&self.node.id()).unwrap_or_default();
+        if let Some(write) = self.javascript_write() {
+            writes.push(write);
+        }
+        writes
+    }
+
     fn javascript_write(&self) -> Option<JavascriptWrite<'t>> {
         let mut field = self.field;
         let mut write = JavascriptWrite::Binding;
@@ -870,6 +1005,19 @@ impl<'t, 's> Site<'_, 't, 's> {
                         prototype: write.prototype(self.source)?,
                         keys: vec![javascript_property(node, self.source)],
                     };
+                }
+                ("sequence_expression", _) => {
+                    let operand = self
+                        .ancestors
+                        .get(i + 1)
+                        .map_or(self.node, |edge| edge.node);
+                    let mut next = operand.next_named_sibling();
+                    while let Some(comment) = next.filter(|n| n.kind() == "comment") {
+                        next = comment.next_named_sibling();
+                    }
+                    if next.is_some() {
+                        return None;
+                    }
                 }
                 // With a grouped target, e.g. [(api.read)] = values,
                 // tree-sitter can recover a literal instead of a pattern.
