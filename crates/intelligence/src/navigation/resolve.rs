@@ -284,8 +284,10 @@ impl Index {
             if g == CSharp && !d.local {
                 continue;
             }
-            if !(d.scope.contains(&n.byte) || g == Python && own)
+            if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
                 || (d.hidden_at(n) && !own)
+                // Range variables become visible after their declaration clause.
+                || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
                 || !class.allows(d.class, &d.scope, byte)
                 || !accepts(n.role, d.kind)
             {

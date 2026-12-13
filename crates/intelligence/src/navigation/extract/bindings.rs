@@ -1,12 +1,119 @@
 //! Identify declaration edges, then compute the enclosing visibility region.
 use super::*;
 impl<'t, 's> Site<'_, 't, 's> {
+    // In an is-expression the grammar parses `is var (x, y)` as
+    // an invocation. Only plain tuple elements are designations.
+    fn csharp_var_tuple(&self) -> bool {
+        for edge in self.ancestors.iter().rev() {
+            match edge.node.kind() {
+                "argument" | "tuple_expression" | "argument_list" => {}
+                "invocation_expression" => {
+                    return edge
+                        .node
+                        .child_by_field_name("function")
+                        .filter(|f| f.kind() == "is_expression")
+                        .and_then(|f| f.child_by_field_name("right"))
+                        .is_some_and(|t| t.kind() == "implicit_type");
+                }
+                _ => break,
+            }
+        }
+        false
+    }
+
+    // An if condition declares into the surrounding block. A guard
+    // returning early can leave the name usable after the statement.
+    fn csharp_local_scope(&self) -> std::ops::Range<u32> {
+        let mut child = self.node;
+        let mut field = self.field;
+        for edge in self.ancestors.iter().rev() {
+            let node = edge.node;
+            match node.kind() {
+                "foreach_statement" if field == "left" => {
+                    return node.child_by_field_name("body").map_or(0..0, range);
+                }
+                "if_statement" if matches!(field, "consequence" | "alternative") => {
+                    return range(child);
+                }
+                "foreach_statement" | "while_statement" | "do_statement" | "for_statement"
+                | "using_statement" | "lock_statement" | "fixed_statement"
+                    if field == "body" =>
+                {
+                    return range(child);
+                }
+                "block"
+                | "property_declaration"
+                | "foreach_statement"
+                | "switch_section"
+                | "switch_expression_arm"
+                | "catch_clause"
+                | "for_statement"
+                | "while_statement"
+                | "do_statement"
+                | "using_statement"
+                | "fixed_statement"
+                | "arrow_expression_clause"
+                | "anonymous_method_expression"
+                | "accessor_declaration"
+                | "compilation_unit" => return range(node),
+                // The initial source and each join source are evaluated
+                // outside the query lambdas. Other expressions have their
+                // own scope, including each side of a join key.
+                "group_clause" | "order_by_clause" => return range(child),
+                "from_clause" if node.prev_named_sibling().is_some() => return range(node),
+                "join_clause"
+                    if node
+                        .children(&mut node.walk())
+                        .take_while(|part| part.start_byte() < child.start_byte())
+                        .any(|part| part.kind() == "on") =>
+                {
+                    return range(child);
+                }
+                "query_expression" if !matches!(child.kind(), "from_clause" | "join_clause") => {
+                    return range(child);
+                }
+                k if function(k) => return range(node),
+                "variable_declaration"
+                    if node.parent().is_some_and(|p| {
+                        matches!(p.kind(), "field_declaration" | "event_field_declaration")
+                    }) =>
+                {
+                    return range(child);
+                }
+                _ => {}
+            }
+            field = edge.field;
+            child = node;
+        }
+        0..0
+    }
+
     fn declarator(&self, n: &Occurrence) -> Option<(usize, Kind)> {
         use Kind::*;
         let g = self.grammar;
         let mut i = self.ancestors.len().checked_sub(1)?;
         let mut field = self.field;
         let mut p = self.ancestors[i].node;
+        if g == Grammar::CSharp {
+            match (p.kind(), field) {
+                (
+                    "declaration_expression"
+                    | "declaration_pattern"
+                    | "var_pattern"
+                    | "recursive_pattern"
+                    | "list_pattern"
+                    | "parenthesized_variable_designation"
+                    | "tuple_pattern",
+                    "name",
+                ) => {
+                    return (&self.source[self.node.byte_range()] != "_").then_some((i, Variable));
+                }
+                ("argument", "") if self.csharp_var_tuple() => {
+                    return (&self.source[self.node.byte_range()] != "_").then_some((i, Variable));
+                }
+                _ => {}
+            }
+        }
         let mut callable = false;
         // Follow declarator and binding patterns only on their binding edge.
         while i > 0
@@ -241,10 +348,13 @@ impl<'t, 's> Site<'_, 't, 's> {
         pool: &mut Pool<'s>,
         out: &mut Symbols,
         write_key: bool,
+        query: Option<std::ops::Range<u32>>,
     ) -> Option<Definition> {
         use Kind::*;
-        let (i, mut kind) = self
-            .declarator(n)
+        let (i, mut kind) = query
+            .as_ref()
+            .map(|_| (self.ancestors.len() - 1, Variable))
+            .or_else(|| self.declarator(n))
             .or_else(|| write_key.then(|| (self.ancestors.len() - 1, Field)))?;
         let p = self.ancestors[i].node;
         let k = p.kind();
@@ -420,6 +530,10 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
         }
         let pattern_scope = match (g, k) {
+            (Grammar::CSharp, _) if kind == Variable && k != "variable_declarator" => {
+                let region = query.unwrap_or_else(|| self.csharp_local_scope());
+                Some((region, 0..self.node.end_byte() as u32))
+            }
             (Grammar::Python, "for_in_clause") => {
                 // The result is written first but evaluated last. Each target is
                 // visible there and in the clauses following its own iterable.

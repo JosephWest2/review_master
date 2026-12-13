@@ -5,7 +5,7 @@ use crate::{
     Limit,
     tree_sitter::{Node, Tree},
 };
-use std::{borrow::Cow, collections::BTreeMap, time::Instant};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range, time::Instant};
 
 // Keep source spans and signatures verbatim. Only the lookup key loses
 // the verbatim prefix and Unicode escapes.
@@ -141,6 +141,8 @@ pub(super) struct Facts {
     methods: HashMap<u32, Method>,
     this_calls: HashMap<u32, u32>,
     derived: Vec<u32>,
+    // A join source and its right key run outside the preceding range variables.
+    join_gaps: Vec<(Range<u32>, Range<u32>)>,
     // Uses of implicit accessor bindings in source order.
     pub(super) implicit_accessors: Vec<u32>,
     // Name offsets of members eligible for using static.
@@ -272,6 +274,7 @@ impl Facts {
     pub fn estimated_bytes(&self) -> usize {
         (self.arities.capacity() + self.static_imports.capacity() + self.this_calls.capacity()) * 16
             + self.methods.capacity() * 24
+            + self.join_gaps.capacity() * 16
             + (self.derived.capacity() + self.implicit_accessors.capacity()) * 4
             + self.directives.len() * 24
             + self
@@ -352,6 +355,82 @@ impl Facts {
                     self.static_imports.insert(name.start_byte() as u32);
                 }
             }
+        }
+    }
+
+    pub fn excluded_by_join(&self, declaration: u32, usage: u32) -> bool {
+        self.join_gaps
+            .iter()
+            .any(|(bindings, gap)| bindings.contains(&declaration) && gap.contains(&usage))
+    }
+
+    // The grammar flattens continuations into the query. Close each group
+    // together at `into`, without walking the remaining clauses for every name.
+    pub fn query(&mut self, query: Node<'_>, bindings: &mut HashMap<u32, Range<u32>>) {
+        let mut pending = Vec::new();
+        let mut start = query.start_byte() as u32;
+        for clause in query.children(&mut query.walk()).filter(|c| !c.is_extra()) {
+            let end = clause.end_byte() as u32;
+            match clause.kind() {
+                "into" => {
+                    for (name, visible) in pending.drain(..) {
+                        bindings.insert(name, visible..clause.start_byte() as u32);
+                    }
+                    start = end;
+                }
+                "identifier" => pending.push((clause.start_byte() as u32, end)),
+                "from_clause" => {
+                    if let Some(name) = clause.child_by_field_name("name") {
+                        pending.push((name.start_byte() as u32, end));
+                    }
+                }
+                "let_clause" => {
+                    if let Some(name) = clause
+                        .named_children(&mut clause.walk())
+                        .find(|n| !n.is_extra())
+                    {
+                        pending.push((name.start_byte() as u32, end));
+                    }
+                }
+                "join_clause" => {
+                    let mut cursor = clause.walk();
+                    let mut parts = clause.children(&mut cursor).filter(|c| !c.is_extra());
+                    let Some(name) = parts.find(|c| {
+                        c.kind() == "identifier" && Some(*c) != clause.child_by_field_name("type")
+                    }) else {
+                        continue;
+                    };
+                    let Some(on) = parts.find(|c| c.kind() == "on") else {
+                        continue;
+                    };
+                    let Some(equals) = parts.find(|c| c.kind() == "equals") else {
+                        continue;
+                    };
+                    let previous = start..clause.start_byte() as u32;
+                    let right = equals.end_byte() as u32;
+                    self.join_gaps.push((
+                        previous.clone(),
+                        name.end_byte() as u32..on.start_byte() as u32,
+                    ));
+                    self.join_gaps.push((previous, right..end));
+                    let byte = name.start_byte() as u32;
+                    if let Some(group) = parts.find(|c| c.kind() == "join_into_clause") {
+                        bindings.insert(byte, right..group.start_byte() as u32);
+                        if let Some(name) = group
+                            .named_children(&mut group.walk())
+                            .find(|n| !n.is_extra())
+                        {
+                            pending.push((name.start_byte() as u32, end));
+                        }
+                    } else {
+                        pending.push((byte, right));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (name, visible) in pending {
+            bindings.insert(name, visible..query.end_byte() as u32);
         }
     }
 

@@ -72,6 +72,7 @@ impl Grammar {
         let mut call_writes = HashMap::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
+        let mut query_bindings = HashMap::new();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -88,6 +89,9 @@ impl Grammar {
             let field = cursor.field_name().unwrap_or("");
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
+                if kind == "query_expression" {
+                    out.csharp.query(node, &mut query_bindings);
+                }
             }
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
@@ -215,7 +219,13 @@ impl Grammar {
                     {
                         out.js_this.insert(n.byte, receiver);
                     }
-                    if let Some(mut def) = site.binding(&n, &mut pool, &mut out, write_key) {
+                    if let Some(mut def) = site.binding(
+                        &n,
+                        &mut pool,
+                        &mut out,
+                        write_key,
+                        query_bindings.remove(&n.byte),
+                    ) {
                         if def.js_member && site.field == "key" {
                             // The literal declares the property at this position.
                             n.receiver = None;

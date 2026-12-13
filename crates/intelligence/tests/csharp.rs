@@ -1117,3 +1117,222 @@ fn backing_field_keyword_depends_on_source_spelling_and_property_body() {
         ],
     );
 }
+
+#[test]
+fn designated_locals_shadow_members_in_their_own_scopes() {
+    let field = &[("App.cs", 3)][..];
+    check(
+        r#"using Number = System.Int32;
+class Settings {
+    int count;
+    int Parse(string s) {
+        if (!int.TryParse(s, out Number @count)) return -1;
+        return §count + this.§count;
+    }
+    int Try(string s) {
+        if (int.TryParse(s, out var count)) return §count;
+        return 0;
+    }
+    int Test(object x) {
+        if (x is int count && §count > 0) return §count;
+        return -1;
+    }
+    int Pick(object x) => x switch {
+        int count when §count > 0 => §count,
+        string { Length: var count } => §count,
+        _ => §count
+    };
+    int Pair() {
+        var ((count, other), last) = ((1, 2), 3);
+        return §count;
+    }
+    int Loop((int, int)[] pairs) {
+        foreach (var (count, other) in pairs) { Use(§count); }
+        foreach ((int count, int other) in pairs) Use(§count);
+        return §count;
+    }
+    int Nested(object x) {
+        System.Func<int> read = () => x is int count ? §count : 0;
+        return read() + §count;
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 5)],
+            field,
+            &[("App.cs", 9)],
+            &[("App.cs", 13)],
+            &[("App.cs", 13)],
+            &[("App.cs", 17)],
+            &[("App.cs", 17)],
+            &[("App.cs", 18)],
+            field,
+            &[("App.cs", 22)],
+            &[("App.cs", 26)],
+            &[("App.cs", 27)],
+            field,
+            &[("App.cs", 31)],
+            field,
+        ],
+    );
+}
+
+#[test]
+fn query_locals_end_at_continuations_and_exclude_their_sources() {
+    let field = &[("App.cs", 2)][..];
+    check(
+        r#"class Settings {
+    int item;
+    int[] items;
+    void Pick() {
+        var q = from @item in items
+                where §item > 0
+                let twice = §item * 2
+                select §twice + this.§item into result
+                select §result + §item;
+        var r = from items in §items
+                select §items;
+        var s = from n in items
+                join item in items on n equals §item into groupItems
+                select (§groupItems, §item);
+        Use(§item);
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 5)],
+            &[("App.cs", 5)],
+            &[("App.cs", 7)],
+            field,
+            &[("App.cs", 8)],
+            field,
+            &[("App.cs", 3)],
+            &[("App.cs", 10)],
+            &[("App.cs", 13)],
+            &[("App.cs", 13)],
+            field,
+            field,
+        ],
+    );
+}
+
+#[test]
+fn declaration_expressions_use_the_scope_that_evaluates_the_source() {
+    let field = &[("App.cs", 2)][..];
+    check(
+        r#"class Probe {
+    int n;
+    int Value { get; } = int.TryParse("7", out var n) ? §n : 0;
+    int Read() => §n;
+    int Each() {
+        foreach (var x in Get(out var n)) Use(§n);
+        return §n;
+    }
+    int From() {
+        var q = from item in Get(out var n) select §n;
+        return §n;
+    }
+    int Join() {
+        var q = from item in items join x in Get(out var n) on item equals x select §n;
+        return §n;
+    }
+    int Pattern((int,int) pair) {
+        if (pair is var (n, other)) return §n;
+        return 0;
+    }
+    int Unpack() {
+        (int n, var other) = (2, 3);
+        return §n + §other;
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 3)],
+            field,
+            &[("App.cs", 6)],
+            field,
+            &[("App.cs", 10)],
+            &[("App.cs", 10)],
+            &[("App.cs", 14)],
+            &[("App.cs", 14)],
+            &[("App.cs", 18)],
+            &[("App.cs", 22)],
+            &[("App.cs", 22)],
+        ],
+    );
+}
+
+#[test]
+fn join_keys_and_nested_queries_see_only_their_own_range_variables() {
+    check(
+        r#"class Probe {
+    int first;
+    int count;
+    int[] items;
+    void Test() {
+        var q = from first in items
+                join int count in items on §first equals §count + §first
+                select §count + §first;
+        var r = from item in items
+                let xs = (from count in items select §count + §item)
+                select §count + §item;
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 6)],
+            &[("App.cs", 7)],
+            &[("App.cs", 2)],
+            &[("App.cs", 7)],
+            &[("App.cs", 6)],
+            &[("App.cs", 10)],
+            &[("App.cs", 9)],
+            &[("App.cs", 3)],
+            &[("App.cs", 9)],
+        ],
+    );
+}
+
+#[test]
+fn competing_pattern_declarations_do_not_choose_a_branch_or_a_field() {
+    check(
+        r#"class Probe {
+    int n;
+    int Read(object o) {
+        if (o is int n || o is long n)
+            return §n;
+        return 0;
+    }
+}"#,
+        &[],
+        &[&[("App.cs", 4), ("App.cs", 4)]],
+    );
+}
+
+#[test]
+fn sibling_initializers_and_query_keys_have_independent_locals() {
+    let field = &[("App.cs", 2)][..];
+    check(
+        r#"class Probe {
+    static int n;
+    int a = int.TryParse("7", out var n) ? §n : 0, b = §n;
+    void Test() {
+        var q = from x in items
+                group (int.TryParse(x, out var n) ? §n : 0) by §n;
+        var r = from x in items
+                orderby (int.TryParse(x, out var n) ? §n : 0), §n
+                select §n;
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 3)],
+            field,
+            &[("App.cs", 6)],
+            field,
+            &[("App.cs", 8)],
+            field,
+            field,
+        ],
+    );
+}

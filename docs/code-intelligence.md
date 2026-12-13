@@ -466,6 +466,18 @@ lookup reaches `Domain`. A `using` above the namespace comes after both. A quali
 name follows its namespace, type or alias one segment at a time. If a qualifier is
 unclear, navigation offers matching names instead of jumping on the last name alone.
 
+C# `out` declarations, patterns and deconstruction introduce locals. A guard
+such as `if (x is not int n) return;` leaves `n` in the enclosing block.
+A switch arm or a `foreach` binding ends with that arm or loop. Navigation
+uses lexical scope without proving definite assignment. Competing declarations
+in the same scope give a list, even in unfinished code.
+
+In a LINQ query, a range variable becomes visible after its source and a
+continuation (`into` after `select` or `group`) starts a new set of variables.
+A join uses the earlier variables on the left of `equals` and the joined
+variable on the right. A group join keeps the group name in place of the
+joined variable. An explicit `this.name` still looks up the member.
+
 Inside a C# setter, `init` or event accessor, the incoming `value` parameter
 has no declaration to jump to, even when spelled `@value`. The same holds
 for bare `field` in a property body, where C# 14 can supply a backing field.
