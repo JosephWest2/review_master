@@ -356,8 +356,10 @@ is the block under the pointer, and `c` and `q` act on it. A comment made on a r
 is anchored to its lines in the file, so the agent receives it like any other comment. With a
 comparison on, blocks that changed carry a bar in the margin. *(Proposed.)*
 
-The review client uses the defaults above. Documents larger than 1 MiB can be read in
-Source. Comments on rendered blocks and configurable Markdown defaults are future work.
+The viewer uses the defaults above. Rendered shows the head, or the base for a
+deleted file. If a document exceeds 1 MiB or another rendering limit, the viewer
+shows Source with the reason. Comments on rendered blocks and configurable Markdown
+defaults are future work.
 Everything agents write to you (summaries, notes, replies, answers) is
 rendered the same way. What the renderer supports is in
 [code-intelligence.md](code-intelligence.md#markdown).

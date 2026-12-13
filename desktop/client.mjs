@@ -65,7 +65,7 @@ export async function exerciseClient(page, rvw, root, env) {
     .map((row, i) => row + (i === rows.length - 1 ? "" : i % 2 ? "\r\n" : "\n"))
     .join("");
   put("src/rows.txt", text);
-  put("guide.md", "# Fruit\n\n**Pears**\n");
+  put("guide.md", `# Fruit\r\n\r\n${"**Pears** 🍐\n\n".repeat(999)}## End`);
   const head = commit();
   const items = [
     {
@@ -300,6 +300,49 @@ Count all three.`,
   assert.equal(await code.evaluate((el) => el.scrollTop), currentScroll);
   await find(".code:focus").waitFor();
   await press("x");
+  await find(".document h1").waitFor();
+  assert.equal(await find(".document h2").textContent(), "End");
+  // Opening a long document cold only needs the first source page.
+  const requests = [];
+  const record = (req) => {
+    const action = req.url().split("/").pop();
+    if (action !== "file_rows" && action !== "markdown") return;
+    const input = req.postDataJSON();
+    if (input.path === "guide.md") requests.push([action, input.offset, input.side]);
+  };
+  page.on("request", record);
+  await page.goto(receipt.items[2].url);
+  await find(".document h1").waitFor();
+  page.off("request", record);
+  assert.deepEqual(requests, [
+    ["file_rows", undefined, undefined],
+    ["markdown", undefined, "head"],
+  ]);
+
+  await press("m");
+  await find(".code .source").filter({ hasText: "Fruit" }).waitFor();
+  // Hold the decoded result past cancellation, when aborting fetch is too late.
+  await page.evaluate(() => {
+    const read = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await read.call(this);
+      if (this.url.endsWith("/owner/markdown") && body.events?.[0]?.tag === "h1") {
+        Response.prototype.json = read;
+        await new Promise((resolve) => {
+          window.releaseGuide = resolve;
+        });
+      }
+      return body;
+    };
+  });
+  await press("m");
+  await page.waitForFunction(() => !!window.releaseGuide);
+  await find('[data-item="rows"] .itemLink').click();
+  await active(1);
+  await page.evaluate(() => window.releaseGuide());
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await find(".document").count(), 0);
+  await find('[data-item="guide"] .itemLink').click();
   await find(".document h1").waitFor();
   await press("m");
   await find(".code .source").filter({ hasText: "Fruit" }).waitFor();
@@ -546,6 +589,26 @@ Count all three.`,
   await find(".messages").filter({ hasText: "Blocking review · Waiting for review" }).waitFor();
   await find(".messages").filter({ hasText: "Policy warning" }).waitFor();
   assert.equal(await find(".top h1").textContent(), "Amended selections");
+  // A changed Markdown file opens as paged source. Only ask the parser on M,
+  // and keep the source readable when the event limit prevents rendering.
+  put("guide.md", `# Revised\n\n${"# Example\n\n".repeat(11000)}`);
+  const large = agent("submit", {
+    repo,
+    base: revision,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path: "guide.md" }],
+  });
+  requests.length = 0;
+  page.on("request", record);
+  await page.goto(large.url);
+  await find(".code .source").filter({ hasText: "Revised" }).waitFor();
+  assert.ok(requests.every(([action]) => action === "file_rows"));
+  await press("m");
+  await find(".banner").filter({ hasText: "Too many Markdown elements" }).waitFor();
+  await find(".code .source").filter({ hasText: "Revised" }).waitFor();
+  page.off("request", record);
+  assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await latePage(page, { repo, put, agent });
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");

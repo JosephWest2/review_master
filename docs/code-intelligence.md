@@ -312,7 +312,7 @@ every place Markdown appears. *(Proposed: a CommonMark parser with the GitHub ex
   READMEs commonly use are kept (line breaks, `details`, keyboard keys, images from the
   repository). Everything else is shown as text. Scripts, styles and frames never reach the page.
 
-The [restricted renderer](viewer-api.md#markdown) for agent text uses pulldown-cmark.
+The [restricted renderer](viewer-api.md#markdown) for saved files and agent text uses pulldown-cmark.
 It discards HTML, uses only image descriptions and provides link destinations as
 inert text. Rich repository document rendering and diagram drawing are later work.
 

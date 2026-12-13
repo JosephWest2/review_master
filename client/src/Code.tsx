@@ -1,6 +1,8 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import { Markdown } from "./Markdown";
+import { request } from "./api";
+import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
+import { subject } from "./viewer/links";
 import { renderCode } from "./viewer/render";
 import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
@@ -25,20 +27,6 @@ export function markdown(path?: string) {
   return /\.(md|markdown|mdown|mkd)$/i.test(path ?? "");
 }
 
-async function documentText(input: Query, page: Page) {
-  const side = page.after ? "head" : "base";
-  if (((page.after ?? page.before)?.size as number) > 1048576)
-    throw Error("Markdown exceeds 1 MiB. Switch to Source to read it.");
-  const source = openRows({ ...input, changes_only: false, layout: "unified" });
-  const { total } = await source.ready;
-  await source.ensure(0, total);
-  const text = [];
-  for (let i = 0; i < total; i++) {
-    const cell = source.data.get(i)?.[side];
-    if (cell) text.push(cell.text, cell.ending);
-  }
-  return text.join("");
-}
 export function Code(props: {
   place: Place;
   badge?: string;
@@ -59,7 +47,7 @@ export function Code(props: {
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
   const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
-  const [doc, setDoc] = createSignal<string>();
+  const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
   createEffect(() => {
@@ -67,10 +55,10 @@ export function Code(props: {
       place = props.place,
       wrap = props.wrap,
       rendered = props.rendered;
-    let current = true,
-      viewer: Viewer | undefined;
+    const abort = new AbortController();
+    let viewer: Viewer | undefined;
     onCleanup(() => {
-      current = false;
+      abort.abort();
       viewer?.destroy();
       props.viewer();
       props.source();
@@ -91,7 +79,7 @@ export function Code(props: {
     let file = openRows(input);
     let droppedRange = false;
     async function show(page: Page) {
-      if (!current || !input) return;
+      if (abort.signal.aborted || !input) return;
       const language = page.head.language ?? page.base.language ?? "Text";
       const info = page.notices.map((n) =>
         typeof n === "string" ? n : JSON.stringify(n),
@@ -106,13 +94,38 @@ export function Code(props: {
           `Mode ${page.before.mode.toString(8)} → ${page.after.mode.toString(8)}`,
         );
       setNotices(info.join(" · "));
+      const side = page.after ? "head" : "base";
       const asDocument =
         markdown(page.path) &&
-        (rendered ?? (!page.comparison || page.status === "Added"));
+        (rendered ?? (!page.comparison || page.status === "Added")) &&
+        page[side].lines > 0 &&
+        !page.notices.includes("InvalidUtf8");
       props.mode(asDocument);
-      if (!asDocument) props.source(page);
+      if (asDocument) {
+        try {
+          const { events } = await request<{ events: MarkdownEvent[] }>(
+            "markdown",
+            { ...subject(input), path: input.path, side },
+            abort.signal,
+          );
+          if (abort.signal.aborted) return;
+          const ranges =
+            side === "head" ? file.input.lines : file.input.base_lines;
+          setLine(place.position?.line ?? ranges?.[0]?.[0]);
+          setDoc(events);
+          setMessage("");
+          props.report("Markdown");
+          props.ready();
+          return;
+        } catch (error) {
+          if (abort.signal.aborted) return;
+          props.mode(false);
+          setNotices([...info, String(error)].join(" · "));
+        }
+      }
+      props.source(page);
       props.ready();
-      if (!page.total && !asDocument) {
+      if (!page.total) {
         setMessage(
           page.notices.length
             ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
@@ -120,15 +133,6 @@ export function Code(props: {
               ? "No changes to show. Choose Whole file for context."
               : "Empty file",
         );
-        return;
-      }
-      if (asDocument) {
-        const text = await documentText(input, page);
-        if (!current) return;
-        setLine(place.position?.line ?? place.target?.lines?.[0]?.[0]);
-        setDoc(text);
-        setMessage(text ? "" : "Empty file");
-        props.report("Markdown");
         return;
       }
       let start = page.offset;
@@ -178,7 +182,7 @@ export function Code(props: {
         if (row !== undefined && !file.data.has(row))
           await file.ensure(row, row + 1);
       }
-      if (!current) return;
+      if (abort.signal.aborted) return;
       setMessage("");
       setVisible(true);
       viewer = renderCode(host, marks, file, page, {
@@ -198,7 +202,7 @@ export function Code(props: {
     file.ready
       .catch((error) => {
         if (
-          current &&
+          !abort.signal.aborted &&
           input.exploration_id &&
           (input.lines || input.base_lines) &&
           error.message === "Range is outside the file"
@@ -218,7 +222,7 @@ export function Code(props: {
       })
       .then(show)
       .catch((error) => {
-        if (current) {
+        if (!abort.signal.aborted) {
           setMessage(String(error));
           props.ready();
         }
@@ -235,7 +239,7 @@ export function Code(props: {
         </div>
       </Show>
       <Show when={doc()}>
-        {(text) => <Markdown document text={text()} line={line()} />}
+        {(events) => <Markdown document events={events()} line={line()} />}
       </Show>
       <div class="canvas" hidden={!visible()}>
         <div

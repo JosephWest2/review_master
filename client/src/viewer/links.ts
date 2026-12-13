@@ -56,7 +56,7 @@ interface Batch {
 }
 type Answers = Record<Side, Batch | null>;
 
-function subject({
+export function subject({
   review_id,
   revision,
   base_revision,

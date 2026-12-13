@@ -19,6 +19,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Which {
+    Base,
+    Head,
+}
+
 pub(super) struct Viewer {
     searches: Arc<tokio::sync::Semaphore>,
     capacity: Arc<tokio::sync::Semaphore>,
@@ -64,8 +71,15 @@ impl Api {
             .acquire_owned()
             .await
             .expect("viewer remains open");
-        if name == "markdown" {
-            let text: String = decode(input["text"].take())?;
+        let fields = input
+            .as_object_mut()
+            .ok_or_else(|| invalid("Expected a JSON object"))?;
+        let document = name == "markdown";
+        if document && let Some(text) = fields.remove("text") {
+            if !fields.is_empty() {
+                return Err(invalid("Send Markdown text or a saved file"));
+            }
+            let text: String = decode(text)?;
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 markdown::render(&text).map(reply)
@@ -73,9 +87,6 @@ impl Api {
             .await
             .map_err(|_| invalid("Cannot render Markdown"))?;
         }
-        let fields = input
-            .as_object_mut()
-            .ok_or_else(|| invalid("Expected a JSON object"))?;
         let (scope, revision) = self.viewer_subject(fields).await?;
         let tree = name == "file_tree";
         let lookup = name == "navigation";
@@ -85,6 +96,13 @@ impl Api {
         let viewer = self.viewer.clone();
         tokio::task::spawn_blocking(move || {
             let reader = code.reader(&scope).map_err(read_error)?;
+            if document {
+                let _permit = permit;
+                return viewer
+                    .cache
+                    .document(&reader, &revision, decode(input)?)
+                    .map(reply);
+            }
             let job = viewer
                 .background
                 .schedule(scope, &reader, &revision, !tree)?;

@@ -4,7 +4,7 @@ Use `owner(name, input)` from `/session.js` and read the JSON response. All call
 POSTs to `/owner/{name}`, with the existing exact origin and paired session checks.
 No GET serves code. Errors use the usual `{error:{code,message}}` envelope.
 
-Tree, row, search and navigation requests share a snapshot selector. Use
+Tree, row, document, search and navigation requests share a snapshot selector. Use
 `exploration_id` alone for an exploration, or `review_id` and a positive `revision`
 for a review. A custom comparison in a review includes all three fields.
 The default comparison is that revision's submitted base, if any. To compare with
@@ -203,7 +203,21 @@ for that selector. Location lists retain the selector that produced them.
 
 ## markdown
 
-Send `{"text":"A **note**"}` for agent-authored text. The response is `{events:[...]}`.
+For agent-authored text send `{"text":"A **note**"}`. For a saved file send
+the same snapshot selector and path as `file_rows`, plus `side`.
+
+```json
+{"review_id":"rv_1","revision":1,"path":"guide.md","side":"head"}
+```
+
+The viewer requests the first source page to choose the mode, then requests
+Markdown only for a rendered file. Use `head` when present and `base` for a
+deletion. Either name of a rename works. The daemon renders that whole side
+from the unfiltered rows, independent of layout, page and selected ranges.
+A missing side, a symlink or a Binary, Large, Submodule or InvalidUtf8 notice
+returns 400. The viewer keeps Source available when rendering fails.
+
+Both forms return `{events:[...]}`.
 Events have `kind`, one-based inclusive source `lines`, and optional fields below.
 Draw text literally. Nothing is HTML and no event requests a resource.
 The renderer counts LF, CRLF and lone CR as one line break each and uses LF
