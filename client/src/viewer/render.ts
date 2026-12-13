@@ -397,6 +397,7 @@ export function renderCode(
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
       if (selection) shade(rows, lines, selection);
       find.paint();
+      hint.rowsChanged();
     }
     rail.move(top, bottom);
     if (pinned && !visible(active)) pinned = false;

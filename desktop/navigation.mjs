@@ -27,6 +27,13 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(100),
     ].join("\n"),
   );
+  const late = Array(301).fill("");
+  late[0] = "/** Computes the fee. */";
+  late[1] = "function fee() { return 2; }";
+  late[187] = `// ${"details ".repeat(80)}`;
+  late[199] = "const total = subtotal + tax + delivery - coupon - rebate;";
+  late[200] = "const due = total + fee();";
+  file("late.ts", late.join("\n"));
   for (const n of [1, 2]) {
     file(
       "lib.ts",
@@ -60,7 +67,12 @@ export function codeFixture(root, env, rvw) {
     mode: "non_blocking",
     head: "HEAD",
     base: "earlier",
-    items: [{ path: "main.ts" }, { path: "more.ts" }, { path: "range.ts", lines: [[201, 201]] }],
+    items: [
+      { path: "main.ts" },
+      { path: "more.ts" },
+      { path: "range.ts", lines: [[201, 201]] },
+      { path: "late.ts", lines: [[201, 201]] },
+    ],
   };
   const review = JSON.parse(
     execFileSync(rvw, ["submit", "--json", "--input", "-"], {
@@ -494,6 +506,57 @@ async function pointBeforeScrollEvent(scroller, [x, y], dx, dy) {
   );
 }
 
+// Wheel into a gap before the opening range. The previous calculation
+// leaves room beside it, but the longer comment needs a compact card.
+async function latePlacement(page, review, compact) {
+  const original = page.viewportSize();
+  const release = Promise.withResolvers();
+  const path = "**/owner/file_rows";
+  const hold = async (route) => {
+    const { path, offset } = route.request().postDataJSON();
+    if (path === "late.ts" && offset != null && offset < 200) await release.promise;
+    await route.continue();
+  };
+  await page.route(path, hold);
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(review.items[3].url);
+    const code = page.locator('.code[aria-label="late.ts"]');
+    await code.locator("#row-200").waitFor();
+    const wrapped = await code.evaluate((el) => el.classList.contains("wrap"));
+    if (wrapped !== compact) await page.keyboard.press("y");
+    const active = page.locator(compact ? ".code.wrap" : ".code:not(.wrap)");
+    const top = await active.evaluate((el) => el.scrollTop);
+    await active.hover();
+    await page.mouse.wheel(0, compact ? -350 : -150);
+    await page.waitForFunction((top) => document.querySelector(".code").scrollTop < top, top);
+    const [, y] = await point(page, "total + fee", "fee");
+    const card = await page.locator(".signature:not(.aboveSource)").elementHandle();
+    release.resolve();
+    await active.locator("#row-199").waitFor();
+    const result = await card.evaluate((el) => {
+      const ink = document.createRange();
+      ink.selectNodeContents(document.querySelector("#row-199 .source"));
+      const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+      return {
+        connected: el.isConnected,
+        compact: el.classList.contains("aboveSource"),
+        gap: el.getBoundingClientRect().left - ink.getBoundingClientRect().right,
+        y: name.top + name.height / 2,
+      };
+    });
+    assert.ok(result.connected);
+    assert.ok(Math.abs(result.y - y) < 1);
+    assert.equal(result.compact, compact);
+    if (!compact) assert.equal(result.gap, 16);
+    if (wrapped !== compact) await page.keyboard.press("y");
+  } finally {
+    release.resolve();
+    await page.unroute(path, hold);
+    await page.setViewportSize(original);
+  }
+}
+
 // Loading wrapped rows above a range adjusts the scroll offset to keep the
 // pointed line in place. The reader hasn't scrolled away from the name.
 async function anchoredDocumentation(page, review) {
@@ -622,6 +685,8 @@ async function refreshedDocumentation(tab, review) {
 // subsequent lookup until the pointer has moved to another identifier.
 export async function lateAnswers(page, review) {
   await refreshedDocumentation(page, review);
+  await latePlacement(page, review, false);
+  await latePlacement(page, review, true);
   await anchoredDocumentation(page, review);
   let resumed = false;
   const file = "**/owner/file_rows";

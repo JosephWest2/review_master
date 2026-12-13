@@ -99,7 +99,10 @@ function sameHover(a: Link, b: Link) {
 // Use the same scalar-to-DOM mapping as selection, including names
 // split across syntax and changed-word runs. No markup in the source.
 export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
-  let hint: HTMLElement | undefined;
+  let visible: { hint: HTMLElement; range: Range; dirty: boolean } | undefined;
+  function rowsChanged() {
+    if (visible) visible.dirty = true;
+  }
   let timer: number | undefined;
   let delay: number | undefined;
   let pending: { since: number; display: () => void } | undefined;
@@ -120,8 +123,8 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   function hide() {
     clearTimeout(timer);
     pending = undefined;
-    hint?.remove();
-    hint = undefined;
+    visible?.hint.remove();
+    visible = undefined;
     if (last) last.rest = false;
   }
   function clear() {
@@ -143,6 +146,15 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       (last.link === link || sameHover(last.link, link))
     ) {
       last.link = link;
+      // Late rows can change the free space without changing the name.
+      if (visible?.dirty) {
+        const { hint, range } = visible;
+        visible.dirty = false;
+        hint.classList.remove("aboveSource");
+        hint.style.width = "";
+        hint.style.maxHeight = "";
+        place(hint, range, lines);
+      }
       return;
     }
     clear();
@@ -170,7 +182,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       )
         return;
 
-      hint = element("div", "signature");
+      const hint = element("div", "signature");
       hint.role = "tooltip";
       hint.append(
         element("code", "", answer.target.signature),
@@ -184,11 +196,12 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       if (link.documentation)
         hint.append(element("p", "documentation", link.documentation));
       document.body.append(hint);
-      place(hint, range as Range, lines);
+      visible = { hint, range: range as Range, dirty: false };
+      place(hint, visible.range, lines);
     };
     if (delay === 0) return display();
     pending = { since: performance.now(), display };
     setDelay(delay);
   }
-  return { show, clear, hide, setDelay };
+  return { show, clear, hide, setDelay, rowsChanged };
 }

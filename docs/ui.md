@@ -456,7 +456,9 @@ or with any comparison.
   by scrolling, leaving the viewer or losing focus hides the card. Pointing at a name as
   scrolling finishes shows its card at the new position. The card stays visible
   when another split line scrolls sideways or when loading wrapped lines above
-  the name keeps it under the pointer. When the pointer sets the target,
+  the name keeps it under the pointer. As nearby lines load and wrap, the
+  card moves to fit the available space without waiting again.
+  When the pointer sets the target,
   a horizontal scroll makes peek follow the name now under the pointer.
   The global setting `viewer.signature_delay_ms` defaults to zero.
   An explicit delay of up to 10,000 milliseconds counts from the
