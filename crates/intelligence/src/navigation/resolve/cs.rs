@@ -93,7 +93,7 @@ impl Index {
             uncertain: false,
         };
         let binding = match n.receiver.as_deref() {
-            Some("this") => lookup.member(site, site.scope(), &n.name, count, n.role),
+            Some("this") => lookup.this_member(site, n, count),
             Some(path) => {
                 let scope = lookup.path(site, path)?.container()?;
                 lookup.direct(f, &scope, &n.name, count, Role::Type)
@@ -191,6 +191,46 @@ impl<'a> Lookup<'a> {
             for part in tail.split('.') {
                 let (name, count) = component(part);
                 binding = self.direct(site.file, &binding.container()?, name, count, Role::Type)?;
+            }
+        }
+        Some(binding)
+    }
+
+    fn this_member(
+        &mut self,
+        site: Site<'a>,
+        n: &'a Occurrence,
+        count: u32,
+    ) -> Option<Binding<'a>> {
+        let binding = self.member(site, site.scope(), &n.name, count, n.role)?;
+        if let Binding::Definitions(hits) = &binding
+            && (n.role == Role::Call || hits.iter().any(|(_, d)| d.kind == Kind::Method))
+        {
+            // Only an explicit receiver permits extension lookup. Argument
+            // counts can rule a method out, but cannot settle conversions,
+            // named arguments or the target type of a method group.
+            let args = site.file.symbols.csharp.this_arguments(n.byte);
+            if args == Some(0)
+                && hits
+                    .iter()
+                    .any(|(f, d)| f.cs_method(d).is_some_and(|m| m.parameterless_instance))
+            {
+                return Some(binding);
+            }
+            let incompatible = args.is_some_and(|a| {
+                hits.iter()
+                    .all(|(f, d)| f.cs_method(d).is_some_and(|m| !m.accepts(a)))
+            });
+            if incompatible
+                || self.index.candidates(site.file, &n.name).any(|(f, d)| {
+                    f.cs_method(d).is_some_and(|m| {
+                        m.extension
+                            && (count == 0 || f.cs_arity(d) == count)
+                            && args.is_none_or(|a| m.accepts(a))
+                    })
+                })
+            {
+                return None;
             }
         }
         Some(binding)

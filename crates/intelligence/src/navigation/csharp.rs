@@ -23,9 +23,69 @@ pub(super) struct Facts {
     scopes: BTreeMap<u32, Scope>,
     directives: BTreeMap<u32, u32>,
     arities: HashMap<u32, u32>,
+    methods: HashMap<u32, Method>,
+    this_calls: HashMap<u32, u32>,
     derived: Vec<u32>,
     // Name offsets of members eligible for using static.
     static_imports: HashSet<u32>,
+}
+
+pub(super) struct Method {
+    pub extension: bool,
+    pub parameterless_instance: bool,
+    required: u32,
+    maximum: u32,
+}
+
+impl Method {
+    fn parameters(node: Node<'_>, src: &str, mut extension: bool) -> Option<Self> {
+        let list = node.child_by_field_name("parameters")?;
+        let mut required = 0;
+        let mut maximum = 0;
+        for child in list.children(&mut list.walk()) {
+            // The grammar puts params directly on the list.
+            if child.kind() == "params" {
+                maximum = u32::MAX;
+                break;
+            }
+            if child.kind() != "parameter" {
+                continue;
+            }
+            if !extension && maximum == 0 && modifier(child, src, "this") {
+                extension = true;
+                continue;
+            }
+            maximum += 1;
+            // An attribute can also make a parameter optional.
+            if !child
+                .children(&mut child.walk())
+                .any(|c| matches!(c.kind(), "=" | "attribute_list"))
+            {
+                required += 1;
+            }
+        }
+        if list.has_error() {
+            required = 0;
+            maximum = u32::MAX;
+        }
+        let parameterless_instance = maximum == 0
+            && !extension
+            && node.child_by_field_name("type_parameters").is_none()
+            && !modifier(node, src, "static")
+            && !node
+                .named_children(&mut node.walk())
+                .any(|c| c.kind() == "explicit_interface_specifier");
+        Some(Self {
+            extension,
+            parameterless_instance,
+            required,
+            maximum,
+        })
+    }
+
+    pub fn accepts(&self, arguments: u32) -> bool {
+        (self.required..=self.maximum).contains(&arguments)
+    }
 }
 
 fn modifier(node: Node<'_>, src: &str, keyword: &str) -> bool {
@@ -81,7 +141,8 @@ impl Facts {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        (self.arities.capacity() + self.static_imports.capacity()) * 16
+        (self.arities.capacity() + self.static_imports.capacity() + self.this_calls.capacity()) * 16
+            + self.methods.capacity() * 24
             + self.derived.capacity() * 4
             + self.directives.len() * 24
             + self
@@ -115,20 +176,37 @@ impl Facts {
         self.arities.get(&byte).copied().unwrap_or(0)
     }
 
+    pub fn this_arguments(&self, byte: u32) -> Option<u32> {
+        self.this_calls.get(&byte).copied()
+    }
+
+    pub fn is_extension(&self, byte: u32) -> bool {
+        self.methods.get(&byte).is_some_and(|m| m.extension)
+    }
+
+    fn record_method(&mut self, node: Node<'_>, src: &str, in_extension: bool) {
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
+        };
+        let byte = name.start_byte() as u32;
+        let count = arity(node);
+        if count != 0 {
+            self.arities.insert(byte, count);
+        }
+        if let Some(method) = Method::parameters(node, src, in_extension) {
+            self.methods.insert(byte, method);
+        }
+        // A using static brings extensions into extension lookup only.
+        if !self.is_extension(byte) {
+            self.record_static(node, src);
+        }
+    }
+
     fn record_static(&mut self, node: Node<'_>, src: &str) {
         // Assembly boundaries and protected access are unknown to the index.
         if node.kind() != "enum_member_declaration"
             && !(modifier(node, src, "public")
                 && (modifier(node, src, "static") || modifier(node, src, "const")))
-        {
-            return;
-        }
-        // A using static brings extension methods into extension lookup only.
-        if let Some(parameters) = node.child_by_field_name("parameters")
-            && let Some(first) = parameters
-                .named_children(&mut parameters.walk())
-                .find(|n| n.kind() == "parameter")
-            && modifier(first, src, "this")
         {
             return;
         }
@@ -158,20 +236,49 @@ impl Facts {
             self.arities.insert(start, arity(node));
             return Ok(());
         }
-        if kind == "method_declaration"
-            && let Some(name) = node.child_by_field_name("name")
+        if kind == "invocation_expression"
+            && let Some(access) = node.child_by_field_name("function")
+            && access.kind() == "member_access_expression"
+            && let Some(receiver) = access.child_by_field_name("expression")
+            && &src[receiver.byte_range()] == "this"
+            && let Some(name) = access.child_by_field_name("name")
+            && let Some(args) = node.child_by_field_name("arguments")
+            && !args.has_error()
         {
-            let count = arity(node);
-            if count != 0 {
-                self.arities.insert(name.start_byte() as u32, count);
+            let count = args
+                .named_children(&mut args.walk())
+                .filter(|n| n.kind() == "argument")
+                .count();
+            self.this_calls
+                .insert(name.start_byte() as u32, count as u32);
+        }
+        if kind == "method_declaration" {
+            self.record_method(node, src, false);
+            return Ok(());
+        }
+        // The bundled grammar parses extension(Canvas c) as a constructor
+        // and its methods as local functions. A static class cannot have
+        // an instance constructor, even if the class is named extension.
+        if kind == "constructor_declaration"
+            && !modifier(node, src, "static")
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|n| &src[n.byte_range()] == "extension")
+            && let Some(class) = node.parent().and_then(|body| body.parent())
+            && class.kind() == "class_declaration"
+            && modifier(class, src, "static")
+            && let Some(body) = node.child_by_field_name("body")
+        {
+            for member in body.named_children(&mut body.walk()) {
+                if member.kind() == "local_function_statement" && !modifier(member, src, "static") {
+                    self.record_method(member, src, true);
+                }
             }
+            return Ok(());
         }
         if matches!(
             kind,
-            "method_declaration"
-                | "property_declaration"
-                | "field_declaration"
-                | "enum_member_declaration"
+            "property_declaration" | "field_declaration" | "enum_member_declaration"
         ) {
             self.record_static(node, src);
             return Ok(());
@@ -238,6 +345,13 @@ impl Facts {
 }
 
 impl File {
+    pub(super) fn cs_method(&self, d: &Definition) -> Option<&Method> {
+        self.symbols
+            .csharp
+            .methods
+            .get(&self.symbols.names[d.pos as usize].byte)
+    }
+
     pub(super) fn cs_scope(&self, d: &Definition) -> &Scope {
         self.symbols
             .csharp

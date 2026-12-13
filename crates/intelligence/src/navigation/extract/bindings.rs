@@ -234,6 +234,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         let p = self.ancestors[i].node;
         let k = p.kind();
         let g = self.grammar;
+        if g == Grammar::CSharp
+            && k == "local_function_statement"
+            && out.csharp.is_extension(n.byte)
+        {
+            kind = Method;
+        }
         let outer = &self.ancestors[..i];
         let js = resolve::family(g) == Grammar::Typescript;
         let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");

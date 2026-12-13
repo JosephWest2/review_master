@@ -484,6 +484,16 @@ method, navigation lists the candidates. It also lists matches when explicit
 type arguments do not fit a direct declaration. The parser does not trace
 base chains, so the list can include unrelated methods.
 
+Even without a base list, `this.Render()` can use an extension method if
+`Render(int)` is the only direct overload. Navigation checks the argument
+count against direct methods and indexed extensions, allowing for optional
+parameters and `params`. An extension taking only the receiver cannot supply
+`this.Render(1)`. A non-generic instance method with no parameters takes
+precedence for `this.Render()`. When argument types, names or a delegate
+could change the choice, *Best matches* includes the competing methods.
+This can include extensions from unrelated namespaces or for other receivers.
+Bare calls such as `Render()` do not use extension lookup.
+
 In Rust, a binding in an `if let` or `while let` is visible in later conditions and the
 body. Its initializer and any `else` branch still see the outer name. A match pattern
 binds names in its own guard and arm. If alternatives bind the same name in different

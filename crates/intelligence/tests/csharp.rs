@@ -653,3 +653,146 @@ class Child : Parent {
         &[&[("App.cs", 2)], &[("App.cs", 3)]],
     );
 }
+
+#[test]
+fn this_can_use_an_extension_without_a_base_list() {
+    let app = "class Canvas {
+    public void Render(int n) {}
+    void Run() {
+        this.§Render();
+        System.Action draw = this.§Render;
+    }
+}
+static class Helpers {
+    public static void Render(this Canvas source) {}
+}";
+    let both = &[("App.cs", 2), ("App.cs", 9)];
+    best_matches(app, &[], &[both, both]);
+    check(
+        "class Canvas {
+    public void §Render(int n) {}
+    void Run() { this.§Render(1); §Render(1); }
+}
+static class Helpers { public static void Render(this Canvas source) {} }",
+        &[],
+        &[&[("App.cs", 2)], &[("App.cs", 2)], &[("App.cs", 2)]],
+    );
+}
+
+#[test]
+fn this_keeps_cross_file_extensions_when_argument_types_or_names_matter() {
+    let helpers = "namespace Extras;
+internal static class Helpers {
+    internal static void Render(this Canvas source, string text) {}
+    internal static void Print(this Canvas source, int copies = 1) {}
+    internal static void Draw(this Canvas source, params int[] points) {}
+}";
+    let render = &[("App.cs", 3), ("Helpers.cs", 3)];
+    let print = &[("App.cs", 4), ("Helpers.cs", 4)];
+    let draw = &[("App.cs", 5), ("Helpers.cs", 5)];
+    best_matches(
+        "using Extras;
+class Canvas {
+    void Render(int n) {}
+    void Print(string title) {}
+    void Draw(string color) {}
+    void Run(string text) {
+        this.§Render(text); this.§Render(text: text);
+        this.§Print(); this.§Print(copies: 2);
+        this.§Draw(); this.§Draw(1); this.§Draw(1, 2);
+    }
+}",
+        &[("Helpers.cs", helpers)],
+        &[render, render, print, print, draw, draw, draw],
+    );
+}
+
+#[test]
+fn extension_lookup_does_not_change_bare_calls_or_pick_a_direct_overload() {
+    let helpers = "static class Helpers {
+    public static void Render(this Canvas source, string text) {}
+    public static void Paint<T>(this Canvas source, T value) {}
+}";
+    best_matches(
+        "class Canvas {
+    void Render(int n) {}
+    void Render(double n) {}
+    void Run() { this.§Render(\"red\"); }
+}",
+        &[("Helpers.cs", helpers)],
+        &[&[("App.cs", 2), ("App.cs", 3), ("Helpers.cs", 2)]],
+    );
+    check(
+        "class Canvas {
+    void Render(int n) {}
+    void Paint<T, U>(T first) {}
+    void Run() { §Render(1); this.§Paint<int, int>(1); }
+}",
+        &[("Helpers.cs", helpers)],
+        &[&[("App.cs", 2)], &[("App.cs", 3)]],
+    );
+}
+
+#[test]
+fn an_impossible_argument_count_cannot_jump_even_with_no_indexed_extension() {
+    best_matches(
+        "class Canvas {
+    void Render(int n) {}
+    void Run() { this.§Render(); this.§Render(1, 2); }
+}",
+        &[],
+        &[&[("App.cs", 2)], &[("App.cs", 2)]],
+    );
+}
+
+#[test]
+fn methods_in_an_extension_block_are_candidates_but_local_functions_are_not() {
+    let helpers = "static class Helpers {
+    extension(Canvas source) {
+        public void Render(string text) {}
+    }
+}
+class extension {
+    public extension(Canvas source) { void Render(string text) {} }
+}";
+    let source = "class Canvas {
+    void Render(int n) {}
+    void Run() { this.§Render(\"red\"); }
+}";
+    best_matches(
+        source,
+        &[("Helpers.cs", helpers)],
+        &[&[("App.cs", 2), ("Helpers.cs", 3)]],
+    );
+    check(
+        &source.replace("\"red\"", "1"),
+        &[(
+            "Helpers.cs",
+            &helpers.replace("public void Render(string text)", "public void Render()"),
+        )],
+        &[&[("App.cs", 2)]],
+    );
+}
+
+#[test]
+fn a_parameterless_instance_method_wins_without_argument_or_type_inference() {
+    let helpers = "static class Helpers {
+    public static void Render(this Canvas source) {}
+}";
+    check(
+        "class Canvas {
+    void Render() {}
+    void Run() { this.§Render(); }
+}",
+        &[("Helpers.cs", helpers)],
+        &[&[("App.cs", 2)]],
+    );
+    best_matches(
+        "class Canvas {
+    void Render<T>() {}
+    void Run() { this.§Render(); }
+}",
+        &[("Helpers.cs", helpers)],
+        &[&[("App.cs", 2), ("Helpers.cs", 2)]],
+    );
+}
