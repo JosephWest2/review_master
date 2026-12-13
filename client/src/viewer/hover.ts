@@ -100,7 +100,7 @@ function sameHover(a: Link, b: Link) {
 // split across syntax and changed-word runs. No markup in the source.
 export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   let visible: { hint: HTMLElement; range: Range; dirty: boolean } | undefined;
-  function rowsChanged() {
+  function layoutChanged() {
     if (visible) visible.dirty = true;
   }
   let timer: number | undefined;
@@ -146,7 +146,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       (last.link === link || sameHover(last.link, link))
     ) {
       last.link = link;
-      // Late rows can change the free space without changing the name.
+      // Scrolling or late rows can change the free space around the same name.
       if (visible?.dirty) {
         const { hint, range } = visible;
         visible.dirty = false;
@@ -203,5 +203,5 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
     pending = { since: performance.now(), display };
     setDelay(delay);
   }
-  return { show, clear, hide, setDelay, rowsChanged };
+  return { show, clear, hide, setDelay, layoutChanged };
 }

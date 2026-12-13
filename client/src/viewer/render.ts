@@ -397,7 +397,7 @@ export function renderCode(
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
       if (selection) shade(rows, lines, selection);
       find.paint();
-      hint.rowsChanged();
+      hint.layoutChanged();
     }
     rail.move(top, bottom);
     if (pinned && !visible(active)) pinned = false;
@@ -565,8 +565,13 @@ export function renderCode(
         ?.querySelector<HTMLElement>(`[data-side=${at.side}] .source`);
       if (source) hintScroller = source;
     }
-    hintTop = host.scrollTop;
-    hintLeft = hintScroller.scrollLeft;
+    // The pointer can follow the same name before the scroll event arrives.
+    // Even a small scroll can reveal a longer line without mounting new rows.
+    const top = host.scrollTop;
+    const left = hintScroller.scrollLeft;
+    if (top !== hintTop || left !== hintLeft) hint.layoutChanged();
+    hintTop = top;
+    hintLeft = left;
   }
   function dismiss() {
     dismissed = true;

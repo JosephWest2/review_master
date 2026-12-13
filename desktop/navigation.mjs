@@ -34,6 +34,15 @@ export function codeFixture(root, env, rvw) {
   late[199] = "const total = subtotal + tax + delivery - coupon - rebate;";
   late[200] = "const due = total + fee();";
   file("late.ts", late.join("\n"));
+  file(
+    "scroll.ts",
+    [
+      `// ${"details ".repeat(16)}`,
+      "const due = price();",
+      "function price() { return 7; }",
+      "\n".repeat(43),
+    ].join("\n"),
+  );
   for (const n of [1, 2]) {
     file(
       "lib.ts",
@@ -72,6 +81,7 @@ export function codeFixture(root, env, rvw) {
       { path: "more.ts" },
       { path: "range.ts", lines: [[201, 201]] },
       { path: "late.ts", lines: [[201, 201]] },
+      { path: "scroll.ts" },
     ],
   };
   const review = JSON.parse(
@@ -506,6 +516,32 @@ async function pointBeforeScrollEvent(scroller, [x, y], dx, dy) {
   );
 }
 
+// Keep the same rows mounted while the long first line enters the viewport.
+async function scrollPlacement(page, review) {
+  const original = page.viewportSize();
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(review.items[4].url);
+    const code = page.locator('.code[aria-label="scroll.ts"]');
+    const offset = await code.locator("#row-0").evaluate(async (row) => {
+      const host = row.closest(".code");
+      host.scrollTop = row.offsetHeight + 1;
+      await new Promise((resolve) => host.addEventListener("scroll", resolve, { once: true }));
+      return host.scrollTop;
+    });
+    const [x, y] = await point(page, "const due", "price");
+    const card = await page.locator(".signature:not(.aboveSource)").elementHandle();
+    await pointBeforeScrollEvent(code, [x, y], 0, -offset);
+    const compact = () =>
+      card.evaluate((el) => (el.isConnected ? el.classList.contains("aboveSource") : null));
+    assert.equal(await compact(), true, "the first line needs a compact card");
+    await pointBeforeScrollEvent(code, [x, y + offset], 0, offset);
+    assert.equal(await compact(), false, "space beside the code is available again");
+  } finally {
+    await page.setViewportSize(original);
+  }
+}
+
 // Wheel into a gap before the opening range. The previous calculation
 // leaves room beside it, but the longer comment needs a compact card.
 async function latePlacement(page, review, compact) {
@@ -685,6 +721,7 @@ async function refreshedDocumentation(tab, review) {
 // subsequent lookup until the pointer has moved to another identifier.
 export async function lateAnswers(page, review) {
   await refreshedDocumentation(page, review);
+  await scrollPlacement(page, review);
   await latePlacement(page, review, false);
   await latePlacement(page, review, true);
   await anchoredDocumentation(page, review);
