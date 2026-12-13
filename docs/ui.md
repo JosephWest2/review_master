@@ -445,9 +445,28 @@ line. The same commands work in a review and when exploring a snapshot by itself
 or with any comparison.
 
 - **Go to definition** with `g`, `Ctrl`-click or `Cmd`-click on macOS. A plain click
-  leaves you in the file. The viewer underlines the name and shows a single
-  definition's signature after a pause. The global setting
-  `viewer.signature_delay_ms` defaults to 500 milliseconds.
+  leaves you in the file.
+- **Documentation** appears with the underline when you point at a resolved
+  name or move to it with the left or right arrow. The card shows the signature,
+  how the viewer found it and any attached documentation. It sits 16 pixels to
+  the right of the visible source in that pane, aligned with the line. If it
+  cannot fit there, a shorter card floats above the code. At the top of a small
+  window it can go below the name to keep it visible. The card ignores clicks
+  and leaves wrapping and selection alone. Selecting the name, moving it
+  by scrolling, leaving the viewer or losing focus hides the card. Pointing at a name as
+  scrolling finishes shows its card at the new position. The card stays visible
+  when another split line scrolls sideways or when loading wrapped lines above
+  the name keeps it under the pointer. As nearby lines load and wrap, the
+  card moves to fit the available space without waiting again.
+  When the pointer sets the target,
+  a horizontal scroll makes peek follow the name now under the pointer.
+  The global setting `viewer.signature_delay_ms` defaults to zero.
+  An explicit delay of up to 10,000 milliseconds counts from the
+  underline. When indexing returns the same definition and documentation
+  for the same occurrence, the delay keeps running and a visible card stays
+  in place. While the setting loads, only the card waits. If the read fails,
+  the viewer uses the last known delay or the default on startup.
+  See [D35](decisions.md#d35-documentation-beside-the-code).
 - **Scoped** and **Resolved** identify answers found through local scope and
   cross-file resolution. A single such definition opens directly. Several answers
   open in the location list with signatures and paths, in the order returned by

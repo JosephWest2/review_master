@@ -65,10 +65,10 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     let s = Settings::default();
     number!(
         "viewer.signature_delay_ms",
-        500,
+        0,
         0,
         10000,
-        "Delay before showing the definition signature under the pointer, in milliseconds.",
+        "Delay before showing the definition signature and documentation under the pointer, in milliseconds.",
         false
     );
     number!(

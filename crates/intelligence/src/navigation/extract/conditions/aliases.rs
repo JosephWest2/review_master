@@ -465,7 +465,7 @@ impl<'a> Aliases<'a> {
         token: Node<'_>,
         parents: &[Node<'_>],
         source: &'a str,
-        typedefs: &HashSet<usize>,
+        typedefs: &HashMap<usize, usize>,
     ) {
         if matches!(token.kind(), "{" | ":" | "::") && parents.len() <= 256 {
             self.record_owner(token, parents, source);
@@ -596,7 +596,8 @@ impl<'a> Aliases<'a> {
                 Binding::Direct(Evidence::Type)
             }
             "type_definition" | "declaration" | "field_declaration"
-                if (decl.kind() == "type_definition" || typedefs.contains(&decl.start_byte()))
+                if (decl.kind() == "type_definition"
+                    || typedefs.contains_key(&decl.start_byte()))
                     && decl.child_by_field_name("type") != Some(token) =>
             {
                 Binding::Direct(Evidence::Type)

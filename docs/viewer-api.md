@@ -138,11 +138,15 @@ decoded stream on newlines, since a network chunk can end anywhere.
    offset, layout and filters. Base is null without a comparison. Use `path`
    from the first record for head, and `previous ?? path` for base.
 
-Each side is `{links,pending,incomplete,next}`. Links are sorted by source
+Each side is `{links,docs,pending,incomplete,next}`. Links are sorted by source
 position. A link has `line`, `columns:[first,last]` and `answer`. Use the same
 inclusive scalar coordinates as tokens. PHP variable names start after the dollar
 sign. Look up the pointed name locally, with no request on pointer movement.
-For a single jump, the target already includes the signature for hover. To peek,
+For a single jump, the target already includes the signature for hover.
+An optional `doc` on the link is a zero-based index into `docs`, an array of
+plain text excerpts. Each side and continuation page has its own array.
+Resolve these indices before appending links. Repeated references share an
+excerpt within a page. Its encoded size counts towards the page limit. To peek,
 open a separate row page at that target. History can retain the original review,
 revision, comparison, side, path, source line and scroll position.
 

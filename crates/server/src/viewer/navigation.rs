@@ -2,9 +2,9 @@
 //! forget their indexes after inactivity. Never hold the queue across Git or parsing.
 use super::*;
 use crate::navigation::Blobs;
-use rvw_intelligence::navigation::Index;
+use rvw_intelligence::navigation::{Answer, Index};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Mutex, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -227,18 +227,38 @@ fn links(side: &Side, path: &str, offset: usize) -> Result<Vec<u8>> {
     let mut bytes = b"{\"links\":[".to_vec();
     let mut next = None;
     let start = Instant::now();
-    for (i, link) in index.links_from(path, offset).enumerate() {
-        if bytes.len() >= 4 << 20
+    // Each side and continuation can be decoded on its own. Count the
+    // encoded dictionary against the same byte budget as the links.
+    let mut ids = HashMap::new();
+    let mut docs = Vec::new();
+    for (i, mut link) in index.links_from(path, offset).enumerate() {
+        if bytes.len() + docs.len() >= 4 << 20
             || i.is_multiple_of(128) && start.elapsed() > Duration::from_millis(40)
         {
             next = Some(offset + i);
             break;
+        }
+        if let Answer::Jump { target, .. } = &link.answer
+            && let Some(text) = target.documentation
+        {
+            let id = ids.len();
+            if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(text) {
+                entry.insert(id);
+                if id != 0 {
+                    docs.push(b',');
+                }
+                serde_json::to_writer(&mut docs, text)
+                    .map_err(|_| invalid("Cannot encode documentation"))?;
+            }
+            link.doc = Some(ids[text]);
         }
         if i > 0 {
             bytes.push(b',')
         }
         serde_json::to_writer(&mut bytes, &link).map_err(|_| invalid("Cannot encode link"))?;
     }
+    bytes.extend_from_slice(br#"],"docs":["#);
+    bytes.extend_from_slice(&docs);
     bytes.extend(
         format!(
             "],\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",

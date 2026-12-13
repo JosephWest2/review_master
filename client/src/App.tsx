@@ -1429,7 +1429,6 @@ export function App() {
                   }}
                   follow={() => follow.follow()}
                   moved={follow.moved}
-                  delay={follow.delay}
                 />
                 <follow.Panel />
                 <search.Panel />

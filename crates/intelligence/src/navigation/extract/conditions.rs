@@ -62,8 +62,8 @@ fn declarator_name(mut node: Node<'_>) -> Option<Node<'_>> {
 pub(super) struct Bindings {
     pub loops: HashMap<usize, u32>,
     pub uncertain: HashSet<u32>,
-    // Statement starts in the retry where the typedef keyword was blanked.
-    pub typedefs: HashSet<usize>,
+    // Map the start of a retried typedef to the original keyword offset.
+    pub typedefs: HashMap<usize, usize>,
 }
 
 // T(*x) = p can be a call returning an lvalue, and T *(x){p} can
@@ -320,7 +320,8 @@ fn callback_typedefs(
                         .child_by_field_name("type")
                         .is_some_and(|ty| ty.start_byte() == candidate.first)))
         {
-            bindings.typedefs.insert(statement.start_byte());
+            let start = statement.start_byte();
+            bindings.typedefs.insert(start, candidate.keyword);
             broken.remove(&params.end_byte());
         }
     })?;

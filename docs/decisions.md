@@ -40,6 +40,7 @@ here. The table gives the state of each.
 | D32 | The sections of a reading list are free-form | Accepted 2026-12-12 for the MVP |
 | D33 | An item the owner added is the owner's | Proposed 2026-12-12 |
 | D34 | Project scope | Accepted 2026-12-12 for now. Code review and code exploration |
+| D35 | Documentation beside the code | Accepted 2026-12-12 |
 
 ## D1: Application shell
 
@@ -1367,3 +1368,16 @@ question cards, other submission types or review plugins. This sets aside
 [D8](#d8-plugin-mechanism) and the former question and plugin milestones. Keep the
 existing store and saved reviews readable. A new abstraction needs a use in code review
 or exploration.
+
+## D35 Documentation beside the code
+
+**Decision (the owner, 2026-12-12).** Show a resolved name’s signature, provenance
+and a short excerpt from the declaration as soon as the name is underlined.
+Use the free space beside the code, aligned with the line. When space is tight,
+show a compact card above the code. Keep the source still.
+
+**Why.** Reading often involves checking several names in quick succession.
+The reader can keep their place while looking up what each one does. The
+[parser](code-intelligence.md#tier-0-the-parser) already sees the declaration in
+the saved snapshot. It can supply the text with the links, without a language
+server or a request on pointer movement. External references are separate.

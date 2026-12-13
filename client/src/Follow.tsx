@@ -56,14 +56,25 @@ export function followCode(
   const [peek, setPeek] = createSignal<Peek>();
   const [message, setMessage] = createSignal("");
   let task: AbortController | undefined;
-  let delay = 500;
+  const [delay, setDelay] = createSignal<number>();
+  createEffect(() => viewer()?.signatureDelay(delay()));
+  let generation = 0;
+  let previousDelay = 0;
   const setting = "viewer.signature_delay_ms";
   async function settings() {
-    const { settings } = await request<{ settings: { value: number }[] }>(
-      "get_setting",
-      { setting },
-    );
-    delay = settings[0].value;
+    const current = ++generation;
+    setDelay(undefined);
+    try {
+      const { settings } = await request<{ settings: { value: number }[] }>(
+        "get_setting",
+        { setting },
+      );
+      if (current === generation) previousDelay = settings[0].value;
+    } catch (error) {
+      if (current === generation) throw error;
+    } finally {
+      if (current === generation) setDelay(previousDelay);
+    }
   }
   function moved() {
     task?.abort();
@@ -322,6 +333,5 @@ export function followCode(
     close,
     settings,
     setting,
-    delay: () => delay,
   };
 }

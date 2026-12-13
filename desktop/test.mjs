@@ -25,7 +25,13 @@ import {
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
-import { codeFixture, followExploration, followNames, lateAnswers } from "./navigation.mjs";
+import {
+  codeFixture,
+  followExploration,
+  followNames,
+  lateAnswers,
+  startupDocumentation,
+} from "./navigation.mjs";
 import { browserSelections } from "./selections.mjs";
 
 const mac = process.platform === "darwin";
@@ -475,6 +481,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await tab.goto(code.review.items[0].url);
   await followNames(tab);
   await followExploration(tab, code);
+  await startupDocumentation(tab, code.review);
   await lateAnswers(tab, code.review);
   code.withdraw();
   await browserSelections(tab, submission);
