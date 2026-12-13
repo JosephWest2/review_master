@@ -5,8 +5,12 @@ use rvw_intelligence::{
 use std::time::{Duration, Instant};
 
 fn index(path: &str, src: &str) -> Index {
+    with_files(&[(path, src), ("dep.py", "def ping(): pass")])
+}
+
+fn with_files(files: &[(&str, &str)]) -> Index {
     let mut index = Index::default();
-    for (file, source) in [(path, src), ("dep.py", "def ping(): pass")] {
+    for &(file, source) in files {
         let symbols = Grammar::detect(file, "")
             .unwrap()
             .symbols(source, Instant::now() + Duration::from_secs(5))
@@ -240,5 +244,284 @@ class Rates:
     assert!(
         matches!(&answer, Answer::Matches { targets, .. } if targets.iter().map(|t| t.span.line).collect::<Vec<_>>() == [1,4]),
         "{answer:?}"
+    );
+}
+
+#[test]
+fn javascript_switch_cases_share_a_scope_that_excludes_the_discriminant() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        jumps(
+            p,
+            "const value = 1;
+function f() {
+    const before = () => §value;
+    switch (§value) {
+        case 1:
+            const read = () => §value;
+            let value = 2;
+            return [read(), §value];
+        default: {
+            const value = 3;
+            return §value;
+        }
+    }
+    return §value;
+}",
+            &[(p, 1), (p, 1), (p, 7), (p, 7), (p, 10), (p, 1)],
+        );
+    }
+}
+
+#[test]
+fn javascript_var_belongs_to_the_function_body_across_blocks_and_loops() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        for statement in [
+            "if (flag) { var value = 2; }",
+            "for (var value of items) {}",
+            "for (var value in items) {}",
+            "for (var value = 0; value < 2; value++) {}",
+            "switch (flag) { case true: var {value} = item; }",
+        ] {
+            for keyword in ["var", "let"] {
+                let statement = statement.replace("var", keyword);
+                let target = if keyword == "var" { 4 } else { 1 };
+                jumps(
+                    p,
+                    &format!(
+                        "const value = 1;
+function f(flag, initial = §value) {{
+    const before = () => §value;
+    {statement}
+    return [before(), §value];
+}}
+const after = §value;"
+                    ),
+                    &[(p, 1), (p, target), (p, target), (p, 1)],
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn python_bare_annotations_do_not_replace_values() {
+    let p = "app.py";
+    jumps(
+        p,
+        "rate = 8
+class Invoice:
+    rate: int
+    cost = §rate
+    def quote(self, factor=§rate): return §rate
+    rate: int = 7
+    rate: int
+    price = §rate
+    def total(self, factor=§rate): return §rate",
+        &[(p, 1), (p, 1), (p, 1), (p, 6), (p, 6), (p, 1)],
+    );
+}
+
+#[test]
+fn python_class_deletion_removes_values_and_imports_until_rebound() {
+    let p = "app.py";
+    jumps(
+        p,
+        "def ping(): pass
+class C:
+    ping = 1
+    before = §ping
+    del ping
+    after = §ping
+    from dep import ping
+    def f(self, default=§ping): return §ping
+    del ping
+    def g(self, default=§ping): return §ping
+    ping = 2
+    final = §ping",
+        &[
+            (p, 3),
+            (p, 1),
+            ("dep.py", 1),
+            (p, 1),
+            (p, 1),
+            (p, 1),
+            (p, 11),
+        ],
+    );
+}
+
+#[test]
+fn python_class_may_lose_an_earlier_value_on_a_conditional_path() {
+    for statement in [
+        "if flag: del rate",
+        "try: run()\n    except Error as rate: pass",
+    ] {
+        let src = format!(
+            "rate = 8
+class Invoice:
+    rate = 4
+    {statement}
+    total = rate"
+        );
+        let index = index("app.py", &src);
+        let result = index.lookup("app.py", src.lines().count() as u32, 13);
+        assert!(
+            matches!(&result, Answer::Matches { targets, .. } if targets.iter().map(|t| t.span.line).collect::<Vec<_>>() == [1, 3]),
+            "{src}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn python_class_local_names_fall_back_to_globals_but_methods_capture_locals() {
+    let p = "app.py";
+    jumps(
+        p,
+        "rate = 20
+def run():
+    rate = 15
+    class C:
+        base = §rate
+        rate = §rate + 1
+        def val(self, amount=§rate): return §rate * amount
+        del rate
+        cost = §rate
+    class D:
+        rate: int
+        cost = §rate
+    class E:
+        cost = §rate",
+        &[(p, 1), (p, 1), (p, 6), (p, 3), (p, 1), (p, 1), (p, 3)],
+    );
+}
+
+#[test]
+fn python_receiver_lookup_checks_shadowing_before_treating_an_alias_as_a_module() {
+    let p = "app.py";
+    let src = "import dep as api
+class Reader:
+    def ping(self): pass
+class C:
+    before = api.ping()
+    from other import api
+    value = api.ping()
+    def call(self, x=api.ping()):
+        return api.ping()
+def outer():
+    def inner(): return api.ping()
+    from other import instance as api
+    return inner()";
+    let index = index(p, src);
+    for line in [5, 7, 8, 9, 11] {
+        let col = src.lines().nth(line - 1).unwrap().find("ping").unwrap() + 1;
+        let result = index.lookup(p, line as u32, col as u32);
+        if matches!(line, 5 | 9) {
+            assert!(
+                matches!(&result, Answer::Jump { target, .. } if target.path == "dep.py"),
+                "{line}: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(&result, Answer::Matches { targets, .. } if targets.iter().any(|t| t.path == p && t.span.line == 3)),
+                "{line}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn python_conditional_deletion_can_restore_a_global_import() {
+    let p = "app.py";
+    let src = "from dep import ping
+class C:
+    from other import ping
+    if flag: del ping
+    value = ping()";
+    let index = with_files(&[
+        (p, src),
+        ("dep.py", "def ping(): pass"),
+        ("other.py", "def ping(): pass"),
+    ]);
+    let answer = index.lookup(p, 5, 13);
+    assert!(
+        matches!(&answer, Answer::Matches { targets, .. } if targets.iter().map(|t| t.path).collect::<Vec<_>>() == ["dep.py", "other.py"]),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn python_nested_class_scopes_apply_to_module_receivers_too() {
+    let p = "app.py";
+    let src = "import dep as api
+def outer():
+    import other as api
+    class C:
+        before = api.ping()
+        import third as api
+        def f(self, n=api.ping()): return api.ping()
+        del api
+        after = api.ping()";
+    let index = with_files(&[
+        (p, src),
+        ("dep.py", "def ping(): pass"),
+        ("other.py", "def ping(): pass"),
+        ("third.py", "def ping(): pass"),
+    ]);
+    for (line, col, path) in [
+        (5, 22, "dep.py"),
+        (7, 27, "third.py"),
+        (7, 47, "other.py"),
+        (9, 21, "dep.py"),
+    ] {
+        let answer = index.lookup(p, line, col);
+        assert!(
+            matches!(&answer, Answer::Jump { target, .. } if target.path == path),
+            "{line} {col}: {answer:?}"
+        );
+    }
+}
+
+#[test]
+fn javascript_require_follows_the_variable_scope() {
+    for p in ["app.js", "app.jsx", "app.ts", "app.tsx"] {
+        let src = "function load(flag) {
+    const get = () => api.read();
+    if (flag) { var api = require('./inner'); }
+    return get();
+}
+function other(flag) {
+    const api = require('./outer');
+    const get = () => api.read();
+    switch (flag) {
+        case true: const api = require('./inner'); break;
+    }
+    return get();
+}";
+        let index = with_files(&[
+            (p, src),
+            ("inner.js", "export function read() {}"),
+            ("outer.js", "export function read() {}"),
+        ]);
+        for (line, path) in [(2, "inner.js"), (8, "outer.js")] {
+            let answer = index.lookup(p, line, 27);
+            assert!(
+                matches!(&answer, Answer::Jump { target, .. } if target.path == path),
+                "{p} {line}: {answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn python_annotated_instance_field_still_has_a_declaration() {
+    let p = "app.py";
+    jumps(
+        p,
+        "rate = 8
+@dataclass
+class Invoice:
+    rate: int
+    def quote(self, factor=§rate): return self.§rate * factor",
+        &[(p, 1), (p, 4)],
     );
 }

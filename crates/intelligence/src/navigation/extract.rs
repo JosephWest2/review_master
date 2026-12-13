@@ -50,6 +50,7 @@ impl Grammar {
             definitions: HashMap::new(),
             containers: vec![],
             imports: vec![],
+            class_deletions: HashMap::new(),
         };
         if !self.navigable() {
             return Ok(out);
@@ -123,7 +124,7 @@ impl Grammar {
                         grammar: self,
                     };
                     site.usage(&mut n, &mut pool);
-                    if let Some(mut def) = site.binding(&n, &mut pool) {
+                    if let Some(mut def) = site.binding(&n, &mut pool, &mut out) {
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);
                         n.definition = true;
@@ -151,6 +152,39 @@ fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
 }
 fn range(node: Node<'_>) -> std::ops::Range<u32> {
     node.start_byte() as u32..node.end_byte() as u32
+}
+
+// A switch's case clauses share one lexical environment. Its discriminant
+// runs outside that environment. A var ignores both switch and loop blocks,
+// but is unavailable in the enclosing function's parameter defaults.
+pub(super) fn javascript_scope<'t>(
+    declaration: Node<'t>,
+    mut ancestors: impl Iterator<Item = Node<'t>>,
+) -> Option<std::ops::Range<u32>> {
+    let var = if declaration.kind() == "for_in_statement" {
+        // A loop can assign to an existing name without declaring it.
+        if declaration.child_by_field_name("kind")?.kind() != "var" {
+            return Some(range(declaration));
+        }
+        true
+    } else {
+        ancestors.next()?.kind() == "variable_declaration"
+    };
+    for node in ancestors {
+        let k = node.kind();
+        if function(k) || matches!(k, "class_static_block" | "internal_module") {
+            return Some(range(node.child_by_field_name("body")?));
+        }
+        if !var
+            && matches!(
+                k,
+                "statement_block" | "switch_body" | "for_statement" | "for_in_statement"
+            )
+        {
+            return Some(range(node));
+        }
+    }
+    Some(0..u32::MAX)
 }
 // Python parameters, locals and imports belong to the body. Defaults and
 // annotations in the header are evaluated in the surrounding scope.
@@ -189,6 +223,7 @@ fn function(k: &str) -> bool {
             | "function_definition"
             | "function_declaration"
             | "function_expression"
+            | "generator_function"
             | "generator_function_declaration"
             | "arrow_function"
             | "lambda"

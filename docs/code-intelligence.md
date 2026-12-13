@@ -478,13 +478,25 @@ comprehension.
 
 Python defaults use the scope that defines the function. A class body sees earlier
 class bindings, including in method defaults. Methods themselves skip that scope.
+A name declared anywhere in the class falls back to the module when it has no
+class value yet, even inside an enclosing function. A bare annotation such as
+`rate: int` declares a field for `self.rate` and leaves the value of `rate`
+unchanged. Deleting a name removes its class value until the next binding.
+If the deletion depends on a branch or an exception handler, navigation lists
+the possible destinations.
+
 A closure can see later assignments and imports in an enclosing function or module.
-When several bindings could apply, navigation lists them. A `with` target stays in
+For `api.read()`, navigation checks which scope binds `api` before following a
+module import. If an inner scope imports an object with that name, the receiver
+type is unknown and navigation lists matches for `read`. A `with` target stays in
 the surrounding scope, while an `except` alias is cleared when the handler ends.
 
 In JavaScript and TypeScript, a `let` or `const` declaration shadows the outer name
 throughout its block. A closure written before that declaration can use the binding
-when it runs.
+when it runs. The cases of a `switch` share a block. The expression that selects
+the case runs outside it. A `var` in a branch or loop belongs to the whole function
+body, excluding parameter defaults, or to the surrounding script, module or
+class static block.
 
 Cheap syntactic hints narrow step 5 without a type checker: a type annotation on the variable, a
 constructor call it was assigned from, `self` or `this` inside a type. How much these help is one of

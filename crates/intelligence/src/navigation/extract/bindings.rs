@@ -175,11 +175,15 @@ impl<'t, 's> Site<'_, 't, 's> {
             ("attribute", "attribute")
                 if g == Grammar::Python
                     && self.ancestors[i].field == "left"
+                    && self.ancestors[..i].last().is_some_and(|e| {
+                        matches!(e.node.kind(), "assignment" | "augmented_assignment")
+                    })
                     && n.receiver.as_deref() == Some("self") =>
             {
                 Field
             }
             ("assignment", "left") if g == Grammar::Python => Variable,
+            ("delete_statement", _) if g == Grammar::Python => Variable,
             ("assignment_expression", "left") if g == Grammar::Php => Variable,
             ("declaration", "declarator") => {
                 if callable {
@@ -218,13 +222,20 @@ impl<'t, 's> Site<'_, 't, 's> {
         };
         Some((i, kind))
     }
-    pub(super) fn binding(&self, n: &Occurrence, pool: &mut Pool<'s>) -> Option<Definition> {
+    pub(super) fn binding(
+        &self,
+        n: &Occurrence,
+        pool: &mut Pool<'s>,
+        out: &mut Symbols,
+    ) -> Option<Definition> {
         use Kind::*;
         let (i, mut kind) = self.declarator(n)?;
         let p = self.ancestors[i].node;
         let k = p.kind();
         let g = self.grammar;
         let outer = &self.ancestors[..i];
+        let js_variable = resolve::family(g) == Grammar::Typescript
+            && matches!(k, "variable_declarator" | "for_in_statement");
         let owner = outer
             .iter()
             .rev()
@@ -236,6 +247,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut scoped = false;
         let mut class = None;
         for (depth, e) in outer.iter().enumerate().rev() {
+            if js_variable {
+                break;
+            }
             let block = e.node.kind();
             if function(block) {
                 inside_fn = true;
@@ -282,6 +296,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                         | "mod_item"
                         | "namespace_definition"
                         | "switch_section"
+                        | "switch_body"
                 )
             {
                 scoped = true;
@@ -289,7 +304,14 @@ impl<'t, 's> Site<'_, 't, 's> {
                 local = true;
             }
         }
-        if g != Grammar::Python
+        if k == "delete_statement" {
+            out.record_deletion(n, class?, scope, p.end_byte() as u32);
+            return None;
+        }
+        if js_variable {
+            scope = javascript_scope(p, outer.iter().rev().map(|e| e.node))?;
+            local = scope.end != u32::MAX;
+        } else if g != Grammar::Python
             && matches!(
                 k,
                 "for_statement"
@@ -363,7 +385,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         if pattern_scope.is_some() {
             class = None;
             local = true;
-        } else if owner.is_some() && !inside_fn {
+        } else if owner.is_some() && !inside_fn && !js_variable {
             if kind == Function {
                 kind = Method
             }
@@ -379,10 +401,12 @@ impl<'t, 's> Site<'_, 't, 's> {
             local = false;
             scope = 0..u32::MAX
         }
-        if matches!(
-            k,
-            "for_expression" | "enhanced_for_statement" | "for_in_statement"
-        ) && let Some(body) = p.child_by_field_name("body")
+        if !js_variable
+            && matches!(
+                k,
+                "for_expression" | "enhanced_for_statement" | "for_in_statement"
+            )
+            && let Some(body) = p.child_by_field_name("body")
         {
             scope = range(body)
         }
@@ -428,9 +452,19 @@ impl<'t, 's> Site<'_, 't, 's> {
                 .named_children(&mut p.walk())
                 .find(|child| child.kind() == "block")?;
             suite_end = block.end_byte() as u32;
+            if let Some(mut class) = class {
+                // The handler may never run. If it does, its alias is
+                // cleared on exit, even if a value existed beforehand.
+                class.suite_end = suite_end;
+                out.record_deletion(n, class, scope.clone(), suite_end);
+            }
             local = true;
             kind = Variable;
             0..block.start_byte() as u32
+        } else if class.is_some() && k == "assignment" && p.child_by_field_name("right").is_none() {
+            // A bare annotation declares a field for self.name but never
+            // installs a value in the executing class dictionary.
+            0..scope.end
         } else if g == Grammar::Python && !local {
             0..p.end_byte() as u32
         } else if matches!(g, Grammar::C | Grammar::Cpp) && kind == Variable && k == "declaration" {

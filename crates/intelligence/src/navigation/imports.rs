@@ -93,6 +93,20 @@ impl Symbols {
             let mut local = false;
             let mut class = None;
             let mut parent = node.parent();
+            if k == "variable_declarator" {
+                // A CommonJS binding follows the declaration, including var
+                // hoisting and the lexical boundary around switch cases.
+                if !field("value").is_some_and(|v| v.starts_with("require(")) {
+                    continue;
+                }
+                let Some(region) =
+                    extract::javascript_scope(node, std::iter::successors(parent, |p| p.parent()))
+                else {
+                    continue;
+                };
+                scope = region;
+                parent = None;
+            }
             while let Some(p) = parent {
                 // Python control-flow suites do not create lexical scopes.
                 if (self.grammar != Grammar::Python || p.kind() != "block")

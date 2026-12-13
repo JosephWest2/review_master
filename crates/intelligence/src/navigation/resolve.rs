@@ -152,12 +152,23 @@ impl Index {
                 hint = Some(owner)
             } else {
                 let receiver = receiver.trim_start_matches('$');
+                let class = f.class_lookup(n, receiver);
                 let bound = f
                     .named(receiver)
-                    .filter(|d| d.visible_at(n))
+                    .filter(|d| {
+                        d.visible_at(n)
+                            && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
+                    })
                     .min_by_key(|d| d.scope.len());
                 hint = bound.and_then(|d| d.hint.as_deref());
-                if (bound.is_none()
+                if g == Python {
+                    if let Some(imports) = class.modules(f, n, receiver, bound)
+                        && let Some(result) =
+                            self.resolve_imports(f, n, Some(receiver), imports, Vec::new())
+                    {
+                        return result;
+                    }
+                } else if (bound.is_none()
                     || family(g) == Typescript
                         && bound.is_some_and(|d| {
                             d.kind == Kind::Variable
@@ -191,15 +202,18 @@ impl Index {
         use Grammar::*;
         let g = f.symbols.grammar;
         let name = &*n.name;
+        let class = f.class_lookup(n, name);
         let mut scoped = Vec::new();
         let mut depth = usize::MAX;
         for d in f.named(name) {
             if g == CSharp && !d.local {
                 continue;
             }
-            let own = f.symbols.names[d.pos as usize].byte == n.byte;
+            let byte = f.symbols.names[d.pos as usize].byte;
+            let own = byte == n.byte;
             if !(d.scope.contains(&n.byte) || g == Python && own)
                 || (d.hidden_at(n) && !own)
+                || !class.allows(d.class, &d.scope, byte)
                 || !accepts(n.role, d.kind)
             {
                 continue;
@@ -217,7 +231,7 @@ impl Index {
             }
             if d.scope.len() < depth {
                 // A conditional class assignment can still fall back to a global.
-                if !d.conditional_at(n) {
+                if !class.conditional(d.class, byte, n) {
                     scoped.clear();
                 }
                 depth = d.scope.len()
@@ -258,30 +272,34 @@ impl Index {
             }
             scoped.clear();
         }
-        // A block use or Python import binds the alias in that scope, even
-        // when resolution fails. Only the innermost imports can compete.
+        let conditional = scoped
+            .iter()
+            .any(|(_, d)| class.conditional(d.class, f.symbols.names[d.pos as usize].byte, n));
+        // A block use or Python import binds the alias even when its target
+        // is unknown. A conditional class binding may still fall back to
+        // a module definition or import.
         if matches!(g, Rust | Python) {
-            let local = f.symbols.imports.iter().filter(|i| {
-                i.visible_at(n)
-                    && i.alias == name
+            let imports = f.symbols.imports.iter().filter(|i| {
+                i.alias == name
                     && match g {
-                        Rust => i.local,
-                        _ => i.byte <= n.byte || n.python_closure > i.scope.start,
+                        Rust => i.local && i.visible_at(n),
+                        _ => class.import_visible(i, n),
                     }
             });
-            if let Some(inner) = local.clone().min_by_key(|i| i.scope.len())
+            if let Some(inner) = imports.clone().min_by_key(|i| i.scope.len())
                 && (inner.scope.len() < depth
-                    || g == Python && inner.scope.len() == depth && !n.definition)
+                    || g == Python && !n.definition && (inner.scope.len() == depth || conditional))
             {
-                // Python can assign or import the same local on different
-                // paths. Rust lets hide an item in the same block.
-                let local = local.filter(|i| i.scope == inner.scope);
-                if inner.scope.len() < depth
-                    && (inner.class.is_none() || !local.clone().any(|i| i.conditional_at(n)))
-                {
+                let fallback = inner.class.is_some()
+                    && imports
+                        .clone()
+                        .any(|i| i.scope == inner.scope && class.conditional(i.class, i.byte, n));
+                if inner.scope.len() < depth && !fallback {
                     scoped.clear();
                 }
-                return self.resolve_imports(f, n, None, local.map(|i| (f, i)), scoped);
+                let imports =
+                    imports.filter(|i| i.scope == inner.scope || fallback && i.scope.start == 0);
+                return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
             }
         }
         if !scoped.is_empty()
@@ -290,7 +308,6 @@ impl Index {
                     .iter()
                     .any(|(_, d)| d.local || n.role == Role::Qualifier && d.kind == Kind::Field))
         {
-            let conditional = scoped.iter().any(|(_, d)| d.conditional_at(n));
             return Some(answer(
                 scoped,
                 if conditional {
@@ -349,7 +366,13 @@ impl Index {
                 ));
             }
         }
-        self.imported(f, n, None)
+        // Python imports already competed with local bindings above. Retrying
+        // without those visibility checks would resurrect deleted names.
+        if g == Python {
+            None
+        } else {
+            self.imported(f, n, None)
+        }
     }
 
     fn ranked<'a>(

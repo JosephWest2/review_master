@@ -39,8 +39,9 @@ impl Index {
         // A competing local binding remains ambiguous even if the import
         // names a module for which there is no declaration to list.
         let mut unresolved = !hits.is_empty();
+        let class = f.class_lookup(n, receiver.unwrap_or(name));
         for (origin, i) in imports {
-            unresolved |= i.conditional_at(n);
+            unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 continue;

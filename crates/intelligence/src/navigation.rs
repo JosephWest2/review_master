@@ -3,6 +3,7 @@
 mod csharp;
 mod extract;
 mod imports;
+mod python;
 mod resolve;
 use crate::Grammar;
 use serde::Serialize;
@@ -90,10 +91,6 @@ struct Definition {
 }
 
 impl Definition {
-    fn conditional_at(&self, n: &Occurrence) -> bool {
-        self.class.is_some_and(|class| n.byte >= class.suite_end)
-    }
-
     fn hidden_at(&self, n: &Occurrence) -> bool {
         if self.exception_alias && n.byte >= self.suite_end {
             return true;
@@ -128,10 +125,6 @@ struct Import {
 }
 
 impl Import {
-    fn conditional_at(&self, n: &Occurrence) -> bool {
-        self.class.is_some_and(|class| n.byte >= class.suite_end)
-    }
-
     fn visible_at(&self, n: &Occurrence) -> bool {
         self.scope.contains(&n.byte)
             && self
@@ -148,6 +141,7 @@ pub struct Symbols {
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
+    class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
 }
 
 impl Symbols {
@@ -176,6 +170,11 @@ impl Symbols {
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
             + self.csharp.estimated_bytes()
+            + self
+                .class_deletions
+                .values()
+                .map(|v| 112 + v.capacity() * size_of::<python::ClassDeletion>())
+                .sum::<usize>()
             + 512
             + self.containers.capacity() * 64
     }
