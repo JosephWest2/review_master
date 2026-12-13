@@ -411,8 +411,10 @@ Four more rules cover the cases those leave open:
   both is anchored to the side it started on, and the quoted text carries the rest. Following a
   name from a base-side target looks it up in the base snapshot and opens the result there, with a
   banner saying which snapshot it is.
-- **`c` and `q` take a selection of any length.** The navigation keys need one name. They use the
-  selection when it is a single name, and otherwise the name under the pointer.
+- **`c` can target a selection.** The quoted source can be up to
+  [65,536 bytes](mcp-api.md#submit_review). Navigation uses a selection when
+  it names a single symbol and otherwise uses the name under the pointer.
+
 - **The code does not move under the pointer.** When something is inserted above what you are
   reading (a reply arriving in a thread, a blurb opening, an answer growing, a setting that changes
   the layout), the row under the pointer stays where it is on screen. Replies that arrive while you
@@ -422,20 +424,17 @@ Four more rules cover the cases those leave open:
   reply streams in, an image loads. The rows are measured again and the row under the pointer is
   held in place while they are. *(Proposed.)*
 
-Keys act on the target:
+These keys act on the target.
 
 | Key | What it does at the target |
 | --- | --- |
 | `c` | Opens a comment there. See [Commenting](#commenting). |
-| `q` | Asks the assistant about it. See [Asking in place](#asking-in-place). |
-| `g`, or `Ctrl`-click | Goes to the definition |
-| `Shift-g` | Goes to the implementations |
-| `w` | Shows where it is used |
+| `g`, or `Ctrl`-click (`Cmd`-click on macOS) | Goes to the definition |
+| `w` | Shows where the name is used |
 | `v` | Peeks at the definition without leaving the file |
-| `f` | Folds or unfolds the function or block around it |
 
-`c` and `q` are the two the owner asked for. The navigation letters are proposed: they sit under
-the left hand, so the right hand stays on the mouse.
+The proposed keys for [asking in place](#asking-in-place), going to implementations
+and folding a block are `q`, `Shift-g` and `f`. These features are planned.
 
 ### Navigation
 
@@ -714,29 +713,29 @@ no other key. A speech provider is chosen automatically for the platform. See
 
 ## Settings
 
-Most changes to settings are made by asking: you tell a coding agent or the assistant what you
-want, and a notice shows what changed, with an undo. The settings page exists for looking, and
-for changing something by hand when that is quicker. It has a search box, the handful of settings
-most people touch, a view of what differs from the defaults, and the recent changes with who made
-them. See [configuration.md](configuration.md).
+Ask a coding agent to change a setting, or use `rvw config`. The viewer shows a
+notice with the change and an undo action. Use `rvw config log` to see the history.
+A searchable settings page and the built-in assistant are planned. See
+[configuration.md](configuration.md).
 
 ## Keyboard
 
 One hand is on the mouse and the other on the keyboard. The actions used most are single letters,
 most of them under the left hand. There is nothing to learn before the first review: pointing and
-scrolling work as they do on a web page, and `?` shows the keys. Every binding can be changed, and
-the command palette lists every action with its current key.
+scrolling work as they do on a web page, and `?` shows the keys. The command palette
+lists the actions available in the current view. Custom bindings are planned.
+The table also marks proposed shortcuts for future features.
 
 | Action | Key |
 | --- | --- |
 | Comment on the target | `c` |
-| Ask the assistant about the target, answered in place | `q` |
-| Ask about the target in the chat | `Shift-q` |
+| Ask the assistant about the target, answered in place | `q` (planned) |
+| Ask about the target in the chat | `Shift-q` (planned) |
 | Go to definition | `g`, or `Ctrl`-click (`Cmd`-click on macOS) |
-| Go to implementation | `Shift-g` |
+| Go to implementation | `Shift-g` (planned) |
 | Where used | `w` |
 | Peek the definition | `v` |
-| Fold or unfold at the target | `f` |
+| Fold or unfold at the target | `f` (planned) |
 | Back / forward in jump history | `Alt-Left` / `Alt-Right`, or the mouse's back and forward buttons |
 | Next / previous change in the file | `Alt-Down` / `Alt-Up` |
 | Next / previous entry in the location list | `F8` / `Shift-F8` |
@@ -744,11 +743,11 @@ the command palette lists every action with its current key.
 | Return to the current item | `b` |
 | Check the item off and move to the next | `x` |
 | Respond to the review | `r`, then the option's number |
-| Open the assistant chat | `a` |
+| Open the assistant chat | `a` (planned) |
 | Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
 | Search in all files | `Ctrl-Shift-f` |
 | Find a file | `Ctrl-p` |
-| Show or hide the symbols list | `o` |
+| Show or hide the symbols list | `o` (planned) |
 | Go to a line | `Ctrl-g` |
 | Toggle split view | `s` |
 | Turn the comparison off / on | `d` |
@@ -763,8 +762,8 @@ the command palette lists every action with its current key.
 | Select text | Drag, or double-click a word |
 | Copy the selection | `Ctrl-c` |
 | Command palette | `p`, or `Ctrl-Shift-p`, or the button in the footer |
-| Dictate (hold or tap) | `Ctrl-Space` |
-| Settings | `Ctrl-,` |
+| Dictate (hold or tap) | `Ctrl-Space` (planned) |
+| Settings | `Ctrl-,` (planned) |
 | Show all keys | `?` |
 
 Jump history is tied to the browser's history, so the browser's own back and forward buttons and
@@ -773,10 +772,9 @@ keys do the same thing.
 Some of these keys (`Ctrl-p`, `Ctrl-Shift-p`, `Ctrl-Shift-f`) belong to the browser when the UI
 runs in an ordinary tab, and not every browser lets a page take them. The defaults are therefore
 settled by testing in each browser, and every action is reachable from the command palette whatever
-happens to its key. The Electron shell frees those keys
-([D1](decisions.md#d1-application-shell)); the browser case remains for a second machine. The editor function keys
-(`F12` and its variants) are left out of the defaults for the same reason: in a browser tab `F12`
-opens the developer tools.
+happens to its key. The [Electron shell](decisions.md#d1-application-shell) frees
+those keys. The browser and the app both run on the machine hosting the daemon.
+In a browser tab `F12` opens the developer tools, so the defaults avoid it.
 
 The footer button, `?`, `p` and `Ctrl-Shift-p` open the same searchable list of
 commands and keys. Use `Ctrl-Shift-p` while typing a comment for thread commands.
@@ -785,8 +783,8 @@ The palette also has commands to target either side in split view.
 
 Platforms differ too. On macOS `Cmd` takes the place of `Ctrl` in this table, as it does in
 browsers, and `Ctrl`-click is left alone because it opens the context menu there. `Ctrl-Space`
-is used for switching input sources or input methods on some systems, so the dictation key's
-default is settled per platform, and every text field has a microphone button as well.
+switches input sources or input methods on some systems. The proposed dictation
+shortcut may need a different default on those systems.
 
 Single letters can be actions because nothing can be typed into the code. Inside a text field (a
 comment or question blurb, the chat, an answer box) keys type text as usual, and `Escape` returns
@@ -796,23 +794,22 @@ so text meant for a field cannot land on the code as commands.
 
 ### Without a pointer
 
-The design is pointer-first, and it must not be pointer-only. Every action is a named command in
-the palette. The keys that jump (next change, next search match, go to a line, an entry in the
-symbols list or the location list, the next item) set the target, so `c`, `q`, `g` and the rest
-work on the place you jumped to.
+A keyboard jump sets the target. Try the next change, a search match, a line number, an
+entry in the location list or the next reading-list item. Press `c` to comment there or `g`
+to follow a name. The command palette lists the available actions.
 
-*(Proposed.)* Once a jump has set a target, the arrow keys move it: `Up` and `Down` by line, `Left`
-and `Right` through the names on the line, with the view following. `Shift` with `Up` or `Down`
-selects whole lines. Moving the mouse hands the target back to the pointer, and with no jump-set
-target the arrow keys scroll. This is enough to comment on any line or range and to follow any name
-from the keyboard. It is slower than an editor's cursor for getting to an arbitrary place, and
-that is accepted.
+Use `Up` and `Down` to move by line and `Left` and `Right` to move through names on the line.
+Hold `Shift` with `Up` or `Down` to select whole lines. Moving the mouse hands the target
+back to the pointer.
 
-A screen reader is a harder problem than targeting, and it is not solved here. Rows that are off
-screen are not in the page, there is no caret for a reader to follow, and single-letter keys
-collide with a reader's own keys for moving through a page. The likely shape is a reading mode
-that puts the file in the page as plain text with the letter keys off. It is not designed. See
-[D15](decisions.md#d15-pointing-not-a-cursor).
+The code is a focusable list. Its active row names the side, line number and source text.
+The viewer mounts rows near the viewport and updates the active row as you move, including
+after a page loads. In Chrome on Linux, Orca announced lines while moving by arrow key,
+page, `Home` and `End` in a 20,000-line file. Press `Escape` to focus the code and
+wait for Orca to announce the line and focus mode before using single-letter commands.
+If automatic reading moves focus away during startup, press `Escape` again.
+Other readers, including VoiceOver on macOS, still need checking. A separate
+plain-text reading mode remains an idea. See [D15](decisions.md#d15-pointing-not-a-cursor).
 
 ### Considered and dropped: a Vim mode
 

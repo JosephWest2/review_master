@@ -53,4 +53,10 @@ desktop-install: build notices desktop/node_modules/.installed
 	node desktop/package.mjs "$(PREFIX)"
 
 desktop-test: build notices desktop/node_modules/.installed
+	node --test desktop/notices.test.mjs
 	$(HEADLESS) node --test desktop/test.mjs
+
+.PHONY: acceptance
+acceptance: export RVW_TEST_MAKE := $(MAKE)
+acceptance:
+	$(HEADLESS) node --test desktop/acceptance.mjs

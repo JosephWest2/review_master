@@ -67,4 +67,4 @@ jobs:
             sudo apparmor_parser -a "$profile"
             trap 'sudo apparmor_parser -R "$profile"; rm -rf "$RVW_TEST_PARENT"' EXIT
           fi
-          make desktop-test
+          make desktop-test acceptance

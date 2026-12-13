@@ -12,9 +12,10 @@ here, and the setup has to be one step.
 
 Three consequences:
 
-- **Nothing to install besides Review Master.** No compiler, no language toolchain, no language
-  server, no grammar packages, no runtime. You can review Java on a machine that has never had a
-  JDK.
+- **No project toolchain.** The local build needs the tools in the
+  [installation guide](../README.md#install-from-source). The installed app needs
+  Git 2.36 or newer for repositories. It includes the client and grammars. You can
+  review Java on a machine that has never had a JDK.
 - **Nothing to declare.** You never tell it what language a repository uses, where its source roots
   are, or how it builds.
 - **Few controls, good defaults.** The UI shows what a review needs and little else. Options are
@@ -22,17 +23,23 @@ Three consequences:
 
 ## What happens on a new machine
 
+Follow the [installation steps](../README.md#install-from-source). The desktop window
+and browser pair separately. The window can open a repository or a review before you
+register any agent clients. With the app closed, `rvw .` and `rvw open` use the browser.
+
 ```mermaid
 flowchart TB
-    i1["Install one binary"] --> i2["Run: rvw install"]
-    i2 --> i3["Detected agent clients get the MCP server added"]
-    i3 --> i4["Start the daemon on demand<br/>open the UI once to pair the browser"]
-    i4 --> u1["An agent calls submit_review with a repository path"]
-    u1 --> u2["The daemon starts if it is not running"]
-    u2 --> u3["The repository is registered automatically"]
-    u3 --> u4["Languages are detected per file<br/>grammars are built in"]
-    u4 --> u5["The agent posts a link"]
-    u5 --> u6["You open it: diff, highlighting, go-to-definition all work"]
+    i1["make desktop-install"] --> app["Start the app<br/>the window pairs itself"]
+    i1 --> path["Add the prefix's bin directory to PATH"]
+    path --> explore["rvw ."]
+    path --> cli["Submit a review with the CLI"]
+    path --> mcp["rvw install<br/>register detected clients and pair a browser"]
+    mcp --> agent["Restart the agent client<br/>call submit_review"]
+    cli --> review["Open the review by id or paired link"]
+    agent --> review
+    app --> viewer["Read in the viewer"]
+    explore --> viewer
+    review --> viewer
 ```
 
 ### Installation and browser pairing (proposed)
@@ -58,8 +65,15 @@ For Claude Code the installer edits just the user entry and reads it back to ver
 the command, arguments and environment at that moment. Restart Claude Code if it is
 running. It may rewrite the file. If the entry disappears or verification fails,
 quit the client and rerun `rvw install`.
-All entries specify the absolute command, arguments and the non-secret `HOME`,
-`XDG_DATA_HOME` and `RVW_PORT` in `env`. Git still needs to be on the client's path.
+A dotfile manager such as chezmoi may restore its copy of the client configuration.
+If you manage the Codex or Gemini configuration this way, keep the entry in the
+managed source too. Inspect the plan with `rvw install --dry-run` after an update.
+The acceptance test uses temporary client files. It does not launch clients or
+test concurrent edits by a running client.
+
+Entries specify the absolute command, arguments and the non-secret `HOME` and
+`XDG_DATA_HOME` in `env`. The installer also records `RVW_PORT` and `XDG_CONFIG_HOME`
+when set. A client starting the daemon needs Git on its PATH.
 Codex offers explicit forwarding through `env_vars`, [Gemini filters inherited
 variables](https://geminicli.com/docs/tools/mcp-server/) and Claude Code supports
 explicit `--env` values. No client needs to forward `RVW_SESSION`. Supply a stable
@@ -74,9 +88,10 @@ receipt identifies managed entries and newly created files. Repeat installation 
 a moved command. `rvw uninstall [--dry-run]` removes managed entries, preserving custom
 servers, review data and browser sessions.
 
-**Browser access and threat model (proposed).** When opening a browser, `rvw open [review]` asks the private
-control socket for a single-use ticket. The daemon writes a mode `0600` HTML file in
-the mode `0700` data directory. Only its path reaches `xdg-open` or `open`. It navigates
+**Browser access and threat model (proposed).** For browser pairing,
+`rvw open --browser [review]` asks the private control socket for a single-use ticket.
+The daemon writes a mode `0600` HTML file in the mode `0700` data directory. Only its
+path reaches `xdg-open` or `open`. It navigates
 to the public pairing page with the ticket in a fragment. The client immediately clears
 the fragment from the address bar and posts the ticket in the body. Browser history
 can retain the original `/pair#…` entry in Chrome and Firefox. After pairing, its ticket
@@ -86,7 +101,7 @@ has its own file so the browser can open them in any order, even while you pair
 manually. A failed viewer launch removes only its unused file. The next start
 cleans up after a crash.
 
-The desktop may accept the request without opening a window. Open the printed file
+The system opener may report success without opening a window. Open the printed file
 in your browser by hand if needed. A Snap or Flatpak browser may be unable to read
 the file. Use a browser with access to the data directory, keeping the file private.
 If launching fails after installation, the client changes remain in place. Run
@@ -116,6 +131,11 @@ the socket or changing the store. Separate entry points prevent accidental appro
 The event log records when each browser paired and which session made each response.
 
 ### Desktop window
+
+`make desktop-install` builds and installs the app and places a relative link
+to the bundled command in the installation prefix's `bin` directory. Add that
+directory to PATH. The same build includes the dependency notices and Chromium
+credits. See the [platform defaults](../README.md#install-from-source).
 
 Starting the app runs its bundled `rvw` to find or start the daemon. The daemon reports
 its bound origin and sends a one-use ticket on a private control connection. The shell
@@ -187,8 +207,9 @@ to recover on an available port.
 Tests explicitly request port zero to let the OS choose a free port. Each user has a private
 `review-master` directory under XDG data home on Linux or Application Support on macOS. It
 holds the lock, socket and a random 32-byte agent token stored as hex with mode `0600`.
-Browser session hashes and review state live in
-`reviews.sqlite` and immutable snapshot objects under `objects` *(proposed)*.
+Browser session hashes and review state live in `reviews.sqlite`. The daemon keeps
+captured file contents under `objects` and exploration records under `explorations`.
+Reviews also [pin existing commits](review-model.md#what-is-compared) in the repository.
 The detached daemon writes stderr to `daemon.log`, starting over when it reaches 1 MiB.
 
 **The review store.** The daemon has one SQLite writer. After checking the schema and
@@ -222,30 +243,28 @@ connect, and a shim that is newer than the running daemon restarts it.
 
 ## Where setup could creep in
 
-| Area | Default, with no setup | Optional |
+| Area | Default in the MVP | Options and proposals |
 | --- | --- | --- |
-| **Languages** | Every file's language is detected from its name, extension and first line. Grammars and queries for all supported languages are compiled into the binary. | `.gitattributes` overrides are honoured. |
-| **Navigation** | Go-to-definition, go-to-implementation, find-references and outlines come from the built-in parser tier for every language at the Navigate level or above ([the list](code-intelligence.md#languages)). The rest are highlighted. No toolchain is used. | More precision from a precise index. One that already exists in the project is used automatically. Where a language tool and a built project are already on the machine, building one is offered in one click. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there). |
-| **Repositories** | Naming a subdirectory registers the working tree root. Linked worktrees have separate review scopes. | Restrict the daemon to listed directories. |
+| **Languages** | The parser checks the file name, extension and first line. Unknown languages appear as plain text. Grammars and queries for all supported languages are compiled into the binary. | Proposed language overrides via `.gitattributes`. |
+| **Navigation** | The built-in parser finds definitions and uses in [supported languages](code-intelligence.md#languages). Ambiguous names can give a ranked list. | Proposed automatic use of a precise index or an offer to build one. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there). |
+| **Repositories** | Naming a subdirectory registers the working tree root. Linked worktrees have separate review scopes. | Proposed restriction to listed directories. |
 | **The daemon** | The MVP starts it on demand at a fixed default port and reports conflicts to keep links stable. Service registration with `rvw install` comes later. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |
-| **The browser** | `rvw install` opens the UI once, which pairs the browser with the daemon. Links work from then on. | |
-| **Exploring** | `rvw .` opens the current directory, the way `code .` does, with nothing prepared and no agent involved. It works on any directory, in a git repository or not. | |
+| **The browser** | `rvw open --browser` pairs a browser. `rvw install` also pairs one. | Pair again after revocation or 30 days of inactivity. |
+| **Exploring** | `rvw .` opens a repository or a plain directory. Comparisons require Git. | |
 | **Uncommitted work** | An agent can submit a dirty working tree. Nothing has to be committed first. | |
-| **Knowing something arrived** | A desktop notification for blocking reviews and questions. | Notification rules. |
+| **Knowing something arrived** | The launcher shows waiting reviews and new activity. | Desktop notifications and rules are future work. |
 | **Reading-list guidance, response options and review policy** | Built-in defaults. | Per-repository overrides under `.review-master/`. |
-| **Appearance and keys** | A light and a dark theme following the system setting. Nothing to learn before starting: pointing and scrolling work as on a web page, and `?` lists the keys. | Themes. Rebinding any key. |
-| **Assistant** | Off until you connect it, which is one click: the chat panel lists the ways available on this machine and you pick one. It does not start using a key or a login by itself. See below. | Any provider and model. |
-| **Voice** | The best available speech provider for the platform is chosen automatically. See [voice.md](voice.md). | Any provider, microphone, language and clean-up behaviour. |
-| **Settings** | No configuration file needs to exist. | Every setting can be changed by asking an agent, with `rvw config`, on the settings page, or in a file. See [configuration.md](configuration.md). |
+| **Appearance and keys** | The viewer uses a dark theme. `?` lists commands and shortcuts. | Following the system theme and rebinding keys are proposals. |
+| **Assistant** | External agents can drive the viewer. | A built-in assistant is planned. See below. |
+| **Voice** | Text input only. | [Dictation](voice.md) with a default provider for each platform is planned. |
+| **Settings** | No configuration file needs to exist. | Ask an agent, use `rvw config` or edit a file. The [settings page](configuration.md) is planned. |
 
 ## Connecting the assistant
 
-A model has to run somewhere, so the assistant is the one feature that needs a step. The step is
-one click.
-
-The first time you open the chat panel, it shows the ways to connect that are available on this
-machine, and you pick one:
+This section describes the planned assistant. The MVP has no chat panel or
+`rvw assistant connect` command. In the proposed design, you choose one of the
+available connections when you first open the panel.
 
 | Choice | Offered when | What it uses |
 | --- | --- | --- |
@@ -267,10 +286,10 @@ agent ([configuration.md](configuration.md#who-may-change-what)).
 are on the `PATH`, and whether a local model server answers on its default port. It does not go
 looking anywhere else for keys.
 
-**Keys from the shell (planned).** The daemon runs as a service and usually does not see variables
-exported in a shell profile. The `rvw` command does, because you run it in your shell. So when
-`rvw` opens a window it tells the daemon which of the two names are set, without their values,
-and the option appears in the list. If you pick it and the daemon cannot see the variable
+**Keys from the shell (planned).** A future service manager may start the daemon without the
+variables exported in a shell profile. The CLI can see them in that shell. When
+`rvw` opens a window it could tell the daemon which of the two names are set, without
+their values, so the option appears in the list. If you pick it and the daemon cannot see the variable
 itself, the panel shows the one command that hands the key over from your shell:
 `rvw assistant connect --from-env ANTHROPIC_API_KEY`. `rvw install` asks nothing about keys and
 copies nothing.
@@ -285,16 +304,15 @@ for each agent depends on that agent's terms, which is recorded in
 
 ## What stays optional on purpose
 
-The attached index and the live language server need a toolchain, because precise type-aware
-analysis needs one. They are extras for people who want them. Nothing in the normal review flow
-depends on either, and the UI never stops to ask for them. The most it does is a small offer
-beside a best-match result, where a precise answer could be had in one click.
+An attached index and a live language server are future options. The proposed UI would
+offer a more precise answer beside a best match when the tools are already available.
 
 ## Keeping it true
 
-- The test for every milestone is run on a clean machine image with no toolchains installed.
+- `make acceptance` builds a temporary installation from source, then limits the runtime
+  PATH to the installed commands and a test directory with Git and stand-ins for external
+  programs. It uses a fresh home and disposable client configurations.
 - A change that adds a required setting, a required install or a first-run question is treated as a
   regression.
-- The built-in parser tier is measured per language (see
-  [code-intelligence.md](code-intelligence.md#measuring-it)), because "works out of the box" only
-  counts if what works is good enough to rely on.
+- The [navigation measurements](measurements.md#navigation) report the sample tested.
+  The [per-language accuracy targets](code-intelligence.md#measuring-it) remain proposals.

@@ -1,7 +1,9 @@
 # Review Master
 
-Review Master is being built. The documents under `docs/` are the design and the source of truth
-for behaviour. Start with `docs/overview.md`. The project covers reviewing and exploring code.
+Review Master is a local application for code review and exploration. Start with
+`docs/overview.md`. The documents under `docs/` are the source of truth for behaviour.
+`docs/roadmap.md` distinguishes current features from future work. The MVP acceptance
+flow is in `desktop/acceptance.mjs` and results are in `docs/measurements.md`.
 Standalone questions, decisions, plans and other review types are out of scope for now (D34).
 
 ## Building it
@@ -18,8 +20,8 @@ Standalone questions, decisions, plans and other review types are out of scope f
   document.
 - Behaviour comes with tests, and the checks named in the issue pass before a pull request is
   opened. Measurements that an issue asks for go in the pull request as numbers.
-- Nothing may need a compiler, a language server or another toolchain at run time. See
-  `docs/zero-setup.md`.
+- The installed app uses Git 2.36 or newer for repositories. Keep compilers, language
+  servers and project toolchains out of the runtime requirements. See `docs/zero-setup.md`.
 - Keep machine names, user names and home directory paths out of commits, issues and pull
   requests.
 
@@ -45,7 +47,7 @@ own client, is in real use. So nothing from this project may touch the real envi
 - Leave a shared compiler cache server alone. For an isolated build, set `RUSTC_WRAPPER=` (empty).
 - Before and after a round of work, check that the real agent client configuration files have no
   entry for this tool, that no `rvw` process is running, that nothing listens on 4810, and that
-  the keyring has no entry for the service `review-master`.
+  the isolated runs had no access to the real keyring. Check isolation without querying it.
 
 ## How a pull request gets merged
 
@@ -66,32 +68,40 @@ own client, is in real use. So nothing from this project may touch the real envi
 
 ## Development
 
-Images are stored in Git LFS. To work with the mockups or other image assets, run
+Images are stored in Git LFS. Before packaging the desktop icon or working with mockups, run
 `git lfs install --local` and `git lfs pull` in the checkout. Keep the image patterns
 in `.gitattributes` and enable LFS in any CI checkout that uses those files.
 
-Run these commands at the repository root on Linux or macOS. Use GNU Make, rustup and
-Node 22.12+ with npm. `rust-toolchain.toml` pins Rust 1.95.0 with rustfmt and Clippy. Make
-installs the locked client dependencies and rebuilds changed assets before Cargo embeds them.
+Run these commands at the repository root on Linux or macOS. Use Git 2.36+, GNU Make,
+a C/C++ toolchain, rustup and Node 22.12+ with npm. `rust-toolchain.toml` pins Rust 1.95.0
+with rustfmt and Clippy. Make installs the locked client dependencies and rebuilds changed
+assets before Cargo embeds them.
 Run `make client` before using Cargo or rust-analyzer directly, including after client edits.
 
 | Command | Result |
 | --- | --- |
-| `make build` | Builds the release workspace. Copy just `target/release/rvw` to run it. |
-| `make test` | Runs all workspace tests, including a CLI smoke test with a temporary home and empty PATH. |
+| `make build` | Builds the release workspace. `target/release/rvw` includes the browser client. |
+| `make test` | Runs the client and Rust workspace tests, including a CLI smoke test with a temporary home and empty PATH. |
 | `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints and TypeScript types. Warnings fail the checks. |
-| `make notices` | Generates `THIRD-PARTY-NOTICES.txt` for host Rust dependencies and production npm packages. |
+| `make notices` | Generates `THIRD-PARTY-NOTICES.txt` with Rust, native library, grammar, query, JavaScript and runtime notices. |
+| `make desktop-install` | Installs the packaged Electron app and a relative command link under `PREFIX`. Use a temporary prefix during development. |
+| `make desktop-test` | Tests packaging, browser and desktop workflows in temporary profiles. |
+| `make acceptance` | Builds a temporary installation, exercises the issue #1 workflow from a fresh home and checks the measurement report. |
 
-CI runs all four commands on Linux and macOS. Keep both lockfiles in version control.
+CI runs build, test, lint, notices, desktop tests and acceptance on Linux and macOS.
+Keep the Cargo, client and desktop lockfiles in version control. The desktop tests use
+Chrome and Electron. Linux needs Xvfb, xauth, xprop and working Chromium sandbox support.
+The acceptance script runs `make desktop-install` itself and limits the application's
+runtime PATH to the test directory containing Git and the fake openers, plus the installed
+command directory. It checks the report without rerunning the benchmarks.
 
-Run `target/release/rvw serve` in the foreground and open `http://127.0.0.1:4810/`. Bare
-`target/release/rvw` starts the daemon in the background. Help and version work offline.
-Use `target/release/rvw stop` to stop either kind. Running the rebuilt binary replaces an
-older daemon or a different build of the same version. A newer daemon stays up. Set
-`RVW_PORT` to change the port, for example `RVW_PORT=4811 target/release/rvw serve`.
-There is one daemon per data directory. Tests use temporary homes and OS-assigned ports
-(`RVW_PORT=0`), so other checkouts and a running daemon can share the machine.
-Detached stderr goes to `daemon.log` in the data directory (1 MiB limit).
+Use only the isolated environment described above. With `RVW_PORT=0`, the daemon binds
+an OS-assigned port. Use the origin it reports. A saved `server.port` takes precedence
+at startup. `target/release/rvw serve` runs in the foreground. Commands start a daemon
+on demand and reuse the running daemon's origin. The data directory selects the daemon.
+A newer build can replace it, as can a different executable with the same version.
+`target/release/rvw stop` stops it. Detached stderr goes to `daemon.log` in the data
+directory (1 MiB limit).
 
 A GET never changes state. Keep all HTTP routes behind the shared loopback request checks.
 
@@ -99,7 +109,8 @@ The Cargo workspace is rooted here. `crates/rvw` owns command dispatch, per-user
 daemon startup. `crates/server` owns the loopback HTTP service and embeds `client/dist`.
 `crates/core` (`rvw-core`) is for the review model and store, `crates/git` for repository reads and
 snapshots, and `crates/intelligence` for parsing and navigation. The TypeScript and SolidJS
-client starts at `client/src/index.tsx`. For client-only work, `npm --prefix client run dev`
+client starts at `client/src/index.tsx`. The code renderer is in `client/src/viewer/`.
+`desktop/` holds the Electron shell and end-to-end tests. For client-only work, `npm --prefix client run dev`
 starts Vite after the first build.
 
 ## The design

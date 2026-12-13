@@ -2,13 +2,17 @@ import { execFileSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 const mac = process.platform === "darwin";
 const prefix = resolve(process.argv[2] || "desktop/dist");
@@ -16,6 +20,27 @@ const runtime = "desktop/node_modules/electron/dist";
 const bundle = join(prefix, mac ? "Review Master.app" : "lib/review-master");
 const resources = join(bundle, mac ? "Contents/Resources" : "resources");
 const copy = (from, to) => cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+
+// Keep the command and the app on the same build. Check for a conflicting
+// command before replacing an existing bundle, including a dangling link.
+const bin = join(prefix, "bin");
+const command = join(bin, "rvw");
+// Relative links start in the physical directory. Either bin or lib can
+// itself be a link. The bundle may not exist yet, so resolve its parent.
+const parent = dirname(bundle);
+mkdirSync(bin, { recursive: true });
+mkdirSync(parent, { recursive: true });
+const installed = join(realpathSync(parent), relative(parent, resources), "rvw");
+const target = relative(realpathSync(bin), installed);
+const previousCommand = lstatSync(command, { throwIfNoEntry: false });
+if (previousCommand && (!previousCommand.isSymbolicLink() || readlinkSync(command) !== target)) {
+  throw Error(`Another command already exists at ${command}`);
+}
+
+const icon = readFileSync("desktop/review-master.png");
+if (!icon.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) {
+  throw Error("Install Git LFS and run git lfs pull before packaging the desktop app.");
+}
 
 if (existsSync(bundle)) {
   const previous = JSON.parse(readFileSync(join(resources, "app/package.json"), "utf8"));
@@ -33,7 +58,6 @@ if (mac) {
   copy(join(runtime, "LICENSE"), join(resources, "electron-LICENSE"));
   copy(join(runtime, "LICENSES.chromium.html"), join(resources, "LICENSES.chromium.html"));
   // A single ic08 entry carries the original 256px PNG.
-  const icon = readFileSync("desktop/review-master.png");
   const header = Buffer.alloc(16);
   header.write("icns");
   header.writeUInt32BE(16 + icon.length, 4);
@@ -74,3 +98,4 @@ Terminal=false
 `,
   );
 }
+if (!previousCommand) symlinkSync(target, command);

@@ -1,8 +1,36 @@
 # Roadmap
 
-GitHub issue #1 tracks the MVP. It brings the first three milestones together
-and measures the choices in the working product. The spike descriptions below record the
-questions those measurements should answer.
+## Current release
+
+The MVP combines the daily review and exploration workflows from M1, M2 and M3.
+[Issue #1](https://github.com/JosephWest2/review_master/issues/1) defines the acceptance
+flow. Run `make acceptance` from the repository root. It installs to a temporary prefix
+and runs the workflow in the installed desktop app. See [measurements](measurements.md)
+for timings and known limits on the two repository sizes.
+
+- **Review.** Submit a snapshot or comparison from a coding agent or the command line.
+  Read the author's sections, check off ranges, post plain comments, publish held
+  feedback and respond using the choices for that revision. A new revision carries
+  applicable check-offs and threads forward. The gate checks the reviewed tree.
+- **Explore.** Open a repository or plain directory, search, follow names, peek and
+  list uses. Point at a resolved name to read its documentation. Git repositories
+  also support comparisons. Add an item to start a reading
+  list without a review. Standalone comments belong to the repository. Agents can
+  show locations, guide a tour and annotate ranges.
+- **Run locally.** The desktop app and browser share the same client and daemon.
+  The local build includes its grammars. Parser-based navigation can return a ranked list
+  or no result. It cannot prove every binding or resolve every external symbol.
+- **Keep snapshots.** A review pins existing commits under `refs/review-master/`,
+  including the checkout's `HEAD` when submitting a working tree that has one. The
+  daemon keeps captured changes and non-ignored untracked files in its own store,
+  subject to [reader limits](code-intelligence.md#reader-limits-proposed). It creates
+  no Git commit for those files. See [what is compared](review-model.md#what-is-compared).
+
+Open work includes commenting on rendered Markdown, more precise navigation, the
+built-in assistant, voice, signed distribution and automatic updates.
+
+The diagram records the original plan. The MVP skipped the four preliminary spikes
+and measured the working application directly.
 
 ```mermaid
 flowchart LR
@@ -24,8 +52,8 @@ roadmap. The project covers code review and exploration for now
 
 ## Spikes
 
-These were originally proposed as throwaway spikes. The MVP uses the same questions
-to guide measurements of the implementation.
+The questions, methods and decision criteria below are historical proposals. For the
+tests actually run and their results, see [measurements](measurements.md).
 
 ### Spike 1: navigation without a language server
 
@@ -61,8 +89,8 @@ index or reusable build state on disk, and how long each indexer takes on a buil
 **Not run as a comparison.** The owner decided both questions on 2026-12-12: the custom renderer
 ([D2](decisions.md#d2-code-viewer)) inside an Electron shell
 ([D1](decisions.md#d1-application-shell)). What follows stays as the list of what the renderer has
-to do and how it is measured, in Electron's Chromium and in the browsers a second machine would
-use. The CodeMirror variant is built only if the renderer misses the budgets.
+to do and how it is measured in Electron and a local browser. The MVP measures the
+chosen renderer directly.
 
 **Question.** Can a web client meet the open, scroll and cold-link budgets, and which viewer
 approach does it best?
@@ -84,7 +112,7 @@ moving the pointer across code, on files of 500, 5,000 and 20,000 lines, in Chro
 WebKitGTK, and in Safari on macOS. Try each with a screen reader and with the keyboard alone, and note what is missing
 ([D15](decisions.md#d15-pointing-not-a-cursor)).
 
-**Decides.** [D2](decisions.md#d2-code-viewer), and gives the first evidence for
+**Original purpose.** Inform [D2](decisions.md#d2-code-viewer) and
 [D1](decisions.md#d1-application-shell).
 
 ### Spike 3: MCP client behaviour
@@ -127,8 +155,10 @@ against the cases written out in
 
 ## Milestones
 
-Every milestone is tested on a clean machine with no compilers, language servers or toolchains
-installed. See [zero-setup.md](zero-setup.md#keeping-it-true).
+M1 through M3 record the original targets. Some items, including desktop notifications
+and a fully rebindable keymap, remain future work. M5 and M6 are proposals for later
+releases. The installed application must work without project toolchains or language
+servers on its PATH. See [zero-setup.md](zero-setup.md#keeping-it-true).
 
 ### M1: read a change
 
@@ -174,7 +204,7 @@ tool.
 - The parser tier: definitions, implementations, references, peek, jump history, the ambiguity list.
 - Background indexing of the whole snapshot.
 - Search in the file, search in all files, and the symbols list.
-- Targets in rendered Markdown, so comments can be made on a rendered document.
+- Later work includes commenting on rendered Markdown. Use source view to comment today.
 - The viewer tools over MCP: `get_context`, `show` and `annotate`, with location lists, tours and
   annotations in the UI. No model runs inside Review Master for this, so asking an agent you
   already use to show you around works a milestone before the built-in assistant exists.
@@ -183,11 +213,12 @@ tool.
 - The comment blurb on `c`. Plain comments in threads with anchors and claims. `wait_for_feedback`,
   `reply_to_thread`, `list_reviews`.
 - Changes-only and split views, the file finder, the command palette.
-- The remaining view commands: the whitespace, fold and wrap toggles, go to a line, and the
-  signature shown when the pointer rests on a name.
+- View commands for whitespace, folding, wrapping and jumping to a line.
+  Pointing at a resolved name shows its signature and documentation immediately
+  by default. See [D35](decisions.md#d35-documentation-beside-the-code).
 - The keymap, with every action a named, rebindable command, and its defaults tested in each
   browser and on each platform.
-- The settings page.
+- Settings notices and undo. The complete settings page remains future work.
 
 **Done when** the owner leaves comments on a non-blocking review and an agent picks them up and
 replies without the owner pasting anything into chat. And when the owner, talking to an agent in
@@ -242,31 +273,29 @@ reading it in an editor.
 
 ## Open questions
 
-These do not block the spikes. Each needs an answer before the milestone named.
+The current defaults below describe the implementation. The linked decisions record
+which details still need the owner’s input.
 
 | Question | Needed by |
 | --- | --- |
-| **Comments while exploring.** The proposal is that a comment made outside any review belongs to the repository, and agents pick it up from the repository's open threads ([D22](decisions.md#d22-exploring-and-reviewing-are-one-system)). Is that wanted? Until it is answered, `c` has nowhere to send a comment when there is no review. | M2 |
 | **Changing code from inside.** Asking an agent for a change from the viewer and reading the result as a diff is under consideration ([D14](decisions.md#d14-changing-code-from-inside-review-master)). Is it wanted? | After M5 |
 | **Where `q` goes.** The built-in assistant is a requirement ([D16](decisions.md#d16-who-answers-a-question)). Should a question blurb in a review also offer the agent that submitted the change? | M5 |
-| **Plain click.** Should a plain click on a name go to its definition, as a link does, or only `Ctrl`-click and `g`? ([D15](decisions.md#d15-pointing-not-a-cursor)) | M2 |
-| **Without a pointer.** Is a target set by a jump and moved with the arrow keys enough for keyboard-only use, or is it a cursor coming back by another door? Screen-reader use is unsolved and needs its own design. ([D15](decisions.md#d15-pointing-not-a-cursor)) | Spike 2 |
-| **Pinning commits, and where uncommitted snapshots are kept.** Refs under `refs/review-master/` are the proposal. The alternative is copying objects into a store the daemon owns, which writes nothing to the repository but duplicates data. The outside review of 2026-12-11 recommends the daemon's own store for snapshots of uncommitted work at least: such a snapshot can hold an untracked secrets file, history now keeps it with no time limit ([D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)), and `git push --mirror` sends every ref, these included. What a snapshot does with symbolic links, sparse checkouts, file modes, staged against unstaged changes and line-ending conversion is not defined either. | M1 |
-| **The size of the first milestone.** The outside review found M1 and spike 1 too broad, and suggests one thin review from end to end first, with language breadth, uncommitted snapshots, automatic use of a found index and packaging staged behind what the spikes measure. The first-class language list for the release would not change. Is M1 to be cut down? | Before M1 |
+| **Plain click.** The viewer follows a name with `g`, Ctrl-click or Command-click on macOS. Should a plain click follow it too? ([D15](decisions.md#d15-pointing-not-a-cursor)) | Viewer |
+| **Without a pointer.** Arrow keys move the target. [Screen-reader checks](measurements.md#desktop-and-browser) covered focus, line numbers and change descriptions. Is a separate reading mode needed for off-screen rows and conflicting shortcuts? ([D15](decisions.md#d15-pointing-not-a-cursor)) | Viewer |
 | **Claude Code's terms and the lock-down.** Running the assistant through Claude Code removes provider keys from the client's environment. The terms, as the outside review read them, say a product must not restrict the client's ways of signing in. Whether the two can both hold decides whether that connection is offered ([D10](decisions.md#d10-assistant-runtime)). | M5 |
-| **Other machines.** The first version is for one machine: agents elsewhere cannot reach a loopback daemon, and its links mean nothing on another computer. To keep that door open, every URL is built from one configurable base address and agents and browsers have separate credentials. Is remote review, or review of cloud agents' work, wanted soon enough to design now? | M1, for the answer; M6, for the work |
-| **Language list.** Which languages are first class in the first release? The list is Rust, TypeScript and JavaScript, Python, Go, C and C++, Java, C# and PHP. The owner added C# and PHP on 2026-12-11. Are any others wanted? | Spike 1 |
+| **Other machines.** The daemon and its links use loopback. Is remote review, or review of cloud agents’ work, wanted soon enough to design now? | M6 |
+| **Language list.** The [navigation sample](measurements.md#navigation) covers ten languages. Which others should be evaluated against the [proposed accuracy targets](code-intelligence.md#measuring-it)? | Navigation |
 | **Retention.** A history entry keeps its pinned commits for as long as it exists, and by default nothing is removed ([D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)). Is a default age limit wanted? | M3 |
 | **Assistant history.** Are conversations kept with the review, and for how long? | M5 |
 | **Voice scope.** Dictation is planned. Is reading answers aloud wanted too? | M5 |
 | **A hosting service.** Reading a pull request into a review is wanted ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)). Should a review be able to mirror its threads to a pull request, and should approvals be exportable for hosted CI? | After M6 |
-| **Several reviewers.** The model assumes one human. Is that permanent? | M7 |
-| **Exploring.** Is an exploration ever resolved? ([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)) | Exploring |
+| **Several reviewers.** The model assumes one human. Is that permanent? | Later |
+| **Exploring.** Only reviews appear under *Resolved* today. Should an exploration ever be resolved? ([D25](decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)) | Exploring |
 | **The owner's items.** An item the owner added stays until the owner removes it ([D33](decisions.md#d33-an-item-the-owner-added-is-the-owners)), which is built and still proposed. May an agent rewrite the note on one? | The web client |
-| **Details of the file filters.** Are the four filters combined with AND, is a path matched from the root, is Contains plain text, and what is its scope? ([D30](decisions.md#d30-four-file-filters-in-the-explorer)) | Exploring |
-| **Details of the pickers.** Does search in a picker also find tags and commit ids, does the first picker's menu have None, and how is uncommitted work named in a list of branches? ([D29](decisions.md#d29-a-compact-comparison-control-that-agents-can-set)) | Exploring |
-| **The summary box.** Is it open the first time a review is viewed? ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)) | The web client |
-| **Keys and words still proposed.** `Shift-q`, `Shift-e` and `i`; the word "vs" in the comparison control; the names of the `assistant.inline` settings. | Commenting |
-| **A pull request as a review.** Is there an `rvw pr` command, is anything written back to the pull request, are its existing comments shown, and is it part of the MVP? ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)) It is planned for after the MVP. | After the MVP |
+| **File filters.** Keep the current defaults? Active filters apply together. Include and Exclude match regular expressions against root-relative paths, including either name of a rename. Contains searches literal text in the *At* snapshot, ignoring case. Changed only needs a comparison. ([D30](decisions.md#d30-four-file-filters-in-the-explorer)) | Exploring |
+| **Pickers.** Keep the current defaults? Both show *Working tree* and local branches. Type to find a tag or enter a commit id or `HEAD~1`. Only *Compare with* offers *None*. ([D29](decisions.md#d29-a-compact-comparison-control-that-agents-can-set)) | Exploring |
+| **The summary box.** It starts closed. Should it open on the first visit? ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)) | The web client |
+| **Keys and wording.** Keep `Shift-e` for filters, `i` for the summary and “vs” between pickers? `Shift-q` and the `assistant.inline` names belong to the proposed assistant. | Viewer and M5 |
+| **A pull request as a review.** Should there be an `rvw pr` command, should it show existing comments and should it write anything back? ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)) It is planned for after the MVP. | After the MVP |
 | **Processes running as you.** A process running as the same user can act as the owner, which is a stated limit with a record kept ([overview.md](overview.md#security)). Is stating it enough? | Acceptance |
-| **Details of the desktop shell.** The shell is decided ([D1](decisions.md#d1-application-shell)); how it pairs, how links reach its window and how it is installed are proposed. | The desktop shell |
+| **Desktop shell.** [D1](decisions.md#d1-application-shell) settles the shell choice. Its [pairing, link handoff and local installation](zero-setup.md#desktop-window) are implemented and still proposed. | The desktop shell |
