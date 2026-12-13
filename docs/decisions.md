@@ -2,7 +2,9 @@
 
 Each entry gives the question, the options, a recommendation and what would change it. An entry
 is **proposed** until the owner agrees, when it becomes **accepted** and the date is recorded
-here. The table gives the state of each.
+here. The table gives the state of each. References to spikes record the original study
+plans. The MVP went straight to implementation. The [measurement report](measurements.md)
+describes the tests that ran and the limits of their results.
 
 | # | Decision | Status |
 | --- | --- | --- |
@@ -48,14 +50,15 @@ here. The table gives the state of each.
 
 | Option | For | Against |
 | --- | --- | --- |
-| **Web client served by the daemon**, opened in a browser tab or an app-mode window | Nothing to package. Works from a second machine. Fast to build and to change. | No native menus or global shortcuts. Some keys belong to the browser unless it runs in an app-mode window. |
+| **Web client served by the daemon**, opened in a browser tab or an app-mode window | Nothing to package. The same client runs in a local browser. Fast to build and to change. | No native menus or global shortcuts. Some keys belong to the browser unless it runs in an app-mode window. |
 | **Electron** | The same engine everywhere, so one set of performance numbers. Full control of the window and keys. | Largest install and memory. A second runtime (Node) to keep secure and updated. |
 | **Tauri** | Small. The host process is Rust. | Uses the system webview. On Linux that is WebKitGTK, which is slower than Chromium and has driver-specific rendering problems. Behaviour differs per platform. |
 | **Native Rust GUI** (GPUI or similar) | Best frame times and memory. One language. | The code viewer, text selection, comment UI and accessibility are all built by hand. Pre-1.0 frameworks. No access from another machine. |
 
 **Decision (the owner, 2026-12-12).** Electron, with the web client inside it, and it is part of
 the MVP. The daemon still serves the web client, and the shell is a thin window around it, so the
-same client also opens in a browser, which is how a second machine reaches it.
+same client also opens in a paired browser on the machine running the daemon. A second
+machine would need a separate way to reach it.
 
 **Why not a browser window.** The owner's reasons, from daily use of web apps in app-mode windows:
 
@@ -156,9 +159,10 @@ covers one snapshot, and may run code from the change under review.
 **Why not only the parser.** It has no types, so some lookups are ambiguous. A tool that sometimes
 jumps to the wrong place without saying so would not be trusted.
 
-**What would change it.** Spike 1 measures the parser tier against a language server on real diffs.
-If a language misses the bar, the attached index becomes the recommended setup for it. If most
-languages miss it, the tiers are reordered: attached index first, parser as the fallback.
+**What would change it.** The [MVP measurements](measurements.md#navigation) cover
+hand-checked examples in ten languages. The sample is too small for a first-class claim.
+A larger comparison with a language server on real diffs could justify recommending an
+attached index for a language that misses the bar.
 
 ## D4: Enforcing a blocking review
 
@@ -251,16 +255,15 @@ transport and the version, and the sources do not agree. As reported by an outsi
 2026-12-11, and not checked again here: Claude Code's documentation gives 60 seconds for an HTTP
 server to begin its response, and an idle limit of 30 minutes for stdio and five minutes for
 network transports. Codex CLI 0.177.3 sets 300 seconds in its source, while its published guide
-says 60. So the wait length is not a number in these documents. Spike 3 measures it for each
-client, transport and version, and the daemon keeps the results as a table. Stdio stays the
-default transport. [mcp-api.md](mcp-api.md#what-waiting-costs) lists what keeps the cost down.
+says 60. The MVP uses stdio and limits a wait with `server.wait_ms` (45 seconds by
+default). [The waiting protocol](mcp-api.md#what-waiting-costs) describes retries.
 
 **Alternatives to measure.** A background `rvw wait` command that exits when there is feedback, for
 clients with background tasks. The tasks extension in newer MCP revisions, where clients support it.
 Either could become the default for long waits.
 
-**Spike 3 decides** the wait length per client and transport, and the default mechanism, by
-measuring tokens per hour of waiting.
+Before choosing different defaults per client and transport, measure tokens per hour of
+waiting and time to deliver feedback on each.
 
 ## D7: Where highlighting happens
 
@@ -577,8 +580,8 @@ are. Removing it removes the step between seeing something and acting on it.
 
 | Point | State |
 | --- | --- |
-| **Use without a pointer.** A jump or a search sets the target, and the arrow keys then move it by line and by name. That reaches any line or name, more slowly than an editor's cursor would. | Proposed. Tried in spike 2. |
-| **Screen readers.** Not solved. Rows off screen are not in the page, there is no caret to follow, and single-letter keys collide with a reader's own. A plain-text reading mode is the likely answer and is not designed. | Open. |
+| **Use without a pointer.** A jump or a search sets the target. The arrow keys move it by line and by name. | Implemented. |
+| **Screen readers.** The viewer exposes a focusable list and announces the active row. Single-letter keys can conflict with a screen reader in browse mode. | Orca on Linux checked. Other readers and a plain-text mode remain open. |
 | **Platform keys.** `Ctrl`-click is the context menu on macOS, `Ctrl-Space` switches input sources or methods on some systems, and some browsers keep `Ctrl-Shift-p`. | Defaults are settled per platform and browser by testing. The palette has a plain letter and a button. |
 | **Plain click to follow a name.** Fastest, but it competes with double-click and drag selection and makes accidental jumps. | Open. `Ctrl`-click and `g` by default, plain click as a setting to try. |
 | **Touch screens.** There is no hover on a touch screen. | Out of scope. This is a desktop tool. |

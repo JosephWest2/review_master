@@ -1,0 +1,477 @@
+// The MVP walkthrough in issue #1. Run with make acceptance.
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { flags, installation } from "./installation.mjs";
+import { point } from "./navigation.mjs";
+
+const computeDoc = "Adds the configured offset to the value.";
+
+function sample(repo, env) {
+  mkdirSync(join(repo, "samples"), { recursive: true });
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=Example", "-c", "user.email=test@example.invalid", ...args],
+      { cwd: repo, env, encoding: "utf8" },
+    ).trim();
+  const put = (path, body) => writeFileSync(join(repo, path), body);
+  const commit = (offset) => {
+    put(
+      "lib.ts",
+      `/** ${computeDoc} */\nexport function compute(value: number) {\n  return value + ${offset};\n}\n`,
+    );
+    git("add", ".");
+    git("commit", "-qm", `Offset by ${offset}`);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main");
+  const base = commit(1);
+  put("main.ts", 'import * as math from "./lib";\nexport const total = math.compute(10);\n');
+  put("audit.ts", "export const logTotals = true;\n");
+  put("example.ts", "export const expected = 13;\n");
+  for (let i = 1; i <= 16; i++) put(`samples/${i}.ts`, `export const input = ${i};\n`);
+  const head = commit(2);
+  assert.equal(git("diff", "--name-only", base, head).split("\n").length, 20);
+  return { repo, base, head, commit };
+}
+
+function clients(root, env, cli, rvw) {
+  // Gemini CLI detection needs an executable. No client should run.
+  writeFileSync(join(root, "gemini"), '#!/bin/sh\n: > "$HOME/launched"\nexit 1\n', {
+    mode: 0o700,
+  });
+  const configs = [
+    join(env.CLAUDE_CONFIG_DIR, ".claude.json"),
+    join(env.GEMINI_CLI_HOME, ".gemini/settings.json"),
+    join(env.HOME, ".gemini/config/mcp_config.json"),
+  ];
+  for (const path of configs) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "{}");
+  }
+  const toml = join(env.CODEX_HOME, "config.toml");
+  writeFileSync(toml, "");
+  assert.equal(cli("install").match(/Added/g)?.length, 4);
+  assert.ok(!existsSync(join(env.HOME, "launched")));
+  const codex = readFileSync(toml, "utf8");
+  assert.match(codex, /\[mcp_servers.review_master\]/);
+  const servers = configs.map((path) => JSON.parse(readFileSync(path)).mcpServers.review_master);
+  assert.ok(codex.includes(servers[0].command) && codex.includes('args = ["mcp"]'));
+  for (const server of servers) {
+    assert.equal(realpathSync(server.command), rvw);
+    assert.deepEqual(server.args, ["mcp"]);
+    assert.equal(server.env.HOME, env.HOME);
+    assert.equal(server.env.RVW_PORT, "0");
+  }
+  return servers[0];
+}
+
+function submitMcp(server, env, submission) {
+  const call = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "submit_review",
+      arguments: submission,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    },
+  };
+  const reply = JSON.parse(
+    execFileSync(server.command, server.args, {
+      env: { ...env, ...server.env },
+      cwd: submission.repo,
+      timeout: 15000,
+      input: `${JSON.stringify(call)}\n`,
+    }),
+  );
+  assert.equal(reply.id, call.id);
+  assert.equal(reply.result?.isError, false, JSON.stringify(reply));
+  return reply.result.structuredContent;
+}
+
+async function comment(page, line, body) {
+  await page.locator(".code .source").filter({ hasText: line }).hover();
+  await page.keyboard.press("c");
+  const box = page.getByRole("textbox", { name: "Comment", exact: true });
+  await box.fill(body);
+  await box.press("Control+Enter");
+  await box.waitFor({ state: "detached" });
+  await page.locator(".code .marker.comment").waitFor();
+}
+
+test("Install, review and explore in one paired desktop window", async (t) => {
+  const { root, env, prefix, executablePath, rvw } = installation();
+  const command = join(prefix, "bin/rvw");
+  const options = { env, cwd: root, encoding: "utf8", timeout: 20000 };
+  const cli = (...args) => execFileSync(command, args, options);
+  const agent = (name, body) =>
+    JSON.parse(
+      execFileSync(command, [name, "--json", "--input", "-"], {
+        ...options,
+        input: JSON.stringify(body),
+      }),
+    );
+  let app;
+  t.after(async () => {
+    try {
+      await app?.close();
+    } finally {
+      try {
+        if (existsSync(command)) cli("stop");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  // 1. Exercise the documented install command, including on a clean checkout.
+  // Only the build has access to the toolchain and its caches.
+  execFileSync(process.env.RVW_TEST_MAKE || "make", ["desktop-install", `PREFIX=${prefix}`], {
+    stdio: "inherit",
+    env: {
+      ...env,
+      RUSTC_WRAPPER: "",
+      RUSTUP_HOME: process.env.RUSTUP_HOME || join(process.env.HOME, ".rustup"),
+      CARGO_HOME: process.env.CARGO_HOME || join(process.env.HOME, ".cargo"),
+      CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS,
+    },
+  });
+  assert.equal(realpathSync(command), rvw);
+  const { _electron } = await import("playwright-core");
+  const git = execFileSync("/bin/sh", ["-c", "command -v git"], { env, encoding: "utf8" }).trim();
+  symlinkSync(git, join(root, "git"));
+  env.PATH = `${root}:${prefix}/bin`;
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.RVW_SESSION = "author";
+  const server = clients(root, env, cli, rvw);
+  app = await _electron.launch({
+    executablePath,
+    args: flags,
+    env,
+    chromiumSandbox: true,
+    timeout: 20000,
+  });
+  const page = await app.firstWindow({ timeout: 15000 });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const find = (selector) => page.locator(selector);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await find(".launcher").waitFor();
+  assert.equal(app.windows().length, 1);
+  assert.equal(JSON.parse(cli("sessions")).length, 1);
+  assert.ok((await app.evaluate(({ app }) => app.getPath("userData"))).startsWith(root));
+
+  // 2–3. A retry with the same session and key must return the very same receipt.
+  const { repo, base, head, commit } = sample(join(root, "review"), env);
+  options.cwd = repo;
+  const items = [
+    { id: "call", path: "main.ts", section: "Value → total" },
+    {
+      id: "offset",
+      path: "lib.ts",
+      lines: [[3, 3]],
+      section: "Value → total",
+      note: "Check the **offset**.\n\nCompare with the sample.",
+    },
+    { id: "expected", path: "example.ts", section: "A worked example" },
+  ];
+  const submission = {
+    repo,
+    base,
+    head,
+    items,
+    mode: "blocking",
+    key: "offset",
+    title: "Update the total",
+    options: [
+      { id: "adjust", label: "Request changes", go_ahead: false },
+      { id: "ready", label: "Approve", go_ahead: true },
+    ],
+  };
+  const receipt = agent("submit", submission);
+  const { review_id } = receipt;
+  assert.match(review_id, /^rv_[a-f0-9]+$/);
+  assert.equal(receipt.stats.files, 20);
+  assert.equal(receipt.url, `${new URL(page.url()).origin}/r/${review_id}`);
+  assert.deepEqual(
+    receipt.items.map((item) => item.url),
+    items.map((item) => `${receipt.url}/${item.id}`),
+  );
+  assert.ok(
+    receipt.warnings.some((w) => w.code === "unlisted_changes" && w.paths.includes("audit.ts")),
+  );
+  assert.deepEqual(submitMcp(server, env, submission), receipt);
+
+  // 4. Hand the actual item link to a second launch and read in the original window.
+  const link = receipt.items.find((i) => i.id === "offset").url;
+  await promisify(execFile)(executablePath, [...flags, link], options);
+  await page.waitForURL(link);
+  await find('.reading .item.current[data-item="offset"]').waitFor();
+  assert.deepEqual(await find(".reading h3").allTextContents(), [
+    "Value → total",
+    "A worked example",
+  ]);
+  assert.deepEqual(
+    await find(".itemLink .cut:first-child").allTextContents(),
+    items.map((i) => i.path),
+  );
+  await find('.file.current[data-path="lib.ts"] [aria-label="On reading list"]').waitFor();
+  const omitted = find('.file[data-path="audit.ts"][data-status=Added]');
+  await omitted.waitFor();
+  assert.equal(await omitted.locator('[aria-label="On reading list"]').count(), 0);
+  await button("Expand").click();
+  await find(".note.expanded").getByText("Compare with the sample.").waitFor();
+  await button("Collapse").click();
+  const line = "  return value + 2;";
+  for (const layout of ["Unified", "Split", "Unified"]) {
+    await button(layout).click();
+    const code = find(layout === "Split" ? ".code.split" : ".code:not(.split)");
+    await code.locator(".base .source").filter({ hasText: "return value + 1;" }).waitFor();
+    await code
+      .locator(".head.range .source")
+      .filter({ hasText: line.trim() })
+      .locator(".t-keyword")
+      .waitFor();
+  }
+  const item = (id) => find(`.reading [data-item="${id}"]`);
+  const check = (id) => item(id).getByRole("checkbox").click();
+  const progress = (n) =>
+    find(".reading .progress").getByText(`${n} of 3 read`, { exact: true }).waitFor();
+  await check("offset");
+  await progress(1);
+  await button("Hide read items").click();
+  await item("offset").waitFor({ state: "detached" });
+  await item("call").waitFor();
+  await button("Show read items").click();
+  await item("offset").locator("input:checked").waitFor();
+
+  // 5. Read the plain comment from the feedback stream and reply to that thread.
+  const question = "Should the offset be three?";
+  const [wait] = await Promise.all([
+    promisify(execFile)(command, ["wait", review_id, "--json"], options),
+    comment(page, line.trim(), question),
+  ]);
+  const feedback = JSON.parse(wait.stdout);
+  const thread = feedback.events.find((e) => e.type === "thread.created").thread;
+  assert.equal(thread.comments[0].body, question);
+  assert.ok(!("intent" in thread) && !("intent" in thread.comments[0]));
+  const { data, quote } = thread.anchor;
+  assert.deepEqual([data.path, data.side, data.lines, quote], ["lib.ts", "head", [3, 3], line]);
+  await find(".code .marker.comment").click();
+  const opened = await page.evaluate(() => performance.timeOrigin);
+  const reply = "Yes, I will update it.";
+  agent("reply", { thread_id: thread.id, body: reply, claim: true });
+  await find(".reply").filter({ hasText: reply }).waitFor();
+  assert.equal(await page.evaluate(() => performance.timeOrigin), opened);
+  await page.keyboard.press("Escape");
+
+  // 6. A held response can be withdrawn without the author ever seeing it.
+  const gate = (commit, allowed) => {
+    const result = spawnSync(command, ["gate", commit, "--json"], options);
+    assert.equal(result.status, allowed ? 0 : 1, result.stderr);
+    assert.equal(JSON.parse(result.stdout).allowed, allowed);
+  };
+  const respond = async (label, note) => {
+    await find(".top .answer").filter({ hasText: label }).click();
+    await find("dialog textarea").fill(note);
+    await button("Send response").click();
+  };
+  const delivered = (cursor, revision, id, note) => {
+    const result = agent("wait", { reviews: [review_id], until: "response", cursor });
+    assert.equal(result.events.length, 1);
+    const [event] = result.events;
+    assert.equal(event.type, "response.set");
+    assert.deepEqual([event.revision, event.option.id, event.note], [revision, id, note]);
+    return result.cursor;
+  };
+  await check("call");
+  await progress(2);
+  await check("expected");
+  await progress(3);
+  await respond("Request changes", "Withdraw this request.");
+  await find(".top .hold button").click();
+  await find(".top .answer").first().waitFor();
+  assert.equal(agent("status", { review_id }).review.status, "pending");
+  // Keep both real deliveries short on CI. The first undo used the full default.
+  cli("config", "set", "review.undo_ms=1500");
+  await respond("Request changes", "Fix the offset.");
+  const cursor = delivered(feedback.cursor, 1, "adjust", "Fix the offset.");
+  gate(head, false);
+  await find(".top .response").filter({ hasText: "Request changes" }).waitFor();
+
+  const revisedHead = commit(3);
+  const revised = agent("revise", {
+    review_id,
+    head: revisedHead,
+    items,
+    notes: "Fixed the offset.",
+  });
+  assert.equal(revised.revision, 2);
+  assert.deepEqual(revised.carried.sort(), ["call", "expected"]);
+  await find(".top .link").filter({ hasText: "Open newer revision 2" }).click();
+  const source = (text) => find(".code .source").filter({ hasText: text });
+  await source("return value + 3;").waitFor();
+  await progress(2);
+  assert.equal(await item("offset").getByRole("checkbox").isChecked(), false);
+  for (const id of revised.carried) assert.ok(await item(id).getByRole("checkbox").isChecked());
+  gate(revisedHead, false);
+  await check("offset");
+  await progress(3);
+  await respond("Approve", "Ready.");
+  delivered(cursor, 2, "ready", "Ready.");
+  gate(revisedHead, true);
+  await find(".top .response").filter({ hasText: "Approve" }).waitFor();
+
+  // 7. Reopen the resolved entry and inspect the earlier code and check-offs.
+  await button("Launcher").click();
+  await find(".queue").getByText("No pending reviews").waitFor();
+  await find(".resolved").filter({ hasText: "Resolved · 1" }).click();
+  await find(".entry button").filter({ hasText: submission.title }).click();
+  await page.getByLabel("Revision", { exact: true }).selectOption("1");
+  await item("offset").locator(".itemLink").click();
+  await source(line.trim()).waitFor();
+  await progress(3);
+  await find(".code .marker.comment").click();
+  await find(".blurb").getByText(question).waitFor();
+  await page.keyboard.press("Escape");
+
+  // 8. Use a second repository that has never been submitted for review.
+  const other = sample(join(root, "explore"), env);
+  options.cwd = other.repo;
+  assert.match(cli("."), /window/);
+  await page.waitForURL((url) => url.hash.startsWith("#explore="));
+  await find('.file[data-path="main.ts"]').click();
+  await source("math.compute").locator(".t-keyword").first().waitFor();
+  assert.equal(await button("Summary").count(), 0);
+  await point(page, "math.compute", "compute");
+  const doc = find(".signature .documentation");
+  await doc.waitFor();
+  assert.equal(await doc.textContent(), computeDoc);
+  await page.keyboard.press("g");
+  await find('.code[aria-label="lib.ts"] .row.active')
+    .filter({ hasText: "function compute" })
+    .waitFor();
+  await page.keyboard.press("Control+Shift+f");
+  await page.getByLabel("Search in all files", { exact: true }).fill("logTotals");
+  await find(".results button").filter({ hasText: "logTotals" }).waitFor();
+  await button("Close locations").click();
+  await button("Compare with").click();
+  const picker = page.getByLabel("Search branches, tags or commits");
+  await picker.fill(other.base);
+  await picker.press("Enter");
+  await source("return value + 1;").waitFor();
+  const body = "Keep this calculation here?";
+  await comment(page, line.trim(), body);
+  const list = agent("list", { repo: other.repo, open_threads: true });
+  assert.deepEqual(list.reviews, []);
+  assert.equal(list.threads.length, 1);
+  const [standalone] = list.threads;
+  assert.ok(!standalone.review);
+  assert.equal(standalone.comments[0].body, body);
+  assert.equal(standalone.original.data.path, "lib.ts");
+  assert.equal(standalone.original.quote, line);
+
+  // 9. Show a list of places in the existing window and follow one.
+  const context = agent("context", { repo: other.repo });
+  const locations = [
+    { path: "lib.ts", lines: [3, 3], quote: line, reason: "The offset" },
+    { path: "main.ts", lines: [2, 2], quote: "math.compute", reason: "The call site" },
+  ];
+  const shown = agent("show", { repo: other.repo, view: context.view, title: "Totals", locations });
+  assert.equal(shown.view, context.view);
+  assert.deepEqual(
+    shown.locations.map((p) => p.status),
+    ["found", "found"],
+  );
+  for (const place of locations) await find(".agentPlace").getByText(place.reason).waitFor();
+  await find(".agentPlace").getByText("The call site").click();
+  await find(".code .range").filter({ hasText: "math.compute" }).waitFor();
+
+  // 10. Check the setting in the daemon on either side of the live notice's Undo.
+  const setting = "viewer.signature_delay_ms";
+  const delay = () => JSON.parse(cli("config", "get", setting)).settings[0].value;
+  const before = delay();
+  assert.equal(before, 0);
+  cli("config", "set", `${setting}=100`);
+  assert.equal(delay(), 100);
+  const notice = find(".messages > div").filter({
+    hasText: /author.*viewer\.signature_delay_ms.*100/,
+  });
+  await notice.getByText("Undo", { exact: true }).click();
+  await find(".messages > div")
+    .filter({ hasText: /browser:.*viewer\.signature_delay_ms/ })
+    .waitFor();
+  assert.equal(delay(), before);
+
+  // Exercise a fresh MCP submission too, after the queue and gate assertions.
+  // Its own retry over the CLI must recover exactly the same receipt.
+  options.cwd = repo;
+  const viaMcp = { ...submission, key: "mcp-first" };
+  const fresh = submitMcp(server, env, viaMcp);
+  assert.notEqual(fresh.review_id, review_id);
+  assert.deepEqual(fresh.stats, receipt.stats);
+  assert.deepEqual(fresh.warnings, receipt.warnings);
+  assert.deepEqual(
+    fresh.items.map((item) => item.url),
+    items.map((item) => `${fresh.url}/${item.id}`),
+  );
+  assert.deepEqual(agent("submit", viaMcp), fresh);
+  assert.equal(app.windows().length, 1);
+  assert.deepEqual(errors, []);
+});
+
+// 11. Measurements use real repositories and are reported separately.
+test("The measurement report covers both repository sizes", () => {
+  const report = readFileSync("docs/measurements.md", "utf8");
+  assert.match(report, /\b5,?000\b/);
+  assert.match(report, /\b50,?000\b/);
+  assert.match(report, /percentile|p95/i);
+  assert.match(report, /\bmiss(?:ed|es)?\b/i);
+  // Check that measurements are present for both repositories. A missed budget
+  // belongs in the report and must not prevent someone from running this test.
+  const rows = report.split("\n").filter((line) => line.startsWith("| "));
+  for (const metric of [
+    "Open link",
+    "Prefetched file",
+    "Cold 5,000-line file",
+    "Rendered Markdown",
+    "Mark in-file matches",
+    "First search result",
+    "Presentation interval",
+    "Pointer movement",
+    "Comment blurb",
+    "MCP location list",
+    "Build index",
+    "Resolve whole file",
+    "Ready jump",
+    "Fetched list, key to presentation",
+    "Submit 20 files",
+  ]) {
+    const row = rows.find((line) => line.startsWith(`| ${metric}`));
+    const samples = row?.match(/\d+(?:\.\d+)? \/ \d+(?:\.\d+)? \/ \d+(?:\.\d+)?/g);
+    assert.equal(
+      samples?.length,
+      2,
+      `Expected median, p95 and maximum for both trees in ${metric}`,
+    );
+  }
+  assert.match(report, /\| Idle daemon RSS \|[^|]+\| [\d.]+ MB \| [\d.]+ MB \|/);
+  assert.match(report, /Initial JavaScript was [\d,]+ bytes/);
+});

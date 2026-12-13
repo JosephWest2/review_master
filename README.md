@@ -1,85 +1,142 @@
 # Review Master
 
-A fast, local-first tool for a human to review what coding agents did, and to explore code.
+Review code with an agent, or explore a repository on your own. The desktop app and the
+browser use the same viewer. Your reviews, comments and reading progress stay on your machine.
 
-An agent finishes a large change (say 20 files and a few thousand lines). Over MCP or the command line it submits the two
-commits to compare, plus a reading list: which files and lines matter most, and a short note on each.
-You open the link, read the change in a diff viewer that has syntax highlighting and go-to-definition
-with no checkout or build, check things off, and leave comments. The agent receives your decisions
-and comments as you make them.
+An agent submits a snapshot, an optional comparison and a reading list. Open its link to see
+the suggested files and ranges in the author's order. Expand a note, follow a definition, or
+switch to the explorer to see what the list left out. You can comment as you read. The agent
+can follow the discussion, send a revision and wait for your answer.
 
-The other use is exploring. Run `rvw .` in any project directory, as you would open an editor
-there, and look around with no diff and no agent involved. If you are new to a code base, ask the built-in assistant for a
-tour, or where something is handled, and it takes you there. A diff is a layer you can turn on
-against any other commit, and a review is one use of the same viewer.
+## Install from source
 
-It is a review tool, not an editor. Most of what makes an IDE heavy is there to support writing code
-by hand. Review Master leaves that out and spends the budget on speed.
+Build on Linux or macOS with Git 2.36 or newer, Git LFS, GNU Make, rustup, a C/C++ build
+toolchain and Node 22.12 or newer with npm. The repository pins Rust 1.95.0. From the root
+of this checkout, fetch the image assets and install the desktop app and `rvw` together.
 
-It works out of the box. There is no language to configure and no compiler or language server to
-install: you can review Java on a machine with no JDK.
+```sh
+git lfs install --local
+git lfs pull
+make desktop-install
+```
 
-An agent can help you explore by opening a file at the right line, listing places to visit
-and leaving notes on the code. You can ask about code in a review thread or, in the planned
-assistant, ask for a tour of the repository.
+Run the line for your platform in Bash or Zsh, then check `rvw --version`. Add the same
+line to your shell's startup file to keep the command available in new terminals.
 
-## Status
+| Platform | Add the command to PATH | Start the app |
+| --- | --- | --- |
+| Linux | `export PATH="$HOME/.local/bin:$PATH"` | Choose **Review Master** in the launcher or run `"$HOME/.local/lib/review-master/review-master"` |
+| macOS | `export PATH="$HOME/Applications/bin:$PATH"` | Open **Review Master.app** in your personal Applications folder |
 
-**Being built.** The design is in the documents below, and the first usable version is tracked in
-[issue #1](https://github.com/JosephWest2/review_master/issues/1), which lists the work in order.
-Technology choices are marked *proposed* in [docs/decisions.md](docs/decisions.md) until a
-measurement settles them.
+In fish, use `fish_add_path "$HOME/.local/bin"` on Linux or
+`fish_add_path "$HOME/Applications/bin"` on macOS.
 
-## Trying the scaffold
+You can set `PREFIX` when running Make. Its `bin` directory contains a link to the app's
+own copy of `rvw`. Keep the app and that link together. On Linux, install `xdg-open` for browser
+pairing. The desktop app needs Electron's system libraries and permission to create
+user namespaces for the Chromium sandbox. This local build has no distribution signing
+or automatic updates.
 
-On Linux or macOS with GNU Make, rustup and Node 22.12+ with npm, run `make build` at the
-repository root. Run `target/release/rvw serve` to serve the client at <http://127.0.0.1:4810/>.
-Stop it with `target/release/rvw stop`. The binary includes the client. See [AGENTS.md](AGENTS.md#development) for checks and layout.
+Keep Git 2.36 or newer on the PATH of whichever process starts the daemon. If only your
+shell can find Git, run `rvw` there before launching the app. This starts the daemon and
+prints help. The window pairs itself on launch. A second launch brings it to the front.
+Highlighting and navigation need no compiler, project dependencies or language server.
 
-## Desktop window
+### Connect an agent
 
-With Git LFS assets checked out, run `make desktop` on Linux or macOS to build and start
-Review Master. `make desktop-build` only builds the local application under `desktop/dist`.
-It includes Electron 45.7.0 and the release `rvw` binary. The window and your browser both
-load the same client from the daemon. The viewer and directory exploration are still in progress.
+You can skip this step to explore or use the CLI. For MCP, run `rvw install` once.
+It registers the local MCP server with the supported clients it finds and opens a
+browser for pairing. Restart the clients to pick up the change. Use
+`rvw install --dry-run` to preview the edits, or `rvw uninstall` to remove the entries.
+The [setup guide](docs/zero-setup.md#installation-and-browser-pairing-proposed) lists the
+files for Codex, Claude Code, Antigravity and Gemini CLI. If you manage those files with
+a dotfile manager, keep the entries in its source too.
 
-`make desktop-install` installs the app separately. On Linux the default prefix is `~/.local`,
-including the launcher in `share/applications` and icon in `share/icons`. On macOS the app
-goes in `~/Applications`. Use `PREFIX` to choose another destination. These are local builds
-without distribution signing or updates.
+Ask an agent to submit the change with a short reading list, explain why each range matters
+and wait for feedback. An agent can also show a location, create a guided tour or leave
+annotations in the open viewer. The [agent reference](docs/mcp-api.md) covers MCP and the
+equivalent commands.
 
-`make desktop-test` runs the packaged app with an isolated profile and a temporary install
-prefix. It needs Chrome, plus Xvfb, xauth and xprop on Linux. Linux needs unprivileged user
-namespaces for Chromium's sandbox. See [desktop pairing](docs/zero-setup.md#desktop-window).
+## Try it
+
+With the desktop app open, run `rvw .` inside a project. Try these commands in this checkout.
+
+```sh
+rvw README.md:1
+rvw . --compare HEAD
+rvw . --at HEAD --compare HEAD~1
+```
+
+The first opens a file at line 1. The second compares the working tree with the current
+commit. The third compares the last commit with its parent. A plain directory opens too.
+Use `rvw open --browser` to pair a browser or open the queue there.
+
+To try instant documentation on this project's own code, run
+`rvw client/src/viewer/render.ts`. Press `Ctrl-F`, search for `hover(rows`, press
+`Enter`, then `Escape`. Point at `hover` in the call. Its card shows the comment
+from `hover.ts`. Press `v` to peek and `Escape` to close the peek. Press `g` to
+follow the name to its declaration and `Alt-Left` to go back.
+On macOS use Command in place of Ctrl.
+
+To try a review yourself, submit the current commit from this checkout.
+
+```sh
+rvw --session walkthrough submit --head HEAD --items '[{"section":"Start here","path":"README.md","note":"Check the setup steps."}]'
+```
+
+Run `rvw open rv_1`, replacing `rv_1` with the returned `review_id`. You can also open
+the returned `url` in a paired browser.
+
+- Press `Ctrl-P` to find a file, `Ctrl-F` to search it and `Ctrl-Shift-F` to search the snapshot.
+- Point at a resolved name to see its signature and any documentation attached to its
+  definition. The card appears beside the source or above it in a narrow pane.
+  Press `g` to follow the name, `v` to peek and `w` for uses. Press `Alt-Left` to go back.
+  Ambiguous matches open a ranked list. The [navigation guide](docs/code-intelligence.md)
+  describes the limits.
+- Press `x` to check off the current reading item and advance. The eye hides or shows read items.
+- For Markdown, choose **Source** to comment. Point at a line or select text, press `c`,
+  type a comment and post with `Ctrl-Enter`. An agent can reply while you keep reading.
+- Choose an answer from the review. The interface explains which choices let the agent
+  proceed. You have a short time to undo. Expand **Resolved** in the launcher
+  to reopen a review and use **Revision** to read an earlier submission.
+
+Closing the window leaves the local daemon running. Use `rvw stop` to stop it.
+For a browser-only build, `make build` produces `target/release/rvw` with the client embedded.
+See [development and tests](AGENTS.md#development) and the
+[measured performance and limitations](docs/measurements.md).
+
+The current scope is code review and exploration. The built-in assistant and dictation are
+[future work](docs/roadmap.md). You can use your existing coding agent today.
 
 ## Documents
 
-Start with the overview. It takes about ten minutes and links to everything else.
+The overview links the working viewer to the longer-term design. The roadmap separates them.
 
 | Document | What it covers |
 | --- | --- |
-| [docs/overview.md](docs/overview.md) | The recommended architecture, the open decisions, performance budgets |
+| [docs/overview.md](docs/overview.md) | Architecture, scope and performance budgets |
+| [docs/measurements.md](docs/measurements.md) | Results on Git and Rust, methods and budgets missed |
 | [docs/review-model.md](docs/review-model.md) | Reviews, reading lists and sections, blocking and non-blocking modes, comments, revisions |
-| [docs/mcp-api.md](docs/mcp-api.md) | The agent interface: MCP tools and the equivalent `rvw` commands, with example payloads, and how feedback reaches agents |
+| [docs/mcp-api.md](docs/mcp-api.md) | MCP tools and the equivalent `rvw` commands, with example payloads, and how feedback reaches agents |
 | [docs/code-intelligence.md](docs/code-intelligence.md) | Reading git without a checkout, diffing, highlighting, go-to-definition in tiers |
 | [docs/ui.md](docs/ui.md) | Layout, the code viewer, pointing and keys, search, commenting |
 | [docs/zero-setup.md](docs/zero-setup.md) | What "works out of the box" means, and the default that removes each piece of setup |
-| [docs/configuration.md](docs/configuration.md) | Settings: one registry, changed by asking an agent, through the CLI or MCP, or on a small settings page |
-| [docs/assistant.md](docs/assistant.md) | Agents in the viewer: the tools any agent can call, location lists, tours, annotations, and the built-in assistant |
+| [docs/configuration.md](docs/configuration.md) | Settings, history and undo through the CLI and viewer, and the agent settings tools |
+| [docs/assistant.md](docs/assistant.md) | Agent tools for location lists, tours and annotations, and the planned assistant |
 | [docs/voice.md](docs/voice.md) | Dictating comments and questions, and how speech providers are chosen |
 | [docs/extensibility.md](docs/extensibility.md) | How the review store and the code snapshot layer fit together |
-| [docs/decisions.md](docs/decisions.md) | Each architecture decision: options, recommendation, what would change it |
-| [docs/roadmap.md](docs/roadmap.md) | Spikes, milestones, open questions |
+| [docs/decisions.md](docs/decisions.md) | Architecture decisions, alternatives and open questions |
+| [docs/roadmap.md](docs/roadmap.md) | Current features, original milestones and open questions |
 
 ## The idea in one diagram
 
 ```mermaid
 flowchart LR
-    agent["Coding agent"] -->|"MCP or CLI: submit two commits + reading list"| daemon["Review Master daemon (Rust)"]
+    agent["Coding agent"] -->|"Submit snapshot + reading list over MCP or CLI"| daemon["Review Master daemon (Rust)"]
     daemon -->|"reads objects, never checks out"| repo[("Git repository")]
     daemon <-->|"HTTP + live events"| ui["Review UI"]
     human["You"] -->|"read, check off, comment"| ui
-    daemon -->|"MCP or CLI: decisions and comments, as they happen"| agent
+    daemon -->|"Live feedback over MCP or CLI"| agent
 ```
 
 ## Licence

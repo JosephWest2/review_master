@@ -4,28 +4,26 @@ Review Master helps you review and explore code. Both uses share the same viewer
 
 - **Reviewing a change.** An agent submits a change and a reading list, and you read, comment and
   respond.
-- **Exploring a code base.** You open any repository, with no agent and no diff, and find your way
-  around it: by navigation that works with nothing installed, and by asking the built-in assistant
-  to show you. This is meant to be a better way into unfamiliar code than opening it in an editor.
+- **Exploring a code base.** Open a repository, search it and follow definitions without
+  submitting a review. An agent can point out code in your window and leave notes on it.
 
-This page gives the recommended architecture and the decisions that are still open. Each section
-links to the document with the detail.
+See the [quick start](../README.md), [installation guide](zero-setup.md) and
+[measurements](measurements.md). The design documents also describe ideas for later releases.
+The [roadmap](roadmap.md) distinguishes those from what is available today.
 
 ## In brief
 
-- An agent submits two commits and a curated reading list over MCP or with `rvw`. You read the change in a
-  fast, read-only viewer, comment, and choose one of the answers the agent offered. The agent
-  receives your comments and your answer as they happen.
-- One Rust daemon does all the work: it reads git objects directly, diffs, parses with built-in
-  grammars, and indexes. The UI is a thin web client that draws what the daemon computed.
-- Highlighting, go-to-definition and go-to-implementation work with nothing installed and nothing
-  configured, because the viewer always shows a fixed snapshot of the code.
-- A diff is a layer on that snapshot, not a separate mode. The same viewer shows any commit or the
-  working tree by itself, or compared with anything else. A review is one use of it.
-- A built-in assistant answers questions by navigating you to checked locations in the code. Voice
-  input works in every text field.
-- Every setting lives in one registry and can be changed by an agent in conversation. Changes
-  apply at once, with a notice and an undo.
+- An agent uses MCP or `rvw` to submit a snapshot and an optional comparison. You read the
+  author's list, leave comments and choose from the submitted answers. The agent can wait
+  for feedback as you work.
+- The Rust daemon reads Git objects, computes diffs, highlights code and indexes names.
+  The same client runs in the desktop window and the browser.
+- You can read a commit or the working tree on its own or compare two snapshots.
+  Highlighting and definition lookup work without a compiler or language server.
+- Agents can show locations, guide you through a tour and annotate code. The built-in
+  assistant and dictation are planned for later releases.
+- Settings live in one registry. An agent can change them in conversation. The viewer
+  shows a notice with an undo. A port change takes effect on the next daemon start.
 - The project focuses on code. Other review types are outside its current scope
   ([D34](decisions.md#d34-project-scope)).
 
@@ -69,7 +67,7 @@ flowchart TB
         core["Review core<br/>reviews, items, threads, responses, event log"]
         git["Git snapshot layer<br/>object reads, tree and blob diff"]
         intel["Code intelligence<br/>tree-sitter parse, highlight, symbol index"]
-        asst["Built-in assistant<br/>same viewer tools as any agent"]
+        asst["Viewer tools<br/>locations, tours and annotations"]
         store[("SQLite<br/>review state")]
         cache[("Cache keyed by blob id<br/>tokens, symbols, diffs")]
         api --> core
@@ -87,48 +85,43 @@ flowchart TB
         list["Reading list and file explorer"]
         viewer["Code viewer"]
         threads["Comments and check-offs"]
-        chat["Location lists, annotations and chat"]
+        chat["Location lists, tours and annotations"]
     end
 
     repo[("Git repositories on disk<br/>read through the object database")]
 
     a1 -->|"MCP or CLI"| api
     a2 -->|"MCP or CLI"| api
-    a3 -->|"MCP or HTTP"| api
+    a3 -->|"MCP or CLI"| api
     client <-->|"HTTP and event stream"| api
     git --> repo
-    intel -.->|"optional"| precise["SCIP index or language server"]
-    asst -.->|"optional, the connection you chose"| provider["Model provider"]
 ```
 
 ### The seven ideas the design rests on
 
 **1. Everything is a view of a snapshot, and a diff is an optional layer on it.** A snapshot is the
 code at one point: a commit, or the working tree as it is now. The daemon reads file contents
-straight from the repository's object database, or from disk for a working tree. Every file version
-has a content id (the blob id), and everything computed from a file (its syntax tokens, its
-symbols, its diff against another version) is cached under that id and never goes stale. Two
-snapshots that share 99% of their files share 99% of the cached work. This is what makes
-go-to-definition work with no checkout and no build. Comparing a snapshot with another one adds a
-diff. Comparing it with nothing is just as valid, so exploring a code base and reviewing a change
-are the same viewer. See [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons).
+straight from the repository's object database, or from disk for a working tree. It can reuse
+highlighting for the same blob and language. Definition lookup also depends on the names
+and paths in the snapshot. It works with no checkout and no build. A second snapshot
+adds a diff to the same viewer. See [code-intelligence.md](code-intelligence.md#snapshots-and-comparisons).
 
 **2. You and agents choose the reading list.** An agent arranges files and line ranges in
-[sections it names](decisions.md#d32-the-sections-of-a-reading-list-are-free-form), with a short
-note on each item. You or any agent can add to the list. The file
-explorer marks all changes, including those outside the list. You can also ask for a reading
-list while exploring a repository. See [review-model.md](review-model.md).
+[sections it names](decisions.md#d32-the-sections-of-a-reading-list-are-free-form), with an
+optional note on each item. A list can be empty. You or any agent can add to it.
+The explorer marks all changes, including those outside the list. While exploring, add
+an item to start a repository list or ask an agent to create one. See [review-model.md](review-model.md).
 
-**3. Feedback is an append-only event log with a cursor.** Each comment and response is
-appended as a numbered event. An agent makes one call that waits until there is something past
-its cursor, so it hears about your decisions while you are still reviewing. Stored state is the
+**3. Feedback is an append-only event log with a cursor.** Posted comments and delivered
+responses become numbered events. An agent waits for events past its cursor and resumes
+from the returned cursor after each reply or timeout. Stored state is the
 source of truth and events are only notifications, so an agent that missed events can always read
 the current state. See [mcp-api.md](mcp-api.md).
 
 **4. Navigation comes in tiers.** A parser-based tier works for every review with no setup. It is
 fast, and it is honest about ambiguity: when a name has several possible definitions it shows a
-ranked list instead of jumping to a guess. Two optional tiers add precision: a prebuilt index that
-the agent attaches, and a live language server.
+ranked list. Both prebuilt indexes and a live language server are possible future extensions.
+The [navigation measurements](measurements.md#navigation) show where the current approach works.
 
 **5. The client is thin and read-only.** There is no editing, so the client needs little of an
 editor's machinery: no parsing, no diffing, no typing. It draws rows the daemon computed. Because the client only speaks a documented
@@ -138,8 +131,8 @@ protocol, it can be replaced (for example by a native one) without touching the 
 at a snapshot. Reading-list items, comment anchors, definition results, search hits and everything
 an agent says about code are all locations, shown through the same clickable lists. Agents reach
 the viewer through a few tools that any of them can call: one you are talking to in another
-window can open a commented list of files in this one, or leave notes on the code. The built-in
-assistant uses the same tools. See [assistant.md](assistant.md).
+window can open a list of files in this one, explain each location and leave notes on the code.
+See [the viewer tools](mcp-api.md#show-and-annotate).
 
 **7. The review store and the code snapshot layer work together.** The store keeps the
 reading list, check-offs, threads and answers. The code layer resolves commits and maps
@@ -147,8 +140,9 @@ lines across revisions. See [extensibility.md](extensibility.md).
 
 ### Exploring and reviewing are one system
 
-A repository opens in the viewer whether you are learning the code or answering a review.
-Both uses start from a snapshot. You can add a comparison to either one.
+A Git repository opens in the viewer whether you are learning the code or answering a
+review. Both uses start from a snapshot. You can add a comparison to either one.
+A plain directory opens for exploration without a comparison.
 
 ```mermaid
 flowchart LR
@@ -165,8 +159,8 @@ flowchart LR
 | Read a code review | Yes | Optional | Choose from the submitted options |
 
 **Looking is the same everywhere.** There is one viewer and it has no modes
-([ui.md](ui.md#one-viewer-with-or-without-a-diff)). Highlighting, navigation, search, the
-assistant, voice, location lists and annotations work the same with a review open and without
+([ui.md](ui.md#one-viewer-with-or-without-a-diff)). Highlighting, navigation, search,
+location lists and annotations work the same with a review open and without
 one. The tools an agent uses to drive the viewer take a repository or a review
 ([assistant.md](assistant.md#any-agent-can-drive-the-viewer)).
 
@@ -180,15 +174,13 @@ add states that mean nothing.
 revision and the options to answer with. While exploring, a repository can have its own
 reading list with the same sections, notes and check-offs.
 
-**Where the two were not yet joined**, and what is proposed
-([D22](decisions.md#d22-exploring-and-reviewing-are-one-system)):
-
-- A comment made with no review open had nowhere to go. It now belongs to the repository, and any
-  agent working there can pick it up.
-- Opening a repository shows the reviews waiting on it, and opening one of them happens in the
-  same window, on the same code.
+**Moving between the two.** Comments made outside a review belong to the repository.
+Any agent working there can pick them up. The same window can open a waiting review.
+See [D22](decisions.md#d22-exploring-and-reviewing-are-one-system).
 
 ### What happens when an agent submits a review
+
+This example compares two commits. Omitting the base skips the diff.
 
 ```mermaid
 sequenceDiagram
@@ -201,87 +193,65 @@ sequenceDiagram
     A->>D: submit_review(repo, base, head, mode, items)
     D->>G: resolve both commits, diff the two trees
     D->>D: validate the submitted items and prepare any warnings
-    D->>D: parse changed files (highlight, symbols)
     D-->>A: review id, links, warnings
-    D-)D: index the rest of the snapshot in the background
     A->>H: posts the links in chat
     H->>U: opens a link
     U->>D: fetch file rows and tokens
-    D-->>U: precomputed rows
+    D-)D: index the snapshot in the background
+    D-->>U: highlighted rows, then navigation answers
     H->>U: checks off an item, leaves a comment
-    U->>D: record decision and comment
-    D-->>A: events, on the agent's next wait_for_feedback
+    U->>D: save private check-off and posted comment
+    D-->>A: comment on the next wait_for_feedback
 ```
 
 ## Is Electron the right shell?
 
-Short answer: yes. Electron is not the fastest option, but the shell matters less than it seems in
-this design, and it gives Review Master a window of its own. The owner chose it on 2026-12-12
-([D1](decisions.md#d1-application-shell)).
+Electron gives Review Master one window of its own. Starting the application again brings
+that window forward. It asks the daemon for its address and displays the same client you
+can open with `rvw open --browser`. Parsing, diffing and indexing stay in the daemon.
 
-- **What Electron costs.** It bundles Chromium and Node. That means a large install, more memory
-  than a native window, and a slower cold start. Its rendering is not the problem: a well-built
-  virtualized view in Chromium scrolls and paints very fast. IDEs built on it feel heavy mostly
-  because of what they run (extension hosts, indexers, work on the UI thread), not because of the
-  shell.
-- **How Rust plugs into Electron.** Three ways: a native Node addon (for example with napi-rs), a
-  separate Rust process that the app talks to over a local socket, or WebAssembly in the renderer
-  for small hot loops. This design uses the separate process, and that works the same with any
-  shell or with none.
-- **Why the shell matters less here.** All parsing, diffing and indexing happens in the daemon and
-  is cached. The UI's job is to draw rows. That keeps a web client fast in any Chromium-class
-  engine.
-- **The alternatives.** Tauri uses the system webview and is small and Rust-native, but on Linux
-  the system webview is WebKitGTK, which has a record of slower rendering and driver-specific
-  glitches. A native Rust GUI (GPUI, the framework behind Zed, is the leading candidate) gives the
-  best frame times and memory, but the code viewer, comment UI and text selection would all have to
-  be built by hand on a pre-1.0 framework, and a native client cannot be opened from another
-  machine.
-
-The daemon serves the web client, and the Electron shell is a thin window around it: it has no UI
-of its own. So the same client opens in a browser too, which leaves the door open to reaching it
-from a second machine, which the first version does not support
-([roadmap.md](roadmap.md#open-questions)). The shell is part of the MVP. Full reasoning:
-[decisions.md](decisions.md#d1-application-shell).
+Bundling Chromium and Node increases the installation size and memory use. See the
+[desktop measurements](measurements.md#desktop-and-browser) and [the shell decision](decisions.md#d1-application-shell).
+Both the browser and the desktop window run on the same machine as the daemon.
 
 ## Decisions that need the owner
 
-Most of what is in these documents is a proposal. The exceptions are the decisions marked
-accepted in [decisions.md](decisions.md). These six choices shape the most work. The first two are
-now decided. Each of the others has a recommendation, and the reasoning is in
-[decisions.md](decisions.md) under the same number.
+The [decision log](decisions.md) records what the owner has accepted. The MVP also
+implements some proposed choices, including parser-based navigation and feedback waits.
+The table summarises six choices and links to the reasoning behind each.
 
 | | Decision | Recommendation |
 | --- | --- | --- |
 | [D1](decisions.md#d1-application-shell) | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | **Decided 2026-12-12.** Electron, as a thin window around the web client the daemon serves. Part of the MVP. The client also opens in a browser. |
-| [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | **Decided 2026-12-12.** The custom renderer, fed by rows the daemon computes. CodeMirror 6 is the fallback if it misses the budgets. |
-| [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are optional extras. The first spike measures whether the parser-based tier is good enough. |
+| [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | **Decided 2026-12-12.** The custom renderer, fed by rows the daemon computes. CodeMirror 6 remains the fallback if the renderer cannot meet the scroll and pointer budgets. |
+| [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are future options. See the [measured results](measurements.md#navigation). |
 | [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for your response, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
-| [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A tool call that waits for events. The wait length and the cheapest mechanism per client are settled by a spike. |
-| [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | You pick, in one click, from what is available: a coding agent you already use (run through its own client, on your subscription), the API key in your environment, a local model, or a pasted key. Nothing is used until you pick. The coding-agent option depends on each agent's terms. |
+| [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A feedback call waits up to 45 seconds by default. The cost of waiting in each client is still open. |
+| [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | Planned for a later release. You would choose from a coding agent you already use (run through its own client, on your subscription), the API key in your environment, a local model, or a pasted key. Nothing is used until you pick. The coding-agent option depends on each agent's terms. |
 
 ## Proposed stack
 
-| Layer | Proposal | Notes |
+The MVP uses the following components. The proposals for a built-in assistant and voice
+input are in [assistant.md](assistant.md) and [voice.md](voice.md).
+
+| Layer | Implementation | Purpose |
 | --- | --- | --- |
-| Daemon | Rust, async HTTP server (axum on tokio) | One binary: daemon, CLI and MCP stdio shim |
-| Git access | gitoxide (`gix`) | Reads objects, diffs trees with rename tracking, diffs blobs. Falls back to the `git` binary where it lacks a feature. |
-| Parsing | tree-sitter, with grammars compiled into the binary | One parse per file version serves highlighting, symbols, folding and the changed-symbol outline. Nothing to install per language. |
-| Markdown | A CommonMark parser in the daemon, with source positions for every block | Rendered views of Markdown files and of everything agents write. Blocks map back to lines, so comments work on rendered text. |
-| MCP | `rmcp`, the official Rust SDK | A stdio shim by default, streamable HTTP as well. Client behaviour is confirmed in a spike. |
-| Storage | SQLite for review state, a blob-keyed cache for derived data | Cache format to be settled in the first spike |
-| Assistant | A tool-use loop in the daemon over a provider interface, or a coding agent's own client given the same tools | A requirement of the product. You pick how it connects. Everything else works before a connection is set up. |
-| Voice | A speech provider interface in the daemon | The default is chosen per platform. See [voice.md](voice.md). |
-| Settings | One registry in the daemon, stored as a TOML file | The CLI, the MCP tools, the settings page and the reference are generated from it. See [configuration.md](configuration.md). |
-| Web client | TypeScript, SolidJS, Vite | Decided 2026-12-12. The framework is a low-stakes choice because the code viewer is framework-independent |
-| Code viewer | Custom virtualized read-only renderer | Decided 2026-12-12. See D2 |
-| Shell | Electron, as a thin window around the web client | Decided 2026-12-12, and part of the MVP. See D1 |
+| Daemon | Rust, Tokio, Axum and Hyper | One executable runs the daemon, CLI and MCP stdio transport |
+| Git | Git 2.36 or newer, `gix-object`, `gix-hash` and `gix-imara-diff` | Snapshot capture, object reads and comparisons |
+| Parsing | Tree-sitter with compiled grammars | Highlighting, syntax and name resolution |
+| Markdown | `pulldown-cmark` with a restricted event format | Rendered files, review text and notes. Switch to source to select code and comment. |
+| MCP | JSON-RPC over stdio | `rvw mcp` and the CLI use the same operations |
+| Storage | SQLite and snapshot storage | Review history, settings log and saved code |
+| Settings | A registry in the daemon and a user TOML file | See [configuration.md](configuration.md) for the repository layer and overrides |
+| Web client | TypeScript, SolidJS and Vite | The browser and desktop window share the same client |
+| Code viewer | Custom virtualized read-only renderer | Renders visible rows from the [viewer API](viewer-api.md) |
+| Shell | Electron | A single desktop window with link handoff |
 
 ## Performance budgets
 
-Speed is a requirement, so it gets numbers. These are proposed targets for a repository of up to
-50,000 files on a desktop machine. The spikes in [roadmap.md](roadmap.md) test them, and each
-milestone keeps a benchmark for the ones it touches.
+These are the targets for a desktop machine and up to 50,000 files. The
+[measurement report](measurements.md) gives the hardware, workload, percentiles and
+missed budgets. The [roadmap](roadmap.md) covers the work beyond the MVP.
 
 | Interaction | Budget |
 | --- | --- |
@@ -306,12 +276,9 @@ milestone keeps a benchmark for the ones it touches.
 | Setup between installing and seeing a first review | one command, `rvw install`, and no configuration |
 | Client JavaScript, compressed | under 200 KB |
 
-What these numbers leave out, so that a measurement means something: the client budget is for
-what loads at first and does not count code fetched only when needed, such as the diagram
-renderer. Idle memory does not count a speech model that has been loaded. Whether the name index
-of a large repository can stay ready inside the idle budget is not known, and spike 1 measures
-it. Background indexing is limited in how much processor it takes, and a request from the viewer
-goes ahead of it.
+The client budget counts JavaScript loaded at startup. Idle memory covers the daemon
+alone, after the in-memory index has been released. The next navigation request can rebuild
+that index. The desktop runtime is measured separately.
 
 ## Scope
 
@@ -325,10 +292,9 @@ goes ahead of it.
 - A diff viewer that shows the whole file with changes inline, with split view as a toggle.
 - A file explorer that reveals the open file.
 - Syntax highlighting and go-to-definition with no checkout and no build.
-- Blocking and non-blocking reviews, check-offs, text-anchored comments, and delivery of all of it
-  to agents as it happens.
-- A built-in assistant that answers by navigating: location lists, highlights, tours, explanations.
-- Voice dictation for comments, assistant requests and answers.
+- Blocking and non-blocking reviews, private check-offs, text-anchored comments and live
+  delivery of posted feedback to agents.
+- Location lists, tours and annotations from connected agents.
 
 **Deliberately left out**
 
@@ -340,6 +306,8 @@ goes ahead of it.
 
 **Designed for, built later**
 
+- A built-in assistant that can use the same viewer tools as an external agent.
+- Voice dictation for comments, assistant requests and answers.
 - Reviewing a pull request: opening one as a review, with its description as the summary
   ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)).
   Review Master still hosts nothing.
@@ -378,15 +346,14 @@ The daemon reads source code, takes input from agents and may hold a model key.
 - **Planned access controls.** A coding client launched for the assistant will get a
   separate credential limited to that session and the assistant's tools. Repository
   access can later be restricted to listed directories.
-- **No repository code runs.** The parser tier and the attached-index tier never execute anything
-  from a repository. When the daemon has to call the `git` binary, it does so with hooks, filters
-  and external programs turned off. The live language server tier can run repository code (build
-  scripts, macros), so it is opt-in per repository.
+- **Repository code.** The parser reads files without executing them. The daemon calls
+  `git` with hooks, filters and external programs turned off. The proposed live language
+  server tier could run build scripts or macros, so the design makes it opt-in per repository.
 - **Untrusted text.** File contents are rendered as text. Text from agents and from the assistant
   (titles, notes, replies, answers, plans) is rendered as a restricted form of markdown: no HTML, no
   remote images, and links that show where they go. The client runs under a content security policy
   that allows no remote resources.
-- **The assistant.** It is off until it is connected, and it uses only the key, login or local
+- **Planned assistant.** It is off until it is connected, and it uses only the key, login or local
   model that was picked. Review Master does not start using a key or a login by itself: the
   assistant is off until a connection is set up, in the chat panel or as a setting. The daemon
   does not go looking for credentials. Its tools read code and drive the view, and it has no
@@ -402,9 +369,9 @@ The daemon reads source code, takes input from agents and may hold a model key.
 - **The viewer tools.** Any agent holding the agents' token can see what you have open and show
   things in your window. That is the point of them, and such an agent already runs as you. What
   it shows is text from an agent, rendered as restricted Markdown like the rest.
-- **Settings.** An agent can change any setting, including review policy and the rubric, and the change
-  applies at once. This is deliberate. Every change is shown in the UI with who made it and an undo,
-  and a review records the rules it was submitted under. Keys can be set but never read back.
+- **Settings.** An agent can change settings, including review policy and the rubric.
+  The viewer shows who made each change and offers an undo. A review records the rules
+  it was submitted under. Keys can be set but never read back.
 
 The [viewer API](viewer-api.md) reads paths in saved review or exploration snapshots by
 content id. Opening a directory and following changes on disk are explicit capture actions.
@@ -414,6 +381,9 @@ Links show their destinations as text and images contribute only their descripti
 Opening a document makes no requests to those destinations.
 
 ## Where each requirement is addressed
+
+This index covers the full design, including planned features. See the
+[current release](roadmap.md#current-release) for what you can use today.
 
 | Requirement | Where |
 | --- | --- |

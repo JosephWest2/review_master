@@ -3,11 +3,11 @@
 Defaults come first: Review Master is meant to be right for most people with nothing changed. But
 people differ in small ways, so everything that could reasonably be a preference is a setting.
 
-The way to change a setting is to ask. You tell a coding agent, or the built-in assistant, what you
-want ("open files in split view", "stop notifying me about non-blocking reviews", "make the undo
-window 30 seconds") and it makes the change. Every setting can be read and changed through the CLI
-and through MCP, and is described well enough for a model to find the right one from a loose
-description. A small settings page is planned. The client can already subscribe to changes.
+Ask a coding agent to open files in split view, stop notifying you about non-blocking
+reviews or make the undo window 30 seconds. It can find settings by description and
+change them through the CLI or MCP. You can also use `rvw config` directly. The viewer
+shows changes as they happen and offers undo. A small settings page and the built-in
+assistant are planned.
 
 ## One registry
 
@@ -94,9 +94,9 @@ An old MCP entry with a pinned port cannot move a running daemon. Setting an occ
 port reports the conflict. If another program takes the port after shutdown, use
 `rvw config set server.port=0` to recover on a free port, or choose a specific free port.
 
-**See and undo.** Every change records its source (agent session, command line, settings page
-or file), when, and the old and new values. The planned UI shows a brief notice, "2 settings changed by
-claude-code", with an undo. `rvw config log` lists changes, each with an id. `rvw config undo`
+**See and undo.** Each change records its source, time, and old and new values. Open
+windows show who changed which settings and offer **Undo** for that change.
+`rvw config log` lists changes, each with an id. `rvw config undo`
 reverts the most recent one, or the one whose id is given, which is what to use when several
 agents are changing things. Undoing a change puts the old value back only if the setting still has
 the value that change gave it. If something has changed it again since, the undo is refused and
@@ -184,9 +184,9 @@ new key for the new address.
 
 A setting's value comes from the first of these that has one:
 
-1. **This window** (planned with the viewer), for view state that belongs to one file or one review, such as a fold or the
-   comparison chosen. Not stored. A toggle such as split view is not this: changing it changes
-   your setting.
+1. **This window** for the current view. For example, split view and changes-only
+   apply as you move between files in a review. Use `viewer.default_layout` to
+   change how a new review opens. The browser remembers wrapping separately.
 2. **Your setting for one repository.**
 3. **Your setting for everything.**
 4. **The repository's own file**, `.review-master/config.toml`, for the settings a project may set
@@ -380,7 +380,7 @@ share, and they change by version, not by setting. The line between the two is i
 
 ## The settings page
 
-The page is small on purpose.
+The proposed settings page has five parts.
 
 - A search box at the top, using the same search as the CLI.
 - The handful of settings most people change, grouped under a few headings.

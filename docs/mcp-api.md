@@ -7,7 +7,9 @@ here should be read as saying MCP is the only way in.
 
 This document lists the operations, mostly under their MCP tool names, and shows how feedback
 reaches an agent. Each tool is also a command, listed under
-[The command line](#the-command-line). Names and fields are proposals.
+[The command line](#the-command-line). The [operations table](#which-operations-are-where)
+marks future work. Some implemented details still await a design decision. To see the
+current contract for an operation, use its `--schema` flag, for example `rvw submit --schema`.
 
 ## Design rules
 
@@ -19,10 +21,10 @@ reaches an agent. Each tool is also a command, listed under
 - **Few tools, short descriptions.** A tool list costs an agent context, though how much depends
   on the client: some load a tool's full description only when it is needed. The tools below cover
   reviews, reading lists, settings and your open window.
-  The tools for reading code at a snapshot are a set that is off unless turned on. What the list
-  really costs in each client is measured in spike 3 and not assumed.
-- **Results are compact.** A tool returns ids, counts and warnings, not file contents. Agents
-  already have the code.
+  The separate tools for reading code at a snapshot are planned. The cost of the tool
+  list in each client is still an open question from [spike 3](roadmap.md#spike-3-mcp-client-behaviour).
+- **Results are compact.** A submission returns ids, links, counts and warnings. Feedback
+  can include quoted code, and `get_context` can return the line under the pointer.
 - **Calls that create something accept an optional idempotency key** (`key`). Repeating a call
   with its key after a lost response returns the thing that was already created. This applies to `submit_review`,
   `submit_revision`, `reply_to_thread` and changes to reading lists.
@@ -73,7 +75,7 @@ is for and about hostile input. They are not doubts about the agent.
 
 **The review loop runs over stdio** with `rvw mcp`. The shim starts the daemon on demand
 and reads the agent token locally. Client configuration needs only the command and arguments.
-The viewer, session-start hooks and Streamable HTTP transport are later work.
+Session-start hooks and Streamable HTTP transport are later work.
 
 *(proposed)* The shim speaks [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
 with per-request metadata, `server/discover`, `tools/list`, `tools/call`, ping and cancellation.
@@ -148,7 +150,7 @@ filesystem root and the home directory itself are refused.
 | `add_items` | Appends items to the latest revision or to a repository reading list |
 | `set_reading_list` | Writes or replaces the current titled reading list for a repository |
 | `get_reading_list` | Returns the repository list with item ids and authors |
-| `remove_reading_list` | Removes the repository list and its check-offs |
+| `remove_reading_list` | Removes a repository list and its check-offs if all items were added by agents |
 | `amend_review` | Changes the title, summary or items of a review that has no response yet |
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
 | `get_review` | Returns the current state: status, how far you have read, threads, response |
@@ -160,7 +162,7 @@ filesystem root and the home directory itself are refused.
 The settings tools are `find_settings` and `change_settings`. See
 [configuration.md](configuration.md#the-mcp-tools).
 
-Three planned tools let any agent work with the window you have open, whether or not there is a review:
+These three tools work in both reviews and exploration.
 
 | Tool | Purpose |
 | --- | --- |
@@ -169,7 +171,7 @@ Three planned tools let any agent work with the window you have open, whether or
 | `annotate` | Leaves notes on ranges of code, shown as markers beside the lines |
 
 They are how an agent you are talking to elsewhere can answer "show me the files related to the
-transaction system" in your Review Master window. The built-in assistant uses the same three. See
+transaction system" in your Review Master window. The proposed built-in assistant would use the same tools. See
 [assistant.md](assistant.md#any-agent-can-drive-the-viewer).
 
 ### submit_review
@@ -245,7 +247,7 @@ choice is in `repository.option` and `option.go_ahead` remains available.
 | `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says that choosing it means the revision may land as it is. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
 | `items[].section` | Optional section title, one level deep. |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
-| `items[].symbol` | Optional alternative to `lines`: a symbol name such as `SessionStore::load`. The daemon resolves it to a range. Until a symbol index is connected, supply lines (proposed). |
+| `items[].symbol` | Proposed alternative to `lines`. The MVP accepts the field in the schema but cannot resolve it for a submission. Supply line ranges. |
 | `follows` | Optional. The id of an earlier review that this one follows up on. |
 | `session` | The caller name identifying the conversation that asked (proposed) |
 
@@ -402,9 +404,12 @@ keeps the reader's additions as [described above](#replacing-items-proposed). Bo
 
 Both `set_reading_list` and `get_reading_list` return the list. The following argument works for
 `get_reading_list` and `remove_reading_list`. Removing discards the list and its check-offs,
-emits `reading_list.removed` and leaves earlier events available. Reading or adding to a missing
-list reports that there is no list. When the list contains reader additions, only the reader
-can remove it *(proposed)*. Check-offs are private and emit no events.
+emits `reading_list.removed` and leaves earlier events available. When there is no list,
+an agent must use `set_reading_list` before it can read the list or append to it.
+The reader can start one with **Add to reading list** in the viewer.
+That first addition creates a list titled *Reading list*. The reader can remove their own
+items. An agent can remove the list only once it contains no reader additions.
+Check-offs are private and emit no events.
 
 ```json
 {"repo": "/work/app"}
@@ -416,18 +421,16 @@ Every review and every item has a stable URL. The agent pastes the review URL, o
 URLs, into the chat. Opening an item URL opens the file at that item's first range, with the item's
 note shown and the file revealed in the explorer.
 
-Four things make a link dependable:
-
-- **The port is fixed.** If it is taken, the daemon says so and does not start on another one,
-  because a moved port would break every link already pasted. An explicit `server.port` takes precedence over `RVW_PORT` at startup. The CLI
-  can recover from a port conflict with `rvw config set server.port=0`.
+- **Keep the port stable.** The daemon reports a conflict if its port is taken.
+  An explicit `server.port` takes precedence over `RVW_PORT` at startup. The CLI
+  can recover with `rvw config set server.port=0`. With zero, the OS picks a port on
+  each start. A port change requires fresh links and browser pairing.
 - **Browser sessions (proposed).** Links and the public shell contain no secret.
   `rvw open --browser` pairs the browser. Its session lives in storage scoped to the daemon's
   origin and expires after 30 idle days. See [pairing](zero-setup.md#installation-and-browser-pairing-proposed).
-- **Opening a link is fast from cold.** A click in a chat window opens a new browser tab, so the
-  client has to start quickly every time. That has its own budget in
-  [overview.md](overview.md#performance-budgets). The daemon routes links from a paired browser into the running
-  desktop window and brings it forward ([D1](decisions.md#d1-application-shell)); the budget still holds for a browser.
+- **Desktop handoff.** A paired browser routes the link to the running desktop window
+  ([D1](decisions.md#d1-application-shell)). With the app closed, the browser loads the
+  viewer itself. Cold starts have their own [budget](overview.md#performance-budgets).
 
 ### wait_for_feedback
 
@@ -450,8 +453,8 @@ wait runs out.
   end of the review. `any` wakes on everything.
 - Events that arrive close together are returned together. A result carries at most 100. When
   there are more it says `more: true`, and calling again at once returns the rest.
-- **The daemon chooses how long to wait**, staying under the limit of the client and transport in
-  use. When the wait runs out, the tool returns `timed_out: true` with the same cursor, and the
+- **The daemon limits each wait** to `server.wait_ms` (45 seconds by default).
+  When the wait runs out, the tool returns `timed_out: true` with the same cursor, and the
   agent calls again. When every private wait slot is occupied, the daemon checks for
   available events immediately. An empty poll includes `retry_after_ms` (500 by default).
   The CLI and stdio shim wait that long before returning, leaving the socket free for
@@ -697,6 +700,11 @@ the review's base or an earlier revision. Leaving either out leaves it as it is.
 line this is `rvw show --at <revision> --compare <revision>`. In a review, what is on screen can
 change this way, and check-offs and the response still belong to the review's own comparison.
 
+The viewer has separate *At* and *Compare with* pickers. *Previous revision* compares
+with the immediately preceding submission. Earlier ones are in *Compare with*.
+*Revision* switches the submission being read. *Submitted* restores that submission's
+original view. Changing `compare` alone leaves `at` in place.
+
 `show` also sets the [file filters](ui.md#filters) of the explorer in that window:
 
 ```json
@@ -758,11 +766,10 @@ To leave notes on code, and to clear them:
 
 ## How feedback reaches the agent
 
-There are three ways. All read the same event log.
+Agents can wait for feedback or pick it up later. A third option, callbacks, is planned.
 
 **1. Waiting inside the session (the default for blocking reviews).** The agent calls
-`wait_for_feedback` in a loop. Each call is a long poll: it holds until something happens. This
-works in every MCP client because it is an ordinary tool call.
+`wait_for_feedback` or `rvw wait` in a loop. Each call waits for feedback or a timeout.
 
 **2. Picking up later (the default for non-blocking reviews).** The agent does not wait. At the
 start of later work in the repository, an agent calls `list_reviews` with `open_threads: true` and
@@ -782,19 +789,17 @@ review.
 
 ### What waiting costs
 
-A human may take hours to respond. Each time a wait runs out, the agent takes a model turn to call
-the tool again, and each turn costs tokens. With a wait of a few minutes that is a small, steady
-cost per hour, and with a 60-second wait it is several times larger. Three things keep it down:
+A human may take hours to respond. Calling the tool again after each timeout can cost a
+model turn. Three things keep that cost down.
 
-- the daemon sets the wait length, with per-client tuning planned after measurement;
-- the default `until` wakes the agent only for events it must act on;
-- for long waits, an agent can run `rvw wait` as a background command where its client supports
+- The daemon sets the wait length. Per-client tuning is planned after measurement.
+- The default `until` wakes the agent only for actionable events.
+- For long waits, an agent can run `rvw wait` as a background command where its client supports
   background tasks. The command exits on feedback or the poll deadline. The agent consumes
   no turns while it runs.
 
 Newer revisions of MCP include a tasks extension for long-running calls. Where clients support it,
-it could replace the loop. The third spike measures tokens per hour of waiting for each approach in
-each client, and the default follows from that.
+it could replace the loop. Comparing tokens per hour across clients remains future work.
 
 A blocking review looks like this:
 
@@ -855,11 +860,9 @@ sequenceDiagram
 
 ### What the agent is told to do
 
-The tool descriptions carry the workflow, so it does not depend on each repository's agent
-instructions. What follows is the default text, which a person can change or replace
-([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)). The points are
-short, and each comes with its reason
-([Written for capable agents](#written-for-capable-agents)):
+The points below summarise the workflow. Use `rvw guidance show` for the current
+instructions, tool descriptions and guidelines. A person can [change that text](configuration.md#what-agents-are-told-is-configuration-too).
+See [Written for capable agents](#written-for-capable-agents).
 
 - The guidelines hold this repository's rubric, which the owner may have changed. They are worth
   reading before the first submission there.
@@ -920,11 +923,11 @@ A plain Git hook can run `rvw gate HEAD` without setting a session. The CLI supp
 the internal request name `gate` if needed. The check neither registers a scope nor
 renews claims.
 
-The table includes planned commands. Bare `rvw` currently starts the daemon and prints
-help. Use `rvw open --browser` for the browser. Opening a path captures the selected
-snapshot. A paired browser opens `/#explore=<id>`. The running desktop window adds a
-navigation number before the fragment so each handoff loads a fresh document, even
-while the queue is starting. The capture id stays in the fragment.
+Bare `rvw` starts the daemon and prints help. Use `rvw open --browser` for the browser.
+Opening a path captures the selected snapshot. A paired browser opens
+`/#explore=<id>`. The running desktop window adds a navigation number before the
+fragment so each handoff loads a fresh document, even while the queue is starting.
+The capture id stays in the fragment.
 Use `--browser` to go directly to the browser. A fragment can only name an existing capture.
 
 A trailing `:number` selects a one-based line unless the literal path exists. Prefix names
@@ -932,6 +935,9 @@ that coincide with commands with `./`. A directory inside a repository opens the
 under that path. With no `--at`, the default is `WORKTREE` (`HEAD` for a bare repository).
 Use `rvw . --compare HEAD` for uncommitted changes. Comparisons are direct and resolve
 local commits once, including branches, tags and commit ids.
+
+The agent commands below assume `RVW_SESSION` is set as in the example above. You can
+also put `--session NAME` before the command.
 
 | Command | Does |
 | --- | --- |
@@ -957,17 +963,16 @@ local commits once, including branches, tags and commit ids.
 | `rvw status <review>` | Prints the current state as JSON |
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
 | `rvw guidance show` | Prints everything an agent is told |
-| `rvw assistant connect --from-env <NAME>` | Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
+| `rvw assistant connect --from-env <NAME>` | **Planned.** Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
 | `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review that has a go-ahead, and no blocking review of that tree is still pending. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `schema`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
-| `rvw index attach <commit> <file>` | Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
+| `rvw index attach <commit> <file>` | **Planned.** Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 
 The command is `rvw`. `rvm` was considered and rejected because it is Ruby Version Manager's command.
 
 ### Which operations are where
 
-The review loop, reading lists, settings, guidance, gate and daemon commands are available now. Other rows
-describe the intended interfaces as those features arrive.
+Rows marked *Planned* describe possible future interfaces.
 
 | Operations | MCP tool | Command |
 | --- | --- | --- |
@@ -977,9 +982,10 @@ describe the intended interfaces as those features arrive.
 | Settings search, get, list, set and unset | `find_settings`, `change_settings` | `rvw config search`, `get`, `list`, `set`, `unset` |
 | Open a directory, file or line for exploration | No | `rvw <path>[:line] [--at REV] [--compare REV]` |
 | The viewer: context, show, annotate | Yes | Yes |
-| Reading code at a snapshot (the read tools in [assistant.md](assistant.md#how-it-works)) | Yes, when the set is turned on | `rvw code <operation>`, for example `rvw code search` |
+| *Planned.* Reading code at a snapshot (the read tools in [assistant.md](assistant.md#how-it-works)) | Yes, when the set is turned on | `rvw code <operation>`, for example `rvw code search` |
 | Settings history and undo, the settings schema, `rvw guidance show` | No | Yes |
-| Attaching an index | No | Yes |
+| *Planned.* Attaching an index | No | `rvw index attach` |
+| *Planned.* Connecting the assistant from the shell | No | `rvw assistant connect --from-env` |
 | The gate | No. It is run by a hook or a script | Yes |
 | Installing, uninstalling, managing browser sessions, starting or stopping the daemon, opening the UI | No. These are done by a person or a script, and are not part of what an agent is offered | Yes |
 
@@ -1012,9 +1018,11 @@ review to history. Undo cancels the held response during the undo window.
 takes `repo` and returns `list` and `checks`. The owner views keep the code location under
 `target` alongside each item's optional `section`. `/owner/add_items` accepts the same flat
 items and destination as `add_items`, records human authorship and returns the added core
-items. `/owner/remove_own_item` takes the same destination, an `item` id and an optional
-retry `key`. It removes an owner addition and returns `received: true`. Both operations
-work on a repository list or the current revision of a review.
+items. While exploring, the viewer also sends `exploration_id` so the daemon can check
+the addition against the displayed snapshot. `/owner/remove_own_item` takes the list
+destination, an `item` id and an optional retry `key`. It removes an owner addition and
+returns `received: true`. Both operations work on a repository list or the current
+revision of a review.
 
 `/owner/check_item` takes the destination (`repo` or both `review_id` and `revision`), the id
 in `item`, a boolean `read` and the complete `target` object from the row the reader saw.
@@ -1068,8 +1076,6 @@ browser has no session, the page retries with `?browser` to load the regular cli
 The window marks its own navigations with `X-Rvw-Window` to skip the landing page.
 That header only selects the public page. It grants no access.
 
-The planned web client uses an HTTP API on the same daemon, backed by the same core operations as the MCP
-tools and the commands, and one event stream for live updates. It adds the read paths that agents do not need: file
-rows and tokens for the viewer, tree listings for the explorer, and navigation queries. It is
-authenticated by the browser session, not by the agents' token. That API is specified when the
-client is built.
+The web client uses the daemon’s owner API for live updates, file rows, tree listings,
+search, navigation and feedback. It authenticates with the paired browser or desktop session.
+The [viewer API](viewer-api.md) describes how to read snapshots and comparisons.
