@@ -452,74 +452,114 @@ fn interrupted(prev: Node<'_>, part: Node<'_>) -> bool {
 // Return the name and the start of its uninterrupted prefix. A pointer,
 // reference or parenthesis can enclose a closer comment. Follow only the
 // declarator edge so parameters and initializers cannot supply one.
-fn c_declarator(mut part: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+fn c_declarator<'t>(mut part: Node<'t>, remaining: &mut usize) -> Option<(Node<'t>, Node<'t>)> {
     let mut site = part;
-    let mut remaining = 64usize;
     loop {
         let next = match part.kind() {
             // These wrappers have no declarator field. Exhausting the
             // search here must not make the outer comment look adjacent.
             "reference_declarator" | "parenthesized_declarator" => part
                 .named_children(&mut part.walk())
-                .take(remaining)
+                .take(*remaining)
                 .find(|child| !child.is_extra())?,
             _ => match part.child_by_field_name("declarator") {
                 Some(next) => next,
                 None => return Some((part, site)),
             },
         };
-        remaining = remaining.checked_sub(1)?;
-        let mut prefix = next;
-        while let Some(prev) = prefix.prev_sibling() {
-            remaining = remaining.checked_sub(1)?;
-            if interrupted(prev, prefix) {
-                site = prefix;
-                break;
-            }
-            prefix = prev;
+        *remaining = remaining.checked_sub(1)?;
+        let prefix = c_prefix(part, next, part.start_byte(), remaining)?;
+        if prefix != part {
+            site = prefix;
         }
         part = next;
     }
 }
 
+// Look for the nearest break in the declaration between two positions.
+// Return the parent when the whole prefix is contiguous. Syntax grouping
+// (unsigned long, a qualified type, a parenthesized alias) is transparent.
+// Parameter lists, template arguments, bodies and expressions are opaque.
+fn c_prefix<'t>(
+    parent: Node<'t>,
+    mut part: Node<'t>,
+    start: usize,
+    remaining: &mut usize,
+) -> Option<Node<'t>> {
+    while part.start_byte() > start {
+        let Some(prev) = part.prev_sibling() else {
+            part = part.parent()?;
+            continue;
+        };
+        *remaining = remaining.checked_sub(1)?;
+        if interrupted(prev, part) {
+            return Some(part);
+        }
+        part = prev;
+        while part.end_byte() > start {
+            part = match part.kind() {
+                "sized_type_specifier"
+                | "struct_specifier"
+                | "union_specifier"
+                | "class_specifier"
+                | "enum_specifier"
+                | "dependent_type"
+                | "qualified_identifier"
+                | "template_type"
+                | "pointer_declarator"
+                | "reference_declarator"
+                | "parenthesized_declarator"
+                | "function_declarator"
+                | "attributed_declarator" => {
+                    part.child(part.child_count().checked_sub(1)? as u32)?
+                }
+                // The array size is a sibling of the opening bracket.
+                "array_declarator" => part
+                    .children(&mut part.walk())
+                    .take(*remaining)
+                    .find(|n| n.kind() == "[")?,
+                _ => break,
+            };
+            *remaining = remaining.checked_sub(1)?;
+        }
+    }
+    Some(parent)
+}
+
 // C and C++ names on the first line share the statement's comment.
-// A typedef also shares it across a wrapped list of aliases. Stay on
-// sibling nodes so commas in initializers and parameter lists are harmless.
+// A typedef also shares it across a wrapped list of aliases. Check the
+// whole path to the name within a single bounded search.
 fn c_comment_site<'t>(statement: Node<'t>, member: Node<'t>, typedef: bool) -> Option<Node<'t>> {
     let Some(first) = statement.child_by_field_name("declarator") else {
         return Some(statement);
     };
-    let (name, site) = c_declarator(member)?;
+    let mut remaining = 64;
+    let (name, site) = c_declarator(member, &mut remaining)?;
     if site != member {
         return Some(site);
     }
     let (first_name, first_site) = if first == member {
         (name, site)
     } else {
-        c_declarator(first)?
+        c_declarator(first, &mut remaining)?
     };
     if !typedef && name.start_position().row != first_name.start_position().row {
         return Some(member);
     }
-    let mut part = member;
-    for _ in 0..64 {
-        if part == first && first_site != first {
-            return Some(first_site);
-        }
-        let Some(prev) = part.prev_sibling() else {
-            break;
-        };
-        if interrupted(prev, part) {
-            // A comment or a gap before the first name supersedes the
-            // statement's prefix. Later interruptions separate the names.
-            return Some(if part == first { first } else { member });
-        }
-        if part == first {
-            return Some(statement);
-        }
-        part = prev;
+    // A comment within a middle alias describes only that alias. Any
+    // interruption since the first name ends sharing of the leading note.
+    if member != first
+        && c_prefix(statement, member, first_name.end_byte(), &mut remaining)? != statement
+    {
+        return Some(member);
     }
-    Some(member)
+    if first_site != first {
+        return Some(first_site);
+    }
+    // Leave leading attributes and a recovered typedef's original keyword
+    // to the outer walk.
+    let start = declaration_start(statement)?.start_byte();
+    c_prefix(statement, first, start, &mut remaining)
 }
 
 fn docstring(node: Node<'_>, source: &str) -> Option<Box<str>> {

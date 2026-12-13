@@ -2064,6 +2064,130 @@ fn documentation_between_the_type_and_first_declarator() {
 }
 
 #[test]
+fn documentation_between_c_and_cpp_specifiers() {
+    for path in ["x.c", "x.cpp"] {
+        for (prefix, rest) in [
+            ("int", "const read = 4;\nint due(void) { return read; }"),
+            (
+                "static",
+                "int read(void) { return 4; }\nint due(void) { return read(); }",
+            ),
+            (
+                "static int",
+                "inline read(void) { return 4; }\nint due(void) { return read(); }",
+            ),
+            ("typedef", "int First,\n    *read;\nread due;"),
+        ] {
+            for (gap, expected) in [
+                ("\n/** Near. */\n", Some("Near.")),
+                ("\n\n", None),
+                (" // Trailing.\n", None),
+                ("\n", Some("Outer.")),
+            ] {
+                let source = format!("/// Outer.\n{prefix}{gap}{rest}");
+                check_documentation(&[(path, &source, expected)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn documentation_inside_a_multiword_c_or_cpp_type() {
+    for path in ["x.c", "x.cpp"] {
+        for (gap, expected) in [
+            ("\n/// Near.\n", Some("Near.")),
+            ("\n\n", None),
+            ("\n", Some("Outer.")),
+        ] {
+            let source = format!(
+                "/// Outer.\nstatic unsigned{gap}long int const first = 3, read = 4;\nlong due(void) {{ return read; }}"
+            );
+            check_documentation(&[(path, &source, expected)]);
+        }
+        check_documentation(&[(
+            path,
+            "/// Outer.\nunsigned\n/// Earlier.\nlong\n/// Near.\nint read;\nint due(void) { return read; }",
+            Some("Near."),
+        )]);
+    }
+}
+
+#[test]
+fn documentation_between_a_qualifier_and_its_type_name() {
+    for path in ["x.c", "x.cpp"] {
+        check_documentation(&[
+            (
+                path,
+                "struct Item { int n; };\n/// Outer.\nstruct\n/// Near.\nItem *read;\nstruct Item *due(void) { return read; }",
+                Some("Near."),
+            ),
+            (
+                path,
+                "/// Outer.\nstruct Item {\n/// Field.\nint n;\n} read;\nint due(void) { return read.n; }",
+                Some("Outer."),
+            ),
+        ]);
+    }
+    for (gap, expected) in [("\n/// Near.\n", Some("Near.")), ("\n\n", None)] {
+        let source = format!(
+            "namespace order::tax {{ using Cents = int; }}\n/// Outer.\ntypename order::tax::{gap}Cents read = 4;\nint due() {{ return read; }}"
+        );
+        check_documentation(&[("x.cpp", &source, expected)]);
+    }
+}
+
+#[test]
+fn documentation_stops_sharing_at_an_interrupted_middle_alias() {
+    for path in ["x.c", "x.cpp"] {
+        for (prefix, suffix) in [
+            ("int First, *", "Middle,\n  *read;"),
+            ("int (*First)(int), (*", "Middle)(int),\n  (*read)(int);"),
+        ] {
+            for (gap, expected) in [
+                ("\n/** Middle only. */\n", None),
+                ("\n\n", None),
+                (" // Trailing.\n", None),
+                ("\n", Some("Shared.")),
+            ] {
+                let source = format!("/// Shared.\ntypedef {prefix}{gap}{suffix}\nread due;");
+                check_documentation(&[(path, &source, expected)]);
+            }
+        }
+        check_documentation(&[(
+            path,
+            "/// Shared.\ntypedef int First, (*Middle)(\n  /// Parameter.\n  int n),\n  *read;\nread due;",
+            Some("Shared."),
+        )]);
+    }
+}
+
+#[test]
+fn documentation_separates_aliases_at_a_gap_before_a_suffix() {
+    for path in ["x.c", "x.cpp"] {
+        for middle in [
+            "(*Middle)\n\n(int)",
+            "(*Middle\n/// Note.\n)(int)",
+            "Middle\n\n[2]",
+        ] {
+            let source =
+                format!("/// Shared.\ntypedef int First, {middle}, Last,\n  read;\nread due;");
+            check_documentation(&[(path, &source, None)]);
+        }
+        check_documentation(&[(
+            path,
+            "/// Shared.\ntypedef int First, Middle[\n/// Size.\n3],\n  read;\nread due;",
+            Some("Shared."),
+        )]);
+    }
+}
+
+#[test]
+fn documentation_in_middle_aliases_of_recovered_callbacks() {
+    let source = "/// Shared.\ntypedef auto (*First)(int n) -> decltype(n), (*\n  /// Middle only.\n  Middle)(int n) -> decltype(n),\n  (*read)(int n) -> decltype(n);\nusing Handler = read;";
+    check_documentation(&[("x.cpp", source, None)]);
+}
+
+#[test]
 fn documentation_inside_c_and_cpp_pointer_declarators() {
     for path in ["x.c", "x.cpp"] {
         for (prefix, suffix, usage) in [
