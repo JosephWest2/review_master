@@ -477,9 +477,11 @@ iteration variable or structured binding is visible in the body. The range
 expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
 return x; }`, the initializer reads the enclosing `x` and the body uses the
 new capture. A simple capture such as `[x]` follows the enclosing declaration.
-For a lowercase `.h` file, navigation checks for C++ namespaces, templates
-and lambdas in the syntax tree, including recovered captures. A header can
-stand alone. Text in comments or strings does not select C++.
+A lowercase `.h` file can stand alone. When the C parser reports errors,
+navigation uses a clean C++ parse if available. It also recognizes range-based
+loops, namespaces (including aliases and using directives), templates and
+lambda captures in the syntax tree even if other code has errors. Comments
+and quoted text do not select C++.
 For direct initialization with braces or parentheses, navigation retries a
 failed parse with `=` at the same position. Inside braces the parser can read
 `[&x = y]` as an array designator, so the retry also blanks the `&` of a

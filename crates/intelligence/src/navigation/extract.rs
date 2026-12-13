@@ -180,7 +180,7 @@ impl Grammar {
             None
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
-            if !tree.root_node().has_error() || !source.contains('[') || !source.contains('{') {
+            if !tree.root_node().has_error() {
                 return Grammar::C.extract(source, &tree, deadline);
             }
             Some(tree)
@@ -188,21 +188,42 @@ impl Grammar {
         let cpp = Grammar::Cpp.parse(source, deadline)?;
         let recovered = cpp_direct_captures(source, &cpp, deadline)?;
         let tree = recovered.as_ref().unwrap_or(&cpp);
-        let mut found = false;
+        // Prefer a clean alternative to C error recovery, even for a
+        // condition declaration with no brackets or namespace keywords.
+        let clean_cpp = !tree.root_node().has_error();
+        if c.is_some() && clean_cpp {
+            return Grammar::Cpp.extract_tree(source, &cpp, recovered, deadline);
+        }
+
+        // When macros or other errors break both parses, check the syntax
+        // around the binding itself. A namespace alias can also be a C
+        // declaration with a typedef named namespace, so prefer a clean C tree in that case.
+        let mut cpp_only = false;
+        let mut namespace_use = false;
         cpp_tokens(tree, deadline, |node, parents| {
-            found |= matches!(
-                (node.kind(), parents.last().map(Node::kind)),
-                ("[", Some("lambda_capture_specifier"))
-                    | ("namespace", Some("namespace_definition"))
-                    | ("template", Some("template_declaration"))
-            );
+            let Some(parent) = parents.last() else { return };
+            match (node.kind(), parent.kind()) {
+                ("namespace", "namespace_definition")
+                | ("template", "template_declaration")
+                | ("[", "lambda_capture_specifier")
+                | (":", "for_range_loop") => cpp_only = true,
+                ("namespace", "namespace_alias_definition" | "using_declaration") => {
+                    namespace_use = true;
+                }
+                _ => {}
+            }
         })?;
-        if found {
+        if cpp_only {
+            return Grammar::Cpp.extract_tree(source, &cpp, recovered, deadline);
+        }
+        let c = match c {
+            Some(c) => c,
+            None => Grammar::C.parse(source, deadline)?,
+        };
+        if c.root_node().has_error() && (clean_cpp || namespace_use) {
             Grammar::Cpp.extract_tree(source, &cpp, recovered, deadline)
-        } else if let Some(tree) = c {
-            Grammar::C.extract(source, &tree, deadline)
         } else {
-            Grammar::C.symbols(source, deadline)
+            Grammar::C.extract(source, &c, deadline)
         }
     }
 

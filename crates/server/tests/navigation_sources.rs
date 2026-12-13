@@ -293,3 +293,123 @@ fn damaged_header_capture_keeps_both_possible_bindings() {
     );
     assert_scoped(&index, header, 5, "value", 1);
 }
+
+#[test]
+fn header_range_loop_shadows_the_parameter_only_in_the_body() {
+    for prefix in [
+        "using namespace std;",
+        "namespace s = std;",
+        "// namespace example",
+        "",
+    ] {
+        let header = format!(
+            "#include <cstddef>\n{prefix}\ninline int run(int value) {{
+    int sum = 0;
+    int xs[] = {{7}};
+    for (int value : xs) {{
+        sum += value;
+    }}
+    return sum + value;
+}}"
+        );
+        let mut files = vec![("run.h", header.as_bytes())];
+        for paired in [false, true] {
+            if paired {
+                files.push((
+                    "main.cpp",
+                    b"#include \"run.h\"\nint main() { return run(4) != 11; }",
+                ));
+            }
+            let (index, stats) = build(&files, Budgets::default());
+            assert_eq!(stats.skipped, 0);
+            assert_scoped(&index, &header, 7, "value", 6);
+            assert_scoped(&index, &header, 9, "value", 3);
+        }
+    }
+}
+
+#[test]
+fn header_range_without_brackets_limits_both_loop_names() {
+    let header = "#include <initializer_list>\nclass Runner { public:
+    int run(int value, int offset) {
+        int sum = 0;
+        for (int offset = 1; int value : {value, offset}) {
+            sum += value + offset;
+        }
+        return sum + value + offset;
+    }
+};";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    for (line, name, expected) in [
+        (5, "value", 3),
+        (5, "offset", 5),
+        (6, "value", 5),
+        (6, "offset", 5),
+        (8, "value", 3),
+        (8, "offset", 3),
+    ] {
+        assert_scoped(&index, header, line, name, expected);
+    }
+}
+
+#[test]
+fn c_header_keywords_and_macros_keep_c_bindings() {
+    let header = r#"#define IGNORE(tokens)
+IGNORE(using namespace std;)
+static inline int run(int namespace, int template) {
+    int class = namespace;
+    int items[2] = { [1] = template };
+    return class + items[1];
+}"#;
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_eq!(index.symbols("run.h").unwrap().grammar(), Grammar::C);
+    for (line, name, expected) in [
+        (4, "namespace", 3),
+        (5, "template", 3),
+        (6, "class", 4),
+        (6, "items", 5),
+    ] {
+        assert_scoped(&index, header, line, name, expected);
+    }
+}
+
+#[test]
+fn c_typedef_named_namespace_is_not_an_alias_declaration() {
+    let header = "typedef int namespace;
+enum { price = 2 };
+namespace cost = price;
+static inline int run(int class) {
+    return cost + class;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_eq!(index.symbols("run.h").unwrap().grammar(), Grammar::C);
+    assert_scoped(&index, header, 5, "class", 4);
+}
+
+#[test]
+fn header_condition_declaration_shadows_only_in_the_if() {
+    let header = "inline int run(int value) {
+    if (int value = 7) {
+        return value;
+    }
+    return value;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_scoped(&index, header, 3, "value", 2);
+    assert_scoped(&index, header, 5, "value", 1);
+}
+
+#[test]
+fn header_range_survives_unparsed_macro_elsewhere() {
+    let header = "#define DECLARE(name) int name;
+DECLARE(counter)
+inline int run(int value) {
+    int xs[] = {7};
+    for (int value : xs)
+        return value;
+    return value;
+}";
+    let (index, _) = build(&[("run.h", header.as_bytes())], Budgets::default());
+    assert_scoped(&index, header, 6, "value", 5);
+    assert_scoped(&index, header, 7, "value", 3);
+}
