@@ -46,7 +46,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 {
                     return range(child);
                 }
-                "block"
+                // Case patterns and guards belong to their section. Statements
+                // directly under a label share the surrounding switch block.
+                "switch_section" if child.kind().ends_with("_statement") => {}
+                "switch_body"
+                | "block"
                 | "property_declaration"
                 | "foreach_statement"
                 | "switch_section"
@@ -270,6 +274,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             {
                 Variable
             }
+            ("resource", "name") if g == Grammar::Java => Variable,
             ("let_declaration" | "for_expression", "pattern")
             | ("var_spec" | "variable_declarator", "name")
             | (
@@ -472,7 +477,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             // Python suites do not create a scope, including at module level.
             if g != Grammar::Python
                 && !scoped
-                && matches!(
+                && (matches!(
                     block,
                     "block"
                         | "compound_statement"
@@ -484,9 +489,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         | "match_arm"
                         | "mod_item"
                         | "namespace_definition"
-                        | "switch_section"
                         | "switch_body"
-                )
+                        | "switch_block"
+                ) || g == Grammar::Cpp
+                    && matches!(block, "switch_statement" | "while_statement"))
             {
                 scoped = true;
                 scope = range(e.node);
@@ -519,13 +525,23 @@ impl<'t, 's> Site<'_, 't, 's> {
             scope = range(p);
             local = true;
         }
+        // Only the handler's own parameter binds here. C++ wraps it in a
+        // parameter list, unlike Java and C#. A nested function keeps its own.
+        let handler = match (g, k, outer) {
+            (Grammar::Java, "catch_formal_parameter", [.., clause])
+            | (Grammar::CSharp, "catch_declaration", [.., clause]) => Some(clause.node),
+            (Grammar::Cpp, "parameter_declaration", [.., clause, params])
+                if params.field == "parameters" && clause.node.kind() == "catch_clause" =>
+            {
+                Some(clause.node)
+            }
+            _ => None,
+        };
         if k == "catch_clause" {
             scope = range(p);
             local = true;
-        } else if g == Grammar::CSharp && k == "catch_declaration" {
-            // The parameter belongs to the filter and handler, even at top level.
-            scope = self.csharp_local_scope();
-            local = true;
+        } else if let Some(handler) = handler {
+            scope = range(handler);
         } else if kind == Parameter
             && g == Grammar::Cpp
             && outer
@@ -557,6 +573,17 @@ impl<'t, 's> Site<'_, 't, 's> {
             (Grammar::CSharp, _) if kind == Variable => {
                 let region = query.unwrap_or_else(|| self.csharp_local_scope());
                 Some((region, 0..self.node.end_byte() as u32))
+            }
+            (Grammar::Java, "resource") => {
+                // Later resources and the try body see the name. Handlers do not.
+                let [.., statement, _resources] = outer else {
+                    return None;
+                };
+                let body = statement.node.child_by_field_name("body")?;
+                Some((
+                    p.start_byte() as u32..body.end_byte() as u32,
+                    0..p.end_byte() as u32,
+                ))
             }
             (Grammar::Python, "for_in_clause") => {
                 // The result is written first but evaluated last. Each target is
@@ -593,7 +620,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
             _ => None,
         };
-        if pattern_scope.is_some() {
+        if pattern_scope.is_some() || handler.is_some() {
             class = None;
             local = true;
         } else if owner.is_some() && !inside_fn && !js_variable && !private_name {

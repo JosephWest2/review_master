@@ -1105,3 +1105,92 @@ print(x)";
         [1, 3]
     );
 }
+
+#[test]
+fn java_handler_lifetimes() {
+    scoped_uses(
+        "Demo.java",
+        r#"class Demo {
+    Exception problem;
+    void run(int mode) {
+        try { use(§mode); }
+        catch (IllegalArgumentException | IllegalStateException problem) { use(§problem); }
+        catch (Exception other) { use(§problem); }
+        finally { use(§problem); }
+        use(§problem);
+    }
+}"#,
+        &[(3, 18), (5, 65), (2, 15), (2, 15), (2, 15)],
+    );
+}
+
+#[test]
+fn cpp_handler_lifetimes() {
+    scoped_uses(
+        "demo.cpp",
+        r#"int code;
+void run(int mode) {
+    try { use(§mode); }
+    catch (const int& code) { use(§code); }
+    catch (...) { use(§code); }
+    use(§code);
+}"#,
+        &[(2, 14), (4, 23), (1, 5), (1, 5)],
+    );
+}
+
+#[test]
+fn java_resource_lifetimes() {
+    scoped_uses(
+        "Reader.java",
+        r#"class Reader {
+    Stream input;
+    void run() {
+        try (Stream input = open(); Stream copy = wrap(§input)) {
+            use(§input);
+        } catch (Exception e) { use(§input); }
+        finally { use(§input); }
+        use(§input);
+    }
+}"#,
+        &[(4, 21), (4, 21), (2, 12), (2, 12), (2, 12)],
+    );
+}
+
+#[test]
+fn java_switch_local_lifetimes() {
+    scoped_uses(
+        "Demo.java",
+        r#"class Demo {
+    int count;
+    void run(int mode) {
+        switch (mode) {
+            case 0:
+                int count = 3;
+                use(§count);
+                break;
+            default:
+                §count = 7;
+                use(§count);
+        }
+        use(§count);
+    }
+}"#,
+        &[(6, 21), (6, 21), (6, 21), (2, 9)],
+    );
+}
+
+#[test]
+fn cpp_condition_lifetimes() {
+    scoped_uses(
+        "demo.cpp",
+        r#"int code;
+void run() {
+    switch (int code = read()) { default: use(§code); }
+    use(§code);
+    while (int code = read()) { use(§code); }
+    use(§code);
+}"#,
+        &[(3, 17), (1, 5), (5, 16), (1, 5)],
+    );
+}

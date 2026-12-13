@@ -1428,3 +1428,70 @@ class Settings {
         &[&[("App.cs", 5)], field, field, &[("App.cs", 11)], field],
     );
 }
+
+#[test]
+fn switch_local_lifetimes() {
+    let field = &[("App.cs", 2)][..];
+    check(
+        r#"class Settings {
+    int count, value, item, nested;
+    void Run(object mode) {
+        switch (mode) {
+            case 0:
+                var count = 3;
+                int.TryParse("1", out var value);
+                Use(§count, §value);
+                break;
+            case int item when §item > 0: {
+                int nested = 1;
+                Use(§item, §nested);
+                break;
+            }
+            default:
+                §count = 7;
+                §value = 2;
+                Use(§count, §value, §item, §nested);
+                break;
+        }
+        Use(§count, §value);
+    }
+}"#,
+        &[],
+        &[
+            &[("App.cs", 6)],
+            &[("App.cs", 7)],
+            &[("App.cs", 10)],
+            &[("App.cs", 10)],
+            &[("App.cs", 11)],
+            &[("App.cs", 6)],
+            &[("App.cs", 7)],
+            &[("App.cs", 6)],
+            &[("App.cs", 7)],
+            field,
+            field,
+            field,
+            field,
+        ],
+    );
+}
+
+#[test]
+fn switch_local_function_lifetimes() {
+    check(
+        r#"class Settings {
+    int Read() => 99;
+    int Run(int mode) {
+        switch (mode) {
+            case 0:
+                int Read() => 1;
+                return §Read();
+            case 1:
+                return §Read();
+        }
+        return §Read();
+    }
+}"#,
+        &[],
+        &[&[("App.cs", 6)], &[("App.cs", 6)], &[("App.cs", 2)]],
+    );
+}

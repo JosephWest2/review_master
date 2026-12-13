@@ -459,6 +459,12 @@ name, a name shadowed in a way the syntax does not settle, an alias, a type decl
 across files (C#'s partial types), a definition that exists under more than one build condition
 (`#ifdef`, `cfg`), and a name re-exported from more than one place.
 
+In Java and C++, a catch parameter belongs to its own handler. A Java resource
+declared in a `try` header is visible to later resources and the try body. Its
+scope ends before any `catch` or `finally` clause. Java locals declared directly
+under a switch label end with the switch block. A C++ variable declared in
+a switch or while condition ends with that statement.
+
 In C#, a simple type name is looked up in each enclosing type, then in each enclosing
 namespace. At each namespace, declarations and aliases come before namespace imports.
 For example, inside `Domain.View`, a `using` in that block can supply a type before
@@ -468,7 +474,10 @@ unclear, navigation offers matching names instead of jumping on the last name al
 
 C# `out` declarations, patterns and deconstruction introduce locals. A guard
 such as `if (x is not int n) return;` leaves `n` in the enclosing block.
-A switch arm or a `foreach` binding ends with that arm or loop. A catch
+Locals and local functions declared directly under a switch label share the
+switch block across sections. Braces give a section its own inner block.
+A case pattern or guard introduces names only in that section. A switch
+expression arm or a `foreach` binding ends with that arm or loop. A catch
 parameter is visible in its filter and handler. A resource in `using (...)`
 and a pointer in `fixed (...)` end with the statement. A `using var`
 declaration stays visible through the rest of its block. Navigation
