@@ -1323,6 +1323,68 @@ void run() {
 }
 
 #[test]
+fn cpp_direct_captures_with_unrelated_syntax() {
+    for prefix in [
+        "int values[size()];",
+        "int unfinished[size() + ];",
+        "auto unfinished = [other()] { return other; };",
+        "int* allocate() { return new int[size()]; }",
+        "[[nodiscard]] int read(int* a) { return a[size()]; }",
+        "#define API\nAPI int check() { return 1; }",
+        "int incomplete = ;",
+    ] {
+        for init in ["value{§value + 1}", "value(§value + 1)"] {
+            let line = prefix.lines().count() as u32 + 2;
+            scoped_uses(
+                "demo.cpp",
+                &format!(
+                    "constexpr int size() {{ return 3; }}
+{prefix}
+int run(int value) {{
+    auto next = [{init}] {{
+        return §value;
+    }};
+    return next() + §value;
+}}"
+                ),
+                &[(line, 13), (line + 1, 18), (line, 13)],
+            );
+        }
+    }
+}
+
+#[test]
+fn cpp_damaged_capture_lists_possible_bindings() {
+    for init in ["value()", "value{value +}"] {
+        let mut index = Index::default();
+        let src = format!(
+            "int run(int value) {{
+    auto f = [{init}] {{
+        return value;
+    }};
+    return value;
+}}"
+        );
+        add(&mut index, "demo.cpp", &src, false);
+        let Answer::Matches {
+            badge: Badge::BestMatches,
+            targets,
+            ..
+        } = index.lookup("demo.cpp", 3, 16)
+        else {
+            panic!("unexpected jump or missing candidates for {init}");
+        };
+        assert_eq!(
+            targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+            [2, 1]
+        );
+        assert!(
+            matches!(index.lookup("demo.cpp", 5, 12), Answer::Jump { target, .. } if target.span.line == 1)
+        );
+    }
+}
+
+#[test]
 fn cpp_lambda_direct_initialization() {
     for init in ["value{§value + 1}", "value(§value + 1)", "&value(§value)"] {
         scoped_uses(

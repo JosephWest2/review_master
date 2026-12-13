@@ -8,71 +8,107 @@ use std::time::Instant;
 
 // The C++ grammar only accepts '=' in an init-capture. On a broken parse,
 // try [x(expr)] and [x{expr}] as [x=expr ], keeping every source offset.
-// Walk tokens so nested calls, strings and comments cannot close an initializer.
 fn cpp_direct_captures(
     source: &str,
     tree: &Tree,
     deadline: Instant,
 ) -> Result<Option<Tree>, Limit> {
-    let mut cursor = tree.walk();
+    // Track delimiters in parser tokens, so comments and strings cannot end
+    // an initializer. Only consider brackets in a damaged construct.
     let mut stack = Vec::new();
-    let mut edits = Vec::new();
+    let mut edits = HashMap::new();
     let mut previous = ["", "", ""];
-    'walk: loop {
+    cpp_tokens(tree, deadline, |node, parents| {
+        let k = node.kind();
+        match k {
+            "[" => {
+                let damaged = parents.last().is_some_and(Node::has_error);
+                stack.push((k, node.start_byte(), damaged));
+            }
+            "(" | "{" => {
+                let capture = matches!(stack.last(), Some(("[", _, true)))
+                    && matches!(
+                        previous,
+                        [_, "[" | ",", "identifier"] | ["[" | ",", "&", "identifier"]
+                    );
+                stack.push((k, node.start_byte(), capture));
+            }
+            "]" | ")" | "}" => {
+                if let Some((open, start, true)) = stack.pop()
+                    && matches!((open, k), ("(", ")") | ("{", "}"))
+                    && let Some(("[", bracket, _)) = stack.last()
+                {
+                    edits.insert(start, (node.start_byte(), *bracket));
+                }
+            }
+            _ => {}
+        }
+        previous = [previous[1], previous[2], k];
+    })?;
+
+    // A broken subscript or array bound can also look like [f(i)]. Keep
+    // only edits parsed as initializers in the matching capture list. If
+    // any were rejected, restore those bytes and check the remaining set
+    // together once more. Errors elsewhere don't invalidate the lambda.
+    for _ in 0..2 {
+        if edits.is_empty() {
+            break;
+        }
+        let mut rewritten = source.to_owned();
+        for (&start, &(end, _)) in &edits {
+            rewritten.replace_range(start..start + 1, "=");
+            rewritten.replace_range(end..end + 1, " ");
+        }
+        let parsed = Grammar::Cpp.parse(&rewritten, deadline)?;
+        let mut valid = HashMap::new();
+        cpp_tokens(&parsed, deadline, |node, parents| {
+            if node.kind() == "="
+                && let Some(&(end, bracket)) = edits.get(&node.start_byte())
+                && let [.., lambda, list, init] = parents
+                && init.kind() == "lambda_capture_initializer"
+                && list.kind() == "lambda_capture_specifier"
+                && list.start_byte() == bracket
+                && lambda.kind() == "lambda_expression"
+            {
+                valid.insert(node.start_byte(), (end, bracket));
+            }
+        })?;
+        if valid.len() == edits.len() {
+            return Ok(Some(parsed));
+        }
+        edits = valid;
+    }
+    Ok(None)
+}
+
+// Keep ancestry on the cursor walk instead of searching from the root
+// for each candidate in a file with many lambdas.
+fn cpp_tokens<'a>(
+    tree: &'a Tree,
+    deadline: Instant,
+    mut visit: impl FnMut(Node<'a>, &[Node<'a>]),
+) -> Result<(), Limit> {
+    let mut cursor = tree.walk();
+    let mut parents = Vec::new();
+    loop {
         if Instant::now() >= deadline {
             return Err(Limit::Timeout);
         }
-        if (cursor.node().kind() != "subscript_argument_list" || cursor.node().has_error())
-            && cursor.goto_first_child()
-        {
+        let node = cursor.node();
+        if cursor.goto_first_child() {
+            parents.push(node);
             continue;
         }
-        let node = cursor.node();
-        let k = node.kind();
-        if !node.is_missing() && k != "comment" {
-            match k {
-                "[" | "(" | "{" => {
-                    let capture = k != "["
-                        && matches!(stack.last(), Some(("[", _, _)))
-                        && matches!(
-                            previous,
-                            [_, "[" | ",", "identifier"] | ["[" | ",", "&", "identifier"]
-                        );
-                    stack.push((k, node.start_byte(), capture));
-                }
-                "]" | ")" | "}" => {
-                    if let Some((_, start, true)) = stack.pop() {
-                        edits.push((start, node.start_byte()));
-                    }
-                }
-                _ => {}
-            }
-            previous = [previous[1], previous[2], k];
+        if !node.is_missing() && node.kind() != "comment" {
+            visit(node, &parents);
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                break 'walk;
+                return Ok(());
             }
+            parents.pop();
         }
     }
-    if edits.is_empty() {
-        return Ok(None);
-    }
-    let mut rewritten = source.to_owned();
-    for &(start, end) in &edits {
-        rewritten.replace_range(start..start + 1, "=");
-        rewritten.replace_range(end..end + 1, " ");
-    }
-    let parsed = Grammar::Cpp.parse(&rewritten, deadline)?;
-    let root = parsed.root_node();
-    // A subscript such as a[f(i)] must never be rewritten as an assignment.
-    let valid = !root.has_error()
-        && edits.iter().all(|&(start, _)| {
-            root.descendant_for_byte_range(start, start + 1)
-                .and_then(|n| n.parent())
-                .is_some_and(|n| n.kind() == "lambda_capture_initializer")
-        });
-    Ok(valid.then_some(parsed))
 }
 
 impl Grammar {

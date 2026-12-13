@@ -478,8 +478,11 @@ expression still sees enclosing names. In a C++ lambda such as `[x = x + 1] {
 return x; }`, the initializer reads the enclosing `x` and the body uses the
 new capture. A simple capture such as `[x]` follows the enclosing declaration.
 For direct initialization with braces or parentheses, navigation retries a
-failed parse with `=` at the same position and checks that each replacement
-parsed as a capture.
+failed parse with `=` at the same position. It keeps only replacements that
+parse as initializers in the matching lambda capture list. Array bounds,
+subscripts and errors elsewhere in the file do not need to change for this
+to work. When the capture list itself is damaged, a body use can list both
+the possible capture and the enclosing declaration.
 
 In C#, a simple type name is looked up in each enclosing type, then in each enclosing
 namespace. At each namespace, declarations and aliases come before namespace imports.
