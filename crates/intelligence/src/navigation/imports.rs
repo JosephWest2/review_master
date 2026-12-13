@@ -87,7 +87,8 @@ impl Symbols {
                 continue;
             }
             let text = src[node.byte_range()].trim().trim_end_matches(';');
-            let global = text.starts_with("global using ");
+            let global = self.grammar == Grammar::CSharp
+                && node.child(0).is_some_and(|c| c.kind() == "global");
             let mut scope = 0..u32::MAX;
             let mut local = false;
             let mut class = None;
@@ -124,9 +125,6 @@ impl Symbols {
                 }
                 parent = p.parent();
             }
-            let cs_alias = (self.grammar == Grammar::CSharp && field("name").is_some())
-                .then(|| csharp::alias(node, src))
-                .flatten();
             let mut add = |module: &str, name: &str, alias: &str| {
                 if self.imports.len() < 1024
                     && module.len() <= 512
@@ -135,7 +133,6 @@ impl Symbols {
                 {
                     self.imports.push(Import {
                         module: module.into(),
-                        csharp_arity: cs_alias.map_or(0, |(_, _, arity)| arity),
                         name: name.into(),
                         alias: alias.into(),
                         line,
@@ -253,16 +250,21 @@ impl Symbols {
                     }
                 }
                 CSharp => {
-                    let s = text
-                        .trim_start_matches("global ")
-                        .trim_start_matches("using ")
-                        .trim();
-                    if let (Some(alias), Some((package, name, _))) = (field("name"), cs_alias) {
-                        add(package, name, alias)
-                    } else if let Some(t) = s.strip_prefix("static ") {
-                        add(t, "static", "*")
+                    let target = node
+                        .named_children(&mut node.walk())
+                        .filter(|n| !n.is_extra())
+                        .last()
+                        .and_then(|n| csharp::path(n, src))
+                        .unwrap_or_default();
+                    if let Some(alias) = field("name") {
+                        add(&target, "alias", alias)
+                    } else if node
+                        .children(&mut node.walk())
+                        .any(|n| n.kind() == "static")
+                    {
+                        add(&target, "static", "*")
                     } else {
-                        add(s, "*", "*")
+                        add(&target, "*", "*")
                     }
                 }
                 Php if k == "namespace_use_declaration" => {

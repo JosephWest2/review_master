@@ -459,6 +459,13 @@ name, a name shadowed in a way the syntax does not settle, an alias, a type decl
 across files (C#'s partial types), a definition that exists under more than one build condition
 (`#ifdef`, `cfg`), and a name re-exported from more than one place.
 
+In C#, a simple type name is looked up in each enclosing type, then in each enclosing
+namespace. At each namespace, declarations and aliases come before namespace imports.
+For example, inside `Domain.View`, a `using` in that block can supply a type before
+lookup reaches `Domain`. A `using` above the namespace comes after both. A qualified
+name follows its namespace, type or alias one segment at a time. If a qualifier is
+unclear, navigation offers matching names instead of jumping on the last name alone.
+
 In Rust, a binding in an `if let` or `while let` is visible in later conditions and the
 body. Its initializer and any `else` branch still see the outer name. A match pattern
 binds names in its own guard and arm. If alternatives bind the same name in different

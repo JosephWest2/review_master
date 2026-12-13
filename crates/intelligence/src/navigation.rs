@@ -114,7 +114,6 @@ impl Definition {
 
 struct Import {
     module: String,
-    csharp_arity: u32,
     name: String,
     alias: String,
     line: u32,
@@ -249,6 +248,7 @@ pub struct Index {
     go_directories: HashSet<String>,
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
+    cs_namespaces: HashSet<String>,
     pub incomplete: bool,
 }
 
@@ -263,6 +263,13 @@ impl Index {
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
+        }
+        // A.B.C also declares A and A.B, even if neither contains a type.
+        for mut ns in symbols.csharp.namespaces() {
+            while !ns.is_empty() && !self.cs_namespaces.contains(ns) {
+                self.cs_namespaces.insert(ns.to_owned());
+                ns = ns.rsplit_once('.').map_or("", |(parent, _)| parent);
+            }
         }
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());

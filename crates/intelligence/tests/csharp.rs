@@ -4,7 +4,7 @@ use rvw_intelligence::{
 };
 use std::time::{Duration, Instant};
 
-fn check(source: &str, others: &[(&str, &str)], expected: &[&[(&str, u32)]]) {
+fn build(source: &str, others: &[(&str, &str)]) -> Index {
     let mut index = Index::default();
     let clean = source.replace('§', "");
     for (path, text) in [("App.cs", clean.as_str())]
@@ -16,6 +16,11 @@ fn check(source: &str, others: &[(&str, &str)], expected: &[&[(&str, u32)]]) {
             .unwrap();
         index.insert(path.into(), symbols.into(), false);
     }
+    index
+}
+
+fn check(source: &str, others: &[(&str, &str)], expected: &[&[(&str, u32)]]) {
+    let index = build(source, others);
     let mut expected = expected.iter();
     for (row, line) in source.lines().enumerate() {
         for (i, (offset, _)) in line.match_indices('§').enumerate() {
@@ -212,4 +217,160 @@ namespace Library { file class Local {} }",
         &[("Lib.cs", LIB)],
         &[&[("App.cs", 3)], &[("Lib.cs", 2)], &[("App.cs", 6)]],
     );
+}
+
+const MODELS: &str = "namespace Library { public class Model {} }
+namespace Domain { public class Model {} }
+namespace Domain.View { public class Item {} }
+namespace Data { public class Item {} }
+namespace Domain.Store { public class Model {} }
+namespace Store { public class Model {} }";
+
+#[test]
+fn enclosing_namespaces_precede_compilation_unit_imports() {
+    for source in [
+        "using Library; namespace Domain.View { class App { §Model value; } }",
+        "using Library; namespace Domain.View; class App { §Model value; }",
+        "using Model = Library.Model; namespace Domain { namespace View { class App { §Model value; } } }",
+    ] {
+        check(source, &[("Models.cs", MODELS)], &[&[("Models.cs", 2)]]);
+    }
+}
+
+#[test]
+fn qualified_types_keep_their_namespace_or_alias() {
+    check(
+        "using D = Data;
+namespace Domain.View {
+    class App {
+        void Run() {
+            _ = typeof(Data.§Item);
+            _ = typeof(global::Data.§Item);
+            _ = typeof(D.§Item);
+            _ = typeof(D::§Item);
+            _ = typeof(Store.§Model);
+            _ = typeof(global::Store.§Model);
+        }
+    }
+}",
+        &[("Models.cs", MODELS)],
+        &[
+            &[("Models.cs", 4)],
+            &[("Models.cs", 4)],
+            &[("Models.cs", 4)],
+            &[("Models.cs", 4)],
+            &[("Models.cs", 5)],
+            &[("Models.cs", 6)],
+        ],
+    );
+}
+
+#[test]
+fn nested_types_follow_enclosing_owners_in_order() {
+    check(
+        "namespace Domain.View {
+    partial class Container<T> {
+        public class Item {}
+        public class Child { void Run() { _ = typeof(§Item); } }
+        public class Middle {
+            public class Item {}
+            public class Child { §Item value; }
+        }
+    }
+    class Unrelated { §Item value; Container<int>.§Item nested; }
+}",
+        &[
+            ("Models.cs", MODELS),
+            (
+                "Other.cs",
+                "namespace Domain.View; class Container { public class Item {} }",
+            ),
+        ],
+        &[
+            &[("App.cs", 3)],
+            &[("App.cs", 6)],
+            &[("Models.cs", 3)],
+            &[("App.cs", 3)],
+        ],
+    );
+}
+
+#[test]
+fn directives_belong_to_their_own_namespace_body() {
+    check(
+        "using Library;
+namespace Domain.View { using Store; class A { §Model a; } }
+namespace Domain.View { using Model = global::Store.Model; class B { §Model b; } }
+namespace Domain.View { class C { §Model c; } }
+namespace Sibling { class D { §Model d; } }",
+        &[("Models.cs", MODELS)],
+        &[
+            &[("Models.cs", 5)],
+            &[("Models.cs", 6)],
+            &[("Models.cs", 2)],
+            &[("Models.cs", 1)],
+        ],
+    );
+    check(
+        "using Library; namespace Domain.View; using Store; class A { §Model a; }",
+        &[("Models.cs", MODELS)],
+        &[&[("Models.cs", 5)]],
+    );
+}
+
+#[test]
+fn aliases_bind_before_ordinary_imports_at_the_same_level() {
+    check(
+        "using Library;
+using Model = Store.Model;
+namespace App { class A { §Model a; §Item b; } }
+namespace Other { using Model = Domain.Model; class B { §Model a; } }",
+        &[("Models.cs", MODELS), ("Globals.cs", "global using Data;")],
+        &[
+            &[("Models.cs", 6)],
+            &[("Models.cs", 4)],
+            &[("Models.cs", 2)],
+        ],
+    );
+}
+
+#[test]
+fn a_directive_can_use_outer_aliases_and_import_nested_types() {
+    check(
+        "using Outer = Library.Box<int>;
+namespace Domain.View {
+    using static Outer;
+    class App { §Model a; Outer.§Model b; }
+}",
+        &[
+            ("Models.cs", MODELS),
+            (
+                "Box.cs",
+                "namespace Library;
+class Box { public class Model {} }
+class Box<T> { public class Model {} }",
+            ),
+        ],
+        &[&[("Box.cs", 3)], &[("Box.cs", 3)]],
+    );
+}
+
+#[test]
+fn uncertain_qualifiers_do_not_fall_through_to_a_bare_type() {
+    let source = "using Data;
+namespace App.View {
+    class Test { Missing.Item a; Local.Item b; }
+}
+namespace App.Local.More { class Example {} }
+namespace Local { class Item {} }";
+    let index = build(source, &[("Models.cs", MODELS)]);
+    for (offset, _) in source.lines().nth(2).unwrap().match_indices("Item") {
+        let answer = index.lookup("App.cs", 3, offset as u32 + 1);
+        assert!(
+            matches!(answer, Answer::Matches {
+            badge: Badge::BestMatches, ref targets, ..
+        } if targets.len() == 3),
+            "{answer:?}"
+        );
+    }
 }

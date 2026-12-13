@@ -1,4 +1,5 @@
 mod builtins;
+mod cs;
 mod modules;
 use super::*;
 use builtins::builtin;
@@ -125,23 +126,19 @@ impl Index {
             .is_some_and(|map| map.contains_key(name));
         let mut hint = None;
         if let Some(receiver) = n.receiver.as_deref() {
+            if g == CSharp && (n.qualified || receiver == "this") {
+                return self
+                    .csharp_definitions(f, n)
+                    .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
+            }
             if matches!(
                 (g, receiver),
                 (Rust, "self" | "Self")
                     | (Python, "self")
                     | (Php, "$this" | "self")
-                    | (
-                        Java | CSharp | Cpp | Typescript | Tsx | Javascript | Jsx,
-                        "this"
-                    )
+                    | (Java | Cpp | Typescript | Tsx | Javascript | Jsx, "this")
             ) && let Some(owner) = f.owner(n)
             {
-                if g == CSharp {
-                    if let Some(answer) = self.csharp_definitions(f, n) {
-                        return answer;
-                    }
-                    return self.ranked(f, n, known, expand, Some(owner));
-                }
                 let hits = f
                     .named(name)
                     .filter(|d| {
@@ -172,7 +169,9 @@ impl Index {
                         }))
                     && !receiver.is_empty()
                 {
-                    if let Some(result) = self.imported(f, n, Some(receiver)) {
+                    if g != CSharp
+                        && let Some(result) = self.imported(f, n, Some(receiver))
+                    {
                         return result;
                     }
                     if receiver.starts_with(char::is_uppercase) {
@@ -242,9 +241,7 @@ impl Index {
             scoped.retain(|(_, d)| d.hidden.end == latest);
         }
         if g == CSharp && scoped.is_empty() {
-            return self
-                .csharp_definitions(f, n)
-                .or_else(|| self.imported(f, n, None));
+            return self.csharp_definitions(f, n);
         }
         let shared = matches!(g, Go | Java | Php);
         if family(g) == Typescript
@@ -353,46 +350,6 @@ impl Index {
             }
         }
         self.imported(f, n, None)
-    }
-
-    // A partial type can span files and separate blocks of the same namespace.
-    // Apply the same owner check to this.M and bare M after local lookup.
-    fn csharp_definitions<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
-        let here = f.symbols.csharp.scope(n.byte);
-        let count = f.symbols.csharp.arity(n.byte);
-        let mut hits = Vec::new();
-        for (other, d) in self.candidates(f, &n.name) {
-            if !accepts(n.role, d.kind) || !other.cs_accepts(d, count) {
-                continue;
-            }
-            let scope = other.cs_scope(d);
-            if here.namespace != scope.namespace {
-                continue;
-            }
-            if d.owner.is_some() {
-                if here.owner != scope.owner || here.file_local != scope.file_local {
-                    continue;
-                }
-            } else if n.receiver.is_some() {
-                continue;
-            }
-            hits.push((other, d));
-            if hits.len() > LIMIT {
-                break;
-            }
-        }
-        if hits.is_empty() {
-            return None;
-        }
-        hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
-        let badge = if self.incomplete {
-            Badge::BestMatches
-        } else if std::ptr::eq(hits.last()?.0, f) {
-            Badge::Scoped
-        } else {
-            Badge::Resolved
-        };
-        Some(answer(hits, badge))
     }
 
     fn ranked<'a>(

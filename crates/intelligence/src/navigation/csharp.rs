@@ -4,7 +4,7 @@ use super::*;
 use crate::{Limit, tree_sitter::Node};
 use std::collections::BTreeMap;
 
-#[derive(Clone)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Scope {
     pub namespace: String,
     // Include enclosing types and their arities. Panel and Panel<T> are distinct.
@@ -12,9 +12,16 @@ pub(super) struct Scope {
     pub file_local: bool,
 }
 
+impl Scope {
+    pub fn enter_type(&mut self, name: &str, count: u32) {
+        self.owner.push_str(&format!(".{name}`{count}"));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Facts {
     scopes: BTreeMap<u32, Scope>,
+    directives: BTreeMap<u32, u32>,
     arities: HashMap<u32, u32>,
 }
 
@@ -30,9 +37,40 @@ fn arity(node: Node<'_>) -> u32 {
         })
 }
 
+// Use the same spelling for declarations, qualified uses and using targets.
+// A generic argument list contributes its arity, never its argument names.
+pub(super) fn path(node: Node<'_>, src: &str) -> Option<String> {
+    if node.byte_range().len() > 512 || node.has_error() {
+        return None;
+    }
+    Some(match node.kind() {
+        "identifier" => src[node.byte_range()].to_owned(),
+        "generic_name" => format!("{}`{}", path(node.named_child(0)?, src)?, arity(node)),
+        "qualified_name" => format!(
+            "{}.{}",
+            path(node.child_by_field_name("qualifier")?, src)?,
+            path(node.child_by_field_name("name")?, src)?
+        ),
+        "alias_qualified_name" => format!(
+            "{}::{}",
+            path(node.child_by_field_name("alias")?, src)?,
+            path(node.child_by_field_name("name")?, src)?
+        ),
+        _ => return None,
+    })
+}
+
 impl Facts {
+    pub fn namespaces(&self) -> impl Iterator<Item = &str> {
+        self.scopes
+            .values()
+            .filter(|s| s.owner.is_empty())
+            .map(|s| s.namespace.as_str())
+    }
+
     pub fn estimated_bytes(&self) -> usize {
         self.arities.capacity() * 16
+            + self.directives.len() * 24
             + self
                 .scopes
                 .values()
@@ -52,6 +90,13 @@ impl Facts {
             .map_or(&GLOBAL, |(_, scope)| scope)
     }
 
+    pub fn in_using(&self, byte: u32) -> bool {
+        self.directives
+            .range(..=byte)
+            .next_back()
+            .is_some_and(|(_, end)| byte < *end)
+    }
+
     pub fn arity(&self, byte: u32) -> u32 {
         self.arities.get(&byte).copied().unwrap_or(0)
     }
@@ -59,6 +104,9 @@ impl Facts {
     pub fn record(&mut self, node: Node<'_>, src: &str, is_type: bool) -> Result<(), Limit> {
         let start = node.start_byte() as u32;
         let kind = node.kind();
+        if kind == "using_directive" {
+            self.directives.insert(start, node.end_byte() as u32);
+        }
         if kind == "generic_name" {
             self.arities.insert(start, arity(node));
             return Ok(());
@@ -89,7 +137,7 @@ impl Facts {
                 inner.file_local = true;
                 self.scopes.insert(start, inner.clone());
             }
-            inner.owner.push_str(&format!(".{text}`{count}"));
+            inner.enter_type(text, count);
             if inner.owner.len() > 512 {
                 return Err(Limit::Captures);
             }
@@ -102,7 +150,7 @@ impl Facts {
             }
             inner
                 .namespace
-                .extend(text.chars().filter(|c| !c.is_whitespace()));
+                .push_str(&path(name, src).ok_or(Limit::Captures)?);
             if inner.namespace.len() > 512 {
                 return Err(Limit::Captures);
             }
@@ -110,33 +158,11 @@ impl Facts {
                 self.scopes.insert(node.end_byte() as u32, inner);
                 return Ok(());
             }
-            self.scopes.insert(start, inner);
+            self.scopes.insert(name.end_byte() as u32, inner);
         }
         self.scopes.insert(node.end_byte() as u32, outer);
         Ok(())
     }
-}
-
-// An alias has no type arguments at its use site. Read them from its target.
-pub(super) fn alias<'a>(node: Node<'_>, src: &'a str) -> Option<(&'a str, &'a str, u32)> {
-    let target = node
-        .named_children(&mut node.walk())
-        .filter(|n| !n.is_extra())
-        .last()?;
-    let name = target.child_by_field_name("name").unwrap_or(target);
-    let module = target
-        .child_by_field_name("qualifier")
-        .map_or("", |q| &src[q.byte_range()]);
-    let id = if name.kind() == "generic_name" {
-        name.named_child(0)?
-    } else {
-        name
-    };
-    Some((
-        module.trim_start_matches("global::"),
-        &src[id.byte_range()],
-        arity(name),
-    ))
 }
 
 impl File {
@@ -146,7 +172,7 @@ impl File {
             .scope(self.symbols.names[d.pos as usize].byte)
     }
 
-    fn cs_arity(&self, d: &Definition) -> u32 {
+    pub(super) fn cs_arity(&self, d: &Definition) -> u32 {
         self.symbols
             .csharp
             .arity(self.symbols.names[d.pos as usize].byte)

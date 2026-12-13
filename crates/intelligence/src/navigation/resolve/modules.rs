@@ -17,17 +17,7 @@ impl Index {
         n: &'a Occurrence,
         receiver: Option<&str>,
     ) -> Option<Answer<'a>> {
-        let g = f.symbols.grammar;
-        let imports =
-            f.symbols
-                .imports
-                .iter()
-                .map(|i| (f, i))
-                .chain(self.globals.iter().filter_map(|&(id, j)| {
-                    let other = &self.files[id];
-                    (other.path != f.path && g == Grammar::CSharp)
-                        .then(|| (other, &other.symbols.imports[j]))
-                }));
+        let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             (i.global || i.visible_at(n))
                 && (i.alias == "*" || i.alias == receiver.unwrap_or(&n.name))
@@ -52,11 +42,6 @@ impl Index {
         for (origin, i) in imports {
             unresolved |= i.conditional_at(n);
             let wild = i.alias == "*";
-            // A C# alias is a simple name. A generic use can still
-            // match a type from a namespace import of the same spelling.
-            if g == Grammar::CSharp && !wild && f.symbols.csharp.arity(n.byte) != 0 {
-                continue;
-            }
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 continue;
             }
@@ -99,17 +84,9 @@ impl Index {
                 }
                 continue;
             }
-            let type_arity = if g == Grammar::CSharp && wild {
-                f.symbols.csharp.arity(n.byte)
-            } else {
-                i.csharp_arity
-            };
             let mut found = false;
             for (other, d) in self.candidates(f, wanted) {
                 if !accepts(n.role, d.kind) {
-                    continue;
-                }
-                if g == Grammar::CSharp && !other.cs_accepts(d, type_arity) {
                     continue;
                 }
                 if g == Grammar::Go {
@@ -143,7 +120,7 @@ impl Index {
                     Grammar::Rust => {
                         matches!(i.module.split("::").next(), Some("std" | "core" | "alloc"))
                     }
-                    Grammar::Java | Grammar::Php | Grammar::CSharp => true,
+                    Grammar::Java | Grammar::Php => true,
                     _ => false,
                 };
                 if external
@@ -207,12 +184,8 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
     }
     match family(f.symbols.grammar) {
         C | Php if i.alias == "*" => relative(dir, m).as_deref() == Some(path),
-        Java | CSharp | Php => {
-            let namespace = if f.symbols.grammar == CSharp {
-                &other.cs_scope(d).namespace
-            } else {
-                &other.symbols.package
-            };
+        Java | Php => {
+            let namespace = &other.symbols.package;
             if i.name == "static" {
                 m.rsplit_once('.')
                     .is_some_and(|(ns, t)| namespace == ns && d.owner.as_deref() == Some(t))

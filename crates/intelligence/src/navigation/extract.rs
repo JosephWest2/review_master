@@ -332,6 +332,40 @@ impl<'t, 's> Site<'_, 't, 's> {
         };
         let p = parent.node;
         let k = p.kind();
+        if self.grammar == Grammar::CSharp {
+            match (k, field) {
+                ("qualified_name" | "alias_qualified_name", "name") => {
+                    let prefix = if k == "alias_qualified_name" {
+                        "alias"
+                    } else {
+                        "qualifier"
+                    };
+                    let mut path = p
+                        .child_by_field_name(prefix)
+                        .and_then(|q| csharp::path(q, self.source))
+                        .unwrap_or_default();
+                    if prefix == "alias" {
+                        path.push_str("::");
+                    }
+                    n.receiver = Some(path.into());
+                    n.qualified = true;
+                    n.role = Role::Type;
+                    return;
+                }
+                // Neither the alias being declared nor the left of :: is
+                // an ordinary type reference.
+                ("using_directive", "name") | ("alias_qualified_name", "alias") => {
+                    n.receiver = Some(intern(pool, ""));
+                    n.role = Role::Type;
+                    return;
+                }
+                ("qualified_name" | "using_directive" | "type_argument_list", _) => {
+                    n.role = Role::Type;
+                    return;
+                }
+                _ => {}
+            }
+        }
         let receiver = match (k, field) {
             ("member_expression", "property")
             | ("attribute", "attribute")
