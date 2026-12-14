@@ -11,7 +11,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { AnswerButtons, Gate, Hold, Policy, Respond, Summary } from "./Answers";
+import { AnswerButtons, Hold, Policy, Respond, Summary } from "./Answers";
 import { agents } from "./agents";
 import {
   type Choice,
@@ -1130,17 +1130,7 @@ export function App() {
                       fallback={
                         <Show when={!entry()?.held}>
                           <span class="response cut">
-                            <Show
-                              when={data().response}
-                              fallback={review()?.status}
-                            >
-                              {(answer) => (
-                                <>
-                                  {answer().option.label}{" "}
-                                  <Gate option={answer().option} />
-                                </>
-                              )}
-                            </Show>{" "}
+                            {data().response?.option.label ?? review()?.status}{" "}
                             · r{num()}
                           </span>
                         </Show>

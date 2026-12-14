@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { Gate, Hold } from "./Answers";
+import { Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
 import { Icon } from "./Icon";
 
@@ -75,13 +75,7 @@ export function Launcher(props: {
                       ? "Held"
                       : `${r()?.items.read} of ${(r()?.items.read ?? 0) + (r()?.items.unread ?? 0)} read`
                     : r()?.status}{" "}
-                  <Show when={r()?.response}>
-                    {(a) => (
-                      <>
-                        {a().option.label} <Gate option={a().option} />
-                      </>
-                    )}
-                  </Show>
+                  {r()?.response?.option.label}
                 </small>
                 <small>
                   {new Date(r()?.updated ?? 0).toLocaleString(undefined, {

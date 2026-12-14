@@ -312,6 +312,10 @@ built-in default:
 | The guidelines | Returned by `get_guidelines`: the rubric, the suggested note length, the option sets, and how the loop is meant to go |
 | The wording of warnings | In tool results |
 
+The default instructions ask agents to make clear which choices let the revision land.
+Edit `guidance.instructions` to change that advice in MCP initialization and CLI help.
+The text returned by `get_guidelines` is configured separately in `guidance.guidelines`.
+
 You can add to any of these or replace it. "Tell agents to always offer a *Seen* option on
 documentation changes" is a sentence added to the guidelines. Someone who works differently can
 rewrite the whole account of when to submit a review. Long texts are kept as markdown files in

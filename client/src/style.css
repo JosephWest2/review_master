@@ -138,8 +138,7 @@ footer,
   flex: 1;
 }
 small,
-.hint,
-.gate {
+.hint {
   font-size: 0.88rem;
   color: var(--muted);
 }
@@ -258,19 +257,7 @@ header {
   flex: none;
 }
 .answer {
-  gap: 0.7rem;
   max-width: 24rem;
-}
-.gate {
-  font-size: 0.8rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.go .gate {
-  color: #effff4;
-}
-.allowed {
-  color: var(--green);
 }
 .compact {
   display: none;
