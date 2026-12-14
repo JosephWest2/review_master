@@ -495,6 +495,135 @@ async fn undo_replacement_and_drafts() {
 }
 
 #[tokio::test]
+async fn agent_decision_checks_the_revision_choice_and_reading_policy_before_closing() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "strict").await;
+    let mut close = ReviewDecision {
+        review: id,
+        revision: 1,
+        option: Some("approve".into()),
+        note: Some("Looks good.".into()),
+        close: true,
+    };
+    let attempt = |input| db.record_decision("s".into(), Some("finish".into()), input);
+    assert!(matches!(
+        attempt(close.clone()).await,
+        Err(Error::Precondition(Precondition::ReadAllItems))
+    ));
+    close.option = None;
+    assert!(matches!(
+        attempt(close.clone()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        attempt(ReviewDecision {
+            note: None,
+            close: false,
+            ..close.clone()
+        })
+        .await,
+        Err(Error::Invalid(_))
+    ));
+    close.option = Some("unknown".into());
+    assert!(matches!(
+        attempt(close.clone()).await,
+        Err(Error::Missing(Missing::Option))
+    ));
+    assert_eq!(db.get(id).await.unwrap().status, Status::Pending);
+    assert!(poll(&db, id, Until::Response).await.events.is_empty());
+    db.check(id, 1, "it_1".into(), true).await.unwrap();
+    close.option = Some("approve".into());
+    let closed = attempt(close.clone()).await.unwrap();
+    assert_eq!(closed.status, Status::Closed);
+    assert!(db.gate("example".into(), "strict".into()).await.unwrap());
+    assert_eq!(json!(attempt(close.clone()).await.unwrap()), json!(closed));
+    close.option = Some("reject".into());
+    assert!(matches!(
+        attempt(close.clone()).await,
+        Err(Error::KeyConflict)
+    ));
+    assert_eq!(
+        names(&poll(&db, id, Until::Response).await),
+        ["response.set", "review.closed"]
+    );
+    assert!(poll(&db, id, Until::Actionable).await.events.is_empty());
+
+    let id = submit(&db, "original").await;
+    db.revise("s".into(), None, next(id)).await.unwrap();
+    close.review = id;
+    for option in [Some("approve".into()), None] {
+        close.option = option;
+        close.note = None;
+        assert!(matches!(
+            db.record_decision("s".into(), None, close.clone()).await,
+            Err(Error::Conflict(Conflict::Stale(_)))
+        ));
+    }
+    assert_eq!(db.get(id).await.unwrap().status, Status::Pending);
+    assert!(poll(&db, id, Until::Response).await.events.is_empty());
+}
+
+#[tokio::test]
+async fn agent_close_preserves_private_work_and_delivered_answers() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let close = |review, option: Option<&str>| {
+        db.record_decision(
+            "second".into(),
+            None,
+            ReviewDecision {
+                review,
+                revision: 1,
+                option: option.map(str::to_owned),
+                note: None,
+                close: true,
+            },
+        )
+    };
+    let id = submit(&db, "held").await;
+    approve(&db, id, 1).await;
+    for choice in [None, Some("reject")] {
+        assert!(matches!(
+            close(id, choice).await,
+            Err(Error::Conflict(Conflict::AnswerPending))
+        ));
+    }
+    assert_eq!(db.get(id).await.unwrap().status, Status::Pending);
+    clock.advance(15000);
+    assert!(matches!(
+        close(id, Some("reject")).await,
+        Err(Error::Conflict(Conflict::Answered))
+    ));
+    let original = db.get(id).await.unwrap();
+    assert_eq!(original.status, Status::Responded);
+    let closed = close(id, None).await.unwrap();
+    assert_eq!(closed.status, Status::Closed);
+    assert_eq!(json!(closed.response), json!(original.response));
+    assert_eq!(
+        names(&poll(&db, id, Until::Response).await),
+        ["response.set", "review.closed"]
+    );
+    assert!(db.gate("example".into(), "held".into()).await.unwrap());
+
+    for choice in [None, Some("reject")] {
+        let id = submit(&db, choice.unwrap_or("no answer")).await;
+        db.hold_comments(id, true).await.unwrap();
+        comment(&db, id).await;
+        let closed = close(id, choice).await.unwrap();
+        assert_eq!(closed.status, Status::Closed);
+        assert_eq!(closed.response.is_some(), choice.is_some());
+        assert!(db.threads(id).await.unwrap().is_empty());
+        assert!(db.view(id, None).await.unwrap().threads[0].comments[0].draft);
+        assert!(matches!(
+            close(id, None).await,
+            Err(Error::Conflict(Conflict::Ended))
+        ));
+        db.publish(id).await.unwrap();
+        assert_eq!(db.threads(id).await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn closing_delivers_with_drafts_but_withdrawing_keeps_them_private() {
     let clock = Clock::default();
     let db = clock.memory().await;

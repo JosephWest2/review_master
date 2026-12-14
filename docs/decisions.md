@@ -197,6 +197,8 @@ example. An answer to an earlier revision does not count.
 
 The gate reads the saved `go_ahead` flag. The reader uses the same flag to highlight those
 choices and to apply required reading. The submitting agent decides how to label each option.
+An answer you give to a coding agent counts in the same way as one you enter in the reader.
+The stored response records which session acted.
 
 Anything added, amended or rebased after approval fails too, unless the result has the same tree. Comparing trees and
 not commit ids means a rebase or squash that changes nothing passes. A response still inside its
@@ -216,9 +218,9 @@ which is left for later along with the hosting integration.
 **What it protects against.** Slips by agents that are capable and cooperative: merging the wrong
 commit, or adding a change after approval. It is an optional check that a repository can turn on,
 not a constraint on every agent ([D17](#d17-agent-facing-guidance-assumes-capable-agents)). It does not protect against an agent that
-sets out to cheat. An agent runs as you and could skip the hook, or call the UI's API. The browser
-session being separate from the agents' token makes the second harder, not impossible. Stopping a
-hostile agent needs a boundary outside the machine, which is what the hosting option is for.
+sets out to cheat. An agent can record an approval, including on a review it submitted.
+The gate assumes that agent accurately records the reader's instruction. Independent
+enforcement would need a boundary outside the machine.
 
 ## D5: One Rust daemon
 
@@ -921,6 +923,13 @@ status depend on the state of the git repository, which the owner was uneasy abo
 everything you have dealt with, and you can go back to any of it. Responding moves a review from
 one to the other. See [review-model.md](review-model.md#queue-and-history).
 
+**Delegated decisions.** You can give your answer to a coding agent, including the
+author. It records the option you chose on the revision you read, closes the review,
+or does both together. “Use A and send the next revision” needs an answer while the
+review stays open. “Looks good, close it” needs a saved approval and an end to the
+discussion. The action records the agent session, applies the revision's reading
+policy and leaves private drafts and the reader's undo window alone.
+
 **What was added in writing it down (proposed).**
 
 | Addition | Why |
@@ -928,7 +937,6 @@ one to the other. See [review-model.md](review-model.md#queue-and-history).
 | **The four statuses stay as stored.** `pending` is the queue. `responded`, `withdrawn` and `closed` are the history, shown as a label. | The owner saw no harm in keeping withdrawn and closed apart, and no need for the two to look different. The difference is real for an agent: a withdrawn review's go-ahead stops counting, and a closed one's stands. |
 | **No status changes because of git.** Closing a review when its head is found merged is removed. | It worked for some reviews and not others: a squash or rebase changes commit ids, a question has no commits, and uncommitted work is on no branch. With a history, it also changed nothing you see. |
 | **Withdrawn and closed both end a review.** No revision can be added to either. A withdrawn review's go-ahead stops counting, for an agent and for `rvw gate`. | An ended review that could be revised would come back to the queue after you or the agent said it was over. A go-ahead on a request the agent took back should not let anything proceed. |
-| **An agent has nothing to do to finish a review.** No tool for an agent to close one. | A review leaves the queue when you respond, so nothing is left waiting for someone to tidy up. `withdraw_review` stays, for taking a pending request out of the queue. |
 | **A revision brings a review back to the queue.** A reply on a thread does not. It marks the history entry. | The queue is for what needs an answer. |
 | **A history entry keeps its pinned commits**, and nothing is removed by default. | A history you can go back to has to be able to open the code. This replaces archiving after a retention period. |
 

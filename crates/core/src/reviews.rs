@@ -479,39 +479,8 @@ impl Store {
         self.change_hold(id, "hold replaced", move |db| {
             let review = db.active(id)?;
             db.ensure_delivered(id)?;
-            let revision = db.revision(id, n)?;
-            let choice = revision
-                .options
-                .iter()
-                .find(|o| o.id == option)
-                .ok_or(Error::Missing(Missing::Option))?;
-            if displayed.as_ref().is_some_and(|seen| seen != choice) {
-                return Err(Error::Invalid(
-                    "The answer changed. Check the current choices.".into(),
-                ));
-            }
-            if db.answer(id, n)?.is_some() {
-                return Err(Conflict::Answered.into());
-            }
-            db.kind(&review.kind)?
-                .validate_response(&revision, &option, &data)?;
-            let require_read: bool = db.sql.query_row(
-                "SELECT require_read FROM revisions WHERE review=? AND number=?",
-                params![id, n],
-                |r| r.get(0),
-            )?;
-            if require_read && choice.go_ahead && db.checks(id, n)?.len() != revision.items.len() {
-                return Err(Error::Precondition(Precondition::ReadAllItems));
-            }
-            let response = Response {
-                browser_session: browser.map(|b| b.id()),
-                revision: n,
-                option: choice.clone(),
-                repository_options: revision.repository_options,
-                note,
-                data,
-                at: db.now,
-            };
+            let mut response = db.prepare_response(&review, n, option, displayed, note, data)?;
+            response.browser_session = browser.map(|b| b.id());
             db.sql.execute(
                 "DELETE FROM responses WHERE review=? AND state='held'",
                 [id],
@@ -575,11 +544,68 @@ impl Store {
             } else {
                 db.deliver(id)?;
             }
-            db.sql.execute(
-                "UPDATE reviews SET ended='closed',updated=? WHERE id=?",
-                params![db.now, id],
-            )?;
-            db.event(id, "human", "review.closed", json!({}))
+            db.close_review(id, "human")
+        })
+        .await
+    }
+
+    /// Record a delegated answer, close the review, or do both in one transaction.
+    /// Only the reader can replace a private hold or send draft comments.
+    pub async fn record_decision(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: ReviewDecision,
+    ) -> Result<Summary> {
+        if input.option.is_none() {
+            if input.note.is_some() {
+                return Err(Error::Invalid("A response note needs an option".into()));
+            }
+            if !input.close {
+                return Err(Error::Invalid(
+                    "Choose an option or close the review".into(),
+                ));
+            }
+        }
+        let call = Call::new(session, "record_review_decision", key, &input)?;
+        self.run(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            let id = input.review;
+            let review = db.active(id)?;
+            if review.latest_revision != input.revision {
+                return Err(Conflict::Stale(Box::new(review)).into());
+            }
+            if db
+                .sql
+                .prepare_cached("SELECT 1 FROM responses WHERE review=? AND state='held'")?
+                .exists([id])?
+            {
+                return Err(Conflict::AnswerPending.into());
+            }
+            let actor = call.actor();
+            if let Some(option) = input.option {
+                let mut answer = db.prepare_response(
+                    &review,
+                    input.revision,
+                    option,
+                    None,
+                    input.note,
+                    Value::Null,
+                )?;
+                answer.agent_session = Some(call.agent_name().to_owned());
+                let answer = json!(answer);
+                db.sql.execute(
+                    "INSERT INTO responses VALUES(?,?,?,'delivered',NULL)",
+                    params![id, input.revision, answer],
+                )?;
+                db.record_answer(id, &actor, answer)?;
+            }
+            if input.close {
+                db.close_review(id, &actor)?;
+            }
+            call.save(db, Some(id), db.summary(id)?)
         })
         .await
     }
@@ -1145,6 +1171,60 @@ impl Db {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    fn close_review(&self, id: Id, actor: &str) -> Result<()> {
+        self.sql.execute(
+            "UPDATE reviews SET ended='closed',updated=? WHERE id=?",
+            params![self.now, id],
+        )?;
+        self.event(id, actor, "review.closed", json!({}))
+    }
+
+    fn prepare_response(
+        &self,
+        review: &Summary,
+        n: u32,
+        option: String,
+        displayed: Option<Choice>,
+        note: Option<String>,
+        data: Value,
+    ) -> Result<Response> {
+        let id = review.id;
+        let revision = self.revision(id, n)?;
+        let choice = revision
+            .options
+            .iter()
+            .find(|o| o.id == option)
+            .ok_or(Error::Missing(Missing::Option))?;
+        if displayed.as_ref().is_some_and(|seen| seen != choice) {
+            return Err(Error::Invalid(
+                "The answer changed. Check the current choices.".into(),
+            ));
+        }
+        if self.answer(id, n)?.is_some() {
+            return Err(Conflict::Answered.into());
+        }
+        self.kind(&review.kind)?
+            .validate_response(&revision, &option, &data)?;
+        let require_read: bool = self.sql.query_row(
+            "SELECT require_read FROM revisions WHERE review=? AND number=?",
+            params![id, n],
+            |r| r.get(0),
+        )?;
+        if require_read && choice.go_ahead && self.checks(id, n)?.len() != revision.items.len() {
+            return Err(Error::Precondition(Precondition::ReadAllItems));
+        }
+        Ok(Response {
+            browser_session: None,
+            agent_session: None,
+            revision: n,
+            option: choice.clone(),
+            repository_options: revision.repository_options,
+            note,
+            data,
+            at: self.now,
+        })
+    }
+
     fn answer(&self, id: Id, n: u32) -> Result<Option<Response>> {
         let value = self
             .sql
@@ -1166,11 +1246,15 @@ impl Db {
             return Ok(());
         };
         self.publish(id)?;
+        self.record_answer(id, "human", answer)
+    }
+
+    fn record_answer(&self, id: Id, actor: &str, answer: Value) -> Result<()> {
         self.sql.execute(
             "UPDATE reviews SET updated=? WHERE id=? AND latest=?",
             params![self.now, id, answer["revision"]],
         )?;
-        self.event(id, "human", "response.set", answer)
+        self.event(id, actor, "response.set", answer)
     }
 
     fn keep_unsent(&self, id: Id) -> Result<()> {

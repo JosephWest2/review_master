@@ -89,6 +89,7 @@ erDiagram
     RESPONSE {
         string option "the option chosen"
         string note "optional"
+        string agent_session "when recorded by an agent"
         string state "held, delivered or unsent"
         string due "when a held response is delivered"
     }
@@ -308,15 +309,28 @@ with each answer.
 | "I built it two ways. Which do you want?" | *Keep the first*, *Keep the second*, *Neither* |
 | "This is the approach, before I go further." | *Go on*, *Rethink* |
 
-An option has an id, a label, an optional description and a `go_ahead` flag. The reader
-shows the label as supplied. The agent or the configured option set chooses the wording
-and the flag independently. Required reading and `rvw gate` use the flag. Delivering any
-answer to the latest revision moves a pending review to `responded`.
+An option has an id, a label, an optional description (`detail`) and an optional
+`go_ahead` flag. The reader shows the label as supplied. The description explains
+what happens next. The response keeps the chosen option, including the description,
+so another session can read the same decision.
+
+For example, *Keep the first* and *Keep the second* can both leave out `go_ahead`.
+Either answer ends the wait on a blocking review. Neither grants permission to land
+the comparison's head. The daemon stores an omitted flag as false. Required reading
+and `rvw gate` use the flag independently of the label.
 
 **You respond by choosing an option**, with a note if you want one. Your comments carry the detail.
 You might leave a comment on one file saying you dislike how it is set up, one on another saying
 you like the design, a question on a third, and then choose *Reject*. The agent receives the
 option, the note and the threads together.
+
+**You can also give your decision to a coding agent**, including the one that submitted
+the review. It records the option on the latest revision you named. “Use the first one
+and send a revision” leaves the review `responded`. “Looks good, close it” can record
+the approval and close in one step. “Close it” alone preserves any answer already given.
+The [decision operation](mcp-api.md#record_review_decision) records the acting session
+and delivers the choice immediately. It leaves private drafts alone. While the reader
+holds an answer for undo, the operation returns a conflict.
 
 *(Proposed, the rest of this section.)*
 
@@ -401,13 +415,13 @@ has no status and no place in the queue
 ```mermaid
 stateDiagram-v2
     [*] --> pending: agent submits
-    pending --> responded: your response is delivered
+    pending --> responded: answer delivered
     responded --> pending: agent submits a revision
     pending --> pending: agent submits a revision
     pending --> withdrawn: agent withdraws
     responded --> withdrawn: agent withdraws
-    pending --> closed: you close it
-    responded --> closed: you close it
+    pending --> closed: close with or without an answer
+    responded --> closed: close
     withdrawn --> [*]
     closed --> [*]
 ```
@@ -417,14 +431,16 @@ stateDiagram-v2
 | | The agent submits | `pending` | `review.submitted` |
 | `pending` | You open it for the first time | `pending` | `review.opened` |
 | `pending` | You choose an option on the latest revision, and the undo window passes | `responded`, with the option | `response.set` |
+| `pending` | An agent records your choice | `responded`, with the option | `response.set` |
+| `pending` | An agent records your choice and closes the review together | `closed`, with the option | `response.set`, then `review.closed` |
 | `pending` | You undo within the undo window | `pending` | none |
 | `responded` or `pending` | The agent submits a revision | `pending` | `revision.added` |
 | `pending` or `responded` | The agent withdraws | `withdrawn` | `review.withdrawn` |
-| `pending` | You close it without responding | `closed` | `review.closed` |
-| `responded` | You close it | `closed` | `review.closed` |
+| `pending` | You or an agent close an unanswered review | `closed` | `review.closed` |
+| `responded` | You or an agent close it | `closed` | `review.closed` |
 | any open status | You switch the mode | unchanged | `review.mode_changed` |
 
-**The undo window.** When you give a response, it is not part of the review's state yet. It is held
+**The undo window.** When you answer in the reader, the response is held
 for a short time (15 seconds by default), like a draft, and you can take it back. During the window
 the review is still `pending` everywhere an agent can look: `get_review`, a wait result, and
 `rvw gate`. When the window passes the response is delivered: the status becomes `responded` and
@@ -445,6 +461,7 @@ one held response per review. What happens to it in each case:
 | The agent submits a revision | The held response is delivered when due, for the revision it was given on. The review is then pending on the new revision, and the UI says that your answer was to the earlier one. |
 | The agent withdraws the review | The review ends as withdrawn. The held response and any drafts are not delivered. They stay with the entry in your history, marked as not sent. |
 | You close the review | The held response is delivered at once, and then the review is closed. |
+| An agent tries to answer or close | The call returns a conflict. The private answer and its deadline stay in place. |
 | Delivery fails at the deadline | The daemon retries after one second, doubling the delay up to a minute. You can still close the review or the agent can withdraw it. The response stays in history marked as not sent and drafts stay private. Removing the entry discards both. You cannot undo or replace a due response during retries. |
 | The daemon stops | When it starts again, a held response that is due is delivered then. One that is not due carries on waiting. |
 
@@ -471,13 +488,13 @@ options, such as *Seen*, and you can also close it without responding.
 *(Proposed, the rest of this section.)*
 
 **Withdrawn and closed both end a review.** No revision can be added to an ended review, so it
-cannot return to the queue, and an agent waiting on it is told. They differ in who ended it and in
-what happens to your response.
+cannot return to the queue, and an agent waiting on it is told. The difference is what
+happens to an existing go-ahead.
 
 | | Who | What it is for | Your response, if you gave one | Replies |
 | --- | --- | --- | --- | --- |
 | `withdrawn` | The agent | Taking a request back: the work was abandoned or replaced | Kept in the history. A go-ahead in it no longer counts | Neither you nor an agent can reply. |
-| `closed` | You | Taking a pending review out of the queue without answering it, or saying you are finished with one you answered | Stands | Neither you nor an agent can reply. |
+| `closed` | You or an agent at your request | Finishing the review, with or without an answer | Stands | Neither you nor an agent can reply. |
 
 In the two lists the difference is only the label. It matters to agents, and to `rvw gate`.
 
@@ -502,7 +519,8 @@ Two rules keep that from disrupting you:
 - **You can hold feedback.** With the per-review switch *hold until I publish*, your
   comments are saved as drafts. Drafts are not part of the review's state yet: they produce no
   events and agents cannot read them. **Publish** makes them real all at once and appends their
-  events then. Responding publishes any drafts with the response, when it is delivered. The default for the switch is a user
+  events then. Delivering a response from the reader publishes any drafts. An agent recording
+  a decision leaves drafts private. The default for the switch is a user
   setting. Turning the switch off affects future comments. Drafts stay private until published,
   including replies on a draft thread. Publishing sends all drafts in the review in the order
   written, even across revisions. Closing without a held response leaves drafts for you to publish
@@ -666,7 +684,7 @@ response that is still inside its undo window. An agent reads how far you have r
 | `thread.created`, `comment.added` | You or an agent comment |
 | `thread.claimed` | An agent session claims a thread, or a claim lapses |
 | `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
-| `response.set` | Your response is delivered, after the undo window. It names the revision it is for. |
+| `response.set` | Your response is delivered. It names the revision and identifies who recorded the choice. |
 | `revision.added` | The agent submits a revision, including any moves |
 | `review.mode_changed` | You switch modes or policy changes the mode on a new revision |
 | `review.withdrawn`, `review.closed` | The review ends |
@@ -740,7 +758,8 @@ A check-off belongs to the human view. The following examples show each value se
 A browser pairing records a private `browser.paired` event outside all review scopes
 with `browser_session` and `paired_at`. The held answer keeps that public session id
 through delivery, so the `response.set` event can be compared with the pairing time
-even after revocation. Older answers can lack the id. No credential goes in an event.
+even after revocation. A decision recorded through an agent carries `agent_session`
+instead of a browser id. Older answers can lack both fields. No credential goes in an event.
 
 An event combines its envelope with the fields for that event. `by` is `human`, `agent` or
 `system`. Agent events include the session. On a response, `answered_at` records the choice

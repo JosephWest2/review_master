@@ -27,7 +27,7 @@ current contract for an operation, use its `--schema` flag, for example `rvw sub
   can include quoted code, and `get_context` can return the line under the pointer.
 - **Calls that create something accept an optional idempotency key** (`key`). Repeating a call
   with its key after a lost response returns the thing that was already created. This applies to `submit_review`,
-  `submit_revision`, `reply_to_thread` and changes to reading lists.
+  `submit_revision`, `record_review_decision`, `reply_to_thread` and changes to reading lists.
 - **State is the truth, events are notifications.** `get_review` always returns the current state.
   An agent that lost its cursor loses nothing: a wait without one starts each review from its
   beginning.
@@ -85,8 +85,8 @@ JSON error as text. Only protocol messages go to stdout.
 
 **Agent sessions (proposed).** A session is a self-declared name for cooperation. The token authenticates the agent. Use a stable name so thread claims and idempotency keys
 work across commands and reconnects. The daemon filters the caller's own events out of actionable
-waits. Only the owner interface offers reader actions. Agent calls cannot check off items, respond, or
-remove an item the reader added.
+waits. A coding agent can record the reader's decision under its own session. Individual
+check-offs, private drafts and removing the reader's own additions stay with the reader.
 
 *(proposed)* `--session` takes precedence over `RVW_SESSION`. An empty environment value is ignored. When neither is available,
 pass `caller` in the arguments. A submission can also supply its caller as `session`.
@@ -157,6 +157,7 @@ filesystem root and the home directory itself are refused.
 | `wait_for_feedback` | Waits for events on one or more reviews, from where the last wait left off |
 | `reply_to_thread` | Claims a thread, replies to it, or marks it addressed or declined |
 | `withdraw_review` | Takes a review back |
+| `record_review_decision` | Records the reader's choice, closes the review, or does both together |
 | `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
 
 The settings tools are `find_settings` and `change_settings`. See
@@ -329,6 +330,29 @@ already has an answer needs a new submission through `submit_revision` for furth
 `list_reviews` takes `repo` and optionally `status` and `open_threads`. With `open_threads: true`
 it includes threads available to this caller, even ones outside a review. The status filter
 applies to review summaries. Other sessions' claims keep their threads out of the results.
+
+### record_review_decision
+
+Give the `review_id` and latest `revision` the reader saw. Supply an `option` id to
+record the answer they chose, `close: true` to finish the review, or both. A `note`
+goes with an option. The optional `key` makes retries safe. The result is the updated
+summary in `review`, with the same option attribution as `get_review`.
+
+```json
+{ "review_id": "rv_7f3a", "revision": 2, "option": "approve", "note": "Looks good.", "close": true }
+```
+
+For “Use B and send a revision”, give the id for *Use B* and omit `close`.
+The review becomes `responded` and can take another revision. The daemon uses the
+saved choice, including its description and gate flag. Closing alone preserves an
+existing response and grants no new go-ahead. With both fields the decision and
+closure commit together. The events are `response.set` followed by `review.closed`.
+
+The submitting agent or another session can act. Its name is in `response.agent_session`
+and in the events as `session` with `by: "agent"`. The decision takes effect immediately.
+Private drafts stay private. A held answer, a newer revision or an ended review prevents
+the change. An existing answer cannot be replaced. Required reading applies to go-aheads
+just as it does in the reader.
 
 ### add_items
 
@@ -877,8 +901,8 @@ See [Written for capable agents](#written-for-capable-agents).
 - A revision keeps the owner's check-offs and threads. A withdrawn review goes to the owner's
   history with them, and a new review starts without them. So fixes go in a revision, and
   withdrawing is for work that is being abandoned or replaced.
-- A review leaves the owner's queue when they respond. Nothing further is needed from the agent to
-  finish it.
+- A response moves the review to history. The owner can also tell the agent their choice
+  or ask it to close the review. Closing ends discussion and prevents further revisions.
 
 How the agent orders its work, when it revises and what it puts in a note are its own judgement.
 
@@ -953,6 +977,7 @@ also put `--session NAME` before the command.
 | `rvw open [--browser] [review]` | Opens the queue or review in the running window, otherwise pairs a browser. `--browser` always uses the browser. |
 | `rvw <path> [--at <revision>] [--compare <revision>]` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
+| `rvw decide rv_7f3a --revision 2 --option approve --close` | Records the offered approval and closes the review. Omit `--close` to allow further revisions or omit `--option` to close without a new answer. |
 | `rvw add-items --review rv_7f3a --revision 1 --items items.json` | Adds items to a review |
 | `rvw add-items --repo . --items items.json` | Adds items to a repository list |
 | `rvw reading-list set --repo . --title "How sessions expire" --items items.json` | Writes or replaces a repository list |
@@ -977,6 +1002,7 @@ Rows marked *Planned* describe possible future interfaces.
 | Operations | MCP tool | Command |
 | --- | --- | --- |
 | The review loop: guidelines, submit, amend, revise, status, wait, reply, withdraw, list | Yes | Yes |
+| Record a choice, close the review, or both | `record_review_decision` | `rvw decide` |
 | Add to a review or repository reading list | `add_items` | `rvw add-items` |
 | Write, replace, read or remove a repository list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Settings search, get, list, set and unset | `find_settings`, `change_settings` | `rvw config search`, `get`, `list`, `set`, `unset` |

@@ -87,6 +87,7 @@ fn operation(
         Action::Wait
             | Action::Status
             | Action::Withdraw
+            | Action::Decide
             | Action::Gate
             | Action::Revise
             | Action::Amend
@@ -240,7 +241,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         }
         let value = if matches!(
             name,
-            "open_threads" | "claim" | "modified" | "tour" | "clear"
+            "open_threads" | "claim" | "modified" | "tour" | "clear" | "close"
         ) {
             json!(true)
         } else {

@@ -402,6 +402,11 @@ impl Api {
                 db.withdraw(session, key, review(&v["review_id"])?).await?;
                 json!({"withdrawn":true})
             }
+            Decide => {
+                let mut summary = json!(db.record_decision(session, key, decode(v)?).await?);
+                attribute_answer(&mut summary["response"]);
+                json!({"review":summary})
+            }
             Reply => json!({"thread":db.reply(session,key,decode(v)?).await?}),
             Status => {
                 let id = review(&v["review_id"])?;

@@ -406,6 +406,112 @@ fn run(stdio: bool) {
 }
 
 #[test]
+fn agent_records_the_readers_decision_through_cli_and_mcp() {
+    for stdio in [false, true] {
+        let home = Home::repo();
+        let repo = home.root.path().join("repo");
+        fs::create_dir(repo.join("sub")).unwrap();
+        let mut agent = Agent {
+            home: &home,
+            mcp: stdio.then(|| Mcp::new(&home)),
+            pending: None,
+        };
+        let offered = json!({"id":"land","label":"Ship this version","go_ahead":true});
+        let first = agent.call(
+            "submit_review",
+            json!({"repo":repo,"head":"HEAD","options":[offered]}),
+        );
+        let id = first["review_id"].as_str().unwrap();
+        home.gate(false);
+        let args = json!({"review_id":id,"revision":1,"option":"land","note":"Looks good.","close":true,"key":"finish"});
+        let result = if stdio {
+            agent.call("record_review_decision", args.clone())
+        } else {
+            parse(&success(
+                home.agent()
+                    .args([
+                        "decide",
+                        id,
+                        "--close",
+                        "--revision",
+                        "1",
+                        "--option",
+                        "land",
+                        "--note",
+                        "Looks good.",
+                        "--key",
+                        "finish",
+                    ])
+                    .output()
+                    .unwrap(),
+            ))
+        };
+        assert_eq!(agent.call("record_review_decision", args), result);
+        assert_eq!(result["review"]["status"], "closed");
+        let answer = &result["review"]["response"];
+        assert_eq!(answer["option"], offered);
+        assert_eq!(answer["note"], "Looks good.");
+        assert_eq!(answer["agent_session"], "author");
+        assert!(answer.get("browser_session").is_none());
+        assert_eq!(
+            agent.call("get_review", json!({"review_id":id}))["review"],
+            result["review"]
+        );
+        home.gate(true);
+        let response = agent.call(
+            "wait_for_feedback",
+            json!({"reviews":[id],"until":"response"}),
+        );
+        let events = response["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], "response.set");
+        assert_eq!(events[1]["type"], "review.closed");
+        for event in events {
+            assert_eq!(event["by"], "agent");
+            assert_eq!(event["session"], "author");
+        }
+
+        home.change("another tree");
+        let comparison = agent.call(
+            "submit_review",
+            json!({"repo":repo,"base":"HEAD~1","head":"HEAD","mode":"blocking","options":[
+                {"id":"a","label":"Use A","detail":"Start from the first implementation."},
+                {"id":"b","label":"Use B","detail":"Adapt the second implementation and send a revision."}
+            ]}),
+        );
+        let id = &comparison["review_id"];
+        let chosen = agent.call(
+            "record_review_decision",
+            json!({"review_id":id,"revision":1,"option":"b"}),
+        );
+        assert_eq!(chosen["review"]["status"], "responded");
+        let answer = &chosen["review"]["response"]["option"];
+        assert_eq!(answer["label"], "Use B");
+        assert_eq!(
+            answer["detail"],
+            "Adapt the second implementation and send a revision."
+        );
+        assert_eq!(answer["go_ahead"], false);
+        home.gate(false);
+        home.change("revised implementation");
+        agent.call(
+            "submit_revision",
+            json!({"review_id":id,"head":"HEAD","notes":"Updated B"}),
+        );
+        let latest = agent.call("get_review", json!({"review_id":id}));
+        assert_eq!(latest["review"]["status"], "pending");
+        assert!(latest["review"]["response"].is_null());
+        let closed = agent.call(
+            "record_review_decision",
+            json!({"review_id":id,"revision":2,"close":true}),
+        );
+        assert_eq!(closed["review"]["status"], "closed");
+        assert!(closed["review"]["response"].is_null());
+        home.gate(false);
+    }
+}
+
+#[test]
 fn commands_http_and_tools_have_one_contract() {
     let home = Home::repo();
     success(home.agent().output().unwrap());
@@ -1688,6 +1794,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
         json!({"changes":[
             {"key":"guidance.instructions","value":"New instructions"},
             {"key":"guidance.tools.submit_review","value":"New description"},
+            {"key":"guidance.tools.record_review_decision","value":"Record my decision."},
             {"key":"guidance.guidelines","value":"New guidelines\nSecond line"},
             {"key":"review.rubric","value":{"high":"H","medium":"M","low":"L"}}
         ]}),
@@ -1706,6 +1813,12 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     }
     assert_eq!(shown["tools"], descriptions);
     assert_eq!(descriptions["submit_review"], "New description");
+    assert_eq!(
+        descriptions["record_review_decision"],
+        "Record my decision."
+    );
+    let decision_help = success(h.agent().args(["decide", "--help"]).output().unwrap());
+    assert!(decision_help.contains("Record my decision."));
     let help = success(h.agent().args(["submit", "--help"]).output().unwrap());
     assert!(help.contains("New description") && !help.contains("project advice"));
     assert!(help.contains("New instructions") && !help.contains("go_ahead"));
@@ -1730,6 +1843,18 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     ]);
     assert_eq!(result["mode"], "blocking");
     assert_eq!(result["repository"]["options"][0]["id"], "read");
+    let decided = agent.call(
+        "record_review_decision",
+        json!({
+            "review_id":result["review_id"], "revision":1, "option":"read", "close":true
+        }),
+    );
+    let answer = &decided["review"]["response"];
+    assert_eq!(
+        answer["repository"]["option"],
+        result["repository"]["options"][0]
+    );
+    assert_eq!(answer["option"], json!({"go_ahead":false}));
     h.rvw(&[
         "config",
         "set",

@@ -81,6 +81,8 @@ operations! {
         &["thread_id"], &["claim","body","state","key"], &["thread"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["key"], &["withdrawn"];
+    Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
+        &["review_id","revision"], &["option","note","close","key"], &["review"];
     List, "list_reviews", "list", "Find reviews and outstanding feedback, including standalone threads.",
         &["repo"], &["open_threads","status"], &["reviews","threads"];
     Add, "add_items", "add-items", "Append reading suggestions. Give either review_id and revision together, or repo alone.",
@@ -122,6 +124,13 @@ fn field(name: &str) -> Value {
         "thread_id" => json!({"type":"string","pattern":"^th_[0-9]+$"}),
         "claim" | "open_threads" => json!({"type":"boolean"}),
         "revision" => json!({"type":"integer","minimum":1}),
+        "option" => {
+            json!({"type":"string","description":"ID of an answer offered on this revision."})
+        }
+        "note" => json!({"type":"string","description":"Note delivered with the selected option."}),
+        "close" => {
+            json!({"type":"boolean","description":"End the review, preserving any delivered answer."})
+        }
         "reviews" | "addresses" => {
             json!({"type":"array","items":field(if name=="reviews" {"review_id"}else{"thread_id"})})
         }

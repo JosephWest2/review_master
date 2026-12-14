@@ -227,6 +227,17 @@ pub struct Amendment {
     pub items: Option<Vec<Item>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewDecision {
+    #[serde(rename = "review_id", with = "review_id")]
+    pub review: Id,
+    pub revision: u32,
+    pub option: Option<String>,
+    pub note: Option<String>,
+    #[serde(default)]
+    pub close: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Revision {
     #[serde(rename = "revision")]
@@ -270,6 +281,8 @@ pub struct CheckOff {
 pub struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_session: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<String>,
     pub revision: u32,
     pub option: Choice,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
