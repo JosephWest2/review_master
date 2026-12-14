@@ -96,9 +96,11 @@ identities fail. On a wait, `session` names the session **being watched**, indep
 of the caller. Waiting renews claims without showing presence in the UI.
 
 *(proposed)* Each stdio line is limited to 2 MiB. Bad UTF-8 and oversized lines yield a
-parse error and the shim continues with the next line. A task failure returns an internal
-error for that request. Transport failures use `transport`, expired requests use `timeout`
-and a pending wait at end of input returns `timed_out` with the incoming cursor.
+parse error and the shim continues with the next line. An invalid, repeated or already
+active request id gives an error with a null id. The original request keeps its own
+reply. A task failure returns an internal error for that request. Transport failures use
+`transport`, expired requests use `timeout` and a pending wait at end of input returns
+`timed_out` with the incoming cursor.
 Discovery and tool lists return `ttlMs: 0` and `cacheScope: private` on the modern protocol.
 Tool inputs have object schemas. The operation checks alternative fields, including
 exactly one of `reviews`, `session` or `repo` for a wait and either `repo` or the pair

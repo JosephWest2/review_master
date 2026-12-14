@@ -160,15 +160,10 @@ impl Requests {
         if msg["jsonrpc"] != "2.0" || !msg["method"].is_string() {
             return Some(error(&Value::Null, -32600, "Invalid request"));
         }
-        // Validate the envelope before trusting the tool name, request
-        // metadata or the target of a cancellation.
-        if check_unique_fields(line).is_err() {
-            return msg
-                .get("id")
-                .map(|id| error(id, -32602, "Duplicate field in request"));
-        }
+        let repeated = check_unique_fields(line).is_err();
         let Some(id) = msg.get("id").cloned() else {
-            if msg["method"] == "notifications/cancelled"
+            if !repeated
+                && msg["method"] == "notifications/cancelled"
                 && let Some(call) = self.active.remove(&msg["params"]["requestId"])
             {
                 call.job.abort();
@@ -181,6 +176,18 @@ impl Requests {
                 -32600,
                 "Invalid or duplicate request id",
             ));
+        }
+        if repeated {
+            // The ID passed the type and active-call checks. Only a single
+            // occurrence can identify the caller. A Value kept just the last.
+            #[derive(serde::Deserialize)]
+            struct Envelope {
+                id: Value,
+            }
+            let id = serde_json::from_slice::<Envelope>(line)
+                .map(|request| request.id)
+                .unwrap_or(Value::Null);
+            return Some(error(&id, -32602, "Duplicate field in request"));
         }
         if self.active.len() >= 64 {
             return Some(error(&id, -32603, "Too many concurrent requests"));
@@ -269,6 +276,45 @@ pub async fn serve(session: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn malformed_siblings_cannot_answer_an_active_decision() {
+        for legacy in [false, true] {
+            let mut calls = Requests {
+                legacy,
+                ..Requests::default()
+            };
+            for id in [json!(27), json!("decision")] {
+                let mut params = json!({"name":"record_review_decision","arguments":{
+                    "review_id":"rv_1","revision":1,"option":"approve","close":true}});
+                if !legacy {
+                    params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":VERSION,
+                        "io.modelcontextprotocol/clientCapabilities":{}});
+                }
+                let good = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params});
+                // Stay in this turn of the current-thread runtime so the decision
+                // is guaranteed to be active while the next lines are parsed.
+                assert!(calls.accept(good.to_string().as_bytes(), None).is_none());
+                let job = calls.active[&id].job.id();
+                for fields in [
+                    format!(r#""id":31,"i\u0064":{id}"#),
+                    format!(r#""id":{id},"par\u0061ms":{{}}"#),
+                    format!(r#""id":{id},"id":31"#),
+                    r#""id":31,"id":{"bad":1}"#.into(),
+                    r#""id":false,"params":{}"#.into(),
+                ] {
+                    let bad = format!(
+                        r#"{{"jsonrpc":"2.0",{fields},"method":"tools/call","params":{{"name":"withdraw_review","arguments":{{"review_id":"rv_2"}}}}}}"#
+                    );
+                    let reply = calls.accept(bad.as_bytes(), None).unwrap();
+                    assert_eq!(reply.get("id"), Some(&Value::Null), "{reply}");
+                    assert!(reply.get("error").is_some());
+                    assert_eq!(calls.active[&id].job.id(), job);
+                }
+            }
+            assert_eq!(calls.jobs.len(), 2);
+        }
+    }
+
     #[tokio::test]
     async fn panic_answers_the_right_request_and_transport_errors_are_distinct() {
         let mut calls = Requests::default();
