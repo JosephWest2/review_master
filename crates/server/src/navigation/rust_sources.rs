@@ -2,6 +2,8 @@
 use super::*;
 use rvw_intelligence::navigation::{RustIncludes, RustModulePath};
 
+pub(super) const PATH_BYTES: usize = 16 << 20;
+
 #[derive(Default)]
 pub(super) struct Sources<'a> {
     pub(super) has_rust: bool,
@@ -275,7 +277,7 @@ impl<'a> Sources<'a> {
         };
         let mut unseen = cargo.redirected();
         let mut pending: Vec<_> = self.callers.into_iter().map(|p| (p, p)).collect();
-        let mut path_bytes = 16 << 20;
+        let mut path_bytes = PATH_BYTES;
         let mut discovered = Vec::new();
         for &path in &self.links {
             for owner in target_owners(snapshot, path, true) {
@@ -320,13 +322,7 @@ impl<'a> Sources<'a> {
                     .chain(target_owners(snapshot, p, false))
                     .map(move |owner| (owner, "", p))
             })
-            .chain(
-                cargo
-                    .targets
-                    .iter()
-                    .chain(&discovered)
-                    .map(|(dir, p)| (*dir, *dir, p.as_str())),
-            )
+            .chain(discovered.iter().map(|(dir, p)| (*dir, *dir, p.as_str())))
         {
             match resolve(dir, literal) {
                 Ok(target) => {
@@ -334,6 +330,27 @@ impl<'a> Sources<'a> {
                     pending.push(target);
                 }
                 Err(other) => unseen.extend([owner, other.owner]),
+            }
+        }
+        for (owner, paths) in &cargo.targets {
+            // A missing flat file is harmless when Cargo can use the
+            // directory layout. Check both against the saved link text too.
+            let start = targets.len();
+            let mut missing = Vec::new();
+            for path in paths {
+                match resolve(owner, path) {
+                    Ok(target) => {
+                        targets.push((*owner, target.0));
+                        pending.push(target);
+                    }
+                    Err(other) => missing.push(other.owner),
+                }
+            }
+            // Ambiguous matches can select a different, unseen main.rs
+            // through Cargo's legacy fallback.
+            if targets.len() - start != 1 {
+                unseen.insert(*owner);
+                unseen.extend(missing);
             }
         }
 
@@ -481,8 +498,9 @@ impl<'a> Sources<'a> {
                 record(symbols);
                 continue;
             }
-            let size = snapshot.files()[path].size;
-            if count < 128 && size <= 1 << 20 && size <= extra {
+            let entry = &snapshot.files()[path];
+            let size = entry.size;
+            if !entry.unavailable() && count < 128 && size <= 1 << 20 && size <= extra {
                 extra -= size;
                 count += 1;
                 if let Some(bytes) = reader.contents(snapshot, &[path])?.pop().flatten()

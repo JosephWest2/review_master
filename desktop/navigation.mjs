@@ -58,7 +58,10 @@ fn main() { println!("{}", width("ab".into())); }
 `,
   );
   for (const n of [1, 2]) {
-    file("main.rs", `${n === 1 ? "" : "use foreign::Ticket as str;\n"}include!("included.rs");\n`);
+    file(
+      "main.rs",
+      `#! [allow(dead_code)]${n === 1 ? "" : " use foreign::Ticket as str;"}\ninclude!("included.rs");\n`,
+    );
     file(
       "Cargo.toml",
       `[package]

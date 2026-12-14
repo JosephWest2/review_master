@@ -3558,6 +3558,27 @@ fn rust_string_method_links_and_lookups_agree() {
 }
 
 #[test]
+fn rust_string_methods_respect_a_type_alias_on_the_inner_attribute_line() {
+    for header in [
+        "#! [allow(non_camel_case_types)]",
+        "#!/* comment */[allow(non_camel_case_types)]",
+    ] {
+        let code =
+            format!("{header} type str = support::Ticket;\nfn f(s: &str) {{ s.chars().count(); }}");
+        let mut index = Index::default();
+        add(&mut index, "receipt.rs", &code, false);
+        for method in ["chars", "count"] {
+            assert_eq!(reference(lookup(&index, "receipt.rs", &code, method)), None);
+        }
+        assert!(
+            index
+                .links("receipt.rs")
+                .all(|l| reference(l.answer).is_none())
+        );
+    }
+}
+
+#[test]
 fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
     let code = "fn f(word: &str) { word.chars().count(); }";
     let symbols = std::sync::Arc::new(

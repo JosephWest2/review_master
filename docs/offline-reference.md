@@ -95,6 +95,12 @@ from `core` instead. The reader checks for that attribute in the file and
 in possible crate roots, including conditional `cfg_attr` declarations.
 An alias in Rust source alone doesn’t replace the prelude.
 
+Rust allows whitespace and ordinary comments between `#!` and `[`.
+The reader recognizes `#! [no_std]` and keeps reading any items on that
+line. For example, in `#! [allow(dead_code)] use shop::Ticket as str;`,
+the import can also hide the primitive in a file included later. A script
+line such as `#!/usr/bin/env rust-script` stays a shebang.
+
 A replacement prelude can supply its own `str`, `String` or competing
 trait without a `use` in the file you’re reading. The reader then withholds
 primitive type cards and both method cards for an explicitly typed string.
@@ -132,6 +138,23 @@ root can change how `receipt.rs` resolves `use core::fmt::Write` in another
 directory. Ordinary imports stay in their module. Other files in an
 independent nested package keep their own scope.
 
+A manifest can declare a target without giving its path, even with
+automatic discovery off. For a binary named `archive`, the reader checks
+`src/bin/archive.rs` and `src/bin/archive/main.rs`. Examples, tests and
+benchmarks use the same layouts under `examples`, `tests` and `benches`.
+An explicit `[lib]` defaults to `src/lib.rs`, and `build = true` selects
+`build.rs`. If no saved source accounts for a declared target, it can
+hide cards just like a missing explicit path. A target in a different
+category or with a different name doesn’t account for it.
+
+A binary named after the package can also use `src/main.rs`. Cargo can
+prefer that file in a Rust 2015 package even when a matching binary is
+visible under `src/bin`. If the package edition is 2015 or unknown, a
+missing `src/main.rs` can therefore hide genuine cards for that binary.
+When both layouts match, older packages can fall back to another file,
+so the reader treats the root as uncertain. An explicit path takes
+precedence.
+
 For `mod receipt;` the reader checks both `receipt.rs` and
 `receipt/mod.rs`. When `receipt.rs` is also a crate root, its children
 can be beside the file or under `receipt/`. Finding a file in one place
@@ -163,14 +186,17 @@ Each side checks up to 128 extra sources and 4 MiB in total, with at
 most 1 MiB per file. It budgets 1 MiB for saved link text and overhead,
 4 KiB per path and 40 link steps per lookup. It examines up to 16 MiB
 of path and link spellings in all and counts at most 131,072 source
-names, bindings, scopes and include or module paths together. To bound
-combinations of conditional directories, generating module paths has a
-separate limit of 16 MiB per file, counting each prefix and 32 bytes
-of overhead per choice. Exhausting any of these totals leaves Rust
-preludes uncertain across the side. The same applies if the reader
-can’t read a needed link’s text or parse a selected saved source, for
-example because a line exceeds 16 KiB. That source could include a file
-in any other package. Ordinary navigation stays available.
+names, bindings, scopes and include or module paths together. The reader
+budgets 16 MiB per side for declared target paths and their estimated
+storage overhead. Generating module paths through conditional directories
+has a separate limit of 16 MiB per file, counting each prefix and 32 bytes
+of overhead per choice.
+
+Exhausting any of these totals leaves Rust preludes uncertain across
+the side. The same applies if the reader can’t read a needed link’s text
+or parse a selected saved source, for example because a line exceeds
+16 KiB. That source could include a file in any other package. Ordinary
+navigation stays available.
 
 A symlink or Git submodule can conceal a directory. A module there can
 refer back to a file in another package. When a link could be a module

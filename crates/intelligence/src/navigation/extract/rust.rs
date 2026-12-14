@@ -472,6 +472,50 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn rust_inner_attributes_keep_the_rest_of_the_line_and_original_positions() {
+        for start in [
+            "#! ",
+            "\u{feff}#!\t",
+            "// header\n  #!/* 雪 [ /* nested */ */ ",
+            "#!\u{85}\u{200e}/* [ */\u{200f}\u{2028}\u{2029}",
+            "#! // comment\r\n",
+            "#!\n",
+            "#![allow(unused)]\n#!\u{2029}\u{200f}/****/ ",
+            "#!/usr/bin/env rust-script\n#!\u{2029}\u{200f}/****/ ",
+            "#! [allow(unused)] #!\u{2029}\u{200f}/****/ ",
+        ] {
+            let source = format!(
+                "{start}[no_std] use support::Ticket as str;\n\
+                 fn f() {{ visit!(|s: &str| {{ s.chars() }}); }}\n"
+            );
+            let symbols = Grammar::Rust
+                .symbols(&source, Instant::now() + Duration::from_secs(5))
+                .unwrap();
+            assert!(!symbols.uncertain_bindings, "{start:?}");
+            assert!(symbols.rust_exports.no_std, "{start:?}");
+            assert!(symbols.rust_exports.slice_shadowed, "{start:?}");
+            let alias = symbols.names.iter().find(|n| &*n.name == "Ticket").unwrap();
+            let prefix = source.split_once("Ticket").unwrap().0;
+            assert_eq!(alias.byte as usize, prefix.len());
+            assert_eq!(alias.span.line as usize, prefix.lines().count());
+            assert_eq!(
+                alias.span.columns[0] as usize,
+                prefix.lines().last().unwrap().chars().count() + 1
+            );
+            assert_eq!(symbols.rust_methods.unwrap().calls.len(), 1);
+        }
+        for start in ["#!/usr/bin/env rust-script ", "#!/** doc */", "#!\u{a0}"] {
+            let source = format!("{start}[no_std] use support::Ticket as str;\nfn main() {{}}");
+            let symbols = Grammar::Rust
+                .symbols(&source, Instant::now() + Duration::from_secs(5))
+                .unwrap();
+            assert!(!symbols.uncertain_bindings, "{start:?}");
+            assert!(!symbols.rust_exports.no_std, "{start:?}");
+            assert!(!symbols.rust_exports.slice_shadowed, "{start:?}");
+        }
+    }
+
+    #[test]
     fn rust_includes_record_literal_source_paths_only() {
         let source = r##"
             include!("../receipt.rs");

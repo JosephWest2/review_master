@@ -90,8 +90,15 @@ fn linked_directory(mode: u32) -> bool {
     matches!(mode, 0o120000 | 0o160000)
 }
 
+const NAMED_TARGETS: [(&str, &str); 4] = [
+    ("bin", "src/bin"),
+    ("example", "examples"),
+    ("test", "tests"),
+    ("bench", "benches"),
+];
+
 fn automatic_target(relative: &str, directory: bool) -> bool {
-    let targets = |dir: &str| matches!(dir, "src/bin" | "examples" | "tests" | "benches");
+    let targets = |dir: &str| NAMED_TARGETS.iter().any(|&(_, folder)| folder == dir);
     let within = |dir: &str| dir.rsplit_once('/').is_some_and(|(p, _)| targets(p));
     if directory {
         relative == "src" || targets(relative) || within(relative)
@@ -123,13 +130,58 @@ fn linked_cargo_target(snapshot: &Snapshot, path: &str) -> bool {
     target_owners(snapshot, path, true).next().is_some()
 }
 
-fn cargo_targets(manifest: &toml::Table) -> impl Iterator<Item = &toml::Value> {
-    manifest.get("lib").into_iter().chain(
-        ["bin", "test", "example", "bench"]
-            .into_iter()
-            .filter_map(|key| manifest.get(key)?.as_array())
-            .flatten(),
-    )
+fn cargo_targets(
+    manifest: &toml::Table,
+) -> impl Iterator<Item = (Option<&'static str>, &toml::Value)> {
+    let lib = manifest.get("lib").map(|lib| (None, lib));
+    lib.into_iter()
+        .chain(NAMED_TARGETS.into_iter().flat_map(|(kind, folder)| {
+            manifest
+                .get(kind)
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(move |t| (Some(folder), t))
+        }))
+}
+
+fn modern_edition(value: &toml::Value) -> bool {
+    matches!(value.as_str(), Some("2018" | "2021" | "2024"))
+}
+
+// A declared target is required even when automatic discovery is off.
+// Its conventional paths are alternatives, not separate missing callers.
+fn target_paths(
+    folder: Option<&str>,
+    target: &toml::Value,
+    package: Option<&toml::Value>,
+) -> Option<Vec<String>> {
+    if let Some(path) = local_path(target) {
+        return Some(vec![path.into()]);
+    }
+    let Some(folder) = folder else {
+        return Some(vec!["src/lib.rs".into()]);
+    };
+    let name = target.get("name")?.as_str()?;
+    let package_bin =
+        folder == "src/bin" && package.and_then(|p| p.get("name")?.as_str()) == Some(name);
+    // In 2015 a hidden src/main.rs can take precedence over a
+    // visible same-named bin. The package edition controls discovery.
+    if package_bin
+        && !package
+            .and_then(|p| p.get("edition"))
+            .is_some_and(modern_edition)
+    {
+        return Some(vec!["src/main.rs".into()]);
+    }
+    let mut paths = vec![
+        format!("{folder}/{name}.rs"),
+        format!("{folder}/{name}/main.rs"),
+    ];
+    if package_bin {
+        paths.push("src/main.rs".into());
+    }
+    Some(paths)
 }
 
 fn dependency_tables(manifest: &toml::Table) -> impl Iterator<Item = &toml::Table> {
@@ -306,7 +358,8 @@ struct CargoManifests<'a> {
     editions: HashMap<&'a str, bool>,
     workspaces: HashMap<&'a str, Workspace<'a>>,
     packages: HashMap<&'a str, CargoPackage<'a>>,
-    targets: Vec<(&'a str, String)>,
+    targets: Vec<(&'a str, Vec<String>)>,
+    target_bytes: usize,
     configs: Vec<CargoConfig<'a>>,
     queued: HashSet<CargoConfig<'a>>,
     overrides: HashMap<&'a str, Vec<&'a str>>,
@@ -781,33 +834,56 @@ impl<'a> CargoManifests<'a> {
         }
         let package = manifest.get("package").or_else(|| manifest.get("project"));
         let mut external = false;
-        for target in package
-            .and_then(|p| p.get("build"))
+        let build = package.and_then(|p| p.get("build")).and_then(|v| match v {
+            toml::Value::Boolean(true) => Some("build.rs"),
+            _ => v.as_str(),
+        });
+        let declared = cargo_targets(&manifest)
+            .filter_map(|(folder, target)| target_paths(folder, target, package));
+        for paths in build
             .into_iter()
-            .chain(cargo_targets(&manifest).filter_map(|t| t.get("path")))
-            .filter_map(toml::Value::as_str)
+            .map(|p| vec![p.to_owned()])
+            .chain(declared)
         {
-            let saved = cargo_path(snapshot, dir, target)
-                .and_then(|p| snapshot.files().get_key_value(&p))
-                .filter(|(_, e)| matches!(e.mode, 0o100644 | 0o100755));
-            let custom = Grammar::detect(target, "") != Some(Grammar::Rust) || saved.is_none();
+            // Bound the alternatives retained until all manifests and link
+            // text are available, before resolving them on the same budget.
+            self.target_bytes += size_of::<(&str, Vec<String>)>();
+            for path in &paths {
+                self.target_bytes += dir.len() + path.len() + size_of::<String>();
+            }
+            if self.target_bytes > rust_sources::PATH_BYTES {
+                self.unseen = true;
+                return;
+            }
+            let regular = paths
+                .iter()
+                .filter(|p| {
+                    Grammar::detect(p, "") == Some(Grammar::Rust)
+                        && cargo_path(snapshot, dir, p)
+                            .and_then(|p| snapshot.files().get(&p))
+                            .is_some_and(|e| {
+                                !e.unavailable() && matches!(e.mode, 0o100644 | 0o100755)
+                            })
+                })
+                .count();
+            let custom = regular != 1;
             if custom {
                 // The root can hide an alias, but the manifest still tells
                 // us whether Cargo can replace the implicit prelude.
                 index.write().unwrap().mark_unseen_rust_root();
             }
-            if custom || target.split('/').any(|part| part == "..") {
+            if custom || paths.iter().any(|p| p.split('/').any(|part| part == "..")) {
                 external = true;
             }
             // Even a regular target below this manifest can also belong
             // to a nearer package. Resolve it after seeing both manifests.
-            self.targets.push((dir, target.to_owned()));
+            self.targets.push((dir, paths));
         }
 
         if let Some(package) = package {
-            let modern = |v: &toml::Value| matches!(v.as_str(), Some("2018" | "2021" | "2024"));
-            let modern = package.get("edition").is_some_and(modern)
-                && cargo_targets(&manifest).all(|t| t.get("edition").is_none_or(modern));
+            let modern = package.get("edition").is_some_and(modern_edition)
+                && cargo_targets(&manifest)
+                    .all(|(_, t)| t.get("edition").is_none_or(modern_edition));
             self.editions
                 .entry(if external && !modern { "" } else { dir })
                 .and_modify(|known| *known &= modern)
@@ -1240,6 +1316,124 @@ mod tests {
 
     const RECEIPT: &str =
         "fn receipt_width(description: &str) -> usize {\n    description.chars().count()\n}";
+
+    #[test]
+    fn rust_string_methods_require_each_declared_target_even_without_a_path() {
+        let package = "[package]\nname='shop'\nedition='2024'";
+        let main = ("src/main.rs", r#"include!("receipt.rs");"#);
+        for (kind, dir, discovery) in [
+            ("bin", "src/bin", "autobins"),
+            ("example", "examples", "autoexamples"),
+            ("test", "tests", "autotests"),
+            ("bench", "benches", "autobenches"),
+        ] {
+            // An ignored archive target can include the very same receipt
+            // under a local `use support::Ticket as str;` in either layout.
+            let declared = format!("{package}\n{discovery}=false\n[[{kind}]]\nname='archive'");
+            let missing = format!("{declared}\n[[{kind}]]\nname='absent'");
+            for root in [
+                format!("{dir}/archive.rs"),
+                format!("{dir}/archive/main.rs"),
+            ] {
+                rust_receiver_sides(
+                    RECEIPT,
+                    &[main, (&root, "fn main() {}")],
+                    "Cargo.toml",
+                    &[
+                        (&declared, true),
+                        (&missing, false),
+                        (&format!("{missing}\npath='src/main.rs'"), true),
+                        (&declared, true),
+                    ],
+                );
+            }
+        }
+        let bin = format!("{package}\nautobins=false\n[[bin]]");
+        rust_receiver_sides(
+            RECEIPT,
+            &[main, ("examples/archive.rs", "fn main() {}")],
+            "Cargo.toml",
+            &[
+                (&format!("{bin}\nname='shop'"), true),
+                (&format!("{bin}\nname='archive'"), false),
+                (
+                    &format!("{package}\nautolib=false\n[lib]\nname='paper'"),
+                    false,
+                ),
+                (&format!("{package}\n[lib]"), false),
+                (&format!("{package}\nbuild=true"), false),
+                (&format!("{package}\nbuild=false"), true),
+                (package, true),
+            ],
+        );
+        rust_receiver_sides(
+            RECEIPT,
+            &[main, ("src/lib.rs", ""), ("build.rs", "fn main() {}")],
+            "Cargo.toml",
+            &[(&format!("{package}\nbuild=true\n[lib]\nname='paper'"), true)],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_check_the_legacy_package_binary_fallback() {
+        // In 2015 an ignored src/main.rs wins even if a same-named
+        // src/bin target is saved. Newer editions reject that ambiguity.
+        let package = |edition, name| {
+            format!(
+                "[package]\nname='shop'\nedition='{edition}'\nautobins=false\n[[bin]]\nname='{name}'"
+            )
+        };
+        for path in ["src/bin/shop.rs", "src/bin/shop/main.rs"] {
+            rust_receiver_sides(
+                RECEIPT,
+                &[(path, "fn main() {}")],
+                "Cargo.toml",
+                &[
+                    (&package("2024", "shop"), true),
+                    (&package("2015", "shop"), false),
+                    (&format!("{}\npath='{path}'", package("2015", "shop")), true),
+                ],
+            );
+        }
+        // With two matches even a differently named binary can fall
+        // back to a hidden src/main.rs or src/bin/main.rs in 2015.
+        let archive = package("2015", "archive");
+        rust_receiver_sides(
+            RECEIPT,
+            &[
+                ("src/bin/archive.rs", "fn main() {}"),
+                ("src/bin/archive/main.rs", "fn main() {}"),
+            ],
+            "Cargo.toml",
+            &[
+                (&archive, false),
+                (&format!("{archive}\npath='src/bin/archive.rs'"), true),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_keep_items_after_a_spaced_inner_attribute() {
+        let plain = r#"include!("receipt.rs");"#;
+        let alias = "use support::Ticket as str;";
+        rust_receiver_sides(
+            RECEIPT,
+            &[("Cargo.toml", "[package]\nname='shop'\nedition='2024'")],
+            "src/main.rs",
+            &[
+                (&format!("#! [allow(dead_code)]\n{plain}"), true),
+                (&format!("#! [allow(dead_code)] {alias}\n{plain}"), false),
+                (
+                    &format!("#!/* [ /* | */ */[allow(dead_code)] {plain}\n{alias}"),
+                    false,
+                ),
+                (
+                    &format!("#!/usr/bin/env rust-script [allow(dead_code)] {alias}\n{plain}"),
+                    true,
+                ),
+            ],
+        );
+    }
 
     #[test]
     fn rust_string_methods_carry_root_aliases_through_included_declarations() {
@@ -2196,6 +2390,10 @@ mod tests {
             &[
                 ("extern crate foreign as std; mod receipt;", true),
                 ("#![no_std] mod receipt;", false),
+                ("#! [no_std]\nmod receipt;", false),
+                ("#!/* note */[cfg_attr(all(), no_std)]\nmod receipt;", false),
+                ("#! [allow(no_std)]\nmod receipt;", true),
+                ("#!/usr/bin/env rust-script [no_std]\nmod receipt;", true),
                 (
                     "#![cfg_attr(feature = \"small\", no_std)] mod receipt;",
                     false,
@@ -2280,7 +2478,13 @@ mod tests {
                     (&format!("{manifest}\nautolib=false"), true),
                     (&format!("{manifest}\nautolib=true"), false),
                     (&manifest, false),
-                    (&format!("{manifest}\n[lib]\nname='helper'"), true),
+                    // The renamed library no longer replaces a standard name,
+                    // but an unseen src/lib.rs can still include this file.
+                    (&format!("{manifest}\n[lib]\nname='helper'"), false),
+                    (
+                        &format!("{manifest}\n[lib]\nname='helper'\npath='src/receipt.rs'"),
+                        true,
+                    ),
                     (&format!("{manifest}\nautolib=false\n[lib]"), false),
                 ],
             );
@@ -3216,7 +3420,8 @@ mod tests {
     fn rust_string_methods_treat_a_symlink_manifest_as_unread() {
         let root = tempfile::tempdir().unwrap();
         let shop = root.path().join("shop");
-        fs::create_dir(&shop).unwrap();
+        fs::create_dir_all(shop.join("src")).unwrap();
+        fs::write(shop.join("src/lib.rs"), "").unwrap();
         let package = "[package]\nname='shop'\n[[bin]]\nname='shop'\npath='../plain.rs'\n[lib]\n";
         fs::write(shop.join("Cargo.toml"), format!("{package}name='helper'")).unwrap();
         fs::write(shop.join("custom.toml"), format!("{package}name='std'")).unwrap();

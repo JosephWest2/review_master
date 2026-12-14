@@ -570,6 +570,39 @@ median cold indexing went from 192 to 198 ms with 4,995 candidate binaries
 under a linked directory and from 235 to 228 ms with 4,997 modules declared
 by an included file. Neither snapshot had skipped files.
 
+We checked both methods on both sides of 102 comparisons covering
+declared targets, included files and inner attributes. Rust 1.95 ran the
+fixtures separately from the reader. Of 408 calls, 196 used the standard
+methods. Checking the target layouts and recovering spaced attributes
+reduced incorrect cards from 98 to zero and missed standard cards from
+six to zero. On 39 earlier comparisons the results stayed the same.
+The reader showed 31 of 81 genuine cards and none for the 75 other calls.
+
+Four more comparisons used a binary named after its package with the
+edition set to 2015 or left out. The reader withheld all eight genuine
+cards on the sides where an ignored `src/main.rs` could take precedence
+over the saved binary. With an explicit path it showed all eight.
+
+We alternated Linux release builds in 20 fresh process pairs for each
+of two 5,000-file snapshots. One declared 4,998 binaries split evenly
+between the two layouts, each with a nested comment between `#!` and
+`[`. Median cold indexing rose from 145.7 to 171.0 ms, with a p95 of
+199.5 ms. The estimated index grew by 239,904 bytes. On ordinary Rust
+files the median went from 132.2 to 129.3 ms, with a p95 of 152.0 ms.
+In five pairs at 50,000 files the new median was 812.0 ms and the
+maximum was 864.1 ms. All runs of the updated reader resolved 14,997
+links in the 5,000-line file in under 6 ms and returned all 9,996
+method cards. No files were skipped.
+
+We ran the four pointer tests twice in each reader. All 1,920
+moves showed the right underline and card at the next animation frame,
+including 960 compact placements. Only event polling and scheduled
+exploration refreshes sent requests. Element Timing reported all 960
+moves in Chrome and 926 in Electron. At p95, paint took 3.3 ms in
+Chrome and 2.5 ms in Electron. Presentation took 22.5 and 14.4 ms
+respectively. A 390 ms delay took 390.9 to 391.2 ms, including after
+moving from one method to the other.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.
