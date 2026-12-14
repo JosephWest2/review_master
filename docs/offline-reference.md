@@ -116,9 +116,34 @@ Cargo can also select a source such as `src/main.entry` that the reader
 does not index as Rust. These cases and explicit targets outside the
 saved Rust sources make all three import roots uncertain on that side.
 Without a possible replacement prelude, calls without those imports
-still qualify. An unreadable `Cargo.toml`, including one over 1 MiB,
-also leaves the package’s prelude uncertain. The reader uses only saved
-files. It never runs Cargo, follows a symlink or opens a submodule.
+still qualify.
+
+The reader also checks that it can see the manifest of each local package
+named in a saved `Cargo.toml`. This includes workspace roots and members,
+path dependencies (including inherited, renamed, target, build and
+development dependencies) and local `[patch]` and `[replace]` entries.
+Paths are relative to the manifest that declares them. An unrelated
+directory link or a path that appears only in workspace exclusions or
+project metadata doesn’t name a package.
+
+An unread manifest can name a library used by a sibling, or select a
+binary anywhere in the snapshot. Even if a consumer renames a dependency,
+that dependency’s own binary can use its library as `std` or `core`. The
+reader therefore treats both the prelude and all three import roots as
+uncertain across that side if a manifest is missing, linked, over 1 MiB
+or otherwise unreadable as TOML. This also applies when a package path is
+absolute, crosses a link or leads outside the snapshot. Inherited
+dependencies, package fields and lint settings can reveal a workspace
+outside the saved tree. Its manifest can select the same source as a
+target, so the same rule applies.
+
+For workspace patterns such as `crates/*`, the reader checks the matching
+directories in the saved tree. It handles one `*` in the last component
+and examines at most twice the number of saved entries across all patterns.
+More complex patterns, no visible match or reaching that limit before the
+check is complete can hide genuine cards. The reader can’t infer unlisted
+packages that left no trace in the snapshot. It never runs Cargo, follows
+a symlink or opens a submodule.
 
 In TypeScript and TSX, exported names can hide a built-in in another
 block of the same namespace in the same file, including dotted and nested
