@@ -59,6 +59,34 @@ impl Code {
         let reader = self.reader(scope)?;
         reader.saved(revision)
     }
+
+    /// An exploration can show either side of the original comparison.
+    /// Revision history always keeps a discussion on its original side.
+    pub fn remap_exploration(
+        &self,
+        scope: &str,
+        from: &Revision,
+        to: &Revision,
+        original: &Anchor,
+    ) -> core::Result<Option<Anchor>> {
+        self.map_anchor(scope, from, to, original, true)
+    }
+
+    fn map_anchor(
+        &self,
+        scope: &str,
+        from: &Revision,
+        to: &Revision,
+        original: &Anchor,
+        either_side: bool,
+    ) -> core::Result<Option<Anchor>> {
+        self.reader(scope)
+            .and_then(|reader| {
+                items::history(reader.operation().remap(from, to, original, either_side))
+                    .map(Option::flatten)
+            })
+            .map_err(invalid)
+    }
 }
 
 #[derive(Default, Debug, Deserialize, Serialize, PartialEq)]
@@ -326,11 +354,7 @@ impl Kind for Code {
         to: &Revision,
         original: &Anchor,
     ) -> core::Result<Option<Anchor>> {
-        self.reader(scope)
-            .and_then(|reader| {
-                items::history(reader.operation().remap(from, to, original)).map(Option::flatten)
-            })
-            .map_err(invalid)
+        self.map_anchor(scope, from, to, original, false)
     }
     fn pin(&self, scope: &str, review: Id, revision: &Revision) -> core::Result<()> {
         let mut refs = vec![];

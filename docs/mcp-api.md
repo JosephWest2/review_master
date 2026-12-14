@@ -633,6 +633,9 @@ rvw thread start --review rv_7f3a --revision 2 \
   and the entire `selection`, which carries its own side. The daemon quotes
   [the saved source](#submit_review). Whole-line selections keep the separators
   between lines and omit the last line ending, just like explicit line ranges.
+  For a text selection on `abc` followed by CRLF, column 4 is the last caret
+  on that line. To select just the line ending, start at column 4 and end at
+  column 1 of the next line. The equivalent inclusive columns are `[4, 4]`.
   A missing side, bad range or oversized quote fails the call.
 - A custom comparison in a review can refer to code outside the submission.
   A mixed selector or `base_revision` is rejected. To discuss the submitted

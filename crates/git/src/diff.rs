@@ -228,13 +228,15 @@ impl<'a> Comparison<'a> {
     pub fn canonical<'b>(&'b self, path: &'b str) -> &'b str {
         self.aliases.get(path).map_or(path, String::as_str)
     }
-    pub fn entries(&self, path: &str) -> (Option<&'a Entry>, Option<&'a Entry>) {
-        let path = self.canonical(path);
-        let previous = self
-            .changes
+    pub(super) fn base_path<'b>(&'b self, path: &'b str) -> &'b str {
+        self.changes
             .get(path)
             .and_then(|c| c.previous.as_deref())
-            .unwrap_or(path);
+            .unwrap_or(path)
+    }
+    pub fn entries(&self, path: &str) -> (Option<&'a Entry>, Option<&'a Entry>) {
+        let path = self.canonical(path);
+        let previous = self.base_path(path);
         (
             self.base.and_then(|s| s.files.get(previous)),
             self.at.files.get(path),
@@ -260,11 +262,7 @@ impl<'a> Comparison<'a> {
             ..Default::default()
         };
         let path = self.canonical(path);
-        let previous = self
-            .changes
-            .get(path)
-            .and_then(|c| c.previous.as_deref())
-            .unwrap_or(path);
+        let previous = self.base_path(path);
         if self.at.changing.contains(path)
             || self.base.is_some_and(|s| s.changing.contains(previous))
         {
@@ -353,7 +351,7 @@ fn similarity(a: &[u8], b: &[u8]) -> usize {
     common * 100 / size
 }
 
-fn strip(bytes: &[u8]) -> &[u8] {
+pub(super) fn strip(bytes: &[u8]) -> &[u8] {
     bytes
         .strip_suffix(b"\r\n")
         .or_else(|| bytes.strip_suffix(b"\n"))

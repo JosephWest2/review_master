@@ -459,29 +459,5 @@ fn relocate(
         .ok_or_else(|| invalid("Expected a code location"))?;
     data.remove("exploration_id");
     data.remove("content_id");
-    if let Some(mapped) = code.remap(repo, from, to, &bare)? {
-        return Ok(Some(mapped));
-    }
-    let (old, other) = if bare.data["side"] == "base" {
-        ("base", "head")
-    } else {
-        ("head", "base")
-    };
-    if to.payload[other].is_null() {
-        return Ok(None);
-    }
-    let swapped = Revision {
-        payload: json!({"head":from.payload[old],"base":null}),
-        ..Default::default()
-    };
-    bare.data["side"] = json!("head");
-    let dest = Revision {
-        payload: json!({"head":to.payload[other],"base":null}),
-        ..Default::default()
-    };
-    let Some(mut mapped) = code.remap(repo, &swapped, &dest, &bare)? else {
-        return Ok(None);
-    };
-    mapped.data["side"] = json!(other);
-    Ok(Some(mapped))
+    code.remap_exploration(repo, from, to, &bare)
 }

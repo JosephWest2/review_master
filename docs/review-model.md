@@ -666,6 +666,9 @@ Your work carries forward by content, not by position:
   *(proposed)*.
 - **Threads.** The anchored lines are mapped across the same way. If they survived, the thread moves
   with them. If they changed, the thread is shown as *outdated*, with the original quote kept.
+  Across a rename, the viewer shows the new name and follows the path on the selected side.
+  The selected bytes must still match. This includes any selected line endings and bytes
+  displayed as replacement characters. Changes outside a selection can leave it current.
 - **Interdiff.** You can view what changed between revision *n* and revision *n+1* instead of the
   whole change again. For a file whose base did not move, this is the diff of its two head versions.
   For a rebased file, it is the diff of the two head versions with a notice that the base also moved.
