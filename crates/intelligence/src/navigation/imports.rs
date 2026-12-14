@@ -86,9 +86,13 @@ impl Symbols {
                 k,
                 "namespace_definition" | "package_clause" | "package_declaration"
             ) {
-                let package = field("name")
-                    .or_else(|| node.named_child(0).map(|n| &src[n.byte_range()]))
-                    .unwrap_or("");
+                let package = if self.grammar == Grammar::Java {
+                    java::package_name(node, src).unwrap_or("?")
+                } else {
+                    field("name")
+                        .or_else(|| node.named_child(0).map(|n| &src[n.byte_range()]))
+                        .unwrap_or("")
+                };
                 if package.len() <= 512 {
                     if self.package.is_empty() {
                         self.package = package.into()
@@ -182,6 +186,9 @@ impl Symbols {
                     && name.len() <= 512
                     && alias.len() <= 512
                 {
+                    if let Some(java) = &mut self.java {
+                        java.import(node, self.imports.len());
+                    }
                     self.imports.push(Import {
                         module: module.into(),
                         name: name.into(),
@@ -308,6 +315,8 @@ impl Symbols {
                     ) {
                         let name = &src[name.byte_range()];
                         add(&src[package.byte_range()], name, name)
+                    } else {
+                        self.uncertain_bindings = true;
                     }
                 }
                 CSharp => {

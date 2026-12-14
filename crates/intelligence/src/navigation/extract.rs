@@ -322,6 +322,7 @@ impl Grammar {
             grammar: self,
             package: String::new(),
             csharp: Default::default(),
+            java: (self == Grammar::Java).then(Default::default),
             names: vec![],
             definitions: HashMap::new(),
             containers: vec![],
@@ -494,6 +495,15 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    if let Some(java) = &mut out.java {
+                        java.record(
+                            node,
+                            field,
+                            source,
+                            stack.iter().rev().map(|edge| edge.node),
+                            |s| intern(&mut pool, s),
+                        );
+                    }
                     site.reference_context(
                         &mut n,
                         &mut out,
@@ -552,6 +562,9 @@ impl Grammar {
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
+                    if let Some(java) = &mut out.java {
+                        java.finish(&out.definitions, &out.imports);
+                    }
                     if !js_receivers.is_empty() {
                         out.check_javascript_writes(writes, source, deadline)?;
                     }

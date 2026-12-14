@@ -2259,3 +2259,123 @@ long read() { return value; }";
     }
     assert_scoped(&index, source, 10, "value", 1);
 }
+
+#[test]
+fn java_method_links_depend_on_coverage_of_the_owner_package() {
+    let caller =
+        "package web; import api.View; class Use { void run(View view) { view.render(); } }";
+    let api = b"package api; public interface View { void render(); }";
+    let mut blobs = Blobs::default();
+    let oversized = vec![b' '; (1 << 20) + 1];
+    for (path, bytes, jump) in [
+        (
+            "other/Broken.java",
+            &b"/* package api; */ package other; // \xff"[..],
+            true,
+        ),
+        (
+            "other/Broken.java",
+            b"package api; public class View {} // \xff",
+            false,
+        ),
+        ("Broken.java", b"\xffpackage other;", false),
+        ("Broken.java", b"// package other; \0", false),
+        ("Broken.java", b"package other \xff", false),
+        (
+            "Broken.java",
+            b"/* \\u002a\\u002f */ package other; // \xff",
+            false,
+        ),
+        ("Huge.java", oversized.as_slice(), false),
+        ("Broken.cs", b"\xff", true),
+    ] {
+        let (index, stats) = build_with(
+            &mut blobs,
+            &[
+                ("Use.java", caller.as_bytes()),
+                ("api/View.java", api),
+                (path, bytes),
+            ],
+            Budgets::default(),
+        );
+        assert_eq!(stats.skipped, 1);
+        assert!(index.incomplete);
+        let column = caller.find("render").unwrap() as u32 + 1;
+        let link = index
+            .links("Use.java")
+            .find(|l| l.span.columns[0] == column)
+            .unwrap();
+        let answer = index.lookup("Use.java", 1, column);
+        if jump {
+            for item in [link.answer, answer] {
+                assert!(
+                    matches!(&item, Answer::Jump { badge: Badge::Resolved, target }
+                    if target.path == "api/View.java"),
+                    "{path}: {item:?}"
+                );
+            }
+        } else {
+            assert!(matches!(link.answer, Answer::NameOnly));
+            assert!(
+                matches!(answer, Answer::Matches { badge: Badge::BestMatches, ref targets, .. }
+                if targets.len() == 1),
+                "{path}: {answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn java_shared_call_sites_use_the_declaration_in_each_snapshot() {
+    let caller = "package web; class Use { void run(View view) { view.render(); } }";
+    let mut blobs = Blobs::default();
+    let mut snapshots = Vec::new();
+    for (path, doc) in [("old/View.java", "First"), ("new/View.java", "Second")] {
+        let api = format!("package web;\ninterface View {{\n/** {doc} */\nvoid render();\n}}");
+        let (index, stats) = build_with(
+            &mut blobs,
+            &[("Use.java", caller.as_bytes()), (path, api.as_bytes())],
+            Budgets::default(),
+        );
+        assert_eq!(stats.skipped, 0);
+        snapshots.push((index, path, doc));
+    }
+    assert!(std::ptr::eq(
+        snapshots[0].0.symbols("Use.java").unwrap(),
+        snapshots[1].0.symbols("Use.java").unwrap(),
+    ));
+    for (index, path, doc) in snapshots {
+        let link = index.links("Use.java").last().unwrap();
+        assert!(
+            matches!(&link.answer, Answer::Jump { target, .. }
+            if target.path == path && target.documentation == Some(doc)
+                && target.signature == Some("void render();")),
+            "{:?}",
+            link.answer
+        );
+    }
+}
+
+#[test]
+fn cancelled_java_batch_cannot_publish_complete_package_coverage() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("View.java"), b"interface View {}").unwrap();
+    let reader = Reader::new(
+        root.path(),
+        Arc::new(DirectoryStore::new(store.path()).unwrap()),
+    )
+    .unwrap();
+    let shot = reader.snapshot("WORKTREE").unwrap();
+    let index = RwLock::new(Index::default());
+    let cancelled = AtomicBool::new(false);
+    let stats = Blobs::default()
+        .build(&reader, &shot, &Default::default(), &index, || {
+            cancelled.swap(true, Ordering::Relaxed)
+        })
+        .unwrap();
+    assert!(index.into_inner().unwrap().incomplete);
+    assert!(stats.limited);
+}

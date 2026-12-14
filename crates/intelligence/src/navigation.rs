@@ -3,6 +3,8 @@
 mod csharp;
 mod extract;
 mod imports;
+mod java;
+pub use java::SkippedJava;
 mod python;
 mod resolve;
 use crate::Grammar;
@@ -165,6 +167,7 @@ pub struct Symbols {
     grammar: Grammar,
     package: String,
     csharp: csharp::Facts,
+    java: Option<Box<java::Facts>>,
     names: Vec<Occurrence>,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
@@ -216,6 +219,7 @@ impl Symbols {
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
+            + self.java.as_deref().map_or(0, java::Facts::estimated_bytes)
             + self
                 .class_deletions
                 .values()
@@ -305,6 +309,8 @@ pub struct Index {
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
     local_statistics: bool,
+    java_types: java::Types,
+    skipped_java: Option<SkippedJava>,
     pub incomplete: bool,
 }
 
@@ -341,6 +347,9 @@ impl Index {
         }
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
+        if symbols.grammar == Grammar::Java {
+            self.java_types.insert(id, &path, &symbols);
+        }
         for (name, defs) in &symbols.definitions {
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {

@@ -558,12 +558,49 @@ declared in a `try` header is visible to later resources and the try body. Its
 scope ends before any `catch` or `finally` clause. Java locals declared directly
 under a switch label end with the switch block. A case pattern instead binds
 in its guard and its own arm. A Java lambda parameter belongs to that lambda,
-with or without parentheses.
+with or without parentheses. A local declared in a Java instance or static
+initializer belongs to that block.
 
 For Java `instanceof`, navigation follows the match through parentheses, `!`,
 short-circuit conditions and the matching branch. For example, in
 `if (!(x instanceof String text)) return;` the rest of the block sees `text`.
 When a more complex exit might bypass the match, navigation offers candidates.
+
+**Methods on Java variables.** In `void show(View view) { view.render(); }`,
+the viewer can preload the signature and documentation of `View.render`.
+It looks up `view` at the call and `View` where the variable was declared.
+The target is the method declared on that class or interface. Assigning an
+implementation to `view` leaves that declaration unchanged. The viewer
+doesn’t try to predict which override runs. The signature and comment
+travel with the file’s links, so hover can show them even after the
+daemon evicts the index.
+
+The same lookup works for a typed local, a parameter, a field in the
+current class (including `this.view`), a loop variable, a resource and a
+single catch type. A direct constructor can supply the type in
+`var view = new Page();` and `new Page().render()`. A factory call alone
+doesn’t establish it. Type arguments on a simple class name leave the
+declaring class unchanged. An array of that class has a different type.
+
+Navigation checks lexical types and type parameters, single-type imports,
+the same package and, with a complete index, a single package wildcard.
+A package-qualified type uses its own package. Methods must belong to
+the exact declaration, even when another class has the same short name.
+Duplicate types, an unresolved import, a possible inherited type hiding
+the name, static methods and overloads keep the usual candidates. The
+argument count can rule out a method but never select one overload.
+For a type with an explicit base class or interfaces, only a direct
+zero-argument method with fixed arity can settle the call. Navigation
+doesn’t search base classes for methods.
+
+While indexing runs, cross-file method links wait for the whole side.
+Afterwards, a skipped file from another language or a different Java
+package needn’t prevent a jump. The loader looks for a complete package
+declaration in the first 8 KiB of a skipped Java source. If it can’t read
+the package, or the table of 1,024 skipped packages fills up, navigation
+keeps cross-file calls as candidates. A missing file that could belong
+to the owner’s package also keeps the list. The side still reports incomplete
+coverage.
 
 In C++, a name declared in an `if`, `switch`, `while` or `for` condition
 is visible through the end of the statement, including an `else` branch or

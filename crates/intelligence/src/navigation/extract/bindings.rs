@@ -581,6 +581,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 break;
             }
             if ty(block) || block == "impl_item" {
+                if g == Grammar::Java && scoped {
+                    // An initializer block has locals just like a method body.
+                    inside_fn = true;
+                    break;
+                }
                 scope = scope_range(g, e.node);
                 if g == Grammar::Python {
                     let suite = outer.iter().rev().find(|e| e.node.kind() == "block")?;

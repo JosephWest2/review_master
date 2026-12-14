@@ -52,6 +52,22 @@ impl File {
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
         self.symbols.definitions.get(name).into_iter().flatten()
     }
+    pub(super) fn scoped<'a>(
+        &'a self,
+        name: &str,
+        byte: u32,
+    ) -> impl Iterator<Item = &'a Definition> + use<'a> {
+        let defs = self
+            .symbols
+            .definitions
+            .get(name)
+            .map_or(&[][..], Vec::as_slice);
+        let (first, second) = match &self.symbols.java {
+            Some(java) => java.in_scope(defs, byte),
+            None => (defs, &[][..]),
+        };
+        first.iter().chain(second)
+    }
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
         if d.kind != Kind::Variable {
             return None;
@@ -64,8 +80,10 @@ impl File {
     }
 
     fn owner(&self, n: &Occurrence) -> Option<&str> {
-        self.symbols
-            .containers
+        // The symbol walk visits containing declarations in source order.
+        let containers = &self.symbols.containers;
+        let end = containers.partition_point(|(r, _)| r.start <= n.byte);
+        containers[..end]
             .iter()
             .rev()
             .find(|(r, _)| r.contains(&n.byte))
@@ -110,13 +128,21 @@ fn accepts(role: Role, kind: Kind) -> bool {
 }
 
 impl Index {
-    fn candidates<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
+    fn defining_files<'a>(
+        &'a self,
+        file: &'a File,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a File> {
         self.definitions
             .get(&family(file.symbols.grammar))
             .and_then(|by_name| by_name.get(name))
             .into_iter()
             .flatten()
             .map(|&id| &self.files[id])
+    }
+
+    fn candidates<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
+        self.defining_files(file, name)
             .flat_map(move |f| f.named(name).filter(|d| !d.local).map(move |d| (f, d)))
             .filter(move |(other, d)| {
                 file.symbols.grammar != Grammar::CSharp || other.cs_visible_from(d, file)
@@ -138,6 +164,19 @@ impl Index {
             .is_some_and(|map| map.contains_key(name));
         let mut hint = None;
         if let Some(receiver) = n.receiver.as_deref() {
+            if g == Java
+                && n.role == Role::Call
+                && let Some((owner, method)) = self.java_method(f, n, receiver)
+            {
+                return Answer::Jump {
+                    badge: if std::ptr::eq(f, owner) {
+                        Badge::Scoped
+                    } else {
+                        Badge::Resolved
+                    },
+                    target: owner.location(method),
+                };
+            }
             if g == CSharp && (n.qualified || receiver == "this") {
                 return self
                     .csharp_definitions(f, n)
@@ -211,7 +250,7 @@ impl Index {
                 };
                 let class = f.class_lookup(n, binding);
                 let bound = f
-                    .named(binding)
+                    .scoped(binding, n.byte)
                     .filter(|d| {
                         d.visible_at(n)
                             && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
@@ -271,7 +310,7 @@ impl Index {
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
-        for d in f.named(name) {
+        for d in f.scoped(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
             if d.js_member {
@@ -436,12 +475,14 @@ impl Index {
             }
         }
         if shared && known {
-            for (other, d) in self.candidates(f, name) {
-                if !std::ptr::eq(other, f)
-                    && package(f, other)
-                    && accepts(n.role, d.kind)
-                    && d.owner.is_none()
-                {
+            // Exclude this file before enumerating its definitions. It may
+            // have thousands of identically named fields in different types.
+            for (other, d) in self
+                .defining_files(f, name)
+                .filter(|other| !std::ptr::eq(*other, f) && package(f, other))
+                .flat_map(|other| other.named(name).map(move |d| (other, d)))
+            {
+                if !d.local && accepts(n.role, d.kind) && d.owner.is_none() {
                     scoped.push((other, d));
                     if scoped.len() > LIMIT {
                         break;
