@@ -379,7 +379,14 @@ impl Index {
 
     /// Apply saved edition evidence after all batches have arrived. Without
     /// it a crate root may use 2015 paths, even in a file with no method calls.
-    pub fn finish_rust_imports(&mut self, modern: impl Fn(&str) -> bool) {
+    pub fn finish_rust_imports(&mut self, linked_paths: bool, modern: impl Fn(&str) -> bool) {
+        // A directory link can move a module or a crate root across package
+        // boundaries. Its saved directory no longer proves the edition or
+        // rules out an override in a different part of this snapshot.
+        if linked_paths {
+            self.rust_module_paths = true;
+            return;
+        }
         self.rust_library_overrides.retain(|_, dirs| {
             dirs.retain(|dir, kind| *kind == RustOverride::AllEditions || !modern(dir));
             !dirs.is_empty()

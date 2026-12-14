@@ -78,6 +78,22 @@ fn cargo_manifest(path: &str) -> bool {
     path.rsplit('/').next() == Some("Cargo.toml")
 }
 
+// A directory link can hide an auto-discovered crate root outside the
+// snapshot. Cargo looks for *.rs and */main.rs in its target directories,
+// and for lib.rs and main.rs directly in src.
+fn linked_cargo_target(snapshot: &Snapshot, path: &str) -> bool {
+    let targets = |dir: &str| matches!(dir, "src/bin" | "examples" | "tests" | "benches");
+    std::iter::once(0)
+        .chain(path.match_indices('/').map(|(i, _)| i + 1))
+        .any(|i| {
+            let (prefix, dir) = path.split_at(i);
+            (dir == "src" || targets(dir) || dir.rsplit_once('/').is_some_and(|(p, _)| targets(p)))
+                && snapshot
+                    .files()
+                    .contains_key(&format!("{prefix}Cargo.toml"))
+        })
+}
+
 fn cargo_targets(manifest: &toml::Table) -> impl Iterator<Item = &toml::Value> {
     manifest.get("lib").into_iter().chain(
         ["bin", "test", "example", "bench"]
@@ -263,6 +279,7 @@ impl Blobs {
         }
         let mut stats = Stats::default();
         let mut editions = HashMap::new();
+        let mut linked_paths = false;
         let mut entries = snapshot.files().iter().peekable();
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
         while entries.peek().is_some() {
@@ -276,10 +293,16 @@ impl Blobs {
             while let Some(&(path, e)) = entries.peek() {
                 let regular = matches!(e.mode, 0o100644 | 0o100755);
                 if !regular || e.unavailable() || e.size > 1 << 20 {
-                    // A symlink can name a manifest. Never follow it.
+                    // A link to a directory has the same Git mode as a link
+                    // to a file. Never follow either one.
+                    let symlink = e.mode == 0o120000;
+                    // A module directory is named by a Rust identifier.
+                    linked_paths |= symlink && !path.rsplit('/').next().unwrap().contains('.');
                     if cargo_manifest(path) {
                         cargo_dependencies(index, snapshot, &mut editions, path, None);
-                    } else if !regular && Grammar::detect(path, "") == Some(Grammar::Rust) {
+                    } else if !regular && Grammar::detect(path, "") == Some(Grammar::Rust)
+                        || symlink && linked_cargo_target(snapshot, path)
+                    {
                         // A linked crate root or consumer breaks the association
                         // between the module path and its source directory.
                         index.write().unwrap().add_rust_dependencies("", |_| true);
@@ -368,7 +391,7 @@ impl Blobs {
             }
         }
         let mut index = index.write().unwrap();
-        index.finish_rust_imports(|dir| modern_rust_paths(&editions, dir));
+        index.finish_rust_imports(linked_paths, |dir| modern_rust_paths(&editions, dir));
         index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
         Ok(stats)
     }
@@ -654,6 +677,90 @@ mod tests {
         assert!(rust_cards(&linked_consumer, "shared/receipt.rs").is_empty());
         assert_eq!(rust_cards(&linked_root, "src/plain.rs"), keys);
         assert_eq!(rust_cards(&linked_consumer, "src/plain.rs"), keys);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_check_linked_module_directories_on_each_side() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        for folder in ["shop/src", "shared"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let source = "fn f(s: String) { s.chars().count(); }";
+        let path = "shared/mod.rs";
+        fs::write(dir.join(path), format!("use core::fmt::Write; {source}")).unwrap();
+        fs::write(dir.join("shared/plain.rs"), source).unwrap();
+        symlink("../../shared", dir.join("shop/src/receipt")).unwrap();
+        let main = dir.join("shop/src/main.rs");
+        let manifest = dir.join("shop/Cargo.toml");
+        let package = "[package]\nname='shop'\nedition='2024'";
+        fs::write(&manifest, package).unwrap();
+        let mut blobs = Blobs::default();
+        fs::write(&main, "mod receipt;").unwrap();
+        let plain = rust_index(dir, &mut blobs);
+        fs::write(&main, "extern crate foreign as core; mod receipt;").unwrap();
+        let aliased = rust_index(dir, &mut blobs);
+        fs::write(&main, "mod receipt;").unwrap();
+        fs::write(&manifest, format!("{package}\n[dependencies]\ncore='1'")).unwrap();
+        let renamed = rust_index(dir, &mut blobs);
+        fs::write(&manifest, package).unwrap();
+        let restored = rust_index(dir, &mut blobs);
+        let keys = ["rust.str::chars", "rust.Iterator::count"];
+        for index in [&restored, &plain] {
+            assert_eq!(rust_cards(index, path), keys);
+        }
+        for index in [&renamed, &aliased] {
+            assert!(rust_cards(index, path).is_empty());
+            assert_eq!(rust_cards(index, "shared/plain.rs"), keys);
+            assert!(index.symbols("shop/src/receipt/mod.rs").is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_check_directory_links_that_can_hide_cargo_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let mut blobs = Blobs::default();
+        let path = "receipt.rs";
+        fs::write(
+            dir.join(path),
+            "use core::fmt::Write; fn f(s: String) { s.chars().count(); }",
+        )
+        .unwrap();
+        fs::write(dir.join("plain.rs"), "fn f(s: &str) { s.chars().count(); }").unwrap();
+        let keys = ["rust.str::chars", "rust.Iterator::count"];
+        for (package, target) in [
+            ("", "src"),
+            ("shop", "src/bin"),
+            ("shop", "src/bin/bill"),
+            ("shop", "examples"),
+            ("shop", "tests/receipts"),
+            ("shop", "benches/size"),
+        ] {
+            let project = dir.join(package);
+            let link = project.join(target);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            fs::write(
+                project.join("Cargo.toml"),
+                "[package]\nname='shop'\nedition='2024'",
+            )
+            .unwrap();
+            assert_eq!(rust_cards(&rust_index(dir, &mut blobs), path), keys);
+            // The target need not be in the saved tree. A crate root there
+            // can import this same receipt file with a path attribute.
+            std::os::unix::fs::symlink(root.path().join("unseen"), &link).unwrap();
+            let linked = rust_index(dir, &mut blobs);
+            fs::remove_file(link).unwrap();
+            assert!(rust_cards(&linked, path).is_empty(), "{target}");
+            assert_eq!(
+                rust_cards(&linked, "plain.rs"),
+                ["rust.str", "rust.str::chars", "rust.Iterator::count"]
+            );
+        }
+        assert_eq!(rust_cards(&rust_index(dir, &mut blobs), path), keys);
     }
 
     #[cfg(unix)]

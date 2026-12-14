@@ -91,11 +91,18 @@ build script under the older `[project]` header, can use source from
 another directory. The reader then treats matching dependencies as
 possible overrides across the snapshot.
 
-The reader skips symlinks and manifests over 1 MiB. A linked Rust file
-can put a crate root or a consumer in a different directory. Cargo can
-also select a source such as `src/main.entry` that the reader does not
-index as Rust. A Rust symlink, an explicit target outside the saved Rust
-sources, or a skipped or unreadable manifest makes all three import
+A symlink can name a directory. A linked module or Cargo target can
+belong to a different package from the one suggested by its saved path.
+When a link could be a module directory, the reader considers library
+overrides from anywhere on that side, including Rust 2015 imports.
+An unrelated link can consequently hide a genuine card when another
+package declares the same library name.
+
+A linked Rust file or a link where Cargo discovers targets, such as
+`src` or `src/bin`, can hide an entire crate root. Cargo can also select
+a source such as `src/main.entry` that the reader does not index as Rust.
+These cases, an explicit target outside the saved Rust sources, and
+unreadable manifests (including those over 1 MiB) make all three import
 roots uncertain on that side. Calls without such imports still qualify.
 The reader uses only saved files. It never runs Cargo or follows a link
 to inspect a target.
