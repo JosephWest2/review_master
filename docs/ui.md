@@ -807,7 +807,8 @@ The table also marks proposed shortcuts for future features.
 | Show all keys | `?` |
 
 Jump history is tied to the browser's history, so the browser's own back and forward buttons and
-keys do the same thing.
+keys do the same thing. In the desktop app, Back stops at the first screen you opened,
+whether you started in the launcher or followed a link straight to a review.
 
 Some of these keys (`Ctrl-p`, `Ctrl-Shift-p`, `Ctrl-Shift-f`) belong to the browser when the UI
 runs in an ordinary tab, and not every browser lets a page take them. The defaults are therefore
