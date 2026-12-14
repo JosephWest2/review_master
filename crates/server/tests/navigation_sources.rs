@@ -2414,3 +2414,46 @@ fn skipped_java_ancestors_can_hide_an_imported_receiver_type() {
         }
     }
 }
+
+#[test]
+fn java_wildcard_prefix_coverage_belongs_to_each_snapshot() {
+    let caller = "package web; import lib.*; class Use { void run(api.View v) { v.render(); } }";
+    let column = caller.find("render").unwrap() as u32 + 1;
+    let mut blobs = Blobs::default();
+    for (extra, skipped, resolves) in [
+        (&b"package lib; public class api {} // \xe9"[..], 1, false),
+        (br"package lib; public class a\u0070i {}", 0, false),
+        (br"package other; public class a\u0070i {}", 0, true),
+        (b"package other; public class api {} // \xe9", 1, true),
+    ] {
+        let (index, stats) = build_with(
+            &mut blobs,
+            &[
+                ("Use.java", caller.as_bytes()),
+                (
+                    "api/View.java",
+                    b"package api; public interface View { void render(); }",
+                ),
+                ("lib/Tool.java", b"package lib; public class Tool {}"),
+                ("extra/api.java", extra),
+            ],
+            Budgets::default(),
+        );
+        assert_eq!(stats.skipped, skipped);
+        let link = index.links("Use.java").last().unwrap();
+        assert_eq!(link.span.columns[0], column);
+        let answer = index.lookup("Use.java", 1, column);
+        if resolves {
+            for item in [link.answer, answer] {
+                assert!(
+                    matches!(item, Answer::Jump { target, .. } if target.path == "api/View.java")
+                );
+            }
+        } else {
+            assert!(matches!(link.answer, Answer::NameOnly));
+            assert!(
+                matches!(answer, Answer::Matches { badge: Badge::BestMatches, targets, .. } if targets.len() == 1)
+            );
+        }
+    }
+}

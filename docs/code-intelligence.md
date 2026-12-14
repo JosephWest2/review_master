@@ -565,6 +565,8 @@ For Java `instanceof`, navigation follows the match through parentheses, `!`,
 short-circuit conditions and the matching branch. For example, in
 `if (!(x instanceof String text)) return;` the rest of the block sees `text`.
 When a more complex exit might bypass the match, navigation offers candidates.
+This includes a guard wrapped in one or more labels. A `break` to a label
+can leave the statement without a match.
 
 **Methods on Java variables.** In `void show(View view) { view.render(); }`,
 the viewer can preload the signature and documentation of `View.render`.
@@ -577,7 +579,12 @@ daemon evicts the index.
 
 The same lookup works for a typed local, a parameter, a field in the
 current class (including `this.view`), a loop variable, a resource and a
-single catch type. A direct constructor can supply the type in
+single catch type. A local shadows a field from the start of its own
+initializer, including in a basic `for` loop or a `try` resource. In
+`B v = combine(v = new B(), v.render());`, the call uses the local’s
+declared type `B`. Writing `this.v` still selects the field.
+
+A direct constructor can supply the type in
 `var view = new Page();` and `new Page().render()`. A factory call alone
 doesn’t establish it. Type arguments on a simple class name leave the
 declaring class unchanged. An array of that class has a different type.
@@ -586,8 +593,29 @@ Navigation checks lexical types and type parameters, single-type imports,
 the same package and, with a complete index, a single package wildcard.
 Spaces, line breaks and comments around the dots in a package or import
 leave its identity unchanged. If the package name is unreadable, a
-possible sibling keeps the call on the list. A package-qualified type
-uses its own package.
+possible sibling keeps the call on the list.
+
+A wildcard competes with the implicit `java.lang.*` import. For example,
+`import model.*` alone can’t settle a reference to `Module`. An explicit
+`import model.Module` or a same-package declaration takes precedence.
+The viewer checks saved declarations and the public top-level names of
+`java.lang` through Java SE 27, including earlier and preview APIs, since
+the project’s source level is unknown. Only saved code supplies a target.
+
+In `api.View`, the viewer uses package `api` only if the first name can’t
+denote a type. A wildcard can bring such a type into scope from a package
+or from another type. Static wildcards, missing sources and unrecognized
+wildcard targets keep the call on the list. The same check applies to a
+constructor and to the name of a base class.
+
+Java translates Unicode escapes before reading comments and identifiers.
+An escape can hide a type or an overload even in a comment. Where the
+raw syntax can miss a declaration, the viewer keeps candidates for calls
+in that file and for lookups that need its package to be complete. If
+the escape could change the package itself, any package may be affected.
+Ordinary escapes inside string and character literals that leave their
+boundaries intact still allow navigation.
+
 A member type declared in an anonymous class or an enum constant’s body
 stays inside that body. A method must belong to the exact declaration,
 even when another class has the same short name.

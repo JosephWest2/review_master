@@ -1,5 +1,7 @@
 //! Java instance calls. The variable's declared type identifies a method
 //! contract even when the object assigned to it overrides that method.
+mod lang;
+
 use super::*;
 use crate::tree_sitter::Node;
 use std::{
@@ -38,6 +40,12 @@ impl SkippedJava {
     }
 }
 
+fn package_header(root: Node<'_>) -> Option<Node<'_>> {
+    root.named_children(&mut root.walk())
+        .find(|n| !matches!(n.kind(), "line_comment" | "block_comment"))
+        .filter(|n| n.kind() == "package_declaration" && !n.has_error())
+}
+
 // A bad byte later in a source file need not invalidate its package header.
 // Only trust a complete declaration at the start, never the directory name.
 fn skipped_header(bytes: &[u8]) -> Option<(String, Option<Box<str>>)> {
@@ -52,12 +60,8 @@ fn skipped_header(bytes: &[u8]) -> Option<(String, Option<Box<str>>)> {
         .parse(&src, Instant::now() + Duration::from_millis(20))
         .ok()?;
     let root = tree.root_node();
-    let package = root
-        .named_children(&mut root.walk())
-        .find(|n| !matches!(n.kind(), "line_comment" | "block_comment"))?;
-    if package.kind() != "package_declaration"
-        || package.has_error()
-        || package.end_byte() > 8192
+    let package = package_header(root)?;
+    if package.end_byte() > 8192
         || src[..package.end_byte()].contains("\\u")
         || src[..package.end_byte()].contains(char::REPLACEMENT_CHARACTER)
     {
@@ -141,10 +145,48 @@ pub(super) fn package_path<'s>(mut node: Node<'_>, src: &'s str) -> Option<Cow<'
     Some(Cow::Owned(parts.join(".")))
 }
 
+enum Escapes {
+    AfterPackage,
+    UnknownPackage,
+}
+
+// Java translates Unicode escapes before tokenizing, even inside comments
+// (JLS 3.3). The raw tree is still useful for candidates. Trust an escape
+// inside a literal only when it cannot change the token boundaries.
+fn untranslated_escapes(root: Node<'_>, src: &str) -> Option<Escapes> {
+    for (start, _) in src.match_indices("\\u") {
+        let before = &src[..start];
+        // A pair of raw backslashes isn't an escape introducer. We stop
+        // below if a translation itself introduces a backslash.
+        if (before.len() - before.trim_end_matches('\\').len()) % 2 == 1 {
+            continue;
+        }
+        if !root.has_error()
+            && let Some(node) = root.descendant_for_byte_range(start, start + 2)
+            && matches!(node.kind(), "escape_sequence" | "character_literal")
+            && let Some(hex) = src.get(start + 2..start + 6)
+            && let Ok(code) = u32::from_str_radix(hex, 16)
+            && let Some(ch) = char::from_u32(code)
+            && !matches!(ch, '\n' | '\r' | '\'' | '"' | '\\')
+        {
+            continue;
+        }
+        return Some(
+            if package_header(root).is_some_and(|p| p.end_byte() <= start) {
+                Escapes::AfterPackage
+            } else {
+                Escapes::UnknownPackage
+            },
+        );
+    }
+    None
+}
+
 // Entries are appended in name-byte order by the normal symbol walk. The
 // body's opening brace identifies a type even inside another namesake.
 #[derive(Default)]
 pub(super) struct Facts {
+    escapes: Option<Escapes>,
     types: Vec<Owner>,
     methods: Vec<Method>,
     bindings: Vec<Binding>,
@@ -341,6 +383,13 @@ fn modifier(node: Node<'_>, kind: &str) -> bool {
 }
 
 impl Facts {
+    pub(super) fn new(root: Node<'_>, src: &str) -> Self {
+        Self {
+            escapes: untranslated_escapes(root, src),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
             // Include space in the per-snapshot package table.
@@ -630,10 +679,22 @@ pub(super) struct Types {
     named: HashMap<String, Package>,
     unnamed: HashMap<String, Package>,
     members: HashSet<Name>,
+    // An escape can hide an entire declaration, including its name.
+    escaped_packages: HashSet<String>,
 }
 
 impl Types {
     pub(super) fn insert(&mut self, id: usize, path: &str, symbols: &Symbols) {
+        if let Some(escapes) = symbols
+            .java
+            .as_ref()
+            .and_then(|facts| facts.escapes.as_ref())
+        {
+            self.escaped_packages.insert(match escapes {
+                Escapes::AfterPackage => symbols.package.clone(),
+                Escapes::UnknownPackage => "?".into(),
+            });
+        }
         let package = if symbols.package.is_empty() {
             self.unnamed
                 .entry(resolve::directory(path).into())
@@ -672,6 +733,10 @@ impl Index {
     }
 
     fn java_package_covered(&self, package: &str, indexed_base: Option<&str>) -> bool {
+        let escaped = &self.java_types.escaped_packages;
+        if escaped.contains("?") || escaped.contains(package) {
+            return false;
+        }
         if !self.incomplete {
             return true;
         }
@@ -683,6 +748,31 @@ impl Index {
             Some(Some(other)) => indexed_base.is_some_and(|name| name != other.as_ref()),
             Some(None) => false,
         }
+    }
+
+    // java.lang.* is in scope even when the JDK is outside the snapshot.
+    // This check is independent of which bases have known inheritance.
+    fn java_package_may_declare(&self, package: &str, name: &str) -> bool {
+        package == "java.lang" && lang::implicit(name)
+            || !self.java_package_covered(package, None)
+            || self
+                .java_types
+                .named
+                .get(package)
+                .is_some_and(|p| p.contains_key(name))
+    }
+
+    // A type wildcard can import member types, including inherited ones.
+    // A snapshot with multiple source roots can contain both a package and
+    // a type on the same path.
+    fn java_wildcard_may_name_type(&self, mut path: &str) -> bool {
+        while let Some((package, name)) = path.rsplit_once('.') {
+            if self.java_package_may_declare(package, name) {
+                return true;
+            }
+            path = package;
+        }
+        false
     }
 
     fn java_type<'a>(
@@ -759,6 +849,15 @@ impl Index {
                 || nested().next().is_some()
                 || imports.next().is_some()
                 || siblings.contains_key(first)
+                || self.java_package_may_declare("java.lang", first)
+                || facts.imports(&s.imports, "*").any(|(import, is_static)| {
+                    let path = import.module.as_str();
+                    is_static
+                        || path != "java.lang"
+                            && (!self.java_types.named.contains_key(path)
+                                || self.java_wildcard_may_name_type(path)
+                                || self.java_package_may_declare(path, first))
+                })
             {
                 return None;
             }
@@ -785,19 +884,19 @@ impl Index {
                 return None;
             }
             declared(file, byte)
+        } else if !self.java_package_covered(&s.package, None) {
+            None
         } else if no_member_types("java.lang", name) {
-            if !self.java_package_covered(&s.package, None)
-                || facts.imports(&s.imports, "*").next().is_some()
-            {
+            if facts.imports(&s.imports, "*").next().is_some() {
                 return None;
             }
             top_level("java.lang")
         } else {
-            if self.incomplete {
+            if self.incomplete || self.java_package_may_declare("java.lang", name) {
                 return None;
             }
             let (import, is_static) = unique(facts.imports(&s.imports, "*"))?;
-            if is_static {
+            if is_static || self.java_wildcard_may_name_type(&import.module) {
                 return None;
             }
             top_level(&import.module)
@@ -839,6 +938,9 @@ impl Index {
             return None;
         }
         let facts = from.symbols.java.as_ref()?;
+        if facts.escapes.is_some() {
+            return None;
+        }
         let calls = &facts.calls;
         let call = &calls[calls.binary_search_by_key(&site.byte, |c| c.byte).ok()?];
         let binding = from.java_binding(site, receiver, call)?;

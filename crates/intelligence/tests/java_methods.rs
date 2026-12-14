@@ -67,8 +67,9 @@ fn list(index: &Index, source: &str, site: &str) {
             lookup,
             Answer::Matches {
                 badge: Badge::BestMatches,
+                ref targets,
                 ..
-            }
+            } if !targets.is_empty()
         ),
         "{site}: {lookup:?}"
     );
@@ -917,4 +918,238 @@ fn an_unknown_package_can_hide_an_implicit_platform_base() {
         public class Object extends lib.Base {}",
     );
     list(&idx, source, "v.render");
+}
+
+#[test]
+fn an_on_demand_import_can_supply_the_first_type_in_a_qualified_name() {
+    let caller = "package test; import library.*; class Use {
+        void run(api.View v) {
+            v.render();
+            var local = new api.View();
+            local.render();
+            new api.View().render();
+        }
+    }";
+    let view = (
+        "api/View.java",
+        "package api; public class View { public void render() {} }",
+    );
+    let tool = ("library/Tool.java", "package library; public class Tool {}");
+    let member = "package library; public class Tools {
+        public static class api { public static class View { public void render() {} } }
+    }";
+    let prefix = "package library; public class api {
+        public static class View { public void render() {} }
+    }";
+    let sites = ["v.render", "local.render", "new api.View().render"];
+    for import in ["library.*", "java.lang.*"] {
+        let source = caller.replace("library.*", import);
+        let clear = index(&source, &[view, tool]);
+        for site in sites {
+            jump(&clear, &source, site, view.0, 1);
+        }
+    }
+    for (import, path, declaration) in [
+        ("library.*", "library/api.java", prefix),
+        ("library.Tools.*", "library/Tools.java", member),
+        ("static library.Tools.*", "library/Tools.java", member),
+        ("missing.*", tool.0, tool.1),
+    ] {
+        let source = caller.replace("library.*", import);
+        let idx = index(&source, &[view, (path, declaration)]);
+        for site in sites {
+            list(&idx, &source, site);
+        }
+    }
+
+    // Separate source roots can make the wildcard target look like a
+    // package as well as a class. The member type still needs considering.
+    let source = caller.replace("library.*", "library.Tools.*");
+    let mixed = index(
+        &source,
+        &[
+            view,
+            ("library/Tools.java", member),
+            (
+                "other/Marker.java",
+                "package library.Tools; class Marker {}",
+            ),
+        ],
+    );
+    list(&mixed, &source, "v.render");
+}
+
+#[test]
+fn implicit_platform_types_can_hide_packages_and_compete_with_wildcards() {
+    let source = "package app; class Use { void run(Thread.State s) { s.name(); } }";
+    let state = (
+        "Thread/State.java",
+        "package Thread; public class State { public void name() {} }",
+    );
+    list(&index(source, &[state]), source, "s.name");
+
+    for name in [
+        "String",
+        "Module",
+        "Record",
+        "ProcessBuilder",
+        "IllegalAccessError",
+    ] {
+        let caller = format!(
+            "package app; import model.*; class Use {{ void run({name} v) {{ v.show(); }} }}"
+        );
+        let model = format!("package model; public class {name} {{ public void show() {{}} }}");
+        let path = format!("model/{name}.java");
+        let files = &[(path.as_str(), model.as_str())];
+        list(&index(&caller, files), &caller, "v.show");
+        let explicit = caller.replace('*', name);
+        jump(&index(&explicit, files), &explicit, "v.show", &path, 1);
+        let sibling = caller.replace("package app", "package model");
+        jump(&index(&sibling, files), &sibling, "v.show", &path, 1);
+    }
+
+    let caller = "package app; import api.*; class Use { void show(View v) { v.render(); } }";
+    let platform = (
+        "java/lang/View.java",
+        "package java.lang; public class View {}",
+    );
+    list(&index(caller, &[TYPES[0], platform]), caller, "v.render");
+}
+
+#[test]
+fn labels_can_carry_a_pattern_binding_or_allow_a_break_to_bypass_it() {
+    for statement in [
+        "one: two: if (!(x instanceof B v)) return;",
+        "check: if (x instanceof B v) {} else return;",
+        "check: while (!(x instanceof B v)) return;",
+        "check: for (; !(x instanceof B v); ) return;",
+        "check: do {} while (!(x instanceof B v));",
+        "check: while (!(x instanceof B v)) break check;",
+        "check: if (!(x instanceof B v)) break check;",
+    ] {
+        let source = format!(
+            "class A {{ void render() {{}} }}
+             class B {{ void render() {{}} }}
+             class Use {{
+                 A v;
+                 void show(Object x) {{
+                     {{ {statement} v.render(); this.v.render(); }}
+                     v.render(/* outside */);
+                 }}
+             }}"
+        );
+        let idx = index(&source, &[]);
+        list(&idx, &source, "v.render()");
+        jump(&idx, &source, "this.v.render", CALLER, 1);
+        jump(&idx, &source, "v.render(/* outside", CALLER, 1);
+    }
+}
+
+#[test]
+fn a_java_local_shadows_the_field_starting_in_its_own_initializer() {
+    let source = "class A { A render() { return this; } }
+        class B implements AutoCloseable {
+            B render() { return this; }
+            public void close() {}
+        }
+        class Use {
+            A v;
+            B combine(B a, B b) { return b; }
+            void run() {
+                v.render(/* before */);
+                B v = combine(v = new B(), v.render(/* argument */));
+                this.v.render();
+            }
+            void runAgain() {
+                for (B v = (v = new B()) != null ? v.render(/* conditional */) : null;
+                     v != null; v = null) {}
+                v.render(/* after */);
+            }
+            void withResource() {
+                try (B v = true ? new B() : v.render(/* resource */)) {
+                    v.render(/* body */);
+                } finally {
+                    v.render(/* finally */);
+                }
+            }
+            void unknown() { var v = factory(v.render(/* unknown */)); }
+        }";
+    let idx = index(source, &[]);
+    for site in [
+        "v.render(/* argument",
+        "v.render(/* conditional",
+        "v.render(/* resource",
+        "v.render(/* body",
+    ] {
+        jump(&idx, source, site, CALLER, 3);
+    }
+    for site in [
+        "v.render(/* before",
+        "this.v.render",
+        "v.render(/* after",
+        "v.render(/* finally",
+    ] {
+        jump(&idx, source, site, CALLER, 1);
+    }
+    list(&idx, source, "v.render(/* unknown");
+}
+
+#[test]
+fn untranslated_java_escapes_can_hide_siblings_members_and_overloads() {
+    let caller = "package test; import api.*; class Use { void show(View v) { v.render(); } }";
+    for sibling in [
+        r"package test; class V\u0069ew { void render() {} }",
+        r"package test; // \uuuu000a class View { void render() {} }",
+        r"// \u000a package test; class View { void render() {} }",
+    ] {
+        list(
+            &index(caller, &[TYPES[0], ("Sibling.java", sibling)]),
+            caller,
+            "v.render",
+        );
+    }
+    let caller = r"class View { void render() {} }
+        class Use {
+            // \u000a class View { void render() {} }
+            void show(View v) { v.render(); }
+        }";
+    list(&index(caller, &[]), caller, "v.render");
+
+    let caller = r#"package test; import api.View;
+        class Use { void show(View v) { v.render("text"); } }"#;
+    for hidden in [
+        r"// \u000D public void render(String text) {}",
+        r#"String s = "\u0022; public void render(String text) {} //";"#,
+        r"/* \u002a/ public void render(String text) {} /* */",
+    ] {
+        let owner = format!(
+            "package api; public class View {{
+            public void render(int n) {{}}
+            {hidden}
+        }}"
+        );
+        list(
+            &index(caller, &[("api/View.java", &owner)]),
+            caller,
+            "v.render",
+        );
+    }
+}
+
+#[test]
+fn ordinary_literal_escapes_and_unrelated_packages_do_not_hide_declarations() {
+    let source = r#"package app; import api.View;
+        class Use {
+            String label = "Z\u00fcrich", text = "\\u0022";
+            char zero = '\u0000';
+            void show(View v) { v.render(); }
+        }"#;
+    let other = ("Other.java", r"package other; class V\u0069ew {}");
+    jump(
+        &index(source, &[TYPES[0], other]),
+        source,
+        "v.render",
+        "api/View.java",
+        4,
+    );
 }

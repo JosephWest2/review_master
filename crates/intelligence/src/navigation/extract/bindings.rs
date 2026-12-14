@@ -763,14 +763,15 @@ impl<'t, 's> Site<'_, 't, 's> {
                 Some((region, 0..self.node.end_byte() as u32))
             }
             (Grammar::Java, "resource") => {
-                // Later resources and the try body see the name. Handlers do not.
+                // A resource is in scope from its own initializer through
+                // the try body, including subsequent resource declarations.
                 let [.., statement, _resources] = outer else {
                     return None;
                 };
                 let body = statement.node.child_by_field_name("body")?;
                 Some((
                     p.start_byte() as u32..body.end_byte() as u32,
-                    0..p.end_byte() as u32,
+                    0..self.node.end_byte() as u32,
                 ))
             }
             (Grammar::Python, "for_in_clause") => {
@@ -903,6 +904,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                 declarator.end_byte()
             };
             0..end as u32
+        } else if g == Grammar::Java && kind == Variable && k == "variable_declarator" {
+            // A local can be assigned and read in its own initializer. It
+            // already shadows a field, even in the initializer of a for loop.
+            0..self.node.end_byte() as u32
         } else if kind == Variable
             && matches!(
                 g,
@@ -983,11 +988,16 @@ impl<'t, 's> Site<'_, 't, 's> {
 // A guard that exits on a failed match leaves the binding in scope for
 // the rest of its block. More complex control flow only supplies a candidate.
 fn java_after_guard(
-    node: Node<'_>,
+    mut node: Node<'_>,
     other: Node<'_>,
     scope: &mut std::ops::Range<u32>,
     uncertain_from: &mut u32,
 ) {
+    // A label can carry the match into the enclosing block. A break
+    // targeting any of the labels can also bypass it.
+    while let Some(label) = node.parent().filter(|p| p.kind() == "labeled_statement") {
+        node = label;
+    }
     let Some(block) = node.parent().filter(|p| {
         matches!(
             p.kind(),
@@ -996,7 +1006,7 @@ fn java_after_guard(
     }) else {
         return;
     };
-    // A break can bypass the loop condition on the way out.
+    // Loops and labeled statements both need a check for reachable breaks.
     if node.kind() != "if_statement" {
         *uncertain_from = range(node).end;
         scope.end = range(block).end;
