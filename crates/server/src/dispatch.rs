@@ -194,14 +194,18 @@ impl Api {
         let mut result = revision(&receipt.revision, &url);
         if let Some(warnings) = result["warnings"].as_array_mut() {
             let settings = self.settings.snapshot();
-            for warning in warnings {
-                if let Some(code) = warning["code"].as_str() {
-                    let message = settings.text(&format!("guidance.warnings.{code}"));
-                    if !message.is_empty() {
-                        warning["message"] = json!(message)
-                    }
+            warnings.retain_mut(|warning| {
+                let Some(code) = warning["code"].as_str() else {
+                    return true;
+                };
+                let message = settings.text(&format!("guidance.warnings.{code}"));
+                if message.is_empty() {
+                    // Omitted files and retention failures describe the snapshot itself.
+                    return !matches!(code, "unlisted_changes" | "range_outside_change");
                 }
-            }
+                warning["message"] = json!(message);
+                true
+            });
         }
         result["url"] = json!(url);
         result["review_id"] = json!(core::review_id::format(receipt.review));

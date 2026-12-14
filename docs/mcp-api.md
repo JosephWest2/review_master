@@ -290,6 +290,12 @@ the effective mode, commits and options. The optional `unlisted_changes` warning
 with changes outside those items. It goes only to the submitting agent. The whole diff is
 available in the viewer regardless of the list.
 
+For a deliberately selective reading list, set `guidance.warnings.unlisted_changes`
+or `guidance.warnings.range_outside_change` to an empty string to omit that
+entry from `warnings`. Both default to visible. The daemon applies the current
+wording when it returns a receipt, including a keyed retry. It still reports
+omitted paths and retention failures.
+
 When a comparison changes files under `.review-master/`, the receipt and
 `get_review` revision include a separate `policy_notice`, for example
 `{"paths":[".review-master/config.toml"]}`. It lists affected paths on either side of
@@ -380,7 +386,8 @@ They match only by id because different ranges can have the same last known coor
 Reusing an id for a different file or range resets the check-off even if the text is identical.
 An `amend_review` that supplies items returns fresh coverage advice, including any
 `unlisted_changes`. Advice belongs only to that call. A keyed retry in the same
-session returns the original receipt. A title or summary edit returns no coverage advice.
+session returns the original receipt with the current guidance settings. An edit
+that only changes the title or summary returns no coverage advice.
 
 The `items.amended`, `revision.added` and `reading_list.set` events include `moved`, the
 ids that changed sections in the new reading order. Moving into or out of a section counts.

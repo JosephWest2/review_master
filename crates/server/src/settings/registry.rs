@@ -457,7 +457,15 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "string",
             json!(text),
             json!("text"),
-            "Warning in a review result.",
+            match code {
+                "unlisted_changes" => {
+                    "Advice about changes outside the reading list. Leave empty to hide it."
+                }
+                "range_outside_change" => {
+                    "Advice about ranges that only show context. Leave empty to hide it."
+                }
+                _ => "Warning in a review result. An empty message keeps the warning details.",
+            },
             "",
             "global",
             false,

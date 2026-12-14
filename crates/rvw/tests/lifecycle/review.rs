@@ -1655,6 +1655,91 @@ fn settings_file_empty_reset_and_in_place_edit() {
 }
 
 #[test]
+fn coverage_advice_can_be_silenced_separately_in_both_interfaces() {
+    for stdio in [false, true] {
+        let home = Home::repo();
+        home.change("context\nbefore\n");
+        home.change("context\nafter\n");
+        let repo = home.root.path().join("repo");
+        let mut agent = Agent {
+            home: &home,
+            mcp: stdio.then(|| Mcp::new(&home)),
+            pending: None,
+        };
+        let items = json!([{"id":"context","path":"f","lines":[[1,1]]}]);
+        let request = json!({"repo":repo,"head":"HEAD","base":"HEAD~1","items":items});
+        let mut first = request.clone();
+        first["key"] = json!("original");
+        let receipt = agent.call("submit_review", first.clone());
+        let id = &receipt["review_id"];
+        let warnings = receipt["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 2);
+        let warning = |code: &str| warnings.iter().find(|w| w["code"] == code).unwrap().clone();
+        let outside = warning("range_outside_change");
+        let unlisted = warning("unlisted_changes");
+        assert_eq!(outside["lines"], json!([1, 1]));
+        assert_eq!(unlisted["paths"], json!(["f"]));
+        let paths = "guidance.warnings.unlisted_changes";
+        let ranges = "guidance.warnings.range_outside_change";
+        agent.call(
+            "change_settings",
+            json!({"changes":[{"key":paths,"value":""}]}),
+        );
+        let edit = json!({"review_id":id,"revision":1,"items":items,"title":"Compare totals"});
+        let amended = agent.call("amend_review", edit);
+        assert_eq!(amended["warnings"], json!([outside]));
+        assert_eq!(amended["items"], receipt["items"]);
+        agent.call(
+            "change_settings",
+            json!({"changes":[
+                {"key":paths,"value":"See the rest of the comparison."},
+                {"key":ranges,"value":""}
+            ]}),
+        );
+        let mut custom = unlisted;
+        custom["message"] = json!("See the rest of the comparison.");
+        home.change("context\nrevised\n");
+        let revised = agent.call(
+            "submit_revision",
+            json!({"review_id":id,"head":"HEAD","items":items}),
+        );
+        assert_eq!(revised["warnings"], json!([custom]));
+        assert_eq!(revised["revision"], 2);
+
+        home.rvw(&["config", "set", "guidance.warnings.unlisted_changes="]);
+        let mut replay = receipt.clone();
+        replay["warnings"] = json!([]);
+        assert_eq!(agent.call("submit_review", first.clone()), replay);
+        let quiet = agent.call("submit_review", request.clone());
+        assert_eq!(quiet["warnings"], json!([]));
+        assert_eq!(quiet["items"][0]["id"], "context");
+        assert_eq!(quiet["head"], revised["head"]);
+        // Capturing an incomplete snapshot remains visible even without warning text.
+        home.rvw(&["config", "set", "guidance.warnings.paths_omitted="]);
+        home.git(&["init", "-q", "nested"]);
+        fs::write(repo.join("nested/item"), "independent").unwrap();
+        let omitted = agent.call(
+            "submit_review",
+            json!({
+                "repo":repo,"head":"WORKTREE","base":"HEAD~1","items":items
+            }),
+        );
+        assert_eq!(
+            omitted["warnings"],
+            json!([{"code":"paths_omitted","side":"head","count":1,"paths":["nested/"]}])
+        );
+        home.rvw(&["config", "unset", paths]);
+        agent.call(
+            "change_settings",
+            json!({"changes":[{"key":ranges,"value":null}]}),
+        );
+        assert_eq!(agent.call("submit_review", first), receipt);
+        let restored = agent.call("submit_review", request);
+        assert_eq!(restored["warnings"], receipt["warnings"]);
+    }
+}
+
+#[test]
 fn settings_guidance_matches_discovery_and_live_guidelines() {
     let h = Home::repo();
     let defaults = h.rvw(&["guidance", "show"]);
