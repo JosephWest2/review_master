@@ -1340,3 +1340,274 @@ fn harmless_characters_and_unrelated_packages_keep_method_cards() {
         4,
     );
 }
+
+#[test]
+fn another_source_root_can_share_the_unnamed_package() {
+    let api = (
+        "api/View.java",
+        "package api; public class View { public void render() {} }",
+    );
+    for (import, ty, sibling) in [
+        ("import api.*;", "View", "class View { void render() {} }"),
+        (
+            "",
+            "api.View",
+            "class api { static class View { void render() {} } }",
+        ),
+    ] {
+        let source = format!(
+            "{import} class Use {{ void run({ty} v) {{
+            v.render();
+            new {ty}().render();
+            var copy = new {ty}();
+            copy.render();
+        }} }}"
+        );
+        let mut idx = index(&source, &[api]);
+        let constructor = format!("new {ty}().render");
+        let sites = ["v.render", &constructor, "copy.render"];
+        for site in sites {
+            jump(&idx, &source, site, api.0, 1);
+        }
+        insert(&mut idx, "other/Types.java", sibling);
+        for site in sites {
+            list(&idx, &source, site);
+        }
+    }
+    let source = "import api.View; class Use { void run(View v) { v.render(); } }";
+    let explicit = index(
+        source,
+        &[api, ("other/View.java", "class View { void render() {} }")],
+    );
+    jump(&explicit, source, "v.render", api.0, 1);
+}
+
+#[test]
+fn a_compact_source_file_does_not_declare_package_siblings() {
+    let source = "import api.*; class Use { void run(View v) { v.render(); } }";
+    for helper in [
+        "void main() {} public class View { public void render() {} }",
+        "class View { void render() {} } void main() {}",
+        "int count; interface View { void render(); } void main() {}",
+    ] {
+        let idx = index(source, &[TYPES[0], ("app/Helper.java", helper)]);
+        jump(&idx, source, "v.render", "api/View.java", 4);
+    }
+    let plain = index(
+        source,
+        &[
+            TYPES[0],
+            ("app/Helper.java", "class View { void render() {} }"),
+        ],
+    );
+    jump(&plain, source, "v.render", "app/Helper.java", 1);
+}
+
+#[test]
+fn a_separately_compiled_compact_class_can_hide_a_package_or_wildcard() {
+    let helper = "void main() {} public void render() {}
+        public static class View { public void render() {} }";
+    for (source, path, target) in [
+        (
+            "class Use { void run(Helper.View v) { v.render(); } }",
+            "Helper/View.java",
+            "package Helper; public class View { public void render() {} }",
+        ),
+        (
+            "import api.*; class Use { void run(Helper v) { v.render(); } }",
+            "api/Helper.java",
+            "package api; public class Helper { public void render() {} }",
+        ),
+    ] {
+        let mut idx = index(source, &[(path, target), ("app/Other.java", helper)]);
+        jump(&idx, source, "v.render", path, 1);
+        insert(&mut idx, "main/Helper.java", helper);
+        list(&idx, source, "v.render");
+    }
+}
+
+#[test]
+fn a_legacy_type_named_var_can_hide_constructor_inference() {
+    let page = (
+        "model/Page.java",
+        "package model; public class Page extends var { public void render() {} }",
+    );
+    let contract = (
+        "model/var.java",
+        "package model; public class var implements AutoCloseable { public void render() {} public void close() {} }",
+    );
+    for imports in [
+        "package model;",
+        "import model.*;",
+        "import model.Page; import model.var;",
+    ] {
+        let source = format!(
+            "{imports} class Use {{ void run() {{
+            var v = new Page();
+            v.render();
+            v = new var();
+            v.render(/* reassigned */);
+            try (var r = new Page()) {{ r.render(); }}
+            new Page().render();
+        }} }}"
+        );
+        let idx = index(&source, &[page, contract]);
+        for site in ["v.render()", "v.render(/* reassigned", "r.render"] {
+            list(&idx, &source, site);
+        }
+        jump(&idx, &source, "new Page().render", page.0, 1);
+    }
+    let source = "import model.*; class Use { void run() { var v = new Page(); v.render(); } }";
+    let inferred = index(
+        source,
+        &[
+            (
+                page.0,
+                "package model; public class Page { public void render() {} }",
+            ),
+            (
+                "elsewhere/var.java",
+                "package elsewhere; public class var {}",
+            ),
+        ],
+    );
+    jump(&inferred, source, "v.render", page.0, 1);
+}
+
+#[test]
+fn type_arguments_on_var_always_describe_an_explicit_type() {
+    let source = "class var<T> { void render() {} }
+        class Page extends var<String> { public void render() {} }
+        class Use { void show() { var<String> v = new Page(); v.render(); } }";
+    jump(&index(source, &[]), source, "v.render", CALLER, 1);
+}
+
+#[test]
+fn local_and_inherited_types_named_var_can_supply_the_contract() {
+    for source in [
+        "class Use { void f() {
+            class var { void render() {} }
+            class Page extends var { void render() {} }
+            var v = new Page(); v.render();
+        } }",
+        "class Base { static class var { void render() {} } }
+        class Use extends Base {
+            static class Page extends var { void render() {} }
+            void f() { var v = new Page(); v.render(); }
+        }",
+    ] {
+        list(&index(source, &[]), source, "v.render");
+    }
+}
+
+#[test]
+fn an_external_member_type_can_share_a_path_with_an_exported_package() {
+    for (import, ty) in [
+        ("import javax.swing.RowFilter.Entry;", "Entry"),
+        ("", "javax.swing.RowFilter.Entry"),
+    ] {
+        let source = format!(
+            "package app; {import} class Use {{
+            int run({ty} v) {{ return v.getValueCount(); }}
+        }}"
+        );
+        // Even if both modules are readable, javac selects RowFilter$Entry.
+        for requires in ["", "requires other;"] {
+            let caller = format!("module caller {{ requires java.desktop; {requires} }}");
+            let idx = index(
+                &source,
+                &[
+                    ("module-info.java", &caller),
+                    (
+                        "other/module-info.java",
+                        "module other { exports javax.swing.RowFilter; }",
+                    ),
+                    (
+                        "other/javax/swing/RowFilter/Entry.java",
+                        "package javax.swing.RowFilter; public class Entry { public int getValueCount() { return 7; } }",
+                    ),
+                ],
+            );
+            list(&idx, &source, "v.getValueCount");
+        }
+    }
+}
+
+#[test]
+fn saved_module_descriptors_must_connect_the_caller_and_owner_on_each_side() {
+    let source = "package app; import api.View; class Use { void run(View v) { v.render(); } }";
+    let caller = Grammar::Java
+        .symbols(source, Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    let caller = std::sync::Arc::new(caller);
+    let owner = "lib/api/View.java";
+    let side = |requires: &str, exports: &str, reverse: bool| {
+        let mut idx = Index::default();
+        idx.insert(CALLER.into(), caller.clone(), false);
+        if reverse {
+            insert(&mut idx, owner, TYPES[0].1);
+        }
+        insert(
+            &mut idx,
+            "module-info.java",
+            &format!("module example.app {{ {requires} }}"),
+        );
+        insert(
+            &mut idx,
+            "lib/module-info.java",
+            &format!("module example.lib {{ {exports} }}"),
+        );
+        if !reverse {
+            insert(&mut idx, owner, TYPES[0].1);
+        }
+        idx
+    };
+    let requires = "requires example.lib;";
+    let exports = "exports api;";
+    let connected = side(requires, exports, true);
+    let disconnected = side("", exports, false);
+    jump(&connected, source, "v.render", owner, 4);
+    list(&disconnected, source, "v.render");
+    let qualified = side(
+        "requires static example /* library */ .lib;",
+        "exports api to another.app, example.app;",
+        false,
+    );
+    jump(&qualified, source, "v.render", owner, 4);
+    for hidden in ["", "opens api;", "exports api to another.app;"] {
+        list(&side(requires, hidden, true), source, "v.render");
+    }
+    let mut duplicate = side(requires, exports, false);
+    insert(
+        &mut duplicate,
+        "copy/module-info.java",
+        "module example.lib {}",
+    );
+    list(&duplicate, source, "v.render");
+    jump(&connected, source, "v.render", owner, 4);
+}
+
+#[test]
+fn a_module_boundary_needs_two_unambiguous_descriptors() {
+    let source = "package app; import api.View; class Use { void run(View v) { v.render(); } }";
+    let mut idx = index(source, &[TYPES[0]]);
+    insert(
+        &mut idx,
+        "module-info.java",
+        "module app { requires other; }",
+    );
+    jump(&idx, source, "v.render", TYPES[0].0, 4);
+    insert(
+        &mut idx,
+        "api/module-info.java",
+        "module lib {} module other { exports api; }",
+    );
+    list(&idx, source, "v.render");
+    let mut lone = index(source, &[TYPES[0]]);
+    insert(
+        &mut lone,
+        "api/module-info.java",
+        "module other { exports api; }",
+    );
+    list(&lone, source, "v.render");
+}

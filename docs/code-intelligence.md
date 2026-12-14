@@ -592,11 +592,31 @@ A direct constructor can supply the type in
 doesn’t establish it. Type arguments on a simple class name leave the
 declaring class unchanged. An array of that class has a different type.
 
+Older Java code can declare a type named `var`. If that name could be
+in scope, the viewer keeps candidates for a local or resource declared
+with bare `var`. In `var<String> view = new Page();` the type arguments
+make the declaration explicit, so the viewer looks for the method on
+`var` itself.
+
 Navigation checks lexical types and type parameters, single-type imports,
 the same package and, with a complete index, a single package wildcard.
 Spaces, line breaks and comments around the dots in a package or import
 leave its identity unchanged. If the package name is unreadable, a
 possible sibling keeps the call on the list.
+
+Without a package declaration, a sibling in the same directory can
+supply a method. A type in another directory can still share the
+unnamed package. For example, a class in the main sources can hide a
+wildcard import or a package prefix in the tests. In that case the
+viewer keeps candidates.
+
+In a compact source file, a method outside any explicit class means
+the file’s classes and interfaces belong to an implicit class. They
+don’t supply package siblings to other files. The viewer keeps
+candidates for calls inside the compact file. If `Helper.java` was
+compiled separately, the implicit class can itself be visible as
+`Helper`. The viewer also keeps candidates when that could change
+the meaning of a name such as `Helper.View`.
 
 A wildcard competes with the implicit `java.lang.*` import. For example,
 `import model.*` alone can’t settle a reference to `Module`. An explicit
@@ -617,6 +637,16 @@ import. One module might declare a class `lib.Widgets` with a member
 `View`. Both `import lib.Widgets.View` and a fully qualified use keep
 candidates when the saved code leaves that distinction open. A skipped
 source in `lib` can also leave the owner uncertain.
+
+The nearest enclosing `module-info.java` identifies a source file’s
+module on each side. Across module boundaries, the caller must directly
+require the owner’s module and that module must export the package to
+the caller. Missing or duplicate descriptors keep candidates. For a
+dotted package, another required module can supply a type at an
+intermediate name. For instance, a caller that reads `java.desktop`
+can see the nested `javax.swing.RowFilter.Entry` even when a second
+module exports a package named `javax.swing.RowFilter`. The viewer
+keeps the list in that case.
 
 Java translates Unicode escapes before reading comments and identifiers.
 An escape can hide a type or an overload even in a comment. Java also

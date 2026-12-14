@@ -1,6 +1,7 @@
 //! Java instance calls. The variable's declared type identifies a method
 //! contract even when the object assigned to it overrides that method.
 mod lang;
+mod modules;
 
 use super::*;
 use crate::tree_sitter::Node;
@@ -154,6 +155,7 @@ pub(super) fn package_path<'s>(mut node: Node<'_>, src: &'s str) -> Option<Cow<'
 }
 
 enum UncertainSource {
+    ImplicitClass,
     OnlyType(Name),
     AfterPackage,
     UnknownPackage,
@@ -247,6 +249,7 @@ fn uncertain_source(root: Node<'_>, src: &str, deadline: Instant) -> Option<Unce
 #[derive(Default)]
 pub(super) struct Facts {
     uncertain_source: Option<UncertainSource>,
+    module: Option<Box<modules::Descriptor>>,
     types: Vec<Owner>,
     methods: Vec<Method>,
     bindings: Vec<Binding>,
@@ -339,7 +342,14 @@ struct Binding {
     byte: u32,
     body: u32,
     ty: Name,
-    constructed: bool,
+    kind: BindingKind,
+}
+
+#[derive(PartialEq, Eq)]
+enum BindingKind {
+    Declared,
+    Inferred,
+    Constructor,
 }
 
 struct Call {
@@ -383,7 +393,7 @@ fn declared<'s>(
     node: Node<'_>,
     parent: Option<Node<'_>>,
     source: &'s str,
-) -> Option<(&'s str, bool)> {
+) -> Option<(&'s str, BindingKind)> {
     if node.child_by_field_name("dimensions").is_some() {
         return None;
     }
@@ -403,8 +413,9 @@ fn declared<'s>(
         }
         _ => return None,
     };
-    let ty = type_name(ty, source)?;
-    if ty == "var" {
+    // A generic type such as var<String> is an explicit declaration,
+    // even though type_name drops its arguments for owner lookup.
+    if ty.kind() == "type_identifier" && &source[ty.byte_range()] == "var" {
         if node.kind() != "resource" {
             let declaration = parent?;
             if declaration.kind() != "local_variable_declaration"
@@ -418,10 +429,10 @@ fn declared<'s>(
         }
         Some((
             constructed(node.child_by_field_name("value")?, source)?,
-            true,
+            BindingKind::Inferred,
         ))
     } else {
-        Some((ty, false))
+        Some((type_name(ty, source)?, BindingKind::Declared))
     }
 }
 
@@ -444,14 +455,35 @@ fn modifier(node: Node<'_>, kind: &str) -> bool {
 
 impl Facts {
     pub(super) fn new(root: Node<'_>, src: &str, deadline: Instant) -> Self {
-        Self {
+        let mut facts = Self {
             uncertain_source: uncertain_source(root, src, deadline),
             ..Self::default()
+        };
+        if facts.uncertain_source.is_none() && !root.has_error() {
+            let mut cursor = root.walk();
+            let mut items = root
+                .named_children(&mut cursor)
+                .filter(|n| !n.is_extra() && n.kind() != "import_declaration")
+                .peekable();
+            if items
+                .peek()
+                .is_some_and(|n| n.kind() == "module_declaration")
+            {
+                facts.module = unique(items)
+                    .and_then(|item| modules::Descriptor::parse(item, src))
+                    .map(Box::new);
+            } else if items.any(|item| item.kind() == "method_declaration") {
+                // In a compact source file even types preceding the
+                // first method are members of the implicit class.
+                facts.uncertain_source = Some(UncertainSource::ImplicitClass);
+            }
         }
+        facts
     }
 
     pub(super) fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
+            + self.module.as_deref().map_or(0, modules::Descriptor::estimated_bytes)
             + match &self.uncertain_source {
                 Some(UncertainSource::OnlyType(name)) => name.len() + 128,
                 _ => 0,
@@ -626,7 +658,7 @@ impl Facts {
                         byte,
                         body,
                         ty: intern(constructed(object, src)?),
-                        constructed: true,
+                        kind: BindingKind::Constructor,
                     }),
                 }
                 let args = parent.child_by_field_name("arguments")?;
@@ -637,11 +669,11 @@ impl Facts {
                 self.calls.push(Call { byte, body, arity });
             }
             _ => {
-                let (ty, constructed) = declared(parent, parents.clone().next(), src)?;
+                let (ty, kind) = declared(parent, parents.clone().next(), src)?;
                 self.bindings.push(Binding {
                     byte,
                     ty: intern(ty),
-                    constructed,
+                    kind,
                     body: body(parents)?,
                 });
             }
@@ -706,6 +738,19 @@ fn unique<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
 }
 
 impl File {
+    fn java_nested<'a>(
+        &'a self,
+        name: &str,
+        byte: u32,
+    ) -> impl Iterator<Item = &'a Definition> + use<'a> {
+        self.scoped(name, byte).filter(move |d| {
+            d.kind == Kind::Type
+                && (d.local || d.owner.is_some())
+                && d.scope.contains(&byte)
+                && (!d.local || self.symbols.names[d.pos as usize].byte <= byte)
+        })
+    }
+
     fn java_binding(&self, site: &Occurrence, receiver: &str, call: &Call) -> Option<&Binding> {
         let facts = self.symbols.java.as_ref()?;
         if let Some(inline) = facts.binding(site.byte) {
@@ -742,6 +787,10 @@ type Package = HashMap<Name, Option<(usize, u32)>>;
 pub(super) struct Types {
     named: HashMap<String, Package>,
     unnamed: HashMap<String, Package>,
+    // Other source roots can contribute shadows to the unnamed package,
+    // even when their declarations aren't reliable jump targets.
+    unnamed_names: HashSet<Name>,
+    modules: modules::Modules,
     members: HashSet<Name>,
     // Raw source can hide an entire declaration, including its name.
     uncertain_packages: HashSet<String>,
@@ -749,6 +798,7 @@ pub(super) struct Types {
 
 impl Types {
     pub(super) fn insert(&mut self, id: usize, path: &str, symbols: &Symbols) {
+        self.modules.insert(id, path, symbols);
         let package = if symbols.package.is_empty() {
             self.unnamed
                 .entry(resolve::directory(path).into())
@@ -761,6 +811,21 @@ impl Types {
             .as_ref()
             .and_then(|facts| facts.uncertain_source.as_ref())
         {
+            Some(UncertainSource::ImplicitClass) => {
+                // When Helper.java was compiled separately, Helper.class
+                // can hide a package prefix or a wildcard in another unit.
+                if symbols.package.is_empty()
+                    && let Some(stem) = path
+                        .rsplit('/')
+                        .next()
+                        .and_then(|f| f.strip_suffix(".java"))
+                {
+                    let name = Name::from(stem);
+                    self.unnamed_names.insert(name.clone());
+                    package.insert(name, None);
+                }
+                return;
+            }
             Some(UncertainSource::OnlyType(name)) => {
                 package.insert(name.clone(), None);
                 return;
@@ -778,6 +843,9 @@ impl Types {
                 if d.owner.is_some() {
                     self.members.insert(name.clone());
                 } else {
+                    if symbols.package.is_empty() {
+                        self.unnamed_names.insert(name.clone());
+                    }
                     let byte = symbols.names[d.pos as usize].byte;
                     package
                         .entry(name.clone())
@@ -825,6 +893,7 @@ impl Index {
     // This check is independent of which bases have known inheritance.
     fn java_package_may_declare(&self, package: &str, name: &str) -> bool {
         package == "java.lang" && lang::implicit(name)
+            || package.is_empty() && self.java_types.unnamed_names.contains(name)
             || !self.java_package_covered(package, None)
             || self
                 .java_types
@@ -848,6 +917,47 @@ impl Index {
         false
     }
 
+    fn java_type_shadowed(&self, facts: &Facts, byte: u32, first: &str) -> bool {
+        // A type in an unreadable package could be a sibling, including
+        // one that hides a package prefix or an implicit java.lang base.
+        if self
+            .java_types
+            .named
+            .get("?")
+            .is_some_and(|p| p.contains_key(first))
+        {
+            return true;
+        }
+        let start = facts
+            .type_shadows
+            .partition_point(|(p, _)| p.as_ref() < first);
+        facts.type_shadows[start..]
+            .iter()
+            .take_while(|(p, _)| p.as_ref() == first)
+            .any(|(_, range)| range.contains(&byte))
+            // Inherited member types take precedence over imports.
+            || facts.base_at(byte).is_some() && self.java_types.members.contains(first)
+    }
+
+    // Treat a name as a package prefix or the inference keyword only
+    // when no type with that spelling could be visible here.
+    fn java_possible_type(&self, from: &File, facts: &Facts, byte: u32, first: &str) -> bool {
+        let s = &from.symbols;
+        self.java_type_shadowed(facts, byte, first)
+            || from.java_nested(first, byte).next().is_some()
+            || facts.imports(&s.imports, first).next().is_some()
+            || self.java_package_may_declare(&s.package, first)
+            || self.java_package_may_declare("java.lang", first)
+            || facts.imports(&s.imports, "*").any(|(import, is_static)| {
+                let path = import.module.as_str();
+                is_static
+                    || path != "java.lang"
+                        && (!self.java_types.named.contains_key(path)
+                            || self.java_path_may_name_type(path)
+                            || self.java_package_may_declare(path, first))
+            })
+    }
+
     fn java_type<'a>(
         &'a self,
         from: &'a File,
@@ -860,45 +970,15 @@ impl Index {
         let (qualified, name) = text
             .rsplit_once('.')
             .map_or((None, text), |(p, n)| (Some(p), n));
-        let first = text.split('.').next()?;
-        // A type in an unreadable package could be a sibling, including
-        // one that hides a package prefix or an implicit java.lang base.
-        if self
-            .java_types
-            .named
-            .get("?")
-            .is_some_and(|p| p.contains_key(name) || p.contains_key(first))
-        {
-            return None;
-        }
-        let start = facts
-            .type_shadows
-            .partition_point(|(p, _)| p.as_ref() < first);
-        if facts.type_shadows[start..]
-            .iter()
-            .take_while(|(p, _)| p.as_ref() == first)
-            .any(|(_, range)| range.contains(&byte))
-        {
-            return None;
-        }
-        // The first component of a receiver or a base name can itself
-        // denote an inherited member type, ahead of a single-type import.
-        if facts.base_at(byte).is_some() && self.java_types.members.contains(first) {
-            return None;
-        }
-        let nested = || {
-            from.scoped(first, byte).filter(|d| {
-                d.kind == Kind::Type
-                    && (d.local || d.owner.is_some())
-                    && d.scope.contains(&byte)
-                    && (!d.local || s.names[d.pos as usize].byte <= byte)
-            })
-        };
-        let mut imports = facts.imports(&s.imports, first);
+        let nested = || from.java_nested(name, byte);
+        let mut imports = facts.imports(&s.imports, name);
         let siblings = self.java_types.package(from)?;
         let declared = |file: &'a File, byte| {
             let owner = &file.symbols;
-            if owner.uncertain_bindings || owner.package == "?" {
+            if owner.uncertain_bindings
+                || owner.package == "?"
+                || !self.java_types.modules.visible(&self.files, from, file)
+            {
                 return None;
             }
             let types = &owner.java.as_ref()?.types;
@@ -920,24 +1000,18 @@ impl Index {
                 .then_some(Type::NoMemberTypes)
         };
         if let Some(pkg) = qualified {
-            // The leading component could denote a type instead of a package.
-            if !self.java_package_covered(&s.package, None)
-                || nested().next().is_some()
-                || imports.next().is_some()
-                || siblings.contains_key(first)
-                || self.java_package_may_declare("java.lang", first)
-                || facts.imports(&s.imports, "*").any(|(import, is_static)| {
-                    let path = import.module.as_str();
-                    is_static
-                        || path != "java.lang"
-                            && (!self.java_types.named.contains_key(path)
-                                || self.java_path_may_name_type(path)
-                                || self.java_package_may_declare(path, first))
-                })
+            if self.java_possible_type(from, facts, byte, pkg.split('.').next()?)
+                || self
+                    .java_types
+                    .named
+                    .get("?")
+                    .is_some_and(|p| p.contains_key(name))
             {
                 return None;
             }
             top_level(pkg)
+        } else if self.java_type_shadowed(facts, byte, name) {
+            None
         } else if let Some(inner) = nested().min_by_key(|d| d.scope.len()) {
             let def = unique(nested().filter(|d| d.scope.len() == inner.scope.len()))?;
             declared(from, s.names[def.pos as usize].byte)
@@ -960,7 +1034,7 @@ impl Index {
                 return None;
             }
             declared(file, byte)
-        } else if !self.java_package_covered(&s.package, None) {
+        } else if self.java_package_may_declare(&s.package, name) {
             None
         } else if no_member_types("java.lang", name) {
             if facts.imports(&s.imports, "*").next().is_some() {
@@ -1020,6 +1094,11 @@ impl Index {
         let calls = &facts.calls;
         let call = &calls[calls.binary_search_by_key(&site.byte, |c| c.byte).ok()?];
         let binding = from.java_binding(site, receiver, call)?;
+        if binding.kind == BindingKind::Inferred
+            && self.java_possible_type(from, facts, binding.byte, "var")
+        {
+            return None;
+        }
         let Type::Source(file, owner) = self.java_type(from, binding.byte, &binding.ty, false)?
         else {
             return None;
@@ -1038,7 +1117,7 @@ impl Index {
         if !method.accepts(&site.name, call.arity, derived)
             || method.private && (!std::ptr::eq(from, file) || call.body != owner.body)
             || !method.public && file.symbols.package != from.symbols.package
-            || owner.interface && binding.constructed
+            || owner.interface && binding.kind != BindingKind::Declared
         {
             return None;
         }

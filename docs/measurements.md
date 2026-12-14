@@ -548,6 +548,21 @@ showed the expected underline and 408 showed a signature by the next
 animation frame. None sent a request. The signatures were still available
 after the daemon released the index on a snapshot and a comparison.
 
+We repeated the Spring check after tightening owner lookup for unnamed
+packages, compact files, legacy `var` types and named modules. All 9,402
+links and both dispatcher response sizes stayed the same. In 20 more
+alternating pairs, median index time went from 936 to 935 ms and the
+estimate grew from 192.27 to 192.31 MiB. Median p95 resolution time
+went from 0.502 to 0.450 ms for the servlet and 0.609 to 0.488 ms for
+the portlet. Across 18 synthetic 5,000-line files, the largest median
+p95 in four runs was 2.95 ms.
+
+In each reader, 593 hovers showed the expected underline and 437
+showed a card by the next animation frame. None sent a file or
+navigation request, including after eviction. All 175 direct jumps and
+29 peeks used the loaded target. At the 156 uncertain calls, pressing
+`g` requested one candidate list each time.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.
@@ -805,6 +820,7 @@ column includes implicit parameters for which no jump was appropriate.
 | C++ braced initializers and lambdas inside callback declarations | 489 | 489 | 0 | 0 | 0 |
 | C++ callback typedefs inside lambdas in other declarations | 446 | 446 | 0 | 0 | 0 |
 | Java switch groups, type and package paths, ignorable characters and line endings | 42 | 19 | 0 | 23 | 0 |
+| Java unnamed packages, compact source files, legacy `var` types and module visibility | 47 | 27 | 0 | 20 | 0 |
 
 For the first and third rows, 20 of 68 and 24 of 60 lists omitted the
 expected replacement. A computed key can hide which property changed.
@@ -1006,5 +1022,12 @@ reach the type visible in a later switch group. The other 19 keep the
 same ranked candidates as before the viewer used declared receiver types.
 A list can still omit an overload hidden by the parser. Chrome and the
 packaged desktop app agreed on all 42 hovers and destinations.
+
+The next 47 calls came from 24 small programs. We checked the declaring
+types against the bytecode from JDK 21 and 25, including builds targeting
+Java 8 and 9. Of 31 wrong jumps, 14 now reach the declared method and
+17 keep candidates. All 20 lists preserve the previous candidate order.
+Fifteen include the declared method. The other five refer to methods
+outside the snapshot.
 
 These sets overlap and are regression checks.
