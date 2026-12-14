@@ -325,6 +325,7 @@ impl Grammar {
             csharp: Default::default(),
             names: vec![],
             rust_calls: vec![],
+            rust_path_attribute: false,
             definitions: HashMap::new(),
             containers: vec![],
             imports: vec![],
@@ -397,8 +398,18 @@ impl Grammar {
                 grammar: self,
                 typedefs: &conditions.typedefs,
             };
-            if self == Grammar::Rust && kind == "macro_invocation" {
-                rust_types.pattern_macro(&site);
+            if self == Grammar::Rust {
+                match kind {
+                    "macro_invocation" => rust_types.pattern_macro(&site),
+                    "identifier"
+                        if alternate.is_some()
+                            || stack.last().is_some_and(|e| e.node.kind() == "token_tree") =>
+                    {
+                        rust_types.statement_argument(&site, &out);
+                    }
+                    "attribute" => rust_types.attribute(&site, &mut out),
+                    _ => {}
+                }
             }
             if js {
                 if kind == "class_heritage"

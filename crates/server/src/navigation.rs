@@ -220,6 +220,60 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn skipped_nested_and_redirected_modules_can_hide_rust_methods() {
+        for (declaration, path) in [
+            ("mod src;", "src/src/mod.rs"),
+            (
+                "#[path = \"../shared/extra.rs\"] mod extra;",
+                "shared/extra.rs",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let objects = tempfile::tempdir().unwrap();
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let other = root.path().join(path);
+            fs::create_dir_all(other.parent().unwrap()).unwrap();
+            fs::create_dir_all(root.path().join("src")).unwrap();
+            let call = "fn check(mut x: A) { let _: bool = x.respond(); }";
+            let source = format!(
+                "pub struct A; impl A {{ fn respond(&mut self) -> u8 {{ 1 }} }}
+                use ext::T; {declaration}\n{call}"
+            );
+            fs::write(root.path().join("src/lib.rs"), source).unwrap();
+            fs::write(
+                other,
+                b"// comment \0\nimpl crate::T for crate::A { fn respond(&self) -> bool { true } }",
+            )
+            .unwrap();
+            let index = RwLock::new(Index::default());
+            let stats = Blobs::default()
+                .build(
+                    &reader,
+                    &reader.snapshot("WORKTREE").unwrap(),
+                    &HashSet::new(),
+                    &index,
+                    || false,
+                )
+                .unwrap();
+            let index = index.into_inner().unwrap();
+            assert_eq!(stats.skipped, 1);
+            assert!(index.incomplete);
+            let column = call.find("respond").unwrap() as u32 + 1;
+            let link = index
+                .links("src/lib.rs")
+                .find(|l| l.span.line == 3 && l.span.columns[0] == column)
+                .unwrap();
+            assert!(matches!(link.answer, Answer::NameOnly));
+            assert!(matches!(index.lookup("src/lib.rs", 3, column),
+                Answer::Matches { badge: Badge::BestMatches, targets, .. } if targets.len() == 1));
+        }
+    }
+
+    #[test]
     fn rust_method_links_need_complete_evidence_in_the_receivers_source_tree() {
         let root = tempfile::tempdir().unwrap();
         let objects = tempfile::tempdir().unwrap();

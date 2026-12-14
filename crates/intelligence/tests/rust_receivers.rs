@@ -98,6 +98,10 @@ impl GlobalState {
 #[test]
 fn field_follows_the_import_at_its_declaration_and_shares_the_normal_link() {
     let mut idx = index(&[
+        (
+            "crates/service/src/lib.rs",
+            "mod handlers { pub(crate) mod dispatch; } mod global_state; mod unrelated;",
+        ),
         (DISPATCH, CALL),
         ("crates/other/src/global_state.rs", IMPL),
         ("crates/service/src/unrelated.rs", IMPL),
@@ -236,7 +240,7 @@ fn the_declaration_must_be_an_unambiguous_inherent_instance_method() {
 
 #[test]
 fn qualified_owners_remain_distinct() {
-    let lib = "mod a; mod b;
+    let lib = "mod a; mod b; mod caller;
 use crate::a::A;
 fn run(x: &A, y: &crate::b::A, z: &crate::third::A) {
     x.respond();
@@ -307,7 +311,7 @@ fn unknown_ambiguous_and_truncated_imports_do_not_supply_an_owner() {
 
 #[test]
 fn a_qualified_impl_must_name_the_same_concrete_declaration() {
-    let src = "mod a; mod b;
+    let src = "mod a; mod b; mod impls;
 fn run(x: a::A, y: crate::b::A, z: third::A) {
     x.respond();
     y.respond(1);
@@ -459,6 +463,18 @@ fn ambiguous_and_unrelated_crate_roots_do_not_supply_a_type() {
         ("src/a.rs", MODELS),
     ]);
     check(&idx, "src/caller.rs", caller, &[None]);
+    // The same model.rs included by two crate roots declares two types.
+    let lib = "mod model; fn check(x: model::A) { x.respond(); }";
+    let main = "mod model; impl model::A { pub fn respond(&self) {} } fn main() {}";
+    uncertain(
+        &[
+            (LIB, lib),
+            ("src/main.rs", main),
+            ("src/model.rs", "pub struct A;"),
+        ],
+        LIB,
+        1,
+    );
 }
 
 #[test]
@@ -564,4 +580,371 @@ fn f(x: A) { x.respond(); }";
         let idx = index(&[(LIB, source), ("src/methods.rs", methods)]);
         check(&idx, LIB, source, &[None]);
     }
+}
+
+// Check that rejecting the shortcut leaves the original list intact, even on
+// a side with a skipped Rust file in an unrelated tree.
+fn uncertain(files: &[(&str, &str)], path: &str, candidates: usize) {
+    let source = files.iter().find(|(p, _)| *p == path).unwrap().1;
+    let (row, line) = source
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains(".respond"))
+        .unwrap();
+    let column = line.find(".respond").unwrap() as u32 + 2;
+    let mut idx = index(files);
+    for gap in [false, true] {
+        if gap {
+            idx.incomplete = true;
+            idx.finish_rust_sources(&["tests/gap.rs"]);
+        }
+        check(&idx, path, source, &[None]);
+        let Answer::Matches {
+            targets, truncated, ..
+        } = idx.lookup(path, row as u32 + 1, column)
+        else {
+            unreachable!()
+        };
+        assert!(!truncated);
+        assert_eq!(targets.len(), candidates, "{targets:?}");
+    }
+}
+
+const INHERENT: &str = "pub struct A; impl A { pub fn respond(&mut self) -> u8 { 1 } }";
+const CHECK: &str = "pub fn check(mut x: A) { let _: bool = x.respond(); }";
+
+#[test]
+fn a_default_or_blanket_trait_method_can_win_before_a_mutable_inherent_method() {
+    let default = "trait T { fn respond(&self) -> bool { true } }";
+    let blanket = "impl<V> T for V { fn respond(&self) -> bool { true } }";
+    for (implementation, count) in [("impl T for A {}", 2), (blanket, 3)] {
+        let lib = format!("{INHERENT}\n{default}\n{implementation}\n{CHECK}");
+        uncertain(&[(LIB, &lib)], LIB, count);
+    }
+    // A trait imported from outside the snapshot supplies no local definition.
+    let lib = format!("{INHERENT}\nuse ext::T; {blanket}\n{CHECK}");
+    uncertain(&[(LIB, &lib)], LIB, 2);
+}
+
+#[test]
+fn an_impl_through_a_reexport_cannot_be_excluded_by_its_spelling() {
+    for (declaration, count) in [
+        ("trait T { fn respond(&self) -> bool { true } }", 3),
+        ("use ext::T;", 2),
+    ] {
+        let lib = format!("{INHERENT}\n{declaration} mod link; mod other;\n{CHECK}");
+        for owner in ["Alias", "crate::link::Alias"] {
+            let other = format!(
+                "use crate::link::Alias;
+                impl crate::T for {owner} {{ fn respond(&self) -> bool {{ true }} }}"
+            );
+            uncertain(
+                &[
+                    (LIB, &lib),
+                    ("src/link.rs", "pub use crate::A as Alias;"),
+                    ("src/other.rs", &other),
+                ],
+                LIB,
+                count,
+            );
+        }
+    }
+}
+
+#[test]
+fn the_first_segment_of_a_qualified_type_must_be_visible_at_the_annotation() {
+    let model = "pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }";
+    let lib = "pub struct B; impl B { pub fn respond(&self) -> bool { true } } mod model;";
+    for scope in [
+        "mod model { pub type A = crate::B; }",
+        "mod model { pub use crate::B as A; }",
+        "mod r#model { pub type A = crate::B; }",
+        "type model = Provider;",
+    ] {
+        let src = format!(
+            "{lib}
+            fn check() {{ {{ {scope} let x: model::A = B; x.respond(); }}
+            let x: model::A = model::A; x.respond(); }}"
+        );
+        check(
+            &index(&[(LIB, &src), ("src/model.rs", model)]),
+            LIB,
+            &src,
+            &[None, Some(("src/model.rs", 1, "A"))],
+        );
+    }
+    for declaration in [
+        "fn check<model: Family>(x: model::A) { x.respond(); }",
+        "fn check<model: Family>() { let x: model::A = get(); x.respond(); }",
+        "impl<model: Family> C<model> { fn check(x: model::A) { x.respond(); } }",
+    ] {
+        let src = format!("{lib}\n{declaration}");
+        uncertain(&[(LIB, &src), ("src/model.rs", model)], LIB, 2);
+    }
+}
+
+#[test]
+fn module_edges_matter_for_competitors_even_outside_the_nearest_src_directory() {
+    let other = "impl crate::T for crate::A { fn respond(&self) -> bool { true } }";
+    for (declaration, path) in [
+        ("mod src;", "src/src/mod.rs"),
+        (
+            "#[path = \"../shared/extra.rs\"] mod extra;",
+            "shared/extra.rs",
+        ),
+        (
+            "#[r#path = \"../shared/extra.rs\"] mod extra;",
+            "shared/extra.rs",
+        ),
+        (
+            "#[cfg_attr(unix, path = \"../shared/extra.rs\")] mod extra;",
+            "shared/extra.rs",
+        ),
+    ] {
+        let lib = format!("{INHERENT}\nuse ext::T; {declaration}\n{CHECK}");
+        uncertain(&[(LIB, &lib), (path, other)], LIB, 2);
+        let mut idx = index(&[(LIB, &lib)]);
+        idx.incomplete = true;
+        idx.finish_rust_sources(&[path]);
+        check(&idx, LIB, &lib, &[None]);
+    }
+    let lib = format!("{INHERENT}\nuse ext::T; mod src;\n{CHECK}");
+    uncertain(&[("lib.rs", &lib), ("src/mod.rs", other)], "lib.rs", 2);
+    let mut idx = index(&[("lib.rs", &lib)]);
+    idx.incomplete = true;
+    idx.finish_rust_sources(&["src/mod.rs"]);
+    check(&idx, "lib.rs", &lib, &[None]);
+}
+
+#[test]
+fn a_redirected_or_unattached_caller_cannot_establish_super_from_its_directory() {
+    let caller = "use super::model::A; fn check(x: A) { let _: bool = x.respond(); }";
+    let path = "src/wrong/caller.rs";
+    for extra in ["#[path = \"wrong/caller.rs\"] mod caller;", ""] {
+        let lib = format!("mod model; mod wrong; {extra}");
+        uncertain(
+            &[
+                (LIB, &lib),
+                (
+                    "src/model.rs",
+                    "pub struct A; impl A { pub fn respond(&self) -> bool { true } }",
+                ),
+                ("src/wrong/mod.rs", "pub mod model;"),
+                (path, caller),
+                (
+                    "src/wrong/model.rs",
+                    "pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                ),
+            ],
+            path,
+            2,
+        );
+    }
+}
+
+#[test]
+fn the_winning_impl_needs_an_unconditional_path_from_the_crate_root() {
+    let model = "pub struct B; impl B { pub fn respond(&self) -> bool { true } }
+        pub struct A; impl std::ops::Deref for A {
+            type Target = B; fn deref(&self) -> &B { &B }
+        }";
+    let extra = "impl crate::model::A { pub fn respond(&self) -> u8 { 1 } }";
+    for (declaration, path) in [
+        ("#[cfg(any())] mod extra;", "src/extra.rs"),
+        ("", "src/extra.rs"),
+        (
+            "#[cfg(any())] mod inner { mod extra; }",
+            "src/inner/extra.rs",
+        ),
+        (
+            "mod inner { #[cfg(any())] mod extra; }",
+            "src/inner/extra.rs",
+        ),
+    ] {
+        let lib = format!(
+            "mod model; {declaration}
+            pub fn check(x: model::A) {{ let _: bool = x.respond(); }}"
+        );
+        uncertain(
+            &[(LIB, &lib), ("src/model.rs", model), (path, extra)],
+            LIB,
+            2,
+        );
+    }
+    let lib = "mod model; mod extra; pub fn check(x: model::A) { let _: bool = x.respond(); }";
+    for attr in ["#![cfg(any())]", "#![cfg_attr(unix, cfg(any()))]"] {
+        let conditional = format!("{attr}\n{extra}");
+        uncertain(
+            &[
+                (LIB, lib),
+                ("src/model.rs", model),
+                ("src/extra.rs", &conditional),
+            ],
+            LIB,
+            2,
+        );
+    }
+    let active = format!("#![cfg_attr(unix, allow(dead_code))]\n{extra}");
+    let lib = "mod model; mod extra; fn check(x: model::A) { x.respond(); }";
+    check(
+        &index(&[
+            (LIB, lib),
+            ("src/model.rs", model),
+            ("src/extra.rs", &active),
+        ]),
+        LIB,
+        lib,
+        &[Some(("src/extra.rs", 2, "A"))],
+    );
+}
+
+#[test]
+fn a_sibling_declaration_cannot_connect_a_detached_inline_child() {
+    let source = "mod outer { mod inner {} mod extra; }
+        struct A; fn check(x: A) { x.respond(); }";
+    let path = "src/outer/inner/extra.rs";
+    let implementation = "impl crate::A { pub fn respond(&self) {} }";
+    let files = |lib| {
+        index(&[
+            (LIB, lib),
+            (path, implementation),
+            ("src/outer/extra.rs", ""),
+        ])
+    };
+    check(&files(source), LIB, source, &[None]);
+    let connected = source.replace("inner {}", "inner { mod extra; }");
+    check(&files(&connected), LIB, &connected, &[Some((path, 1, "A"))]);
+}
+
+#[test]
+fn a_statement_macro_can_rebind_a_passed_identifier_in_its_block() {
+    let src = format!(
+        "{MODELS}
+macro_rules! replace {{ ($id:ident $(, $value:expr)?) => {{ let $id: B = B; }} }}
+macro_rules! wrapped {{ (wrap!($id:ident), $value:expr) => {{ let $id: B = B; }} }}
+fn check(x: A) {{
+    let _ = read!(x);
+    let _ = read!(wrap!(x), || {{}});
+    tracing::debug!(?params);
+    x.respond();
+    {{ replace!(x); x.respond(); }}
+    {{ replace! {{x}} x.respond(); }}
+    {{ replace!(r#x); x.respond(); }}
+    {{ replace!((x)); x.respond(); }}
+    {{ replace!(x, || {{}}); x.respond(); }}
+    {{ wrapped!(wrap!(x), || {{}}); x.respond(); }}
+    x.respond();
+    replace!(x);
+    x.respond();
+}}
+fn next(x: A) {{ x.respond(); }}"
+    );
+    check(
+        &index(&[(LIB, &src)]),
+        LIB,
+        &src,
+        &[A, None, None, None, None, None, None, A, None, A],
+    );
+}
+
+#[test]
+fn repeated_calls_recheck_scope_owner_method_and_argument_count() {
+    let lib = "mod a; mod b;
+        fn send(x: a::A, y: b::A) {
+            x.respond(); y.respond(); x.respond(1); x.finish();
+            { let x: b::A = y; x.respond(); }
+            x.respond(); let x = get(); x.respond();
+        }";
+    let decl = "pub struct A; impl A { pub fn respond(&self) {}
+        pub fn finish(&self) {} }";
+    let a = Some(("src/a.rs", 1, "A"));
+    let b = Some(("src/b.rs", 1, "A"));
+    let idx = index(&[(LIB, lib), ("src/a.rs", decl), ("src/b.rs", decl)]);
+    check(&idx, LIB, lib, &[a, b, None, b, a, None]);
+    let col = lib.lines().nth(2).unwrap().find("finish").unwrap() as u32 + 1;
+    for offset in [0, 5] {
+        let link = idx
+            .links_from(LIB, offset)
+            .find(|l| l.span.line == 3 && l.span.columns[0] == col)
+            .unwrap();
+        assert!(
+            matches!(link.answer, Answer::Jump {target,..} if target.path == "src/a.rs" && target.span.line == 2)
+        );
+    }
+}
+
+#[test]
+fn local_declarations_in_a_standalone_file_need_no_invented_module_edges() {
+    let path = "sample.rs";
+    let src = format!("{MODELS}fn run(x: A) {{ x.respond(); }}");
+    check(&index(&[(path, &src)]), path, &src, &[Some((path, 2, "A"))]);
+    let caller = "use crate::model::A; fn run(x: A) { x.respond(); }";
+    check(
+        &index(&[(path, caller), ("model.rs", MODELS)]),
+        path,
+        caller,
+        &[None],
+    );
+}
+
+fn repeated_typed_calls(trials: usize) -> Vec<Duration> {
+    let mut sinks = String::new();
+    for i in 0..64 {
+        sinks.push_str(&format!(
+            "pub struct Sink{i}(pub u32);
+impl Sink{i} {{
+    pub fn emit(&mut self, value: u32) {{
+        self.0 += value;
+    }}
+}}
+
+"
+        ));
+    }
+    let mut src = String::from("mod sinks;\n\n");
+    for k in 0..98 {
+        src.push_str(&format!(
+            "pub fn submit_{k}(sink: &mut sinks::Sink{}) {{\n",
+            k % 64
+        ));
+        for i in 0..48 {
+            src.push_str(&format!("    sink.emit({});\n", 10000 * k + i));
+        }
+        src.push_str("}\n\n");
+    }
+    assert_eq!(src.lines().count(), 5000);
+    let idx = index(&[("lib.rs", &src), ("sinks.rs", &sinks)]);
+    let mut times = vec![];
+    for _ in 0..trials {
+        let start = Instant::now();
+        let links = std::hint::black_box(idx.links("lib.rs").collect::<Vec<_>>());
+        times.push(start.elapsed());
+        assert_eq!(links.len(), 9801);
+        let mut methods = 0;
+        for link in links {
+            if let Answer::Jump { target, .. } = link.answer
+                && target.kind == Some(Kind::Method)
+            {
+                assert_eq!(target.path, "sinks.rs");
+                assert_eq!(target.span.line, 3 + (methods / 48 % 64) * 7);
+                methods += 1;
+            }
+        }
+        assert_eq!(methods, 4704);
+    }
+    times
+}
+
+#[test]
+fn repeated_calls_across_64_owners_keep_their_targets() {
+    repeated_typed_calls(1);
+}
+
+#[test]
+#[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
+fn repeated_typed_calls_resolve_within_the_file_budget() {
+    let mut times = repeated_typed_calls(21);
+    times.sort_unstable();
+    eprintln!("median {:?}, p95 {:?}", times[10], times[19]);
+    assert!(times[19] < Duration::from_millis(20), "{times:?}");
 }

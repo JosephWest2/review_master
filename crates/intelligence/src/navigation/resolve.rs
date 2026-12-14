@@ -129,6 +129,7 @@ impl Index {
         f: &'a File,
         n: &'a Occurrence,
         expand: bool,
+        methods: Option<&mut rust::MethodCache<'a>>,
     ) -> Answer<'a> {
         use Grammar::*;
         let g = f.symbols.grammar;
@@ -140,7 +141,7 @@ impl Index {
         if g == Rust
             && known
             && n.role == Role::Call
-            && let Some(target) = self.rust_method(f, n)
+            && let Some(target) = self.rust_method(f, n, methods)
         {
             return target;
         }
@@ -585,7 +586,7 @@ impl Index {
         };
         // A local binding can only be used in its own lexical region.
         // Keep unknown receivers syntactic rather than treating them as locals.
-        let target = match self.resolve(file, at, false) {
+        let target = match self.resolve(file, at, false, None) {
             Answer::Jump { target, .. } => Some(target),
             _ => None,
         };

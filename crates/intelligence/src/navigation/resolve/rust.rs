@@ -2,13 +2,28 @@
 //! first spelling match, even if the snapshot only has one.
 use super::*;
 
+// Entries live for just one file-link iterator. Resolve each lexical binding
+// first, then share both hits and misses by concrete declaration, name and arity.
+pub(super) type MethodCache<'a> = HashMap<(&'a str, u32, &'a str, u8), Option<Hit<'a>>>;
+
 fn source_root(path: &str) -> &str {
-    if let Some((prefix, _)) = path.rsplit_once("/src/") {
-        &path[..prefix.len() + 4]
-    } else if path.starts_with("src/") {
+    // A child named `src` is still in the enclosing tree.
+    if path.starts_with("src/") {
         "src"
+    } else if let Some((prefix, _)) = path.split_once("/src/") {
+        &path[..prefix.len() + 4]
     } else {
         ""
+    }
+}
+
+// A repository-level lib.rs or main.rs can include any of its descendants,
+// even a module called src. A nested source tree cannot rule out an overlap.
+fn affected(roots: &HashSet<String>, root: &str) -> bool {
+    if root.is_empty() {
+        !roots.is_empty()
+    } else {
+        roots.contains(root)
     }
 }
 
@@ -52,13 +67,20 @@ impl File {
         best.filter(|d| d.rust.typed())
     }
 
-    // A path attribute, inline module or re-export can point away from the
-    // conventional file. If the parent is present, check its mod declaration.
-    fn rust_child_module(&self, name: &str) -> bool {
+    // An inline module's children have the module's byte range as their
+    // scope. It contains the module name, but ends before the scope of
+    // the module's siblings, which also contains that name.
+    fn rust_child(&self, name: &str, inline: Option<&Definition>) -> Option<&Definition> {
         unique(self.rust_named(name).filter(|d| {
-            !d.local && d.owner.is_none() && matches!(d.kind, Kind::Module | Kind::Type)
+            d.owner.is_none()
+                && matches!(d.kind, Kind::Module | Kind::Type)
+                && inline.map_or(!d.local, |parent| {
+                    d.local
+                        && d.scope.end < parent.scope.end
+                        && d.scope
+                            .contains(&self.symbols.names[parent.pos as usize].byte)
+                })
         }))
-        .is_some_and(|d| d.rust == RustDecl::Module)
     }
 
     fn rust_nominal(&self, name: &str) -> Option<&Definition> {
@@ -73,31 +95,11 @@ impl File {
 }
 
 impl Index {
-    // A method through a renamed import or a type alias can compete with
-    // a direct impl. An alias can itself stand for another alias, including
-    // one declared in a different file. Never use it to justify a jump.
-    fn rust_owner_alias(&self, file: &File, method: &Definition, name: &Name) -> bool {
-        let Some(owner) = method.owner.as_deref() else {
-            return true;
-        };
-        let spelling = if method.rust == RustDecl::RenamedMethod {
-            let Some(original) = method.hint.as_deref() else {
-                return true;
-            };
-            original
-        } else {
-            owner.strip_prefix("r#").unwrap_or(owner)
-        };
-        spelling == name.as_ref()
-            || file.rust_named(spelling).any(|a| a.rust == RustDecl::Alias)
-            || self
-                .candidates(file, spelling)
-                .enumerate()
-                .any(|(i, (other, d))| {
-                    i >= LIMIT
-                        || d.rust == RustDecl::Alias
-                            && source_root(&other.path) == source_root(&file.path)
-                })
+    // A #[path] can pull in an impl from anywhere, including a skipped file
+    // outside src. File ancestry cannot establish uniqueness in that tree.
+    pub(in crate::navigation) fn record_rust_redirect(&mut self, path: &str) {
+        self.redirected_rust_roots
+            .insert(source_root(path).to_owned());
     }
 
     /// Supply all skipped sources after a full pass with no omitted paths.
@@ -130,6 +132,47 @@ impl Index {
         unique(paths.iter().filter_map(|path| self.rust_file(path)))
     }
 
+    // Walk incoming edges as well as paths written in the source. Neither a
+    // matching directory nor the presence of an impl makes a file a module.
+    fn rust_connected(&self, file: &File, root: &str) -> bool {
+        let Some(mut parent) = self.module_file(root, root) else {
+            return false;
+        };
+        if std::ptr::eq(parent, file) {
+            return true;
+        }
+        let Some(relative) = file.path.strip_prefix(root) else {
+            return false;
+        };
+        let relative = relative.trim_start_matches('/');
+        let Some(path) = relative
+            .strip_suffix("/mod.rs")
+            .or_else(|| relative.strip_suffix(".rs"))
+        else {
+            return false;
+        };
+        let mut base = root.to_owned();
+        let mut inline = None;
+        for name in path.split('/') {
+            let Some(module) = parent.rust_child(name, inline) else {
+                return false;
+            };
+            base = child(&base, name);
+            match module.rust {
+                RustDecl::InlineModule => inline = Some(module),
+                RustDecl::Module => {
+                    let Some(next) = self.module_file(&base, root) else {
+                        return false;
+                    };
+                    parent = next;
+                    inline = None;
+                }
+                _ => return false,
+            }
+        }
+        inline.is_none() && std::ptr::eq(parent, file)
+    }
+
     // Resolve relative to this *path*, never just the blob. A shared parse may
     // appear in a different crate, directory or comparison side.
     fn rust_module<'a>(&'a self, from: &'a File, module: &str) -> Option<&'a File> {
@@ -141,10 +184,11 @@ impl Index {
         let file_name = from.path.rsplit('/').next()?;
         let mut parts = module.split("::").peekable();
         let mut base = match file_name {
-            "lib.rs" | "main.rs" | "mod.rs" => directory(&from.path),
+            "lib.rs" | "main.rs" if directory(&from.path) == root => root,
+            "mod.rs" => directory(&from.path),
             _ => from.path.strip_suffix(".rs")?,
         };
-        let mut parent = Some(from);
+        let mut parent = from;
         match *parts.peek()? {
             "crate" => {
                 parts.next();
@@ -152,7 +196,7 @@ impl Index {
                     return None;
                 }
                 if base != root || !matches!(file_name, "lib.rs" | "main.rs") {
-                    parent = self.module_file(root, root);
+                    parent = self.module_file(root, root)?;
                 }
                 base = root;
             }
@@ -166,48 +210,49 @@ impl Index {
                     }
                     base = directory(base);
                 }
-                parent = self.module_file(base, root);
+                parent = self.module_file(base, root)?;
+                if !self.rust_connected(parent, root) {
+                    return None;
+                }
             }
             _ => {} // A local path must begin with a declared mod below.
-        }
-        if parent.is_none() && (base != root || self.rust_file(&child(root, "lib.rs")).is_some()) {
-            return None; // Ambiguous parents, including both a library and a binary root.
         }
         let mut path = base.to_owned();
         for part in parts {
             if part.is_empty()
                 || !part.chars().all(|c| c == '_' || c.is_alphanumeric())
-                || parent.is_some_and(|file| !file.rust_child_module(part))
+                || parent.rust_child(part, None)?.rust != RustDecl::Module
             {
                 return None;
             }
             path = child(&path, part);
-            parent = Some(self.module_file(&path, root)?);
+            parent = self.module_file(&path, root)?;
         }
-        parent
+        Some(parent)
     }
 
     fn rust_type<'a>(&'a self, from: &'a File, binding: &'a Definition) -> Option<Hit<'a>> {
         // Untagged hints feed the list ranking only.
-        if matches!(
-            binding.rust,
-            RustDecl::Other | RustDecl::RenamedMethod | RustDecl::Alias
-        ) {
+        if binding.rust == RustDecl::Other {
             return None;
         }
         let path = binding.hint.as_deref()?;
         let (module, name) = path
             .rsplit_once("::")
             .map_or((None, path), |(m, n)| (Some(m), n));
-        if module.is_none() || binding.rust.imported() {
-            let pos = from.symbols.names[binding.pos as usize].byte;
-            if from.rust_named(name).any(|d| {
+        // model::A may refer to an inner module or a type parameter's
+        // associated type. Check the binding site, not the later call.
+        let pos = from.symbols.names[binding.pos as usize].byte;
+        let first = path.split("::").next()?;
+        let shadowed = |key, imported| {
+            from.rust_named(key).any(|d| {
                 matches!(d.kind, Kind::Type | Kind::Module)
                     && d.scope.contains(&pos)
-                    && (d.local || module.is_some() || d.owner.is_some())
-            }) {
-                return None;
-            }
+                    && (d.local || imported || d.owner.is_some())
+            })
+        };
+        if shadowed(first, false) || binding.rust.imported() && shadowed(name, true) {
+            return None;
         }
         let file = if let Some(m) = module {
             self.rust_module(from, m)?
@@ -244,66 +289,34 @@ impl Index {
         Some((owner, ty))
     }
 
-    pub(super) fn rust_method<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
+    pub(super) fn rust_method<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        methods: Option<&mut MethodCache<'a>>,
+    ) -> Option<Answer<'a>> {
         let receiver = n.receiver.as_deref()?;
         let calls = &f.symbols.rust_calls;
         let call = &calls[calls.binary_search_by_key(&n.byte, |c| c.byte).ok()?];
         let root = source_root(&f.path);
         if f.symbols.uncertain_bindings
+            || affected(&self.redirected_rust_roots, root)
             || self.incomplete
                 && self
                     .missing_rust_roots
                     .as_ref()
-                    .is_none_or(|set| set.contains(root))
+                    .is_none_or(|set| affected(set, root))
         {
             return None;
         }
         let (owner, ty) = self.rust_receiver(f, n, receiver, call.function)?;
-        let name = &owner.symbols.names[ty.pos as usize].name;
-        if n.name.starts_with("r#")
-            || self
-                .candidates(f, &format!("r#{}", n.name))
-                .enumerate()
-                .any(|(i, (file, d))| {
-                    i >= LIMIT
-                        || d.kind == Kind::Method
-                            && source_root(&file.path) == root
-                            && (d.owner.as_ref() == Some(name)
-                                || self.rust_owner_alias(file, d, name))
-                })
-        {
-            return None;
-        }
-        let mut hit = None;
-        for (i, (file, d)) in self.candidates(f, &n.name).enumerate() {
-            if i >= LIMIT {
-                return None;
-            }
-            if d.kind != Kind::Method || source_root(&file.path) != root {
-                continue;
-            }
-            if d.owner.as_ref() != Some(name) {
-                if self.rust_owner_alias(file, d, name) {
-                    return None;
-                }
-                continue;
-            }
-            // Compare the full identity first. The same short owner name may
-            // occur in many modules, and an impl can live outside its owner's
-            // file. An unresolved competing impl is not evidence of uniqueness.
-            let (declared, _) = self.rust_type(file, d)?;
-            if !std::ptr::eq(declared, owner) {
-                continue;
-            }
-            if !matches!(d.rust, RustDecl::Method(n) | RustDecl::ImportedMethod(n) if n == call.arguments)
-                || file.symbols.uncertain_bindings
-                || hit.is_some()
-            {
-                return None;
-            }
-            hit = Some((file, d));
-        }
-        let (file, method) = hit?;
+        let find = || self.rust_candidate(f, root, (owner, ty), &n.name, call.arguments);
+        let (file, method) = if let Some(cache) = methods {
+            let key = (owner.path.as_str(), ty.pos, n.name.as_ref(), call.arguments);
+            *cache.entry(key).or_insert_with(find)
+        } else {
+            find()
+        }?;
         Some(Answer::Jump {
             target: file.location(method),
             badge: if std::ptr::eq(file, f) {
@@ -312,5 +325,64 @@ impl Index {
                 Badge::Resolved
             },
         })
+    }
+
+    fn rust_candidate<'a>(
+        &'a self,
+        f: &'a File,
+        root: &str,
+        (owner, ty): Hit<'a>,
+        name: &'a str,
+        arguments: u8,
+    ) -> Option<Hit<'a>> {
+        // Without a unique crate root, require all three declarations in
+        // the same file. Two crate roots can include the same source.
+        let standalone = || std::ptr::eq(f, owner) && self.module_file(root, root).is_none();
+        if name.starts_with("r#")
+            || !self.rust_connected(f, root) && !standalone()
+            || self
+                .candidates(f, &format!("r#{name}"))
+                .enumerate()
+                .any(|(i, (file, d))| {
+                    i >= LIMIT
+                        || d.kind == Kind::Method
+                            && (root.is_empty() || source_root(&file.path) == root)
+                })
+        {
+            return None;
+        }
+        let mut hit = None;
+        for (i, (file, d)) in self.candidates(f, name).enumerate() {
+            if i >= LIMIT {
+                return None;
+            }
+            if d.kind != Kind::Method {
+                continue;
+            }
+            if source_root(&file.path) != root {
+                if root.is_empty() {
+                    return None;
+                }
+                continue;
+            }
+            // Discard a competitor only when it belongs to a *different*
+            // concrete declaration. Trait defaults, blanket impls and
+            // unresolved re-exports have no such proof.
+            if file.symbols.uncertain_bindings {
+                return None;
+            }
+            let (declared, other) = self.rust_type(file, d)?;
+            if !std::ptr::eq(declared, owner) || other.pos != ty.pos {
+                continue;
+            }
+            if !matches!(d.rust, RustDecl::Method(n) | RustDecl::ImportedMethod(n) if n == arguments)
+                || hit.is_some()
+                || !std::ptr::eq(file, f) && !self.rust_connected(file, root)
+            {
+                return None;
+            }
+            hit = Some((file, d));
+        }
+        hit
     }
 }

@@ -526,6 +526,72 @@ synchronous writes while preserving expiry and the order of feedback.
 [Issue #47](https://github.com/JosephWest2/review_master/issues/47)
 has the timing distributions and controls.
 
+### Declared Rust receivers
+
+At rust-analyzer `6b2e67779572`, the call to `self.global_state.respond` on
+line 66 of `handlers/dispatch.rs` linked to `GlobalState::respond` on line 592
+of `global_state.rs`. We tested the original tree and a copy without the
+eight-byte parser fixture that contains NUL. Both the file links and explicit
+lookup chose that declaration. Each file batch had 986 names and 410 jumps.
+The ready batches were 150,986 and 150,987 bytes of uncompressed JSON.
+
+On each tree, 3,726 Rust method jumps kept their destinations and 362 new
+ones became available. The original tree still had zero built-in reference
+links and the complete tree kept all 667. We checked coverage across the
+tree and verified individual targets in the examples.
+
+Requiring stronger evidence turned 59 jumps from the first receiver
+implementation back into lists on each tree. All 59 had the same ordered
+locations as before receiver lookup. In 16 small examples covering competing
+methods, shadowing, module membership and skipped files, 14 wrong jumps
+became lists and two lists stayed lists. Chrome and installed Electron
+showed these choices on both sides at widths of 610 and 1,440 pixels.
+
+Chrome and installed Electron each ran 25 hovers per side at eight widths
+from 600 to 2,160 pixels, 20 per exploration tree and 24 in unified view.
+All 928 showed the highlight and card by the next frame with zero row or
+navigation requests. Unified hover to card insertion took 1.2 and 1.5 ms
+at p95 respectively. All 50 cached `g` actions started by the next frame
+without a definition request. Key to DOM change took 1.9 and 2.1 ms at p95.
+After 75 seconds idle, daemon memory fell from 161.60 to 27.21 MB with
+Chrome and from 162.60 to 27.50 MB with Electron. Both readers retained
+the declaration and could still follow it without fetching the answer.
+
+An inferred receiver with one candidate needed one definition request per
+`g`. In 36 trials per reader after the cached jumps, the list appeared in
+the DOM at 107.0 and 104.6 ms p95. The second animation frame after insertion,
+a proxy for presentation, took 114.5 and 113.0 ms from keydown. Both missed
+the 50 ms budget. Fresh sessions repeating the same 36 lookups took 20.3
+and 17.6 ms to the DOM and 48.4 and 48.1 ms to the second frame at p95.
+The same fresh-session control before the fix took 156.0 and 51.1 ms to
+the DOM. These runs varied with conditions. See
+[issue #47](https://github.com/JosephWest2/review_master/issues/47).
+
+We measured three fresh Linux release processes per tree. Cold times include
+building the manifest. Each process resolved the file 21 times before JSON
+encoding. The table gives the median cold time, the median of the three file
+medians and the highest of the three p95s. Git and Rust use the 5,000-line
+excerpts above. Neither index reached the 1 GiB limit.
+
+| Snapshot | Files | Skipped | Cold, s | File links, ms | Worst p95, ms | Estimated index bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| rust-analyzer, original | 2,098 | 1 | 1.013 | 0.171 | 0.194 | 161,507,138 |
+| rust-analyzer, complete | 2,097 | 0 | 1.061 | 0.118 | 0.201 | 161,507,138 |
+| Git | 4,882 | 0 | 1.245 | 4.959 | 9.331 | 184,996,674 |
+| Rust 1.82 | 49,315 | 20 | 6.826 | 3.483 | 6.228 | 1,062,527,361 |
+
+A separate 5,000-line Rust file has 9,801 identifiers and 4,704 calls to
+`emit` on 64 distinct types. Reusing candidate checks within one file cut
+the median of five fresh runs from 50.20 to 4.53 ms. All 4,704 calls still
+reached their own methods. The links occupied 2,229,321 bytes in both runs.
+In 21 in-memory trials pinned to one CPU, median / p95 thread time fell from
+41.54 / 48.29 to 4.47 / 8.85 ms. Wall time fell from 41.68 / 48.52 to
+4.48 / 8.91 ms. To repeat the 20 ms budget check after `make client`, run
+
+```sh
+cargo test --locked -p rvw-intelligence --release --test rust_receivers repeated_typed_calls -- --ignored --nocapture
+```
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.

@@ -498,9 +498,12 @@ file can change the answer.
 
 For a declared Rust receiver, a skipped file outside the receiver’s source tree
 need not block a link. Once the full path list has been checked, the index knows
-which conventional `src` trees have missing Rust files. A missing file in the
-same tree, an unfinished pass or an omitted path keeps the answer uncertain.
-The side still reports any gaps in the snapshot.
+which conventional `src` trees have missing Rust files. A nested `mod src;`
+belongs to the outer tree. At a repository-level crate root any descendant
+can matter. A `#[path]` attribute can bring in code from outside the tree,
+so navigation keeps the list for that tree. A missing file in the same tree,
+an unfinished pass or an omitted path also keeps the answer uncertain. The
+side still reports any gaps in the snapshot.
 
 On Linux with glibc, the daemon sets a 1 MiB heap trim threshold at startup. This
 keeps large index allocations from raising the threshold and leaving free pages
@@ -760,8 +763,24 @@ inherent method. It also follows one declared field, as in
 imports at the field declaration, including nested groups such as
 `use crate::{global_state::{GlobalState, Snapshot}, Request};`. The parser
 looks for top-level declarations in conventional Rust module files. It checks
-the module path, the owner in the `impl`, the self parameter and the argument
-count. An inner binding hides the earlier type after its initializer.
+the first component of a qualified type at the annotation. An inner module
+or a type parameter called `model` can change what `model::A` means.
+
+Across files the caller and the implementation need unconditional `mod`
+declarations leading from one `lib.rs` or `main.rs`. These can pass through
+an inline module. A detached file or a conditional module cannot supply the
+target. Without a unique root a file can still supply its own type and method.
+Navigation checks the owner in the `impl`, the self parameter and the argument
+count. A same-named method can be ruled out when its owner resolves to a
+different concrete type declaration. Trait defaults, blanket implementations
+and unresolved re-exports can leave that question open.
+
+An inner binding hides the earlier type after its initializer. A statement
+macro such as `replace!(state);` could introduce a new `state` binding for
+the rest of the block. A macro used as a value leaves the binding alone.
+While resolving a file, the index checks each binding separately. Calls on
+the same declared type with the same method name and argument count reuse
+the candidate check for that batch.
 
 This identifies the declaration in the saved source. It does not predict
 runtime dispatch or check argument types. Inferred types, aliases, trait

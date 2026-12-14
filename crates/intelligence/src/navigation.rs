@@ -89,12 +89,15 @@ enum RustDecl {
     Other,
     Nominal,
     Module,
+    InlineModule,
     Typed,
     Imported,
     Method(u8),
     ImportedMethod(u8),
-    RenamedMethod,
-    Alias,
+    // A concrete owner can rule out a competitor even when the method
+    // itself (e.g. a trait override) is never a target.
+    Competitor,
+    ImportedCompetitor,
 }
 
 impl RustDecl {
@@ -103,7 +106,10 @@ impl RustDecl {
     }
 
     fn imported(self) -> bool {
-        matches!(self, Self::Imported | Self::ImportedMethod(_))
+        matches!(
+            self,
+            Self::Imported | Self::ImportedMethod(_) | Self::ImportedCompetitor
+        )
     }
 }
 
@@ -199,6 +205,7 @@ pub struct Symbols {
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
     rust_calls: Vec<RustCall>,
+    rust_path_attribute: bool,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
@@ -350,6 +357,7 @@ pub struct Index {
     local_statistics: bool,
     // Known only after a full pass with no omitted paths.
     missing_rust_roots: Option<HashSet<String>>,
+    redirected_rust_roots: HashSet<String>,
     pub incomplete: bool,
 }
 
@@ -362,6 +370,9 @@ impl Index {
     }
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        if symbols.rust_path_attribute {
+            self.record_rust_redirect(&path);
+        }
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path
@@ -444,7 +455,7 @@ impl Index {
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)
-            .map_or(Answer::None, |(file, n)| self.resolve(file, n, true))
+            .map_or(Answer::None, |(file, n)| self.resolve(file, n, true, None))
     }
     pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
         self.links_from(path, 0)
@@ -452,9 +463,10 @@ impl Index {
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
         self.paths.get(path).into_iter().flat_map(move |&id| {
             let f = &self.files[id];
+            let mut methods = Default::default();
             f.symbols.names.iter().skip(offset).map(move |n| Link {
                 span: n.span,
-                answer: self.resolve(f, n, false),
+                answer: self.resolve(f, n, false, Some(&mut methods)),
                 doc: None,
             })
         })

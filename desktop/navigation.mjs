@@ -34,6 +34,7 @@ export function codeFixture(root, env, rvw) {
   late[199] = "const total = subtotal + tax + delivery - coupon - rebate;";
   late[200] = "const due = total + fee();";
   file("late.ts", late.join("\n"));
+  file("lib.rs", "mod dispatch; mod state;\n");
   file(
     "scroll.ts",
     [
