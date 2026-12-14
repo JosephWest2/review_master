@@ -813,8 +813,12 @@ paths such as `./wire` and `././wire.js` from the caller’s directory,
 including imports of the caller itself. It also checks paths that cannot
 establish a jump on their own. For example, `./ui.widget` can reach
 `./ui.widget.js`, and `./model` can reach `./model/index.js`. Paths that
-differ only in case can also share a file. A namespace import or a literal
-`require` or `import()` can expose every export of that file.
+differ only in case can also share a file. A namespace import, a literal
+`require` or `import()`, or a TypeScript import such as
+`import other = require("./wire")` can expose every export of that file.
+Parentheses around the loader or the path make no difference. For example,
+`(require)(("./wire"))` can reach the same class as a named import from
+`"./wire"`.
 
 Navigation keeps the existing matches when that evidence is missing.
 Examples include `var` initializers, untyped parameters, type aliases and
@@ -835,11 +839,23 @@ just like a write through `Widget[key]` when `key` is `"prototype"`.
 When a copy hides the original receiver, this can rule out jumps for
 any class whose instances were copied in the file.
 
-Parse errors, dynamic scope, indirect prototype access or saving a legacy
-accessor function for later use can disable instance method preloading for
-the whole file. The checks use the source in the caller and the declaring
-file. They cannot track arbitrary aliases or changes made by other modules.
-A lone candidate with the right spelling still needs receiver evidence.
+Destructuring can expose the same shared objects. For example, both
+`const { constructor } = item` and `const { constructor: Owner } = item`
+give access to the constructor's prototype. A write through either name
+can change the method on a fresh instance. The same applies to
+`{ __proto__ }`, including in loops and patterns with defaults. When a
+function or `catch` parameter takes either property, navigation cannot
+tell which class supplied it and keeps the list for the whole file.
+
+Parse errors, dynamic scope (including `(eval)(code)`) and indirect
+prototype access can disable instance method preloading for the whole
+file. So can saving `__defineGetter__` or `__defineSetter__` for use on
+another receiver. An object pattern can save one of these functions under
+any name. If navigation cannot tell which property the pattern selects,
+it keeps the list even when the key may be unrelated to the call.
+The checks use the source in the caller and the declaring file. They
+cannot track arbitrary aliases or changes made by other modules. A lone
+candidate with the right spelling still needs receiver evidence.
 
 Following a method or field name at its declaration selects that declaration.
 A bare name in the body still uses lexical scope. In a class declaration,

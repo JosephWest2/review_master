@@ -864,7 +864,10 @@ fn javascript_member_name<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str
 
 fn javascript_key<'t>(key: Node<'t>, source: &str) -> Option<Node<'t>> {
     match key.kind() {
-        "property_identifier" | "private_property_identifier" | "shorthand_property_identifier"
+        "property_identifier"
+        | "private_property_identifier"
+        | "shorthand_property_identifier"
+        | "shorthand_property_identifier_pattern"
             if key.byte_range().len() <= 512 && !source[key.byte_range()].contains('\\') =>
         {
             Some(key)

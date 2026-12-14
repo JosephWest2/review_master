@@ -44,6 +44,7 @@ impl<'s> Modules<'s> {
             && let Some(arg) = args
                 .named_children(&mut args.walk())
                 .find(|n| !n.is_extra())
+                .map(javascript_ungroup)
             && matches!(arg.kind(), "string" | "template_string")
         {
             self.written
@@ -67,6 +68,10 @@ impl<'s> Modules<'s> {
             }
             ("namespace_import", [_, statement, _]) => {
                 self.written.insert(module(statement.node));
+                return;
+            }
+            ("import_require_clause", _) => {
+                self.written.insert(module(site.node));
                 return;
             }
             ("import_clause", [_, statement]) => {

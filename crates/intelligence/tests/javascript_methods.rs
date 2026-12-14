@@ -376,6 +376,104 @@ first.§read(); second.§read();",
 }
 
 #[test]
+fn destructuring_the_constructor_or_prototype_affects_fresh_instances() {
+    for path in PATHS {
+        for change in [
+            "const { constructor } = new Note(); constructor.prototype.read = other;",
+            "const { __proto__ } = first; __proto__.read = other;",
+            "const { constructor = Fallback } = first; constructor.prototype.read = other;",
+            "let constructor; ({ constructor } = first); constructor.prototype.read = other;",
+            "for (const { constructor } of [first]) constructor.prototype.read = other;",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Note {{ read() {{}} }}
+class Book {{ read() {{}} }}
+const first = new Note();
+{change}
+new Note().§read(); new Book().§read();"
+                ),
+                &[0, 2],
+            );
+        }
+        check(
+            path,
+            "class Note { read() {} }
+const { title, author: constructor, label: __defineSetter__ } = new Note();
+const { 0: first, [1]: second } = entries;
+new Note().§read();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn parameter_patterns_can_expose_an_instance_without_an_initializer() {
+    for path in PATHS {
+        for change in [
+            "function patch({ constructor }) { constructor.prototype.read = other; } patch(new Note());",
+            "const patch = ({ constructor: C }) => C.prototype.read = other; patch(new Note());",
+            "try { throw new Note(); } catch ({ __proto__ }) { __proto__.read = other; }",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Note {{ read() {{}} }}
+{change}
+new Note().§read();"
+                ),
+                &[0],
+            );
+        }
+        check(
+            path,
+            "class Note { read() {} }
+function title({ name: constructor }) { return constructor; }
+new Note().§read();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn destructured_accessors_can_be_called_on_another_receiver() {
+    for path in PATHS {
+        for change in [
+            "const { __defineGetter__: get } = Object.prototype; get.call(item, 'read', getter);",
+            "const { __defineSetter__ } = {}; __defineSetter__.call(item, 'read', setter);",
+            "const { ['__defineGetter__']: get } = {}; get.call(item, 'read', getter);",
+            "const { '__define\\x47etter__': get } = {}; get.call(item, 'read', getter);",
+            "const key = '__defineGetter__'; const { [key]: get } = {}; get.call(item, 'read', getter);",
+            "let get; ({ __defineGetter__: get } = {}); get.call(item, 'read', getter);",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Note {{ read() {{}} }}
+const item = new Note();
+{change}
+item.§read();"
+                ),
+                &[0],
+            );
+        }
+        check(
+            path,
+            "class Note {
+    read() {}
+    constructor() {
+        const { __defineGetter__: get } = Object.prototype;
+        get.call(this, 'read', getter);
+    }
+}
+new Note().§read();",
+            &[0],
+        );
+    }
+}
+
+#[test]
 fn accessor_definitions_replace_only_the_written_property() {
     for path in PATHS {
         for write in [
@@ -1054,6 +1152,76 @@ new Sender().§send();",
 import { Sender as Copy } from './wire.js';
 Copy.prototype.send = other;",
     );
+}
+
+#[test]
+fn grouping_does_not_hide_direct_eval() {
+    for path in PATHS {
+        check(
+            path,
+            "class Note { read() {} }
+const item = new Note();
+((/* direct */ eval))('item.read = other');
+item.§read();",
+            &[0],
+        );
+    }
+}
+
+// A namespace can expose the imported class. Keep the replacement first,
+// followed by the original declaration, just as for a plain require().
+fn namespace_replacement(path: &str, load: &str) {
+    let source = |load: &str| {
+        format!(
+            "import {{ Sender }} from './wire';
+{load}
+const Copy = ns.Sender;
+Copy.prototype.send = () => 'new';
+new Sender().send();"
+        )
+    };
+    let mut index = Index::default();
+    add(&mut index, path, &source(load));
+    add(&mut index, "wire.js", "export class Sender { send() {} }");
+    let link = index.links(path).last().unwrap();
+    assert!(
+        matches!(link.answer, Answer::NameOnly),
+        "{load}: {:?}",
+        link.answer
+    );
+    let full = index.lookup(path, link.span.line, link.span.columns[0]);
+    assert!(
+        matches!(&full, Answer::Matches { badge: Badge::BestMatches, targets, .. }
+            if targets.iter().map(|t| (t.path, t.span.line)).eq([(path, 4), ("wire.js", 1)])),
+        "{load}: {full:?}"
+    );
+    imported_call(
+        &source(&load.replace("wire", "other")),
+        &["src/wire.js", "src/other.js"],
+        Some("src/wire.js"),
+    );
+}
+
+#[test]
+fn grouping_does_not_hide_literal_namespace_loads() {
+    for path in PATHS {
+        for load in [
+            "const ns = await import((('./wire')));",
+            "const ns = (require)('./wire');",
+            "const ns = require((/* source */ './wire'));",
+            "const ns = ((require))((`./wire`));",
+        ] {
+            namespace_replacement(path, load);
+        }
+    }
+}
+
+#[test]
+fn typescript_import_assignments_expose_the_same_namespace() {
+    for path in ["main.ts", "main.tsx"] {
+        namespace_replacement(path, "import ns = require('./wire');");
+        namespace_replacement(path, "import ns = require('././wire.js');");
+    }
 }
 
 #[test]

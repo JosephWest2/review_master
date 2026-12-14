@@ -96,6 +96,40 @@ fn has(node: Node<'_>, kind: &str) -> bool {
     node.children(&mut node.walk()).any(|c| c.kind() == kind)
 }
 
+fn legacy_accessor(name: &str) -> bool {
+    matches!(name, "__defineGetter__" | "__defineSetter__")
+}
+
+// A destructured argument or exception has no local initializer to tell
+// us which class can be affected. Look past nested patterns and defaults.
+fn parameter_pattern(site: &Site<'_, '_, '_>) -> bool {
+    let parent = site
+        .ancestors
+        .iter()
+        .rev()
+        .map(|edge| edge.node.kind())
+        .find(|kind| !kind.ends_with("_pattern"));
+    matches!(
+        parent,
+        Some("formal_parameters" | "required_parameter" | "optional_parameter" | "catch_clause")
+    )
+}
+
+// These literal keys cannot select a constructor, prototype or accessor.
+fn scalar_key(key: Node<'_>) -> bool {
+    let value = if key.kind() == "computed_property_name" {
+        key.named_children(&mut key.walk())
+            .find(|n| !n.is_extra())
+            .unwrap_or(key)
+    } else {
+        key
+    };
+    matches!(
+        javascript_value(value).kind(),
+        "number" | "true" | "false" | "null"
+    )
+}
+
 // The value of a branch can flow directly into a variable. Stop at a
 // container or call, since the variable then holds a different object.
 fn destination(site: &Site<'_, '_, '_>) -> Option<u32> {
@@ -358,11 +392,16 @@ impl<'s> Collector<'s> {
             "with_statement" | "import_alias" | "internal_module" | "module" => {
                 self.uncertain = true
             }
-            "call_expression" => match field_text(node, "function", site.source) {
-                Some("eval") => self.uncertain = true,
-                Some("import" | "require") => self.modules.namespace(site),
-                _ => {}
-            },
+            "call_expression" => {
+                let Some(callee) = node.child_by_field_name("function") else {
+                    return;
+                };
+                match &site.source[javascript_ungroup(callee).byte_range()] {
+                    "eval" => self.uncertain = true,
+                    "import" | "require" => self.modules.namespace(site),
+                    _ => {}
+                }
+            }
             "arguments"
                 if site
                     .ancestors
@@ -387,16 +426,21 @@ impl<'s> Collector<'s> {
                     self.exposed.insert(owner.byte);
                 }
             }
-            // In { [key]: copy } = item the key can select the prototype
-            // or the constructor, just as it can in copy = item[key].
-            "pair_pattern"
-                if node.child_by_field_name("key").is_some_and(|key| {
-                    javascript_key(key, site.source).is_none_or(|n| {
-                        matches!(&site.source[n.byte_range()], "__proto__" | "constructor")
-                    })
-                }) =>
-            {
-                self.computed_target = true
+            // Destructuring copies the selected property. A shorthand is
+            // its own key, including in a pattern with a default value.
+            "pair_pattern" | "shorthand_property_identifier_pattern" => {
+                let key = node.child_by_field_name("key").unwrap_or(node);
+                let name = javascript_key(key, site.source).map(|n| &site.source[n.byte_range()]);
+                match name {
+                    Some("__proto__" | "constructor") => {
+                        self.computed_target = true;
+                        self.uncertain |= parameter_pattern(site);
+                    }
+                    // An unknown key could also save an accessor for later
+                    // use on an entirely different receiver.
+                    None => self.uncertain |= !scalar_key(key),
+                    Some(name) => self.uncertain |= legacy_accessor(name),
+                }
             }
             "member_expression" | "subscript_expression" => {
                 let object = || node.child_by_field_name("object").map(javascript_value);
@@ -453,7 +497,9 @@ impl<'s> Collector<'s> {
             {
                 self.uncertain = true
             }
-            "import_specifier" | "import_clause" | "namespace_import" => self.modules.import(site),
+            "import_specifier" | "import_clause" | "namespace_import" | "import_require_clause" => {
+                self.modules.import(site)
+            }
             "export_statement" | "import_statement" => self.modules.is_module = true,
             "interface_declaration" | "class_declaration" => {
                 let Some(name) = node.child_by_field_name("name") else {
@@ -533,13 +579,7 @@ impl<'s> Collector<'s> {
             site.javascript_write(),
             Some(JavascriptWrite::Members { .. })
         );
-        if !direct && writes.is_empty()
-            || node.child_by_field_name("index").is_some_and(|key| {
-                matches!(
-                    javascript_value(key).kind(),
-                    "number" | "true" | "false" | "null"
-                )
-            })
+        if !direct && writes.is_empty() || node.child_by_field_name("index").is_some_and(scalar_key)
         {
             return;
         }
@@ -572,10 +612,7 @@ impl<'s> Collector<'s> {
         {
             copied = javascript_value(object);
         }
-        if matches!(
-            javascript_member_name(copied, source),
-            Some("__defineGetter__" | "__defineSetter__")
-        ) {
+        if javascript_member_name(copied, source).is_some_and(legacy_accessor) {
             self.uncertain = true;
             return;
         }
