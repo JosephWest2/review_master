@@ -3655,3 +3655,167 @@ fn references_follow_bindings_and_snapshot_completeness() {
         assert_eq!(reference(lookup(&index, path, code, name)), None, "{code}");
     }
 }
+
+#[test]
+fn reference_dotted_import_binds_only_the_package_without_an_alias() {
+    let mut index = Index::default();
+    for path in ["pkg/__init__.py", "pkg/sub.py"] {
+        add(&mut index, path, "def total(): return 1", false);
+    }
+    let code = "import pkg.sub\npkg.total()";
+    add(&mut index, "main.py", code, false);
+    assert!(
+        matches!(lookup(&index, "main.py", code, "total"), Answer::Matches { targets, .. } if targets.len() == 2)
+    );
+    let nested = "import pkg.sub\npkg.sub.total()";
+    add(&mut index, "nested.py", nested, false);
+    assert!(
+        matches!(lookup(&index, "nested.py", nested, "total"), Answer::Jump { target, .. } if target.path == "pkg/sub.py")
+    );
+    let code = "import pkg.sub as pkg\npkg.total()";
+    add(&mut index, "alias.py", code, false);
+    assert!(
+        matches!(lookup(&index, "alias.py", code, "total"), Answer::Jump { target, .. } if target.path == "pkg/sub.py")
+    );
+    for (code, name) in [
+        ("import sum.sub\nsum(xs)", "sum"),
+        ("import statistics.mean\nstatistics.mean(xs)", "mean"),
+        (
+            "import statistics.mean as m\nimport statistics\nstatistics.mean(xs)",
+            "mean",
+        ),
+        (
+            "import statistics\nimport statistics.mean\nstatistics.mean(xs)",
+            "mean",
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "x.py", code, false);
+        assert_eq!(
+            reference(lookup(&index, "x.py", code, name)),
+            None,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn reference_augmented_assignment_reads_the_existing_binding() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "x.py",
+        "def count(total):\n total += 1\n return total",
+        false,
+    );
+    for (line, column) in [(2, 2), (3, 9)] {
+        assert!(
+            matches!(index.lookup("x.py", line, column), Answer::Jump { target, .. } if target.span.line == 1)
+        );
+    }
+    let Answer::Matches { targets, .. } = index.references("x.py", 1, 11, 0) else {
+        panic!()
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    for code in [
+        "def f():\n (sum) += 1\n return sum",
+        "def f():\n sum += 1\n return sum",
+        "from statistics import mean as sum\nsum += 1\nsum(xs)",
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "x.py", code, false);
+        assert!(
+            index.links("x.py").all(|l| reference(l.answer).is_none()),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn reference_type_bindings_shadow_only_their_own_scope() {
+    for (path, code, expected) in [
+        (
+            "x.py",
+            "def f():\n type format = str\n x: format = 'abc'\nformat(x)",
+            vec!["python.str", "python.format"],
+        ),
+        (
+            "x.py",
+            "def reduce[sum](items: list[sum]) -> sum: return items[0]\nsum(xs)",
+            vec!["python.list", "python.sum"],
+        ),
+        (
+            "x.py",
+            "class C[sum: int]:\n x: sum\nsum(xs)",
+            vec!["python.int", "python.sum"],
+        ),
+        (
+            "x.py",
+            "type A[sum] = list[sum]\nsum(xs)",
+            vec!["python.list", "python.sum"],
+        ),
+        (
+            "x.py",
+            "def f[* sum](args: tuple[*sum]): pass\nsum(xs)",
+            vec!["python.tuple", "python.sum"],
+        ),
+        (
+            "x.py",
+            "from statistics import mean as avg\ndef f[avg](v: avg) -> avg: return v\navg(xs)",
+            vec!["statistics.mean"],
+        ),
+        (
+            "x.go",
+            "package p\ntype Box[T any] struct { x T }\nfunc (b Box[bool]) Get() bool { return b.x }\nvar x bool\n",
+            vec!["go.any", "go.bool"],
+        ),
+        (
+            "x.go",
+            "package p\nfunc show[any interface{ String() string }](x any) string {return x.String()}\nvar x any\n",
+            vec!["go.string", "go.string", "go.any"],
+        ),
+        (
+            "x.go",
+            "package p\ntype Pair[len, cap any] struct { a len; b cap }\nvar n = len(xs)\n",
+            vec!["go.any", "go.len"],
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, code, false);
+        assert_eq!(
+            index
+                .links(path)
+                .filter_map(|l| reference(l.answer))
+                .collect::<Vec<_>>(),
+            expected,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn reference_statistics_member_writes_include_with_and_unpacking() {
+    for write in [
+        "with thing() as st.mean: pass",
+        "with thing() as (x, [st.mean, y]): pass",
+        "st.mean += other",
+        "[x for st.mean in xs]",
+    ] {
+        let code = format!(
+            "import statistics as st\nimport statistics as other\n{write}\nother.mean(xs)\nst.median(xs)"
+        );
+        let mut index = Index::default();
+        add(&mut index, "x.py", &code, false);
+        assert_eq!(
+            index
+                .links("x.py")
+                .filter_map(|l| reference(l.answer))
+                .collect::<Vec<_>>(),
+            ["statistics.median"],
+            "{code}"
+        );
+    }
+}

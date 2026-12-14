@@ -45,7 +45,13 @@ The two library entries require a direct absolute import, including
 `import statistics as stats` and `from statistics import median as middle`.
 A method like `table.sum()` has no built-in fallback. Competing or conditional
 imports, a potential local statistics module or package, or a visible write to
-the member can rule out a library link. The parser is conservative. For
+the member can rule out a library link. Writes include unpacking targets in
+a `with` statement. A dotted import like `import pkg.sub` can resolve
+`pkg.sub.total()` but leaves `pkg.total()` to the usual candidate search.
+
+Python type aliases and Python and Go type parameters can hide a catalog
+entry in their scope. An update like `total += 1` still counts as a use of
+the existing binding in Python. The parser is conservative. For
 example, a wildcard import or syntax error can suppress cards throughout a
 file, and an incomplete index suppresses references across that side.
 Dynamic imports, indirect mutations, runtime search paths, third-party

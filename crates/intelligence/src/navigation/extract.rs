@@ -349,6 +349,7 @@ impl Grammar {
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
         let mut binding_scopes = HashMap::new();
+        let mut shadows = Vec::new();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -491,7 +492,7 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
-                    site.reference_context(&mut n, &mut out);
+                    site.reference_context(&mut n, &mut out, &mut shadows);
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
                         && js_receivers.contains(token)
@@ -545,6 +546,7 @@ impl Grammar {
                     if !js_receivers.is_empty() {
                         out.check_javascript_writes(writes, source, deadline)?;
                     }
+                    suppress_shadowed_references(&mut out.names, shadows);
                     return Ok(out);
                 }
                 stack.pop();
@@ -557,6 +559,34 @@ type Pool<'s> = HashMap<&'s str, Name>;
 fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
     pool.entry(s).or_insert_with(|| s.into()).clone()
 }
+
+// These bindings rule out a catalog answer without establishing a jump.
+// Sweep in source order so nested scopes cost no extra space per occurrence.
+fn suppress_shadowed_references(
+    names: &mut [Occurrence],
+    mut shadows: Vec<(std::ops::Range<u32>, Name)>,
+) {
+    if shadows.is_empty() {
+        return;
+    }
+    shadows.sort_unstable_by_key(|(scope, _)| scope.start);
+    let mut pending = shadows.into_iter().peekable();
+    let mut ends = HashMap::<Name, u32>::new();
+    for n in names {
+        while let Some((scope, name)) = pending.next_if(|(scope, _)| scope.start <= n.byte) {
+            let end = ends.entry(name).or_default();
+            *end = (*end).max(scope.end);
+        }
+        if n.kind == OccurrenceKind::Reference
+            && ends
+                .get(n.receiver.as_ref().unwrap_or(&n.name))
+                .is_some_and(|end| n.byte < *end)
+        {
+            n.kind = OccurrenceKind::Other;
+        }
+    }
+}
+
 fn range(node: Node<'_>) -> std::ops::Range<u32> {
     node.start_byte() as u32..node.end_byte() as u32
 }
@@ -1876,9 +1906,31 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
     }
 
+    // A type parameter starts at its name or the stars of *Ts or **P.
+    // The bound in [T: int] remains an ordinary reference.
+    fn python_parameter_start(&self) -> usize {
+        self.ancestors
+            .last()
+            .filter(|e| e.node.kind() == "splat_type")
+            .map_or(self.node.start_byte(), |e| e.node.start_byte())
+    }
+
+    fn python_binding_scope(&self) -> std::ops::Range<u32> {
+        self.ancestors
+            .iter()
+            .rev()
+            .find(|e| matches!(e.node.kind(), "function_definition" | "class_definition"))
+            .map_or(0..u32::MAX, |e| scope_range(self.grammar, e.node))
+    }
+
     // Preserve normal navigation for unsupported binding forms. An
     // unresolved use of one of these names is not evidence of a built-in.
-    fn reference_context(&self, n: &mut Occurrence, symbols: &mut Symbols) {
+    fn reference_context(
+        &self,
+        n: &mut Occurrence,
+        symbols: &mut Symbols,
+        shadows: &mut Vec<(std::ops::Range<u32>, Name)>,
+    ) {
         use Grammar::*;
         let family = resolve::family(self.grammar);
         if !matches!(family, Python | Typescript | Rust | Go) {
@@ -1891,7 +1943,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             n.kind = OccurrenceKind::Other;
         }
         let mut field = self.field;
-        for edge in self.ancestors.iter().rev() {
+        for (i, edge) in self.ancestors.iter().enumerate().rev() {
             match (family, edge.node.kind(), field) {
                 // The import extractor deliberately understands only a subset
                 // of nested use lists, comments and multiline import clauses.
@@ -1907,8 +1959,59 @@ impl<'t, 's> Site<'_, 't, 's> {
                     n.kind = OccurrenceKind::Other;
                     break;
                 }
+                (Python, "augmented_assignment", "left")
+                    if self.ancestors[i + 1..].iter().all(|e| {
+                        matches!(e.node.kind(), "tuple_pattern" | "parenthesized_expression")
+                    }) =>
+                {
+                    // The update reads the existing binding and can replace it.
+                    shadows.push((self.python_binding_scope(), n.name.clone()));
+                    break;
+                }
+                (Python, "type_alias_statement", "left")
+                | (Python, "function_definition" | "class_definition", "type_parameters") => {
+                    let inner = &self.ancestors[i + 1..];
+                    if field == "left"
+                        && inner
+                            .first()
+                            .is_some_and(|e| e.node.start_byte() == self.node.start_byte())
+                    {
+                        shadows.push((self.python_binding_scope(), n.name.clone()));
+                    } else if let Some(list) =
+                        inner.iter().position(|e| e.node.kind() == "type_parameter")
+                        && let Some(param) = inner.get(list + 1)
+                        && param.node.start_byte() == self.python_parameter_start()
+                    {
+                        shadows.push((range(edge.node), n.name.clone()));
+                    }
+                    break;
+                }
+                (Go, "function_declaration" | "type_spec" | "type_alias", "type_parameters")
+                    if self.field == "name"
+                        && self
+                            .ancestors
+                            .last()
+                            .is_some_and(|e| e.node.kind() == "type_parameter_declaration") =>
+                {
+                    shadows.push((range(edge.node), n.name.clone()));
+                    break;
+                }
+                // Receiver type arguments declare the method's own parameters.
+                (Go, "method_declaration", "receiver")
+                    if self.ancestors[i + 1..]
+                        .iter()
+                        .any(|e| e.node.kind() == "type_arguments") =>
+                {
+                    shadows.push((range(edge.node), n.name.clone()));
+                    break;
+                }
                 // Another alias can write to the same module object.
-                (Python, "assignment" | "augmented_assignment" | "for_statement", "left")
+                (
+                    Python,
+                    "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause",
+                    "left",
+                )
+                | (Python, "as_pattern", "alias")
                     if self.field == "attribute" && matches!(&*n.name, "mean" | "median") =>
                 {
                     symbols.uncertain_names.insert(n.name.clone());

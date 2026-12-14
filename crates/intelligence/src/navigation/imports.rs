@@ -271,13 +271,9 @@ impl Symbols {
                         let value =
                             |key| item.child_by_field_name(key).map(|v| &src[v.byte_range()]);
                         let name = value("name").unwrap_or(&src[item.byte_range()]);
-                        let alias = value("alias").unwrap_or_else(|| {
-                            if module.is_none() {
-                                name.split('.').next().unwrap()
-                            } else {
-                                name
-                            }
-                        });
+                        // Keep the full receiver for pkg.sub.total().
+                        // Only the first component binds a local name.
+                        let alias = value("alias").unwrap_or(name);
                         if let Some(m) = module {
                             add(m, name, alias)
                         } else {

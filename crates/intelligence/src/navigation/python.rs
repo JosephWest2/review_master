@@ -30,6 +30,11 @@ pub(super) struct ClassLookup {
     maybe_deleted: u32,
 }
 
+pub(super) fn binding(name: &str) -> &str {
+    name.split_once('.')
+        .map_or(name, |(root, _)| root.trim_end())
+}
+
 impl File {
     pub(super) fn class_lookup(&self, n: &Occurrence, name: &str) -> ClassLookup {
         let mut lookup = ClassLookup::default();
@@ -37,12 +42,12 @@ impl File {
             return lookup;
         }
         let here = |class: ClassBinding| class.depth == n.python_class;
-        lookup.local =
-            self.named(name)
-                .any(|d| d.class.is_some_and(here) && d.scope.contains(&n.byte))
-                || self.symbols.imports.iter().any(|i| {
-                    i.alias == name && i.class.is_some_and(here) && i.scope.contains(&n.byte)
-                });
+        lookup.local = self
+            .named(name)
+            .any(|d| d.class.is_some_and(here) && d.scope.contains(&n.byte))
+            || self.symbols.imports.iter().any(|i| {
+                binding(&i.alias) == name && i.class.is_some_and(here) && i.scope.contains(&n.byte)
+            });
         for deletion in self.symbols.class_deletions.get(name).into_iter().flatten() {
             if !here(deletion.class) || !deletion.scope.contains(&n.byte) {
                 continue;
@@ -70,11 +75,12 @@ impl ClassLookup {
         receiver: &'a str,
         bound: Option<&Definition>,
     ) -> Option<impl Iterator<Item = (&'a File, &'a Import)>> {
+        let root = binding(receiver);
         let imports = f
             .symbols
             .imports
             .iter()
-            .filter(move |i| i.alias == receiver && self.import_visible(i, n));
+            .filter(move |i| binding(&i.alias) == root && self.import_visible(i, n));
         let inner = imports.clone().min_by_key(|i| i.scope.len())?;
         if bound.is_some_and(|d| d.scope.len() <= inner.scope.len()) {
             return None;
@@ -86,7 +92,12 @@ impl ClassLookup {
         {
             return None;
         }
-        Some(imports.map(move |i| (f, i)))
+        // A dotted import provides no proof about other package members.
+        Some(
+            imports
+                .filter(move |i| i.alias == receiver)
+                .map(move |i| (f, i)),
+        )
     }
 
     pub(super) fn import_visible(&self, i: &Import, n: &Occurrence) -> bool {

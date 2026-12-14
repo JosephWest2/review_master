@@ -397,9 +397,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             {
                 Field
             }
-            ("assignment" | "augmented_assignment", "left") | ("named_expression", "name")
-                if g == Grammar::Python =>
-            {
+            ("assignment", "left") | ("named_expression", "name") if g == Grammar::Python => {
                 Variable
             }
             ("splat_pattern" | "as_pattern", "")

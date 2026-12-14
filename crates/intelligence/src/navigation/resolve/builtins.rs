@@ -36,10 +36,12 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     // glob or ambiguous binding). They still preclude a built-in.
     if symbols.uncertain_bindings
         || symbols.uncertain_names.contains(&n.name)
-        || symbols
-            .imports
-            .iter()
-            .any(|i| i.visible_at(n) && (i.alias == *n.name || i.alias == "*"))
+        || symbols.imports.iter().any(|i| {
+            i.visible_at(n)
+                && (i.alias == *n.name
+                    || i.alias == "*"
+                    || symbols.grammar == Grammar::Python && python::binding(&i.alias) == &*n.name)
+        })
         || f.named(&n.name)
             .any(|d| !d.js_member && d.scope.contains(&n.byte) && d.class.is_none())
     {
@@ -68,7 +70,11 @@ impl Index {
         if f.symbols.uncertain_names.contains(name)
             || f.symbols.uncertain_names.contains(i.alias.as_str())
             || f.symbols.imports.iter().any(|other| {
-                !std::ptr::eq(other, i) && other.alias == i.alias && other.scope == i.scope
+                // A submodule implies a package, even under another alias.
+                other.module.starts_with("statistics.")
+                    || !std::ptr::eq(other, i)
+                        && python::binding(&other.alias) == i.alias
+                        && other.scope == i.scope
             })
         {
             return None;

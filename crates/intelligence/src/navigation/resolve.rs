@@ -204,9 +204,14 @@ impl Index {
                 } else {
                     receiver.trim_start_matches('$')
                 };
-                let class = f.class_lookup(n, receiver);
+                let binding = if g == Python {
+                    python::binding(receiver)
+                } else {
+                    receiver
+                };
+                let class = f.class_lookup(n, binding);
                 let bound = f
-                    .named(receiver)
+                    .named(binding)
                     .filter(|d| {
                         d.visible_at(n)
                             && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
@@ -373,12 +378,9 @@ impl Index {
         // is unknown. A conditional class binding may still fall back to
         // a module definition or import.
         if matches!(g, Rust | Python) {
-            let imports = f.symbols.imports.iter().filter(|i| {
-                i.alias == name
-                    && match g {
-                        Rust => i.local && i.visible_at(n),
-                        _ => class.import_visible(i, n),
-                    }
+            let imports = f.symbols.imports.iter().filter(|i| match g {
+                Rust => i.alias == name && i.local && i.visible_at(n),
+                _ => python::binding(&i.alias) == name && class.import_visible(i, n),
             });
             if let Some(inner) = imports.clone().min_by_key(|i| i.scope.len())
                 && (inner.scope.len() < depth
