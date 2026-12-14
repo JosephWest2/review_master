@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
-import type { Comparison, Target } from "./api";
+import type { Comparison, Interval, Side, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
 
@@ -23,6 +23,7 @@ export interface LocationList {
   status?: string;
   badge?: string;
   origin?: () => Place | undefined;
+  source?: { path: string; side: Side; line: number; columns: Interval };
   more?: () => void;
   by?: string;
   tour?: boolean;

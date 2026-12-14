@@ -33,7 +33,18 @@ function LocationPanel(props: {
     const viewer = props.viewer();
     const target = viewer?.target();
     const area = panel.parentElement?.getBoundingClientRect();
-    const line = viewer && target && viewer.rect(target.row);
+    // The point lookup can finish before the file's links. Use its full
+    // source range on opening, then the visited destination when stepping.
+    const from = l.index() < 0 ? l.list()?.source : undefined;
+    const columns =
+      from &&
+      target &&
+      from.path === target.path &&
+      from.side === target.side &&
+      from.line === target.cell.line
+        ? from.columns
+        : undefined;
+    const line = viewer && target && viewer.rect(target.row, columns);
     const above = line && area ? line.top - area.top : 0;
     const below = line && area ? area.bottom - line.bottom : 0;
     panel.classList.toggle("above", above > below);

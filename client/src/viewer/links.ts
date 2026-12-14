@@ -43,6 +43,7 @@ export type Answer =
   | { kind: "none" | "name_only" };
 export interface Lookup {
   answer: Answer;
+  columns?: Interval | null;
   pending: boolean;
   incomplete: boolean;
 }

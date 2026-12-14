@@ -100,12 +100,6 @@ export function followCode(
     const { link, column, incomplete, complete, pending } =
       v.rows.links.name(point);
     const origin = originFor(column);
-    const name = link
-      ? cell.text.slice(
-          units(cell.text, link.columns[0]),
-          units(cell.text, link.columns[1] + 1),
-        )
-      : "";
     const uses = action === "references";
     const controller = new AbortController();
     task = controller;
@@ -144,6 +138,13 @@ export function followCode(
       }
       if (signal.aborted) return;
       setMessage("");
+      const columns = result.columns ?? link?.columns;
+      const name = columns
+        ? cell.text.slice(
+            units(cell.text, columns[0]),
+            units(cell.text, columns[1] + 1),
+          )
+        : "";
       const answer = result.answer;
       if (answer.kind === "jump") {
         const found = location(answer.target, side, answer.badge, name);
@@ -167,6 +168,7 @@ export function followCode(
         let list: LocationList = {
           snapshot: at,
           origin,
+          source: columns && { path, side, line: cell.line, columns },
           title: [uses ? "Where used" : "Definitions", name, side]
             .filter(Boolean)
             .join(" · "),

@@ -1,4 +1,4 @@
-import type { Side } from "../api";
+import type { Interval, Side } from "../api";
 import type { Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
@@ -106,14 +106,14 @@ export function renderCode(
     column,
     lastColumn: restored.lastColumn,
   };
-  function destinationBounds() {
+  function destinationBounds(columns?: Interval) {
     const line = lines.get(active);
     const cell = rows.data.get(active)?.[side];
     if (!line || !cell) return;
     // A selected name wins even if the pointer has moved to a different
     // visual line of this row. Use the same choice as the lookup.
     const point = selection && target();
-    let span = point && rows.links.name(point).selected;
+    let span = columns ?? (point && rows.links.name(point).selected);
     if (
       !span &&
       pinned &&
@@ -138,10 +138,10 @@ export function renderCode(
       span[1] + 1,
     )?.getBoundingClientRect();
   }
-  function rect(row: number) {
+  function rect(row: number, columns?: Interval) {
     // A followed name can be several visual lines into a wrapped row.
     if (row === active && wrap) {
-      const ink = destinationBounds();
+      const ink = destinationBounds(columns);
       if (ink?.height) return ink;
     }
     const box = host.getBoundingClientRect();

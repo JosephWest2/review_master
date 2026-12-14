@@ -177,9 +177,11 @@ without a comparison is an error.
 
 - `action:"links"` returns the side object above. Omit line and column. Optional
   `offset` starts at zero.
-- `action:"definition"` returns `{pending,incomplete,answer}` for any positive
-  source line and column inside the name. Use it for a name-only list or a
-  missing answer. A position between names gives `none`.
+- `action:"definition"` returns `{pending,incomplete,columns,answer}` for a
+  positive source line and column. Use it for a name-only list or a missing
+  answer. The inclusive scalar `columns` cover the queried name, so a floating
+  list can leave all its wrapped lines visible even before the file's links
+  arrive. A position between names gives `none` and null `columns`.
 - `action:"references"` takes the same point and returns the same envelope with
   syntactic uses, changed files first. When truncated, increase `offset` by the
   number received to page through uses. Reset paging when indexing finishes.

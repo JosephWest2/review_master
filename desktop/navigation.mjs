@@ -48,6 +48,14 @@ export function codeFixture(root, env, rvw) {
   );
   for (const n of [1, 2]) {
     file(
+      "wrapped.ts",
+      [
+        "let obj: any;",
+        ...Array(4).fill("// space"),
+        ...Array(35).fill(`obj.runQuery$withSignature(${n});`),
+      ].join("\n"),
+    );
+    file(
       "unresolved.ts",
       [
         "function runTask(api: any) {",
@@ -935,6 +943,9 @@ async function visibleDestinations(page, review) {
     await visible(17);
     // Keyboard movement can highlight a name with no hover information.
     await openFile(1280, 840, true, "unresolved.ts");
+    // Right steps through parsed names once the file's links have arrived.
+    // Before that, it can also stop at words inside the quoted string.
+    await point(page, "function runTask", "api");
     await press("Home");
     for (let i = 0; i < 16; i++) await press("ArrowDown");
     for (let i = 0; i < 5; i++) await press("ArrowRight");
@@ -989,6 +1000,44 @@ async function visibleDestinations(page, review) {
           box,
         ),
         "the list clipped the pointed name before links arrived",
+      );
+      // The name crosses a visual line at a word boundary. Hold the
+      // file's links back while the individual lookup completes.
+      heldPath = "wrapped.ts";
+      await openFile(520, 385, true, heldPath);
+      const pieces = await file
+        .locator('.row[data-row="5"] [data-side="head"] .source')
+        .evaluate((node) => {
+          const name = "runQuery$withSignature";
+          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+            const start = t.data.indexOf(name);
+            if (start < 0) continue;
+            const range = document.createRange();
+            range.setStart(t, start);
+            range.setEnd(t, start + name.length);
+            return [...range.getClientRects()].map((r) => r.toJSON());
+          }
+          throw Error("Missing wrapped method");
+        });
+      assert.ok(pieces.length > 1);
+      await page.mouse.move(pieces[0].left + 24, pieces[0].top + 6);
+      await press("w");
+      await results.locator("button").first().waitFor();
+      assert.ok(
+        await file.evaluate(
+          (code, pieces) =>
+            !CSS.highlights.has("follow") &&
+            pieces.every(({ left, right, top, bottom }) =>
+              [left + 1, right - 1].every((x) =>
+                [top + 1, bottom - 1].every(
+                  (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
+                ),
+              ),
+            ),
+          pieces,
+        ),
+        "the result list covered part of a wrapped identifier",
       );
       heldPath = "calls.ts";
       await open(1280, 840, true, "reader.ts");
