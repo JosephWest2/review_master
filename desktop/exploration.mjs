@@ -73,7 +73,19 @@ async function branchMenus(page, repo, env) {
       }),
     );
   }
+  // None reappears above the checked branch. The branch fits, but the
+  // two rows together are taller than this list.
+  await last.evaluate((el) => {
+    el.parentElement.style.maxHeight = `${el.offsetHeight + 5}px`;
+  });
   await field.fill("");
+  assert.ok(
+    await last.evaluate((el) => {
+      const box = el.parentElement.getBoundingClientRect();
+      const row = el.getBoundingClientRect();
+      return row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+    }),
+  );
   await list.getByTitle("None", { exact: true }).click();
   await compare.filter({ hasText: "None" }).waitFor();
   const viewport = page.viewportSize();
@@ -413,5 +425,71 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
     await source("old column").waitFor();
   }
   agent("withdraw", { review_id: tagged.review_id });
+
+  // The checked tag matches the filter. Git resolves the typed spelling
+  // to a different commit on the branch.
+  git("tag", "release", "HEAD~1");
+  git("branch", "Release", "HEAD");
+  // Keep exact spelling on case-insensitive filesystems as well.
+  git("pack-refs", "--all");
+  git("branch", "a-switch-new", "HEAD");
+  const changing = agent("submit", {
+    repo,
+    head: "release",
+    title: "Release branches",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  await page.goto(changing.url);
+  await source("old column").waitFor();
+  await button("At").click();
+  await picker.fill("Release");
+  await page.locator('.picker [title="refs/heads/Release"]').waitFor();
+  await picker.press("Enter");
+  await source("new value").waitFor();
+  await confirmSelection(page, "At", "refs/heads/Release");
+
+  // Deliver the first menu's refs after choosing a newly created branch
+  // in the second menu. The older list has only the partial match.
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  await page.route(
+    "**/owner/refs",
+    async (route) => {
+      try {
+        const response = await route.fetch();
+        captured.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      } finally {
+        finished.resolve();
+      }
+    },
+    { times: 1 },
+  );
+  try {
+    await button("At").click();
+    await captured.promise;
+    git("branch", "switch-new", "HEAD~1");
+    await button("Compare with").click();
+    await picker.fill("switch-new");
+    await page.locator('.picker [title="refs/heads/switch-new"]').waitFor();
+    await picker.press("ArrowDown");
+    assert.equal(
+      await page.locator(".picker .chosen").getAttribute("title"),
+      "refs/heads/switch-new",
+    );
+  } finally {
+    release.resolve();
+  }
+  await finished.promise;
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  await picker.press("Enter");
+  await source("old column").waitFor();
+  await confirmSelection(page, "Compare with", "refs/heads/switch-new");
+  agent("withdraw", { review_id: changing.review_id });
   assert.deepEqual(errors, []);
 }

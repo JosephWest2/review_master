@@ -3,6 +3,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   Show,
 } from "solid-js";
@@ -90,7 +91,7 @@ export function Selectors(props: {
     return current === undefined ? 0 : Math.max(0, choices().indexOf(current));
   });
   createEffect(() => {
-    if (!picker()) return;
+    if (!picker() || !choices().length) return;
     list.children[index()]?.scrollIntoView({ block: "nearest" });
   });
   function open(side: "at" | "compare", target: HTMLElement) {
@@ -106,11 +107,23 @@ export function Selectors(props: {
     setRefs([]);
     setError("");
     setPicker(side);
-    request<string[]>("refs", props.snapshot)
-      .then(setRefs)
-      .catch((e) => setError(e.message));
   }
   props.bind(() => open("compare", button));
+  createEffect(
+    on(picker, (side) => {
+      if (!side) return;
+      // Refs belong to this opening, even if the next menu uses the same snapshot.
+      const stop = new AbortController();
+      request<string[]>("refs", props.snapshot, stop.signal)
+        .then((names) => {
+          if (!stop.signal.aborted) setRefs(names);
+        })
+        .catch((e) => {
+          if (!stop.signal.aborted) setError(e.message);
+        });
+      onCleanup(() => stop.abort());
+    }),
+  );
   createEffect(() => {
     if (!picker()) return;
     const outside = (event: PointerEvent) => {
@@ -135,18 +148,19 @@ export function Selectors(props: {
     const name = choices()[index()];
     const typed = text().trim();
     if (typed && cursor() === undefined) {
-      // An exact ref label can mask an object id or another ref. Let Git
-      // resolve the input unless the reader confirmed the checked row.
-      if (name === undefined || objectId.test(typed)) return choose(typed);
-      const shown = label(name);
-      if (shown.toLowerCase() !== typed.toLowerCase()) return choose(typed);
-      if (
-        shown === typed &&
-        typeof name === "string" &&
-        name.startsWith("refs/") &&
-        name !== selected()
-      )
+      // Filtering ignores case. Git can resolve two different names that way.
+      // Only the picker's own labels allow a case-insensitive confirmation.
+      if (name === undefined) return choose(typed);
+      if (typeof name === "string" && name !== "WORKTREE") {
+        if (
+          name !== selected() ||
+          label(name) !== typed ||
+          objectId.test(typed)
+        )
+          return choose(typed);
+      } else if (label(name).toLowerCase() !== typed.toLowerCase()) {
         return choose(typed);
+      }
     }
     if (name !== undefined) choose(name);
   }
@@ -189,9 +203,9 @@ export function Selectors(props: {
             ref={(el) => queueMicrotask(() => el.focus())}
             value={text()}
             onInput={(e) => {
+              list.scrollTop = 0;
               setText(e.currentTarget.value);
               setCursor();
-              list.scrollTop = 0;
             }}
             onKeyDown={(e) => {
               if (e.isComposing) return;
