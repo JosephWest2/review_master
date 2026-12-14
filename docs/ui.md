@@ -309,6 +309,8 @@ the command palette and can be given keys:
 The review client opens each review with `viewer.default_layout` from the settings
 registry (unified by default). Changes to split and changes-only apply as you move between
 files in that review. `y` toggles wrapping and the browser remembers that preference.
+If every line fits, switching wrapping on or off keeps the text and line numbers in place,
+even when the first visible line is partly scrolled out of view.
 Whitespace and folding are future commands.
 
 The source is a virtual list. Focus stays on the list as the active row changes, and rows

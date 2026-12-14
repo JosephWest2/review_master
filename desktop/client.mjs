@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { latePage } from "./scroll.mjs";
+import { latePage, stableWrap } from "./scroll.mjs";
 
 // A real paired Chromium page, the packaged binary and an isolated repository.
 // The desktop test owns the disposable home and tears down the daemon.
@@ -623,6 +623,7 @@ Count all three.`,
   page.off("request", record);
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await latePage(page, { repo, put, agent });
+  await stableWrap(page, { repo, base, head, agent });
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });

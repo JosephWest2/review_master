@@ -104,3 +104,65 @@ export async function latePage(page, { repo, put, agent }) {
   assert.ok(previous > 480 && previous < 11000 - 128);
   await jump(previous);
 }
+
+// Compare actual glyph positions, including both sides of a split and both
+// gutters of a unified diff. Even subpixel errors accumulate down the page.
+export async function stableWrap(page, { repo, base, head, agent }) {
+  const code = page.locator(".code");
+  const button = page.getByRole("button", { name: "Wrap lines", exact: true });
+  const positions = () =>
+    code.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const range = document.createRange();
+      const visible = [];
+      for (const cell of el.querySelectorAll(".number, .source")) {
+        if (!cell.textContent) continue;
+        range.selectNodeContents(cell);
+        const rect = range.getBoundingClientRect();
+        if (rect.bottom > box.top && rect.top < box.bottom)
+          visible.push([cell.textContent, rect.top]);
+      }
+      return { scroll: el.scrollTop, visible };
+    });
+
+  for (const layout of ["snapshot", "unified", "split"]) {
+    const review = agent("submit", {
+      repo,
+      head,
+      base: layout === "snapshot" ? undefined : base,
+      mode: "non_blocking",
+      items: [{ path: "src/compare.txt" }],
+    });
+    await page.goto(review.url);
+    await page.locator(".code:not(.wrap) #row-0").waitFor();
+    if (layout === "split") {
+      await page.keyboard.press("s");
+      await page.locator(".code.split #row-0").waitFor();
+      await page.evaluate(() => {
+        document.documentElement.style.zoom = "125%";
+      });
+    }
+    const line = await code.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+    assert.ok(!Number.isInteger(line));
+    const last = await code.evaluate((el) => Number(el.querySelector(".row").ariaSetSize) - 1);
+    for (const row of [0, 55, last]) {
+      await code.evaluate(
+        (el, y) => {
+          el.scrollTop = y;
+        },
+        row ? row * line + 7 : 0,
+      );
+      await code.locator(`#row-${row}`).waitFor();
+      const before = await positions();
+      assert.ok(before.visible.length > 20);
+      for (const click of [true, false]) {
+        for (const wrap of [true, false]) {
+          if (click) await button.click();
+          else await page.keyboard.press("y");
+          await page.locator(`.code${wrap ? ".wrap" : ":not(.wrap)"} #row-${row}`).waitFor();
+          assert.deepEqual(await positions(), before, `${layout} row ${row}, wrap ${wrap}`);
+        }
+      }
+    }
+  }
+}

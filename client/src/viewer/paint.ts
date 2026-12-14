@@ -107,13 +107,19 @@ export class Heights {
     if (wrap) this.tree = new Float64Array(count + 1);
   }
   top(n: number) {
-    let value = n * this.line;
+    return n * this.line + this.extra(n);
+  }
+  private extra(n: number) {
+    let value = 0;
     if (this.tree) for (let i = n; i > 0; i -= i & -i) value += this.tree[i];
     return value;
   }
   measure(i: number, height: number) {
     if (!this.tree) return;
-    const delta = height - (this.top(i + 1) - this.top(i));
+    // offsetHeight rounds to whole pixels. Keep the exact fractional pitch
+    // for one line and use the measured height once a second line fits.
+    const extra = height < 1.5 * this.line ? 0 : height - this.line;
+    const delta = extra - (this.extra(i + 1) - this.extra(i));
     if (delta)
       for (let j = i + 1; j <= this.count; j += j & -j) this.tree[j] += delta;
   }
