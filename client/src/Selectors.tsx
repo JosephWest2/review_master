@@ -10,11 +10,12 @@ import { type Comparison, type Revision, request } from "./api";
 import { Icon } from "./Icon";
 
 type Choice = string | number | null;
-function label(name?: Choice) {
+const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+function label(name?: Choice, shorten = true) {
   if (typeof name === "number") return `Revision ${name}`;
   if (name === "WORKTREE") return "Working tree";
   if (!name) return "None";
-  return /^[0-9a-f]{40,}$/.test(name)
+  return shorten && objectId.test(name)
     ? name.slice(0, 8)
     : name.replace(/^refs\/(heads|tags)\//, "");
 }
@@ -33,7 +34,7 @@ export function Selectors(props: {
   const [text, setText] = createSignal("");
   const [refs, setRefs] = createSignal<string[]>([]);
   const [error, setError] = createSignal("");
-  const [cursor, setCursor] = createSignal<number>();
+  const [cursor, setCursor] = createSignal<Choice>();
   const [left, setLeft] = createSignal(0),
     [top, setTop] = createSignal(0);
   let button!: HTMLButtonElement;
@@ -45,27 +46,27 @@ export function Selectors(props: {
       : label(requested);
   };
   const selected = createMemo<Choice | undefined>(() => {
-    if (picker() === "compare" && props.snapshot.base_revision)
-      return props.snapshot.base_revision;
-    const requested =
-      picker() === "at" ? props.payload.head.requested : props.base;
-    if (!requested) return null;
-    if (requested === "WORKTREE") {
-      return picker() === "at" && !props.payload.head.live
-        ? undefined
-        : requested;
+    // The current refs may differ from those at capture. Older snapshots
+    // and expressions without a corresponding ref retain their literal name.
+    if (picker() === "compare") {
+      if (!props.base) return null;
+      return (
+        props.snapshot.base_revision ??
+        props.payload.base?.requested_ref ??
+        props.base
+      );
     }
-    if (refs().includes(requested)) return requested;
-    // A short ref names the tag when a local branch has the same name.
-    for (const prefix of ["refs/", "refs/tags/", "refs/heads/"]) {
-      if (refs().includes(prefix + requested)) return prefix + requested;
+    if (picker() === "at") {
+      const { requested, requested_ref, live } = props.payload.head;
+      if (requested !== "WORKTREE" || live) return requested_ref ?? requested;
     }
   });
   const choices = createMemo<Choice[]>(() => {
     const query = text().trim().toLowerCase();
     const active = selected();
     const compare = picker() === "compare";
-    const matches = (name: Choice) => label(name).toLowerCase().includes(query);
+    const matches = (name: Choice) =>
+      label(name, false).toLowerCase().includes(query);
     const options: Choice[] = [];
     if (compare && matches(null)) options.push(null);
     // Keep a matching selection visible even beyond the branch result limit.
@@ -84,11 +85,9 @@ export function Selectors(props: {
     return options;
   });
   const index = createMemo(() => {
-    const current = selected();
-    return (
-      cursor() ??
-      (current === undefined ? 0 : Math.max(0, choices().indexOf(current)))
-    );
+    // Refs can arrive between keystrokes and move earlier revisions down.
+    const current = cursor() === undefined ? selected() : cursor();
+    return current === undefined ? 0 : Math.max(0, choices().indexOf(current));
   });
   createEffect(() => {
     if (!picker()) return;
@@ -126,9 +125,30 @@ export function Selectors(props: {
   });
   function choose(name: Choice) {
     const side = picker();
+    const same = name === selected();
     setPicker();
+    if (same) return props.focus();
     if (typeof name === "number") return props.revision(name);
     props.choose(side === "at" ? { at: name ?? undefined } : { compare: name });
+  }
+  function confirm() {
+    const name = choices()[index()];
+    const typed = text().trim();
+    if (typed && cursor() === undefined) {
+      // An exact ref label can mask an object id or another ref. Let Git
+      // resolve the input unless the reader confirmed the checked row.
+      if (name === undefined || objectId.test(typed)) return choose(typed);
+      const shown = label(name);
+      if (shown.toLowerCase() !== typed.toLowerCase()) return choose(typed);
+      if (
+        shown === typed &&
+        typeof name === "string" &&
+        name.startsWith("refs/") &&
+        name !== selected()
+      )
+        return choose(typed);
+    }
+    if (name !== undefined) choose(name);
   }
   return (
     <Show when={props.git} fallback={<span>Working tree</span>}>
@@ -179,25 +199,11 @@ export function Selectors(props: {
                 setPicker();
                 props.focus();
               } else if (e.key === "Enter") {
-                const name = choices()[index()];
-                if (
-                  text().trim() &&
-                  (name === undefined ||
-                    (cursor() === undefined &&
-                      label(name).toLowerCase() !==
-                        text().trim().toLowerCase()))
-                )
-                  choose(text().trim());
-                else if (name !== undefined) choose(name);
+                confirm();
               } else if (["ArrowUp", "ArrowDown"].includes(e.key)) {
+                const next = index() + (e.key === "ArrowUp" ? -1 : 1);
                 setCursor(
-                  Math.max(
-                    0,
-                    Math.min(
-                      choices().length - 1,
-                      index() + (e.key === "ArrowUp" ? -1 : 1),
-                    ),
-                  ),
+                  choices()[Math.max(0, Math.min(choices().length - 1, next))],
                 );
               } else return;
               e.preventDefault();

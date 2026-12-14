@@ -114,7 +114,8 @@ view, so that the reading list, the check-offs and the response all refer to the
 
 A revision names a **head** and, almost always, a **base**. The agent can name a branch, a tag,
 `HEAD~20` or a commit id. The daemon resolves both to commit ids when the review is submitted and
-uses those ids from then on, so the review does not move if a branch moves.
+uses those ids from then on, so the review does not move if a branch moves. For a short branch
+or tag name it also records which ref Git chose, so the picker can still identify it later.
 
 There are two ways to compare:
 

@@ -101,6 +101,7 @@ export interface Inbox {
 interface Snapshot {
   live?: boolean;
   requested: string;
+  requested_ref?: string;
   commit: string | null;
   tree: string | null;
   untracked?: string[];

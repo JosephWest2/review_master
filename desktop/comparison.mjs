@@ -43,6 +43,25 @@ export async function reviewComparison(page, repo, agent, path) {
   assert.ok(await source("live edit").isVisible(), await page.locator(".code").textContent());
   assert.equal(await source("third snapshot").count(), 0);
   assert.equal((await button("At").textContent()).trim(), "Working tree");
+  // The refs will insert branches between Working tree and Revision 2.
+  const release = Promise.withResolvers();
+  await page.route("**/owner/refs", (route) => release.promise.then(() => route.continue()), {
+    times: 1,
+  });
+  try {
+    await button("Compare with").click();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    assert.match(await selected.textContent(), /Revision 2/);
+  } finally {
+    release.resolve();
+  }
+  await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  assert.match(await selected.textContent(), /Revision 2/);
+  await page.keyboard.press("Enter");
+  await source("second snapshot").waitFor();
+  await compare("Revision 1");
+  await source("first snapshot").waitFor();
   await button("Previous revision").click();
   await source("second snapshot").waitFor();
   assert.ok(await source("live edit").isVisible());

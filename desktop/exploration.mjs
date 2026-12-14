@@ -4,6 +4,17 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 
+async function confirmSelection(page, side, expected) {
+  await page.getByRole("button", { name: side, exact: true }).click();
+  await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  const selected = page.locator(".picker .chosen");
+  assert.equal(await selected.getAttribute("title"), expected);
+  assert.match(await selected.textContent(), /●/);
+  await page.keyboard.press("Enter");
+  await page.locator(".picker").waitFor({ state: "hidden" });
+  assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
+}
+
 async function branchMenus(page, repo, env) {
   const prefix = "topic/" + "long-name-".repeat(7);
   const refs = Array.from({ length: 16 }, (_, i) => `create refs/heads/${prefix}${i} HEAD\n`);
@@ -105,6 +116,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await picker.fill("HEAD~1");
   await picker.press("Enter");
   await source("old column").waitFor();
+  await confirmSelection(page, "Compare with", "HEAD~1");
   const post = async (text, body) => {
     await source(text).hover();
     await press("c");
@@ -344,13 +356,32 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await picker.press("Enter");
   await source("new value").waitFor({ state: "hidden" });
   await source("old column").waitFor();
+  await confirmSelection(page, "At", "HEAD~1");
   await reviewComparison(page, repo, agent, path);
-  // An unqualified Git ref picks the tag before a same-named branch.
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+  const base = git("rev-parse", "HEAD~1");
+  git("branch", "shared");
+  const original = agent("submit", {
+    repo,
+    head: "shared",
+    base,
+    title: "Read branch before tag",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
   execFileSync("git", ["update-ref", "--stdin"], {
     cwd: repo,
     env,
-    input: "create refs/heads/shared HEAD\ncreate refs/tags/shared HEAD~1\n",
+    input: `create refs/tags/shared HEAD~1\ncreate refs/tags/${base} HEAD\n`,
   });
+  await page.goto(original.url);
+  await source("new value").waitFor();
+  await confirmSelection(page, "At", "refs/heads/shared");
+  await confirmSelection(page, "Compare with", base);
+  assert.equal(await button("Submitted").count(), 0);
+  agent("withdraw", { review_id: original.review_id });
+
+  // A new submission now resolves the same shorthand to the tag.
   const tagged = agent("submit", {
     repo,
     head: "shared",
@@ -360,12 +391,27 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   });
   await page.goto(tagged.url);
   await source("old column").waitFor();
+  await confirmSelection(page, "At", "refs/tags/shared");
   await button("At").click();
-  const pickedTag = page.locator('.picker [title="refs/tags/shared"]');
-  await pickedTag.waitFor();
-  assert.match(await pickedTag.textContent(), /●/);
-  assert.ok(await pickedTag.evaluate((el) => el.matches(".chosen")));
-  await picker.press("Escape");
+  await page.locator('.picker [title="refs/heads/shared"]').click();
+  await source("new value").waitFor();
+  await confirmSelection(page, "At", "refs/heads/shared");
+  // Pressing Enter on plain text uses Git's resolution even when another
+  // ref with the same label has already arrived.
+  for (const [input, expected] of [
+    ["shared", "refs/tags/shared"],
+    [base, base],
+  ]) {
+    await button("Compare with").click();
+    await page.locator('.picker [title="refs/heads/main"]').waitFor();
+    await picker.fill(input);
+    await picker.press("Enter");
+    await button("Compare with")
+      .filter({ hasText: input.slice(0, 8) })
+      .waitFor();
+    await confirmSelection(page, "Compare with", expected);
+    await source("old column").waitFor();
+  }
   agent("withdraw", { review_id: tagged.review_id });
   assert.deepEqual(errors, []);
 }
