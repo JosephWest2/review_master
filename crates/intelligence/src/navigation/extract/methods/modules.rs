@@ -64,21 +64,12 @@ impl<'s> Modules<'s> {
     pub(super) fn imports<'a>(&self, symbols: &'a Symbols) -> HashMap<&'a str, (u16, bool)> {
         let mut imports = HashMap::new();
         let mut seen = HashSet::new();
-        let mut aliases = HashMap::new();
         for (slot, i) in symbols.imports.iter().enumerate() {
             if !seen.insert(&i.alias) {
                 imports.remove(i.alias.as_str());
                 continue;
             }
-            if let Some(previous) = aliases.insert((&i.module, &i.name), i.alias.as_str()) {
-                // A write through either alias could replace the method.
-                imports.remove(previous);
-                continue;
-            }
             if !i.commonjs
-                && (i.module.starts_with("./") || i.module.starts_with("../"))
-                && !matches!(i.module.rsplit('/').next(), Some("" | "." | ".."))
-                && !i.module.contains(['\\', '?', '#'])
                 && let Some(Some(spec)) = self.specifiers.get(i.alias.as_str())
                 && i.byte == spec.statement
                 && i.name == spec.name
@@ -86,6 +77,21 @@ impl<'s> Modules<'s> {
                 imports.insert(i.alias.as_str(), (slot as u16, spec.type_only));
             }
         }
+        // Comments and unusual spacing can hide a named specifier from
+        // the text-based import list. Its alias could still write the class.
+        let missing: HashSet<_> = self
+            .specifiers
+            .iter()
+            .filter(|(alias, _)| !imports.contains_key(*alias))
+            .filter_map(|(_, spec)| Some(spec.as_ref()?.name.trim_matches(['\'', '"'])))
+            .collect();
+        imports.retain(|_, (slot, _)| {
+            let i = &symbols.imports[*slot as usize];
+            !missing.contains(i.name.as_str())
+                && (i.module.starts_with("./") || i.module.starts_with("../"))
+                && !matches!(i.module.rsplit('/').next(), Some("" | "." | ".."))
+                && !i.module.contains(['\\', '?', '#'])
+        });
         for &pos in &self.prototype_writes {
             imports.remove(symbols.names[pos].name.as_ref());
         }
@@ -135,7 +141,60 @@ impl<'s> Modules<'s> {
     }
 }
 
+const IMPLICIT: &[&str] = &[".js", ".jsx", ".ts", ".tsx"];
+const SUFFIXES: &[&str] = &[
+    ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".d.ts", ".d.mts", ".d.cts",
+];
+
+// A JavaScript specifier can also name a TypeScript source at build time.
+// An explicit import still needs the exact file for a jump.
+fn source_alternatives(path: &str) -> (&str, &'static [&'static str]) {
+    match path.rsplit_once('.') {
+        Some((stem, "js" | "jsx")) => (stem, &[".ts", ".tsx", ".d.ts"]),
+        Some((stem, "mjs")) => (stem, &[".mts", ".d.mts"]),
+        Some((stem, "cjs")) => (stem, &[".cts", ".d.cts"]),
+        Some((_, ext)) if !ext.contains('/') => (path, &[]),
+        _ => (path, IMPLICIT),
+    }
+}
+
 impl Index {
+    // A write through either alias can replace the method. Compare possible
+    // file and export identities once the caller has a directory, before
+    // excluding any aliases that already have writes of their own.
+    pub(in crate::navigation) fn record_js_aliases(
+        &mut self,
+        id: usize,
+        path: &str,
+        symbols: &Symbols,
+    ) {
+        if symbols.js_methods.is_none() || symbols.imports.len() < 2 {
+            return;
+        }
+        let dir = resolve::directory(path);
+        let mut seen = HashMap::new();
+        for (slot, i) in symbols.imports.iter().enumerate() {
+            if !(i.module.starts_with("./") || i.module.starts_with("../")) {
+                continue;
+            }
+            let Some(path) = resolve::relative(dir, &i.module) else {
+                continue;
+            };
+            let slot = slot as u16;
+            let mut record = |file| {
+                if let Some(previous) = seen.insert((file, &i.name), slot) {
+                    self.js_aliased_imports.insert((id, previous));
+                    self.js_aliased_imports.insert((id, slot));
+                }
+            };
+            let (stem, alternatives) = source_alternatives(&path);
+            for suffix in alternatives {
+                record(format!("{stem}{suffix}"));
+            }
+            record(path);
+        }
+    }
+
     pub(in crate::navigation) fn js_method<'a>(
         &'a self,
         f: &'a File,
@@ -149,7 +208,12 @@ impl Index {
         let (file, slot, badge) = match facts.calls[ix].1 {
             Target::Local(slot) => (f, slot, Badge::Scoped),
             Target::Import { slot, constructor } => {
-                if self.incomplete {
+                if self.incomplete
+                    || !self.js_aliased_imports.is_empty()
+                        && self
+                            .js_aliased_imports
+                            .contains(&(self.paths[&f.path], slot))
+                {
                     return None;
                 }
                 let i = &f.symbols.imports[slot as usize];
@@ -177,40 +241,42 @@ impl Index {
     // Accept a file, never a package or a directory entry point. Reject
     // competing source and declaration files instead of choosing a loader.
     fn js_module(&self, path: &str) -> Option<&File> {
-        const SUFFIXES: [&str; 9] = [
-            ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".d.ts",
-        ];
-        let mut id = self.paths.get(path);
+        let (stem, alternatives) = source_alternatives(path);
         let explicit = path.rsplit('/').next()?.contains('.');
+        let mut id = self.paths.get(path);
         if explicit && id.is_none() {
             return None;
         }
-        if !explicit || path.ends_with(".js") {
-            let stem = path.strip_suffix(".js").unwrap_or(path);
-            let mut candidate = String::with_capacity(stem.len() + 12);
-            candidate.push_str(stem);
-            for suffix in SUFFIXES {
+        let suffixes = if !explicit || path.ends_with(".js") {
+            SUFFIXES
+        } else {
+            alternatives
+        };
+        let mut candidate = String::with_capacity(stem.len() + 12);
+        candidate.push_str(stem);
+        for &suffix in suffixes {
+            candidate.truncate(stem.len());
+            candidate.push_str(suffix);
+            if candidate != path
+                && let Some(file) = self.paths.get(&candidate)
+                && (!IMPLICIT.contains(&suffix) || id.replace(file).is_some())
+            {
+                return None;
+            }
+            if !explicit {
                 candidate.truncate(stem.len());
+                candidate.push_str("/index");
                 candidate.push_str(suffix);
-                if candidate != path
-                    && let Some(file) = self.paths.get(&candidate)
-                    && id.replace(file).is_some()
-                {
+                if self.paths.contains_key(&candidate) {
                     return None;
-                }
-                if !explicit {
-                    candidate.truncate(stem.len());
-                    candidate.push_str("/index");
-                    candidate.push_str(suffix);
-                    if self.paths.contains_key(&candidate) {
-                        return None;
-                    }
                 }
             }
         }
         let file = &self.files[*id?];
         (resolve::family(file.symbols.grammar) == Grammar::Typescript
-            && !file.path.ends_with(".d.ts"))
+            && ![".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|s| file.path.ends_with(s)))
         .then_some(file)
     }
 }

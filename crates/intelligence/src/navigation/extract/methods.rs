@@ -267,6 +267,25 @@ impl<'s> Collector<'s> {
 
     pub(super) fn observe<'t>(&mut self, site: &Site<'_, 't, 's>, pending: &mut CallWrites<'t>) {
         let node = site.node;
+        // JavaScript represents a parameter default as an assignment
+        // pattern. TypeScript puts the value directly on the parameter.
+        let assignment = match node.kind() {
+            "variable_declarator" => Some(("name", "value")),
+            "required_parameter" | "optional_parameter" => Some(("pattern", "value")),
+            "assignment_expression"
+            | "augmented_assignment_expression"
+            | "assignment_pattern"
+            | "object_assignment_pattern" => Some(("left", "right")),
+            _ => None,
+        };
+        if let Some((left, right)) = assignment
+            && let Some(value) = node.child_by_field_name(right)
+        {
+            let destructure = node
+                .child_by_field_name(left)
+                .is_some_and(|n| matches!(n.kind(), "array_pattern" | "object_pattern"));
+            self.alias(value, site.source, pending, destructure);
+        }
         match node.kind() {
             // These can change lexical lookup or expose and replace the
             // prototype of another instance without writing a named member.
@@ -389,23 +408,13 @@ impl<'s> Collector<'s> {
                     self.invalid_classes.insert(id);
                 }
             }
-            "variable_declarator" | "assignment_expression" | "augmented_assignment_expression" => {
-                let field = if node.kind() == "variable_declarator" {
-                    "value"
-                } else {
-                    "right"
-                };
-                if let Some(value) = node.child_by_field_name(field) {
-                    self.alias(value, site.source, pending);
-                }
-            }
             // An unknown key can be "prototype" in C[key].method = fn.
             "subscript_expression"
                 if javascript_property(node, site.source).is_none()
                     && site.javascript_write().is_some() =>
             {
                 if let Some(object) = node.child_by_field_name("object") {
-                    self.alias(object, site.source, pending);
+                    self.alias(object, site.source, pending, false);
                 }
             }
             _ => {}
@@ -414,11 +423,17 @@ impl<'s> Collector<'s> {
 
     // A copy can mutate the same object even through a conditional or an
     // identity call. Use the write walker rather than tracking later uses.
-    fn alias<'t>(&mut self, value: Node<'t>, source: &str, pending: &mut CallWrites<'t>) {
+    fn alias<'t>(
+        &mut self,
+        value: Node<'t>,
+        source: &str,
+        pending: &mut CallWrites<'t>,
+        destructure: bool,
+    ) {
         if self.uncertain {
             return;
         }
-        let Ok(targets) = javascript_write_targets(value, source, &mut 256) else {
+        let Ok(targets) = javascript_write_targets(value, source, &mut 256, destructure) else {
             self.uncertain = true;
             return;
         };

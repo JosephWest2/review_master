@@ -508,7 +508,13 @@ impl Grammar {
                         &mut loop_writes,
                         &mut namespaces,
                     );
-                    if js && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
+                    if js
+                        && matches!(
+                            kind,
+                            "identifier"
+                                | "shorthand_property_identifier"
+                                | "shorthand_property_identifier_pattern"
+                        )
                     {
                         let tracked = js_receivers.contains(token);
                         for write in site.javascript_writes(&mut call_writes) {
@@ -1209,7 +1215,7 @@ fn javascript_value(mut node: Node<'_>) -> Node<'_> {
 
 enum JavascriptMutator {
     Properties,
-    Define,
+    Keyed,
     Set,
     Identity,
     Unknown,
@@ -1358,12 +1364,12 @@ impl<'t> Invocation<'t> {
                         continue;
                     }
                     (Some("Object"), Some("assign" | "defineProperties")) => (Properties, true),
-                    (Some("Object"), Some("defineProperty")) => (Define, true),
+                    (Some("Object"), Some("defineProperty")) => (Keyed, true),
                     (
                         Some("Object"),
                         Some("seal" | "freeze" | "preventExtensions" | "setPrototypeOf"),
                     ) => (Identity, true),
-                    (Some("Reflect"), Some("defineProperty")) => (Define, false),
+                    (Some("Reflect"), Some("defineProperty" | "deleteProperty")) => (Keyed, false),
                     (Some("Reflect"), Some("set")) => (Set, false),
                     (Some("Object"), None) => (Unknown, true),
                     (Some("Reflect"), None) => (Unknown, false),
@@ -1419,21 +1425,37 @@ fn javascript_write_targets<'t>(
     arg: Node<'t>,
     source: &str,
     budget: &mut usize,
+    destructure: bool,
 ) -> Result<Vec<(Node<'t>, bool)>, Limit> {
     let mut pending = vec![(arg, false)];
     let mut targets = Vec::new();
     while let Some((expr, prototype)) = pending.pop() {
         let node = javascript_value(expr);
         match node.kind() {
-            "identifier" | "this" | "call_expression" | "new_expression" => {
+            "identifier"
+            | "shorthand_property_identifier"
+            | "this"
+            | "call_expression"
+            | "new_expression" => {
                 targets.push((node, prototype));
             }
             "member_expression" | "subscript_expression" if !prototype => {
+                // A computed target such as Object.assign(C[key], patch)
+                // can replace a prototype member just like C.prototype.
                 if javascript_property(node, source)
-                    .is_some_and(|key| &source[key.byte_range()] == "prototype")
+                    .is_none_or(|key| &source[key.byte_range()] == "prototype")
                     && let Some(object) = node.child_by_field_name("object")
                 {
                     pending.push((object, true));
+                }
+            }
+            // A pattern can copy any visible value out of a literal. Keep
+            // the same budget for nested patterns and conditional values.
+            "array" | "object" | "spread_element" if destructure && !prototype => {
+                for child in node.named_children(&mut node.walk()) {
+                    *budget = budget.checked_sub(1).ok_or(Limit::Captures)?;
+                    let value = child.child_by_field_name("value").unwrap_or(child);
+                    pending.push((value, false));
                 }
             }
             _ => {
@@ -1530,7 +1552,7 @@ fn javascript_record_call<'t>(
         if !receiver && ((i != 0 && !uncertain) || explicit) {
             continue;
         }
-        let targets = javascript_write_targets(arg, source, budget)?;
+        let targets = javascript_write_targets(arg, source, budget, false)?;
         if targets.is_empty() {
             continue;
         }

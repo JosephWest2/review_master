@@ -786,7 +786,8 @@ or a required TypeScript parameter such as `searcher: Searcher`. It resolves
 the class at the initializer or annotation, then checks the receiver at
 the call. An inner binding named `Searcher` does not change the class of
 an existing instance. A local initializer must precede the call, and any
-annotation on it must name the same class.
+annotation on it must name the same class. Declarations inside a class’s
+static block stay in that block. A label never shadows a receiver.
 
 A **Scoped** jump needs one directly declared instance method on that
 exact class in the file. An annotated parameter can also name a single
@@ -798,12 +799,23 @@ and project aliases supply no instance evidence here. A type-only import
 cannot supply a constructor. These jumps identify the source declaration.
 The runtime implementation can differ, particularly for an interface.
 
+An extensionless import can identify a single `.js`, `.jsx`, `.ts` or
+`.tsx` file. An explicit extension needs the named source file. If
+`./widget.jsx` could also refer to `widget.tsx`, navigation keeps the
+list. The same applies to `.mjs` with `.mts`, `.cjs` with `.cts` and
+competing declaration files. Two imports of the same export can share
+changes even when one spells the path `./wire` and the other spells it
+`././wire.js`. Navigation checks both paths from the caller’s directory.
+
 Navigation keeps the existing matches when that evidence is missing.
 Examples include `var` initializers, untyped parameters, type aliases and
 unions, field chains, factory results, dynamic keys, overloads, a base class,
 a competing field or accessor, and a constructor that can return a replacement.
 Reassigning the binding, replacing a method on the instance or prototype,
 or copying the receiver to a possible alias can also prevent a jump.
+Copies include parameter defaults such as `copy = item` and destructuring
+from a literal such as `const [copy] = [item]`. A computed target such
+as `Object.assign(Widget[key], patch)` can change the prototype.
 Files with parse errors, dynamic scope or indirect prototype access can
 keep their previous navigation throughout the file. The checks use the
 source in the caller and the declaring file. They
@@ -847,8 +859,9 @@ parenthesized targets such as `({fn: (api.read)} = source)` and
 `[...[(api["read"])]] = values`.
 
 For both modules and classes, navigation also checks the target and keys of
-`Object.assign`, `Object.defineProperty`, `Object.defineProperties` and
-`Reflect.defineProperty`, as well as `Reflect.set` with its optional receiver.
+`Object.assign`, `Object.defineProperty`, `Object.defineProperties`,
+`Reflect.defineProperty`, `Reflect.deleteProperty` and `Reflect.set`.
+For `Reflect.set`, this includes the optional receiver.
 Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.

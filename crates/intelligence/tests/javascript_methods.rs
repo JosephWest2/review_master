@@ -173,6 +173,40 @@ item.§printLabel();",
 }
 
 #[test]
+fn static_block_declarations_stay_in_the_block() {
+    for path in PATHS {
+        check(
+            path,
+            "class Device {
+    start() {}
+}
+class Runner {
+    static {
+        class Device {
+            start() {}
+        }
+        new Device().§start();
+    }
+    static { new Device().§start(); }
+    run() { new Device().§start(); }
+}",
+            &[7, 2, 2],
+        );
+    }
+    for path in ["main.ts", "main.tsx"] {
+        check(
+            path,
+            "class Device { start() {} }
+class Runner {
+    static { class Device { start() {} } }
+    run(device: Device) { device.§start(); }
+}",
+            &[1],
+        );
+    }
+}
+
+#[test]
 fn instance_writes_are_specific_to_the_binding_and_property() {
     for path in PATHS {
         check(
@@ -197,6 +231,7 @@ second.§open();",
             "for (item of items) {}",
             "({item} = others);",
             "item.printLabel = other;",
+            "item: { item.printLabel = other; }",
             "item.printLabel++;",
             "delete item.printLabel;",
             "item[key] = other;",
@@ -209,6 +244,12 @@ second.§open();",
             "Object.defineProperties(item, descriptors);",
             "Object.assign.call(null, item, patch);",
             "const alias = item; alias.printLabel = other;",
+            "function patch(copy = item) { copy.printLabel = other; }",
+            "const [copy] = [item]; copy.printLabel = other;",
+            "let copy; [copy] = [item]; copy.printLabel = other;",
+            "const {x: copy} = {x: item}; copy.printLabel = other;",
+            "const {item: copy} = {item}; copy.printLabel = other;",
+            "const {copy = item} = {}; copy.printLabel = other;",
             "const alias = Object.assign(item, {}); alias.printLabel = other;",
             "const alias = Object.seal(Object(item)); alias.printLabel = other;",
             "const alias = new Object(item); alias.printLabel = other;",
@@ -227,6 +268,22 @@ second.§open();",
 }
 
 #[test]
+fn parameter_defaults_can_copy_an_earlier_typed_receiver() {
+    for path in ["main.ts", "main.tsx"] {
+        check(
+            path,
+            "class Printer { printLabel() {} }
+function patch(p: Printer, copy = p) {
+    copy.printLabel = other;
+    p.§printLabel();
+}
+function untouched(p: Printer) { p.§printLabel(); }",
+            &[0, 1],
+        );
+    }
+}
+
+#[test]
 fn class_and_prototype_replacements_cannot_prove_a_method() {
     for path in PATHS {
         for patch in [
@@ -241,6 +298,11 @@ fn class_and_prototype_replacements_cannot_prove_a_method() {
             "const p = Printer.prototype; p.printLabel = other;",
             "const p = Object.assign(Printer.prototype, {}); p.printLabel = other;",
             "const key = 'prototype'; Printer[key].printLabel = other;",
+            "const key = 'prototype'; Object.assign(Printer[key], {printLabel() {}});",
+            "Object.defineProperty(Printer[key], 'printLabel', descriptor);",
+            "Reflect.set(Printer[key], 'printLabel', other);",
+            "Reflect.deleteProperty(Printer.prototype, 'printLabel');",
+            "const proto = Printer[key]; proto.printLabel = other;",
         ] {
             let source = format!(
                 "class Printer {{ printLabel() {{}} }}\n{patch}\nconst item = new Printer();\nitem.§printLabel();\nnew Printer().§printLabel();"
@@ -255,6 +317,8 @@ fn class_and_prototype_replacements_cannot_prove_a_method() {
 }
 Printer.printLabel = other;
 Printer.prototype.unrelated = other;
+Object.assign(Printer['other'], {printLabel() {}});
+Reflect.deleteProperty(Printer.prototype, 'other');
 new Printer().§printLabel();",
             &[3],
         );
@@ -496,6 +560,11 @@ fn imported_class_replacements_re_exports_and_unresolved_modules_cannot_supply_a
         ),
         (
             "{ Sender }",
+            "Object.assign(Sender[key], {send: other});",
+            "export class Sender { send() {} }",
+        ),
+        (
+            "{ Sender }",
             "const alias = Sender; alias.prototype.send = other;",
             "export class Sender { send() {} }",
         ),
@@ -632,11 +701,40 @@ fn repeated_parameter_names_keep_their_own_scope_and_target() {
     assert_eq!(calls[3000], 1);
 }
 
+// Each caller ends with a send() call. The files all export the same name.
+fn imported_call(source: &str, files: &[&str], expected: Option<&str>) {
+    let path = "src/main.ts";
+    let mut index = Index::default();
+    add(&mut index, path, source);
+    for file in files {
+        add(&mut index, file, "export class Sender { send() {} }");
+    }
+    let link = index.links(path).last().unwrap();
+    let full = index.lookup(path, link.span.line, link.span.columns[0]);
+    if let Some(dest) = expected {
+        for answer in [link.answer, full] {
+            assert!(
+                matches!(&answer, Answer::Jump { badge: Badge::Resolved, target }
+                    if target.path == dest && target.kind == Some(Kind::Method)),
+                "{source} {files:?}: {answer:?}"
+            );
+        }
+    } else {
+        assert!(
+            matches!(link.answer, Answer::NameOnly)
+                && matches!(&full, Answer::Matches { badge: Badge::BestMatches, targets, .. } if !targets.is_empty()),
+            "{source} {files:?}: {:?} {full:?}",
+            link.answer
+        );
+    }
+}
+
 #[test]
 fn ambiguous_module_paths_and_duplicate_import_aliases_fall_back() {
     for (clause, module, other, patch) in [
         ("Sender", "./remote", "remote/index.js", ""),
         ("Sender", "./remote.js", "remote.ts", ""),
+        ("Sender", "./remote.js", "remote.jsx", ""),
         ("Sender", "./remote/", "unrelated.ts", ""),
         (
             "Sender, Sender as Alternate",
@@ -645,22 +743,85 @@ fn ambiguous_module_paths_and_duplicate_import_aliases_fall_back() {
             "Alternate.prototype.send = other;",
         ),
     ] {
-        let mut index = Index::default();
         let source =
             format!("import {{ {clause} }} from '{module}';\n{patch}\nnew Sender().send();");
-        add(&mut index, "main.ts", &source);
-        add(&mut index, "remote.js", "export class Sender { send() {} }");
-        add(&mut index, other, "export class Sender { send() {} }");
-        let link = index
-            .links("main.ts")
-            .find(|l| l.span.line == 3 && l.span.columns[0] == 14)
-            .unwrap();
-        assert!(
-            matches!(link.answer, Answer::NameOnly),
-            "{source} {other}: {:?}",
-            link.answer
+        imported_call(&source, &["src/remote.js", &format!("src/{other}")], None);
+    }
+}
+
+#[test]
+fn explicit_javascript_imports_require_one_source_and_no_competing_declarations() {
+    for (ext, alternatives) in [
+        ("js", &["ts", "tsx", "d.ts"][..]),
+        ("jsx", &["tsx", "ts", "d.ts"]),
+        ("mjs", &["mts", "d.mts"]),
+        ("cjs", &["cts", "d.cts"]),
+    ] {
+        let source = format!(
+            "import {{ Sender }} from './wire.{ext}';\nfunction run(s: Sender) {{ s.send(); }}"
+        );
+        let file = format!("src/wire.{ext}");
+        imported_call(&source, &[&file], Some(&file));
+        for alt in alternatives {
+            imported_call(&source, &[&file, &format!("src/wire.{alt}")], None);
+        }
+    }
+    for ext in ["mjs", "cjs", "mts", "cts", "d.ts", "d.mts", "d.cts"] {
+        imported_call(
+            "import { Sender } from './wire'; new Sender().send();",
+            &[&format!("src/wire.{ext}")],
+            None,
         );
     }
+    for ext in ["d.ts", "d.mts", "d.cts"] {
+        imported_call(
+            &format!("import {{ Sender }} from './wire.{ext}'; new Sender().send();"),
+            &[&format!("src/wire.{ext}")],
+            None,
+        );
+    }
+}
+
+#[test]
+fn equivalent_relative_imports_can_write_through_either_alias() {
+    for module in [
+        "././wire.js",
+        "./wire",
+        "../src/wire.js",
+        "./sub/../wire.js",
+    ] {
+        let source = format!(
+            "import {{ Sender }} from './wire.js';
+import {{ Sender as Backup }} from '{module}';
+Backup.prototype.send = replacement;
+new Sender().send();"
+        );
+        imported_call(&source, &["src/wire.js"], None);
+    }
+    imported_call(
+        "import { /* same class */ Sender as Backup } from '././wire.js';
+import { Sender } from './wire.js';
+Backup.prototype.send = replacement;
+new Sender().send();",
+        &["src/wire.js"],
+        None,
+    );
+    imported_call(
+        "import { Sender as Backup } from './wire.js';
+import { Sender } from './wire';
+Backup.prototype.send = replacement;
+new Sender().send();",
+        &["src/wire.ts"],
+        None,
+    );
+    imported_call(
+        "import { Sender } from './wire.js';
+import { Sender as Backup } from '../wire.js';
+Backup.prototype.send = replacement;
+new Sender().send();",
+        &["src/wire.js", "wire.js"],
+        Some("src/wire.js"),
+    );
 }
 
 #[test]

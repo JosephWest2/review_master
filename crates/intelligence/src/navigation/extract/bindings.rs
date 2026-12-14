@@ -542,7 +542,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                 break;
             }
             let block = e.node.kind();
+            // A static block has its own locals. Stop before the enclosing
+            // class can give them the scope and visibility of class members.
             if function(block)
+                || js && block == "class_static_block"
                 || g == Grammar::CSharp
                     && matches!(
                         block,

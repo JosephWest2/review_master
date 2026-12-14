@@ -309,6 +309,7 @@ pub struct Index {
     // An own property installed by a base constructor can hide a derived
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
+    js_aliased_imports: HashSet<(usize, u16)>,
     local_statistics: bool,
     pub incomplete: bool,
 }
@@ -346,6 +347,7 @@ impl Index {
         }
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
+        self.record_js_aliases(id, &path, &symbols);
         for (name, defs) in &symbols.definitions {
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {

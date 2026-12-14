@@ -89,8 +89,15 @@ impl Symbols {
         (n.kind == OccurrenceKind::Reference).then_some(n)
     }
 
+    fn js_bindings<'a>(&'a self, n: &Occurrence) -> impl Iterator<Item = &'a Definition> {
+        // Labels are only visible to break and continue. In particular, a
+        // label cannot absorb a write to a same-named outer receiver.
+        self.bindings_at(&n.name, n.byte)
+            .filter(move |d| d.kind != Kind::Label && d.visible_at(n))
+    }
+
     pub(super) fn js_binding(&self, n: &Occurrence, write: bool) -> Option<&Definition> {
-        let defs = self.bindings_at(&n.name, n.byte);
+        let defs = self.js_bindings(n);
         // Do not make a crowded set of overlapping declarations a scan
         // of the whole file for every call. The existing list still works.
         if defs.size_hint().1.is_none_or(|n| n > 128) {
@@ -98,7 +105,7 @@ impl Symbols {
         }
         let mut best = None;
         let mut depth = usize::MAX;
-        for d in defs.filter(|d| d.visible_at(n)) {
+        for d in defs {
             // A type alias cannot absorb a write to an outer value.
             if write && d.kind == Kind::Type && !d.js_value_name {
                 continue;
@@ -114,7 +121,7 @@ impl Symbols {
     }
 
     pub(super) fn has_js_binding(&self, n: &Occurrence) -> bool {
-        let mut defs = self.bindings_at(&n.name, n.byte);
-        defs.size_hint().1.is_none_or(|n| n > 128) || defs.any(|d| d.visible_at(n))
+        let mut defs = self.js_bindings(n);
+        defs.size_hint().1.is_none_or(|n| n > 128) || defs.next().is_some()
     }
 }
