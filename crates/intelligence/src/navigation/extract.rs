@@ -350,6 +350,7 @@ impl Grammar {
         let mut pool = HashMap::new();
         let mut binding_scopes = HashMap::new();
         let mut shadows = Vec::new();
+        let mut loop_writes = Vec::new();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -492,7 +493,7 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
-                    site.reference_context(&mut n, &mut out, &mut shadows);
+                    site.reference_context(&mut n, &mut out, &mut shadows, &mut loop_writes);
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
                         && js_receivers.contains(token)
@@ -545,6 +546,18 @@ impl Grammar {
                 if !cursor.goto_parent() {
                     if !js_receivers.is_empty() {
                         out.check_javascript_writes(writes, source, deadline)?;
+                    }
+                    // A loop may assign through a local declared later in the
+                    // file. Only an unbound target can replace a global.
+                    for pos in loop_writes {
+                        let n = &out.names[pos];
+                        if !out
+                            .definitions
+                            .get(&n.name)
+                            .is_some_and(|defs| defs.iter().any(|d| d.visible_at(n)))
+                        {
+                            out.uncertain_names.insert(n.name.clone());
+                        }
                     }
                     suppress_shadowed_references(&mut out.names, shadows);
                     return Ok(out);
@@ -1930,6 +1943,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         n: &mut Occurrence,
         symbols: &mut Symbols,
         shadows: &mut Vec<(std::ops::Range<u32>, Name)>,
+        loop_writes: &mut Vec<usize>,
     ) {
         use Grammar::*;
         let family = resolve::family(self.grammar);
@@ -1957,6 +1971,60 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
                     n.kind = OccurrenceKind::Other;
+                    break;
+                }
+                (Typescript, "for_in_statement", "left")
+                    if matches!(
+                        self.node.kind(),
+                        "identifier" | "shorthand_property_identifier_pattern"
+                    ) && matches!(self.javascript_write(), Some(JavascriptWrite::Binding)) =>
+                {
+                    loop_writes.push(symbols.names.len());
+                    break;
+                }
+                (Typescript, "internal_module" | "module", "name") => {
+                    // In A.B only A is bound in the surrounding scope.
+                    let name = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
+                    let scope = if self.node.start_byte() == name.start_byte() {
+                        self.ancestors[..i]
+                            .iter()
+                            .rev()
+                            .find(|e| matches!(e.node.kind(), "statement_block" | "program"))
+                            .map(|e| range(e.node))
+                    } else {
+                        edge.node.child_by_field_name("body").map(range)
+                    };
+                    if let Some(scope) = scope {
+                        shadows.push((scope, n.name.clone()));
+                    }
+                    n.kind = OccurrenceKind::Other;
+                    break;
+                }
+                // Each type case has its own implicit variable. The case
+                // types and the guard expression still use the outer scope.
+                (Go, "type_switch_statement", "alias") => {
+                    n.kind = OccurrenceKind::Other;
+                    for case in edge.node.named_children(&mut edge.node.walk()) {
+                        if matches!(case.kind(), "type_case" | "default_case")
+                            && let Some(body) = case
+                                .named_children(&mut case.walk())
+                                .find(|child| child.kind() == "statement_list")
+                        {
+                            shadows.push((range(body), n.name.clone()));
+                        }
+                    }
+                    break;
+                }
+                (Go, "receive_statement", "left")
+                    if edge
+                        .node
+                        .children(&mut edge.node.walk())
+                        .any(|child| child.kind() == ":=") =>
+                {
+                    n.kind = OccurrenceKind::Other;
+                    if let Some(case) = self.ancestors[..i].last() {
+                        shadows.push((range(edge.node).end..range(case.node).end, n.name.clone()));
+                    }
                     break;
                 }
                 (Python, "augmented_assignment", "left")

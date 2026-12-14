@@ -3819,3 +3819,88 @@ fn reference_statistics_member_writes_include_with_and_unpacking() {
         );
     }
 }
+
+// A tilde marks a local or uncertain name, an at sign a known catalog entry.
+fn check_reference_sites(path: &str, marked: &str) {
+    let mut index = Index::default();
+    add(&mut index, path, &marked.replace(['~', '@'], ""), false);
+    for (row, line) in marked.lines().enumerate() {
+        let mut column = 1;
+        for part in line.split_inclusive(['~', '@']) {
+            if let Some(prefix) = part.strip_suffix(['~', '@']) {
+                column += prefix.chars().count() as u32;
+                let answer = index.lookup(path, row as u32 + 1, column);
+                assert_eq!(
+                    reference(answer).is_some(),
+                    part.ends_with('@'),
+                    "{path}: {line} at {column}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn reference_go_case_bindings() {
+    check_reference_sites(
+        "x.go",
+        r#"package p
+func f(x any, ch chan int, channels []chan int) {
+ switch ~len := x.(type) {
+ case int: println(~len)
+ default: func(){ println(~len) }()
+ }
+ switch ~error := x.(type) {
+ case @error, string: println(~error)
+ default: println(~error)
+ }
+ select {
+ case ~len := <-channels[@len(ch)]: println(~len)
+ case ~error, ~cap := <-ch: println(~error, ~cap, @len(ch))
+ default: println(@cap(ch))
+ }
+ println(@len(ch))
+ var _ @error
+}
+"#,
+    );
+}
+
+#[test]
+fn reference_js_loop_assignments() {
+    for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {
+        scoped_uses(
+            path,
+            "function f(Map) { for (§Map of items) new §Map(); }",
+            &[(1, 12), (1, 12)],
+        );
+        for code in [
+            "async function f(xs) { for await ([~Map] of xs) use(~Map, @Set); }",
+            "for (~Map of [class Local {}]) { new ~Map(); } new ~Map(); new @Set();",
+            "for (~Map in items) { use(~Map, @Math); }",
+            "for ({Set: [~Map], [@Math.max(1,2)]: x, y = @Array} of items) { use(~Map, @Set); }",
+            "for ({~Map, ...~Set} of items) { use(~Map, ~Set, @Math); }",
+            "for (obj[@Map.name] of items) { new @Map(); }",
+            "for (const Map of items) { new ~Map(); } new @Map();",
+            "function f(Map) { for (Map of items) new ~Map(); } new @Map();",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_typescript_namespaces() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export namespace ~Math { export function twice(x:number){return 2*x} } export const value = ~Math.twice(7); new @Map();",
+            "namespace ~Map { export const x = 1 } use(~Map.x, @Math);",
+            "declare namespace ~Set { const x: number } use(~Set.x, @Math);",
+            "namespace Outer { export namespace ~Map {} use(~Map); } new @Map();",
+            "namespace Outer.Map { export const item = ~Map; } new @Map();",
+            "export namespace ~Map.Inner {} use(~Map.Inner, @Set);",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
