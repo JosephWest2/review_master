@@ -284,6 +284,141 @@ function untouched(p: Printer) { p.§printLabel(); }",
 }
 
 #[test]
+fn loops_literals_and_fields_can_copy_an_instance_or_its_prototype() {
+    for path in PATHS {
+        for copy in [
+            "for (const copy of [first, second]) copy.send = other;",
+            "for (const copy of Array.of(first, second)) copy.send = other;",
+            "for (const copy of new Array(first, second)) copy.send = other;",
+            "for (const copy of [first].concat(second)) copy.send = other;",
+            "let copy; for (copy of [first, second]) copy.send = other;",
+            "for (const copy of [Wire.prototype]) copy.send = other;",
+            "const items = [first, second]; items[0].send = items[1].send = other;",
+            "const a = [first][0], b = ({value: second}).value; a.send = b.send = other;",
+            "const items = {first, nest: [second]}; items.first.send = items.nest[0].send = other;",
+            "class Box { static a = first; b = second; } Box.a.send = new Box().b.send = other;",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Wire {{ send() {{}} }}
+const first = new Wire(), second = new Wire();
+{copy}
+first.§send(); second.§send();"
+                ),
+                &[0, 0],
+            );
+        }
+    }
+    for path in ["main.ts", "main.tsx"] {
+        check(
+            path,
+            "class Buffer { refresh() {} }
+const buffer = new Buffer();
+class Editor { static readonly view = buffer; }
+Editor.view.refresh = replacement;
+buffer.§refresh();",
+            &[0],
+        );
+    }
+}
+
+#[test]
+fn a_computed_write_can_reach_the_shared_prototype_through_an_instance() {
+    for path in PATHS {
+        for write in [
+            "first[key].read = other;",
+            "Object.assign(first[key], {read: other});",
+            "Object.defineProperty(first[key], 'read', {value: other});",
+            "Reflect.set(first[key], 'read', other);",
+            "const proto = first[key]; proto.read = other;",
+            "const proto = Reflect.get(first, key); proto.read = other;",
+            "const copy = first; Object.assign(copy[key], {read: other});",
+            "for (const copy of [first]) copy[key].read = other;",
+            "for (const copy of [new Note()]) copy[key].read = other;",
+            "class Box { static item = new Note(); } Box.item[key].read = other;",
+            "const { [key]: proto } = first; proto.read = other;",
+            "const Type = first.constructor; Type.prototype.read = other;",
+            "const prop = 'prototype'; first.constructor[prop].read = other;",
+            "new Note()[key].read = other;",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Note {{ read() {{}} }}
+const first = new Note(), second = new Note(), key = '__proto__';
+{write}
+first.§read(); second.§read(); new Note().§read();"
+                ),
+                &[0, 0, 0],
+            );
+        }
+        check(
+            path,
+            "class Note {
+    read() {}
+    constructor(key) { Object.assign(this[key], {read: other}); }
+}
+new Note('__proto__').§read();",
+            &[0],
+        );
+        check(
+            path,
+            "class Note { read() {} }
+const first = new Note(), second = new Note();
+const notes = [first], unused = notes[i] || notes[j];
+first[key] = other;
+notes[0].read = other;
+first.§read(); second.§read();",
+            &[0, 1],
+        );
+    }
+}
+
+#[test]
+fn accessor_definitions_replace_only_the_written_property() {
+    for path in PATHS {
+        for write in [
+            "item.__defineGetter__('choose', () => other);",
+            "item['__defineSetter__']('choose', other);",
+            "item['__define\\x47etter__']('choose', getter);",
+            "Object.prototype.__defineGetter__.call(item, 'choose', getter);",
+            "Reflect.apply(Object.prototype.__defineGetter__, item, ['choose', getter]);",
+            "Object.prototype.__defineGetter__.bind(item, 'choose')(getter);",
+            "Fixture.prototype.__defineGetter__('choose', getter);",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Fixture {{
+    choose() {{}}
+    keep() {{}}
+}}
+const item = new Fixture();
+{write}
+item.§choose(); item.§keep();"
+                ),
+                &[0, 3],
+            );
+        }
+        for accessor in [
+            "const set = item.__defineSetter__; set.call(item, 'choose', other);",
+            "const get = item.__defineGetter__.bind(item); get('choose', getter);",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Fixture {{ choose() {{}} }} const item = new Fixture();
+{accessor}
+item.§choose();"
+                ),
+                &[0],
+            );
+        }
+    }
+}
+
+#[test]
 fn class_and_prototype_replacements_cannot_prove_a_method() {
     for path in PATHS {
         for patch in [
@@ -703,11 +838,15 @@ fn repeated_parameter_names_keep_their_own_scope_and_target() {
 
 // Each caller ends with a send() call. The files all export the same name.
 fn imported_call(source: &str, files: &[&str], expected: Option<&str>) {
+    imported_from(source, files, expected, "export class Sender { send() {} }");
+}
+
+fn imported_from(source: &str, files: &[&str], expected: Option<&str>, module: &str) {
     let path = "src/main.ts";
     let mut index = Index::default();
     add(&mut index, path, source);
     for file in files {
-        add(&mut index, file, "export class Sender { send() {} }");
+        add(&mut index, file, module);
     }
     let link = index.links(path).last().unwrap();
     let full = index.lookup(path, link.span.line, link.span.columns[0]);
@@ -822,6 +961,114 @@ new Sender().send();",
         &["src/wire.js", "wire.js"],
         Some("src/wire.js"),
     );
+}
+
+#[test]
+fn possible_module_names_can_rule_out_a_jump_without_proving_one() {
+    for (file, alias) in [
+        ("ui.widget.js", "./ui.widget"),
+        ("model/index.js", "./model"),
+        ("model/index.js", "./model/"),
+        ("model/index.ts", "./model/."),
+        ("model/index.cjs", "./model"),
+        ("ui.widget.mjs", "./ui.widget"),
+        ("café.js", "./cafe\u{301}.js"),
+        ("machine.js", "./Machine.js"),
+        ("machine.js", "./machine.js\t"),
+        ("machine.js", "./mach%69ne.js"),
+        ("machine.js", "./mach\\x69ne.js"),
+    ] {
+        let source = format!(
+            "import {{ Sender }} from './{file}';
+import {{ Sender as Copy }} from '{alias}';
+Copy.prototype.send = other;
+new Sender().send();"
+        );
+        imported_call(&source, &[&format!("src/{file}")], None);
+    }
+    imported_call(
+        "import { Sender } from './my%20file.js'; new Sender().send();",
+        &["src/my file.js", "src/my%20file.js"],
+        None,
+    );
+}
+
+#[test]
+fn writes_through_alternate_exports_and_self_imports_prevent_jumps() {
+    for (names, extra) in [
+        ("Copy, { Sender }", "export default Sender;"),
+        ("{ Sender, Backup as Copy }", "export { Sender as Backup };"),
+        ("{ Sender, 'Sender' as Copy }", ""),
+        (
+            "{ Sender, 'other name' as Copy }",
+            "export { Sender as 'other name' };",
+        ),
+    ] {
+        let caller = format!(
+            "import {names} from './wire.js';
+Copy.prototype.send = other;
+new Sender().send();"
+        );
+        imported_from(
+            &caller,
+            &["src/wire.js"],
+            None,
+            &format!("export class Sender {{ send() {{}} }} {extra}"),
+        );
+    }
+    for namespace in [
+        "import * as ns from './wire.js'; const Copy = ns.Sender;",
+        "const Copy = require('./wire.js').Sender;",
+        "const Copy = (await import('./wire.js')).Sender;",
+    ] {
+        imported_call(
+            &format!(
+                "import {{ Sender }} from './wire.js';
+{namespace}
+Copy.prototype.send = other;
+new Sender().send();"
+            ),
+            &["src/wire.js"],
+            None,
+        );
+    }
+    imported_from(
+        "import Copy, { Sender } from './wire.js'; new Sender().send();",
+        &["src/wire.js"],
+        Some("src/wire.js"),
+        "export class Sender { send() {} } export default Sender;",
+    );
+    check(
+        "main.js",
+        "export class Sender { send() {} }
+import { Sender as Copy } from './main.js';
+Copy.prototype.send = other;
+new Sender().§send();",
+        &[0],
+    );
+    imported_from(
+        "import { Sender } from './wire.js'; new Sender().send();",
+        &["src/wire.js"],
+        None,
+        "export class Sender { send() {} }
+import { Sender as Copy } from './wire.js';
+Copy.prototype.send = other;",
+    );
+}
+
+#[test]
+fn writes_through_an_imported_instance_can_change_the_class_prototype() {
+    for write in [
+        "const first = new Sender(); Object.assign(first[key], {send: other});",
+        "function patch(first: Sender) { first[key].send = other; }",
+        "for (const copy of [Sender.prototype]) copy.send = other;",
+    ] {
+        imported_call(
+            &format!("import {{ Sender }} from './wire.js'; {write} new Sender().send();"),
+            &["src/wire.js"],
+            None,
+        );
+    }
 }
 
 #[test]

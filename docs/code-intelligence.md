@@ -803,9 +803,18 @@ An extensionless import can identify a single `.js`, `.jsx`, `.ts` or
 `.tsx` file. An explicit extension needs the named source file. If
 `./widget.jsx` could also refer to `widget.tsx`, navigation keeps the
 list. The same applies to `.mjs` with `.mts`, `.cjs` with `.cts` and
-competing declaration files. Two imports of the same export can share
-changes even when one spells the path `./wire` and the other spells it
-`././wire.js`. Navigation checks both paths from the caller’s directory.
+competing declaration files. Navigation leaves percent escapes and other
+loader-dependent spellings unresolved. For example, `./my%20file.js` can
+name a file with a space.
+
+Two imports can share a constructor through a default, renamed or quoted
+export. A write through any of them can rule out a jump. Navigation checks
+paths such as `./wire` and `././wire.js` from the caller’s directory,
+including imports of the caller itself. It also checks paths that cannot
+establish a jump on their own. For example, `./ui.widget` can reach
+`./ui.widget.js`, and `./model` can reach `./model/index.js`. Paths that
+differ only in case can also share a file. A namespace import or a literal
+`require` or `import()` can expose every export of that file.
 
 Navigation keeps the existing matches when that evidence is missing.
 Examples include `var` initializers, untyped parameters, type aliases and
@@ -813,14 +822,24 @@ unions, field chains, factory results, dynamic keys, overloads, a base class,
 a competing field or accessor, and a constructor that can return a replacement.
 Reassigning the binding, replacing a method on the instance or prototype,
 or copying the receiver to a possible alias can also prevent a jump.
-Copies include parameter defaults such as `copy = item` and destructuring
-from a literal such as `const [copy] = [item]`. A computed target such
-as `Object.assign(Widget[key], patch)` can change the prototype.
-Files with parse errors, dynamic scope or indirect prototype access can
-keep their previous navigation throughout the file. The checks use the
-source in the caller and the declaring file. They
-cannot track arbitrary aliases or changes made by other modules. A lone
-candidate with the right spelling still needs receiver evidence.
+Copies include parameter defaults such as `copy = item` and values stored
+in object literals, arrays and class fields. Both `const [copy] = [item]`
+and `for (const copy of [item])` let code change `item` through `copy`.
+The same applies to arrays built with `Array`, `Array.of` or `concat` on
+a literal array.
+
+A write to `item[key]` affects that instance. A write through it, such as
+`Object.assign(item[key], patch)`, can reach the shared prototype when
+`key` is `"__proto__"`. This can affect other instances of the same class,
+just like a write through `Widget[key]` when `key` is `"prototype"`.
+When a copy hides the original receiver, this can rule out jumps for
+any class whose instances were copied in the file.
+
+Parse errors, dynamic scope, indirect prototype access or saving a legacy
+accessor function for later use can disable instance method preloading for
+the whole file. The checks use the source in the caller and the declaring
+file. They cannot track arbitrary aliases or changes made by other modules.
+A lone candidate with the right spelling still needs receiver evidence.
 
 Following a method or field name at its declaration selects that declaration.
 A bare name in the body still uses lexical scope. In a class declaration,
@@ -862,6 +881,8 @@ For both modules and classes, navigation also checks the target and keys of
 `Object.assign`, `Object.defineProperty`, `Object.defineProperties`,
 `Reflect.defineProperty`, `Reflect.deleteProperty` and `Reflect.set`.
 For `Reflect.set`, this includes the optional receiver.
+The legacy `__defineGetter__` and `__defineSetter__` methods can replace
+the named property on their receiver.
 Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.

@@ -858,6 +858,10 @@ fn javascript_property<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
     javascript_literal_key(node.child_by_field_name("index")?)
 }
 
+fn javascript_member_name<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
+    javascript_property(node, source).map(|key| &source[key.byte_range()])
+}
+
 fn javascript_key<'t>(key: Node<'t>, source: &str) -> Option<Node<'t>> {
     match key.kind() {
         "property_identifier" | "private_property_identifier" | "shorthand_property_identifier"
@@ -1283,8 +1287,8 @@ impl<'t> Invocation<'t> {
                 && object.kind() != "subscript_expression"
                 && !matches!(choices.builtin(object, source), Some("Object" | "Reflect"))
                 && !matches!(
-                    javascript_property(function, source).map(|n| &source[n.byte_range()]),
-                    Some("call" | "apply" | "bind")
+                    javascript_member_name(function, source),
+                    Some("call" | "apply" | "bind" | "__defineGetter__" | "__defineSetter__")
                 )
             {
                 return None;
@@ -1363,6 +1367,12 @@ impl<'t> Invocation<'t> {
                         self.args = JavascriptArgs::applied(list, source, choices);
                         continue;
                     }
+                    // These accessors take their target from this, including
+                    // when call, apply or bind supplied an explicit receiver.
+                    (_, Some("__defineGetter__" | "__defineSetter__")) => {
+                        self.args.values.insert(0, function);
+                        (Keyed, false)
+                    }
                     (Some("Object"), Some("assign" | "defineProperties")) => (Properties, true),
                     (Some("Object"), Some("defineProperty")) => (Keyed, true),
                     (
@@ -1373,6 +1383,15 @@ impl<'t> Invocation<'t> {
                     (Some("Reflect"), Some("set")) => (Set, false),
                     (Some("Object"), None) => (Unknown, true),
                     (Some("Reflect"), None) => (Unknown, false),
+                    // An escaped string key can spell either accessor.
+                    (_, None)
+                        if callee.child_by_field_name("index").is_some_and(|index| {
+                            matches!(javascript_value(index).kind(), "string" | "template_string")
+                        }) =>
+                    {
+                        self.args.values.insert(0, function);
+                        (Keyed, false)
+                    }
                     _ => return None,
                 }
             };
@@ -1425,7 +1444,6 @@ fn javascript_write_targets<'t>(
     arg: Node<'t>,
     source: &str,
     budget: &mut usize,
-    destructure: bool,
 ) -> Result<Vec<(Node<'t>, bool)>, Limit> {
     let mut pending = vec![(arg, false)];
     let mut targets = Vec::new();
@@ -1440,22 +1458,16 @@ fn javascript_write_targets<'t>(
                 targets.push((node, prototype));
             }
             "member_expression" | "subscript_expression" if !prototype => {
-                // A computed target such as Object.assign(C[key], patch)
-                // can replace a prototype member just like C.prototype.
-                if javascript_property(node, source)
-                    .is_none_or(|key| &source[key.byte_range()] == "prototype")
+                // Keep the computed target itself for the method collector.
+                // It can reach the prototype through either C[key] or x[key].
+                let key = javascript_member_name(node, source);
+                if matches!(key, None | Some("constructor")) {
+                    targets.push((node, false));
+                }
+                if matches!(key, None | Some("prototype"))
                     && let Some(object) = node.child_by_field_name("object")
                 {
                     pending.push((object, true));
-                }
-            }
-            // A pattern can copy any visible value out of a literal. Keep
-            // the same budget for nested patterns and conditional values.
-            "array" | "object" | "spread_element" if destructure && !prototype => {
-                for child in node.named_children(&mut node.walk()) {
-                    *budget = budget.checked_sub(1).ok_or(Limit::Captures)?;
-                    let value = child.child_by_field_name("value").unwrap_or(child);
-                    pending.push((value, false));
                 }
             }
             _ => {
@@ -1552,7 +1564,7 @@ fn javascript_record_call<'t>(
         if !receiver && ((i != 0 && !uncertain) || explicit) {
             continue;
         }
-        let targets = javascript_write_targets(arg, source, budget, false)?;
+        let targets = javascript_write_targets(arg, source, budget)?;
         if targets.is_empty() {
             continue;
         }

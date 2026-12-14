@@ -7,12 +7,15 @@ use super::*;
 pub(super) struct Modules<'s> {
     pub(super) is_module: bool,
     pub(super) specifiers: HashMap<&'s str, Option<Specifier<'s>>>,
-    pub(super) prototype_writes: Vec<usize>,
     exported: HashSet<u32>,
+    written: HashSet<Option<&'s str>>,
 }
 
 pub(super) struct Specifier<'s> {
-    name: &'s str,
+    // A default or namespace import can write an export but cannot
+    // establish a named class declaration.
+    name: Option<&'s str>,
+    module: Option<&'s str>,
     statement: u32,
     type_only: bool,
 }
@@ -34,22 +37,64 @@ impl Export {
 }
 
 impl<'s> Modules<'s> {
+    // A namespace exposes all exports, including a constructor reached
+    // under another name. Only a literal source can rule out an overlap.
+    pub(super) fn namespace(&mut self, site: &Site<'_, '_, 's>) {
+        if let Some(args) = site.node.child_by_field_name("arguments")
+            && let Some(arg) = args
+                .named_children(&mut args.walk())
+                .find(|n| !n.is_extra())
+            && matches!(arg.kind(), "string" | "template_string")
+        {
+            self.written
+                .insert(javascript_literal_key(arg).map(|n| &site.source[n.byte_range()]));
+        }
+    }
+
     pub(super) fn import(&mut self, site: &Site<'_, '_, 's>) {
-        let [_, statement, _, _] = site.ancestors else {
-            return;
+        let module = |statement: Node<'_>| {
+            let key = javascript_literal_key(statement.child_by_field_name("source")?)?;
+            Some(&site.source[key.byte_range()])
         };
-        let Some(name) = field_text(site.node, "name", site.source) else {
-            return;
+        let (statement, name, alias) = match (site.node.kind(), site.ancestors) {
+            ("import_specifier", [_, statement, _, _]) => {
+                let name = field_text(site.node, "name", site.source);
+                (
+                    statement,
+                    name,
+                    field_text(site.node, "alias", site.source).or(name),
+                )
+            }
+            ("namespace_import", [_, statement, _]) => {
+                self.written.insert(module(statement.node));
+                return;
+            }
+            ("import_clause", [_, statement]) => {
+                let alias = site
+                    .node
+                    .named_children(&mut site.node.walk())
+                    .find(|c| c.kind() == "identifier")
+                    .map(|n| &site.source[n.byte_range()]);
+                (statement, None, alias)
+            }
+            _ => return,
         };
-        let alias = field_text(site.node, "alias", site.source).unwrap_or(name);
+        let Some(alias) = alias else { return };
         self.specifiers
             .entry(alias)
             .and_modify(|s| *s = None)
             .or_insert(Some(Specifier {
                 name,
+                module: module(statement.node),
                 statement: byte(statement.node),
                 type_only: has(statement.node, "type") || has(site.node, "type"),
             }));
+    }
+
+    pub(super) fn write(&mut self, name: &str) {
+        if let Some(Some(spec)) = self.specifiers.get(name) {
+            self.written.insert(spec.module);
+        }
     }
 
     pub(super) fn export(&mut self, site: &Site<'_, '_, '_>, id: u32) {
@@ -59,6 +104,31 @@ impl<'s> Modules<'s> {
         {
             self.exported.insert(id);
         }
+    }
+
+    // Keep the source of a write even when its own import is ineligible
+    // for a jump. Another export name may denote the same constructor.
+    pub(super) fn written_imports(&self) -> Option<Box<[Box<str>]>> {
+        if self.written.len() > 1024 {
+            return None;
+        }
+        let mut modules = Vec::new();
+        for &module in &self.written {
+            let module = module?;
+            // Absolute URLs need a checkout location, and different Unicode
+            // normalizations can share a file on some volumes.
+            if !plain_module(module)
+                || module.starts_with('/')
+                || module.starts_with("file:")
+                || module.starts_with('.') && !module.is_ascii()
+            {
+                return None;
+            }
+            if module.starts_with('.') {
+                modules.push(module.into());
+            }
+        }
+        Some(modules.into())
     }
 
     pub(super) fn imports<'a>(&self, symbols: &'a Symbols) -> HashMap<&'a str, (u16, bool)> {
@@ -72,7 +142,7 @@ impl<'s> Modules<'s> {
             if !i.commonjs
                 && let Some(Some(spec)) = self.specifiers.get(i.alias.as_str())
                 && i.byte == spec.statement
-                && i.name == spec.name
+                && spec.name == Some(i.name.as_str())
             {
                 imports.insert(i.alias.as_str(), (slot as u16, spec.type_only));
             }
@@ -83,18 +153,15 @@ impl<'s> Modules<'s> {
             .specifiers
             .iter()
             .filter(|(alias, _)| !imports.contains_key(*alias))
-            .filter_map(|(_, spec)| Some(spec.as_ref()?.name.trim_matches(['\'', '"'])))
+            .filter_map(|(_, spec)| Some(spec.as_ref()?.name?.trim_matches(['\'', '"'])))
             .collect();
         imports.retain(|_, (slot, _)| {
             let i = &symbols.imports[*slot as usize];
             !missing.contains(i.name.as_str())
                 && (i.module.starts_with("./") || i.module.starts_with("../"))
                 && !matches!(i.module.rsplit('/').next(), Some("" | "." | ".."))
-                && !i.module.contains(['\\', '?', '#'])
+                && plain_module(&i.module)
         });
-        for &pos in &self.prototype_writes {
-            imports.remove(symbols.names[pos].name.as_ref());
-        }
         imports
     }
 
@@ -141,6 +208,14 @@ impl<'s> Modules<'s> {
     }
 }
 
+// URL decoding, whitespace stripping and loader-specific suffixes can
+// all change the file denoted by a literal module specifier.
+fn plain_module(module: &str) -> bool {
+    !module.contains(['\\', '%', '?', '#'])
+        && !module.chars().any(char::is_control)
+        && module.trim() == module
+}
+
 const IMPLICIT: &[&str] = &[".js", ".jsx", ".ts", ".tsx"];
 const SUFFIXES: &[&str] = &[
     ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".d.ts", ".d.mts", ".d.cts",
@@ -159,19 +234,50 @@ fn source_alternatives(path: &str) -> (&str, &'static [&'static str]) {
 }
 
 impl Index {
-    // A write through either alias can replace the method. Compare possible
-    // file and export identities once the caller has a directory, before
-    // excluding any aliases that already have writes of their own.
+    // Compare imports only once the caller has a directory. A write can
+    // come through a spelling that cannot itself establish a jump, e.g.
+    // a dotted stem, a directory entry point or a default export.
     pub(in crate::navigation) fn record_js_aliases(
         &mut self,
         id: usize,
         path: &str,
         symbols: &Symbols,
     ) {
-        if symbols.js_methods.is_none() || symbols.imports.len() < 2 {
+        let Some(facts) = &symbols.js_methods else {
+            return;
+        };
+        if facts.written_imports.is_empty() && symbols.imports.len() < 2 {
             return;
         }
         let dir = resolve::directory(path);
+        let mut written = HashSet::new();
+        for module in &facts.written_imports {
+            let Some(base) = resolve::relative(dir, module) else {
+                continue;
+            };
+            // Case-only variants can share a file on case-insensitive
+            // volumes. Use the folded path only for rejecting a jump.
+            let base = base.to_lowercase();
+            let (stem, alternatives) = source_alternatives(&base);
+            if stem != base {
+                for suffix in alternatives {
+                    written.insert(format!("{stem}{suffix}"));
+                }
+            }
+            let entry = if base.is_empty() {
+                "index".to_owned()
+            } else {
+                format!("{base}/index")
+            };
+            for suffix in SUFFIXES {
+                written.insert(format!("{base}{suffix}"));
+                written.insert(format!("{entry}{suffix}"));
+            }
+            written.insert(base);
+        }
+        if !written.is_empty() && written.contains(&path.to_lowercase()) {
+            self.js_self_writes.insert(id);
+        }
         let mut seen = HashMap::new();
         for (slot, i) in symbols.imports.iter().enumerate() {
             if !(i.module.starts_with("./") || i.module.starts_with("../")) {
@@ -181,7 +287,10 @@ impl Index {
                 continue;
             };
             let slot = slot as u16;
-            let mut record = |file| {
+            let mut record = |file: String| {
+                if !written.is_empty() && written.contains(&file.to_lowercase()) {
+                    self.js_aliased_imports.insert((id, slot));
+                }
                 if let Some(previous) = seen.insert((file, &i.name), slot) {
                     self.js_aliased_imports.insert((id, previous));
                     self.js_aliased_imports.insert((id, slot));
@@ -231,6 +340,10 @@ impl Index {
                 (file, export.slot, Badge::Resolved)
             }
         };
+        if !self.js_self_writes.is_empty() && self.js_self_writes.contains(&self.paths[&file.path])
+        {
+            return None;
+        }
         Some((
             file,
             &file.symbols.definitions[&n.name][slot as usize],

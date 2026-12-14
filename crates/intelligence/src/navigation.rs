@@ -310,6 +310,7 @@ pub struct Index {
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
     js_aliased_imports: HashSet<(usize, u16)>,
+    js_self_writes: HashSet<usize>,
     local_statistics: bool,
     pub incomplete: bool,
 }

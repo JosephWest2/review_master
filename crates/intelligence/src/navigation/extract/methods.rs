@@ -12,6 +12,7 @@ pub(in crate::navigation) struct Facts {
     // Source byte, then a slot in definitions[method name] or in imports.
     calls: Box<[(u32, Target)]>,
     exports: Box<[Export]>,
+    written_imports: Box<[Box<str>]>,
     scopes: Box<[Scopes]>,
 }
 
@@ -25,6 +26,8 @@ impl Facts {
         size_of::<Self>()
             + size_of_val(&*self.calls)
             + size_of_val(&*self.exports)
+            + size_of_val(&*self.written_imports)
+            + self.written_imports.iter().map(|s| s.len()).sum::<usize>()
             + self
                 .scopes
                 .iter()
@@ -41,9 +44,18 @@ pub(super) struct Collector<'s> {
     invalid_classes: HashSet<u32>,
     interfaces: HashSet<u32>,
     modules: Modules<'s>,
-    writes: Vec<(usize, Option<&'s str>)>,
+    writes: Vec<(usize, Write<'s>)>,
+    exposed: HashSet<u32>,
+    computed_target: bool,
+    computed_copies: HashSet<u32>,
     unsupported: HashSet<&'s str>,
     uncertain: bool,
+}
+
+enum Write<'s> {
+    Direct(Option<&'s str>),
+    Copy,
+    Prototype,
 }
 
 struct Binding {
@@ -82,6 +94,52 @@ fn ungroup(mut node: Node<'_>) -> Option<Node<'_>> {
 
 fn has(node: Node<'_>, kind: &str) -> bool {
     node.children(&mut node.walk()).any(|c| c.kind() == kind)
+}
+
+// The value of a branch can flow directly into a variable. Stop at a
+// container or call, since the variable then holds a different object.
+fn destination(site: &Site<'_, '_, '_>) -> Option<u32> {
+    for edge in site.ancestors.iter().rev() {
+        match edge.node.kind() {
+            "variable_declarator" => {
+                let name = edge.node.child_by_field_name("name")?;
+                return (name.kind() == "identifier").then(|| byte(name));
+            }
+            "parenthesized_expression"
+            | "non_null_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "type_assertion"
+            | "sequence_expression"
+            | "binary_expression"
+            | "ternary_expression" => {}
+            _ => break,
+        }
+    }
+    None
+}
+
+// These calls store their arguments in array slots just like [a, b].
+fn array_values(call: Node<'_>, source: &str) -> bool {
+    let Some(callee) = call
+        .child_by_field_name("function")
+        .or_else(|| call.child_by_field_name("constructor"))
+        .map(javascript_value)
+    else {
+        return false;
+    };
+    let mut choices = JavascriptChoices::default();
+    if choices.builtin(callee, source) == Some("Array") {
+        return true;
+    }
+    let Some(object) = callee.child_by_field_name("object").map(javascript_value) else {
+        return false;
+    };
+    match javascript_member_name(callee, source) {
+        Some("of") => choices.builtin(object, source) == Some("Array"),
+        Some("concat") => matches!(object.kind(), "array" | "call_expression"),
+        _ => false,
+    }
 }
 
 fn enclosing_class(site: &Site<'_, '_, '_>) -> Option<u32> {
@@ -236,26 +294,22 @@ impl<'s> Collector<'s> {
             } => keys.len(),
             _ => 1,
         };
-        if self.uncertain
-            || self.writes.len() + self.modules.prototype_writes.len() + count > 100_000
-        {
+        if self.uncertain || self.writes.len() + count > 100_000 {
             self.uncertain = true;
             return;
         }
         match write {
-            JavascriptWrite::Binding | JavascriptWrite::Alias => self.writes.push((pos, None)),
-            JavascriptWrite::Members {
-                prototype: false,
-                keys,
-            } => {
-                self.writes.extend(
-                    keys.iter()
-                        .map(|k| (pos, k.map(|n| &source[n.byte_range()]))),
-                );
-            }
+            JavascriptWrite::Binding => self.writes.push((pos, Write::Direct(None))),
+            JavascriptWrite::Alias => self.writes.push((pos, Write::Copy)),
             JavascriptWrite::Members {
                 prototype: true, ..
-            } => self.modules.prototype_writes.push(pos),
+            } => self.writes.push((pos, Write::Prototype)),
+            JavascriptWrite::Members { keys, .. } => {
+                self.writes.extend(
+                    keys.iter()
+                        .map(|k| (pos, Write::Direct(k.map(|n| &source[n.byte_range()])))),
+                );
+            }
         }
     }
 
@@ -267,24 +321,36 @@ impl<'s> Collector<'s> {
 
     pub(super) fn observe<'t>(&mut self, site: &Site<'_, 't, 's>, pending: &mut CallWrites<'t>) {
         let node = site.node;
-        // JavaScript represents a parameter default as an assignment
-        // pattern. TypeScript puts the value directly on the parameter.
-        let assignment = match node.kind() {
-            "variable_declarator" => Some(("name", "value")),
-            "required_parameter" | "optional_parameter" => Some(("pattern", "value")),
-            "assignment_expression"
-            | "augmented_assignment_expression"
-            | "assignment_pattern"
-            | "object_assignment_pattern" => Some(("left", "right")),
-            _ => None,
-        };
-        if let Some((left, right)) = assignment
-            && let Some(value) = node.child_by_field_name(right)
+        // Storing an object in a field or literal exposes it to later
+        // indexing, iteration or destructuring. Visit each value once on
+        // the cursor walk, regardless of how the container is consumed.
+        if node.is_named()
+            && let Some(parent) = site.ancestors.last()
         {
-            let destructure = node
-                .child_by_field_name(left)
-                .is_some_and(|n| matches!(n.kind(), "array_pattern" | "object_pattern"));
-            self.alias(value, site.source, pending, destructure);
+            let copy = match (parent.node.kind(), site.field) {
+                ("array", _) => true,
+                ("object", _) => node.kind() == "shorthand_property_identifier",
+                (
+                    "variable_declarator"
+                    | "required_parameter"
+                    | "optional_parameter"
+                    | "field_definition"
+                    | "public_field_definition"
+                    | "pair",
+                    "value",
+                )
+                | (
+                    "assignment_expression"
+                    | "augmented_assignment_expression"
+                    | "assignment_pattern"
+                    | "object_assignment_pattern",
+                    "right",
+                ) => true,
+                _ => false,
+            };
+            if copy {
+                self.alias(node, site.source, pending);
+            }
         }
         match node.kind() {
             // These can change lexical lookup or expose and replace the
@@ -292,23 +358,68 @@ impl<'s> Collector<'s> {
             "with_statement" | "import_alias" | "internal_module" | "module" => {
                 self.uncertain = true
             }
-            "call_expression" if field_text(node, "function", site.source) == Some("eval") => {
-                self.uncertain = true
+            "call_expression" => match field_text(node, "function", site.source) {
+                Some("eval") => self.uncertain = true,
+                Some("import" | "require") => self.modules.namespace(site),
+                _ => {}
+            },
+            "arguments"
+                if site
+                    .ancestors
+                    .last()
+                    .is_some_and(|parent| array_values(parent.node, site.source)) =>
+            {
+                for arg in node.named_children(&mut node.walk()) {
+                    self.alias(arg, site.source, pending);
+                }
             }
-            "member_expression" | "subscript_expression"
-                if javascript_property(node, site.source).is_some_and(|k| {
-                    match &site.source[k.byte_range()] {
-                        "__proto__" | "getPrototypeOf" | "setPrototypeOf" => true,
-                        // A prototype reached indirectly, for example via
-                        // item.constructor, has no lexical class identity.
-                        "prototype" => node.child_by_field_name("object").is_some_and(|object| {
-                            !matches!(javascript_value(object).kind(), "identifier" | "this")
-                        }),
-                        _ => false,
-                    }
+            // A fresh instance stored in a literal, field or more complex
+            // initializer can expose its prototype too. A plain initializer
+            // already has a binding, so wait for evidence of a copy.
+            "new_expression"
+                if pending.get(&node.id()).is_some_and(|writes| {
+                    writes.iter().any(|w| matches!(w, JavascriptWrite::Alias))
                 }) =>
             {
-                self.uncertain = true
+                if let Some((owner, _)) = constructor(node, site)
+                    && !destination(site).is_some_and(|id| self.bindings.contains_key(&id))
+                {
+                    self.exposed.insert(owner.byte);
+                }
+            }
+            // In { [key]: copy } = item the key can select the prototype
+            // or the constructor, just as it can in copy = item[key].
+            "pair_pattern"
+                if node.child_by_field_name("key").is_some_and(|key| {
+                    javascript_key(key, site.source).is_none_or(|n| {
+                        matches!(&site.source[n.byte_range()], "__proto__" | "constructor")
+                    })
+                }) =>
+            {
+                self.computed_target = true
+            }
+            "member_expression" | "subscript_expression" => {
+                let object = || node.child_by_field_name("object").map(javascript_value);
+                match javascript_member_name(node, site.source) {
+                    Some("__proto__" | "getPrototypeOf" | "setPrototypeOf") => {
+                        self.uncertain = true
+                    }
+                    Some("get")
+                        if object().is_some_and(|o| {
+                            JavascriptChoices::default().builtin(o, site.source) == Some("Reflect")
+                        }) =>
+                    {
+                        self.uncertain = true
+                    }
+                    // An indirect prototype has no lexical class identity.
+                    Some("prototype")
+                        if object().is_some_and(|o| !matches!(o.kind(), "identifier" | "this")) =>
+                    {
+                        self.uncertain = true
+                    }
+                    None | Some("constructor") => self.computed(site, pending),
+                    _ => {}
+                }
             }
             "method_signature" | "property_signature" | "index_signature"
                 if node
@@ -342,7 +453,7 @@ impl<'s> Collector<'s> {
             {
                 self.uncertain = true
             }
-            "import_specifier" => self.modules.import(site),
+            "import_specifier" | "import_clause" | "namespace_import" => self.modules.import(site),
             "export_statement" | "import_statement" => self.modules.is_module = true,
             "interface_declaration" | "class_declaration" => {
                 let Some(name) = node.child_by_field_name("name") else {
@@ -408,32 +519,67 @@ impl<'s> Collector<'s> {
                     self.invalid_classes.insert(id);
                 }
             }
-            // An unknown key can be "prototype" in C[key].method = fn.
-            "subscript_expression"
-                if javascript_property(node, site.source).is_none()
-                    && site.javascript_write().is_some() =>
-            {
-                if let Some(object) = node.child_by_field_name("object") {
-                    self.alias(object, site.source, pending, false);
-                }
-            }
             _ => {}
+        }
+    }
+
+    // A write to item[key] affects the item. A write through item[key]
+    // can reach a shared prototype. Keep plain reads like const n = a[i]
+    // local unless the new binding is itself written through or copied.
+    fn computed<'t>(&mut self, site: &Site<'_, 't, '_>, pending: &mut CallWrites<'t>) {
+        let node = site.node;
+        let writes = pending.remove(&node.id()).unwrap_or_default();
+        let direct = matches!(
+            site.javascript_write(),
+            Some(JavascriptWrite::Members { .. })
+        );
+        if !direct && writes.is_empty()
+            || node.child_by_field_name("index").is_some_and(|key| {
+                matches!(
+                    javascript_value(key).kind(),
+                    "number" | "true" | "false" | "null"
+                )
+            })
+        {
+            return;
+        }
+        if !direct
+            && writes.iter().all(|w| matches!(w, JavascriptWrite::Alias))
+            && let Some(id) = destination(site)
+        {
+            self.computed_copies.insert(id);
+        } else {
+            self.computed_target = true;
+        }
+        if let Some(object) = node.child_by_field_name("object") {
+            self.alias(object, site.source, pending);
         }
     }
 
     // A copy can mutate the same object even through a conditional or an
     // identity call. Use the write walker rather than tracking later uses.
-    fn alias<'t>(
-        &mut self,
-        value: Node<'t>,
-        source: &str,
-        pending: &mut CallWrites<'t>,
-        destructure: bool,
-    ) {
+    fn alias<'t>(&mut self, value: Node<'t>, source: &str, pending: &mut CallWrites<'t>) {
         if self.uncertain {
             return;
         }
-        let Ok(targets) = javascript_write_targets(value, source, &mut 256, destructure) else {
+        // A saved accessor function can later redefine a property on
+        // another receiver. The call decoder only sees inline wrappers.
+        let value = javascript_value(value);
+        let mut copied = value;
+        if let Some(callee) = value.child_by_field_name("function").map(javascript_value)
+            && javascript_member_name(callee, source) == Some("bind")
+            && let Some(object) = callee.child_by_field_name("object")
+        {
+            copied = javascript_value(object);
+        }
+        if matches!(
+            javascript_member_name(copied, source),
+            Some("__defineGetter__" | "__defineSetter__")
+        ) {
+            self.uncertain = true;
+            return;
+        }
+        let Ok(targets) = javascript_write_targets(value, source, &mut 256) else {
             self.uncertain = true;
             return;
         };
@@ -445,7 +591,7 @@ impl<'s> Collector<'s> {
         }
     }
 
-    pub(super) fn finish(self, symbols: &mut Symbols, deadline: Instant) -> Result<(), Limit> {
+    pub(super) fn finish(mut self, symbols: &mut Symbols, deadline: Instant) -> Result<(), Limit> {
         let scopes = Scopes::collect(symbols);
         if !scopes.is_empty() {
             symbols.js_methods.get_or_insert_default().scopes = scopes;
@@ -453,15 +599,49 @@ impl<'s> Collector<'s> {
         if self.uncertain || self.members.is_empty() && self.modules.specifiers.is_empty() {
             return Ok(());
         }
-        let mut imports = self.modules.imports(symbols);
         let mut writes = HashSet::new();
-        for (pos, key) in self.writes {
-            imports.remove(symbols.names[pos].name.as_ref());
-            if let Some(binding) = symbols.js_binding(&symbols.names[pos], true) {
-                let key = if key == Some("__proto__") { None } else { key };
-                writes.insert((symbols.names[binding.pos as usize].byte, key));
+        for (pos, write) in self.writes {
+            let receiver = &symbols.names[pos];
+            self.modules.write(&receiver.name);
+            let Some(def) = symbols.js_binding(receiver, true) else {
+                continue;
+            };
+            let id = symbols.names[def.pos as usize].byte;
+            self.computed_target |= self.computed_copies.contains(&id);
+            let key = match write {
+                // The class write pass already records named prototype keys.
+                Write::Prototype => continue,
+                Write::Direct(Some("__proto__")) => None,
+                Write::Direct(key) => key,
+                Write::Copy => {
+                    if let Some(binding) = self.bindings.get(&id) {
+                        self.exposed.insert(binding.owner.byte);
+                    }
+                    None
+                }
+            };
+            writes.insert((id, key));
+        }
+        // A loop variable or another copy can be the computed target.
+        // Check each exposed receiver's owner once at its binding site.
+        if self.computed_target {
+            for at in self.exposed {
+                // The constructor can itself be on the left of a write,
+                // as in new C()[key].method = fn.
+                if let Ok(pos) = symbols.names.binary_search_by_key(&at, |n| n.byte) {
+                    let owner = &symbols.names[pos];
+                    self.modules.write(&owner.name);
+                    if let Some(class) = symbols.js_binding(owner, false) {
+                        self.invalid_classes
+                            .insert(symbols.names[class.pos as usize].byte);
+                    }
+                }
             }
         }
+        let Some(written_imports) = self.modules.written_imports() else {
+            return Ok(());
+        };
+        let imports = self.modules.imports(symbols);
         let valid = |id: u32, name: &Name| {
             let instance = JsThis {
                 class: Some(id),
@@ -546,6 +726,7 @@ impl<'s> Collector<'s> {
             let facts = symbols.js_methods.get_or_insert_default();
             facts.calls = methods.into();
             facts.exports = exports;
+            facts.written_imports = written_imports;
         }
         Ok(())
     }
