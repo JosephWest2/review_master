@@ -210,10 +210,20 @@ fn standalone_whole_lines_are_quoted_from_the_saved_directory() {
     let dir = h.root.path().join("plain");
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("f"), "first\r\nsecond\nlast").unwrap();
-    let context = h.rvw(&["context", "--repo", dir.to_str().unwrap()]);
+    success(h.agent().output().unwrap());
+    let shot = h.owner("explore", json!({"repo":dir}));
+    let view = "vw_00000000000000000000000000000001";
+    h.owner(
+        "viewer_state",
+        json!({"view":view,"report":1,"ack":0,"active":true,
+            "context":{"snapshot":{"exploration_id":shot["exploration_id"]},"files":{},"file":"f",
+                "selection":{"side":"head","whole":true,
+                    "start":{"line":1,"column":1},"end":{"line":2,"column":1}}}}),
+    );
+    let context = h.rvw(&["context", "--repo", dir.to_str().unwrap(), "--view", view]);
+    assert_eq!(context["opening"], false);
     let mut question = context["snapshot"].clone();
-    question["anchor"] = json!({"path":"f","selection":{"side":"head","whole":true,
-        "start":{"line":1,"column":1},"end":{"line":2,"column":1}}});
+    question["anchor"] = json!({"path":context["file"],"selection":context["selection"]});
     question["body"] = json!("Why?");
     fs::write(dir.join("f"), "new\nlines\n").unwrap();
     let sent = helper(&h).call("start_thread", question);
