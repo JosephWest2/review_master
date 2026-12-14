@@ -3994,3 +3994,42 @@ fn reference_explicit_ambient_namespace_exports() {
         }
     }
 }
+
+#[test]
+fn reference_export_aliases_leave_globals_in_scope() {
+    for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {
+        check_reference_sites(
+            path,
+            "const own = { twice: n => n + n };
+             export { own as ~Math };
+             export const y = @Math.max(1, 2);",
+        );
+        check_reference_sites(
+            path,
+            "export { own as ~Map, ~Set } from './tools';
+             export default [new @Map(), new @Set()];",
+        );
+    }
+}
+
+#[test]
+fn reference_namespace_reexports_leave_globals_in_scope() {
+    for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {
+        check_reference_sites(
+            path,
+            "export * as ~Math from './tools';
+             export const y = @Math.max(1, 2);",
+        );
+    }
+}
+
+#[test]
+fn reference_typescript_global_namespace_alias() {
+    check_reference_sites(
+        "tools.d.ts",
+        "export as namespace /* public name */ ~Math;
+         export function twice(n: number): number;
+         export const max: typeof @Math;",
+    );
+    check_reference_sites("tools.ts", "export = @Math;");
+}

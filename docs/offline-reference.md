@@ -48,6 +48,12 @@ unless it has an export list. With a list, only explicitly exported names
 are shared, under their exported aliases. Private names stay in their
 block. This check only withholds the card. It adds no navigation target.
 
+In JavaScript and TypeScript, `export { own as Math }` and
+`export * as Math from './tools'` publish a name. The same applies to
+`export as namespace Math` in a TypeScript declaration file. The exported
+name gets no built-in card. A separate `Math.max()` in that file can still
+refer to the global.
+
 The two library entries require a direct absolute import, including
 `import statistics as stats` and `from statistics import median as middle`.
 A method like `table.sum()` has no built-in fallback. Competing or conditional

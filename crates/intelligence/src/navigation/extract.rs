@@ -2101,6 +2101,19 @@ impl<'t, 's> Site<'_, 't, 's> {
                         && clause.node.kind() == "export_clause" =>
                 {
                     namespaces.export(outer, &n.name);
+                    // Continue to the export clause. The alias publishes a
+                    // name without reading a global of the same spelling.
+                }
+                // In a declaration file, `export as namespace X` names the
+                // module. The similarly shaped `export = X` reads X.
+                (Typescript, "export_statement", "")
+                    if i + 1 == self.ancestors.len()
+                        && edge
+                            .node
+                            .children(&mut edge.node.walk())
+                            .any(|child| child.kind() == "namespace") =>
+                {
+                    n.kind = OccurrenceKind::Other;
                     break;
                 }
                 (Typescript, "internal_module" | "module", "name") => {
@@ -2219,7 +2232,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
                 (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
                 | (Go, "import_spec", _)
-                | (Typescript, "nested_type_identifier" | "export_clause", _) => {
+                | (
+                    Typescript,
+                    "nested_type_identifier" | "export_clause" | "namespace_export",
+                    _,
+                ) => {
                     n.kind = OccurrenceKind::Other;
                     break;
                 }
