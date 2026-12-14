@@ -557,6 +557,64 @@ fn decision_requires_scalar_fields_in_the_original_json() {
 }
 
 #[test]
+fn legacy_decisions_allow_omitted_metadata_but_reject_non_objects() {
+    let h = Home::repo();
+    let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
+    let mut mcp = Mcp::new(&h);
+    let mut request = |method: &str, params: Value| {
+        mcp.id += 1;
+        let msg = json!({"jsonrpc":"2.0","id":mcp.id,"method":method,"params":params});
+        writeln!(mcp.input, "{msg}").unwrap();
+        let mut line = String::new();
+        mcp.output.read_line(&mut line).unwrap();
+        let reply = parse(&line);
+        assert_eq!(reply["id"], mcp.id);
+        if method == "initialize" {
+            writeln!(
+                mcp.input,
+                "{}",
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+            )
+            .unwrap();
+        }
+        reply
+    };
+    let init = request(
+        "initialize",
+        json!({"protocolVersion":"2025-11-25","capabilities":{},
+        "clientInfo":{"name":"test","version":"1"}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    let params = json!({"name":"record_review_decision","arguments":{
+        "review_id":id,"revision":1,"option":"approve","close":true,"key":"answer"
+    }});
+    for meta in [
+        Value::Null,
+        json!([]),
+        json!([{}]),
+        json!("{}"),
+        json!(false),
+        json!(5),
+    ] {
+        let mut invalid = params.clone();
+        invalid["_meta"] = meta;
+        let reply = request("tools/call", invalid);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+    let before = h.rvw(&["status", id.as_str().unwrap()]);
+    assert_eq!(before["review"]["status"], "pending");
+    assert!(before["review"]["response"].is_null());
+    let result = request("tools/call", params.clone());
+    assert_eq!(
+        result["result"]["structuredContent"]["review"]["status"],
+        "closed"
+    );
+    let mut retry = params;
+    retry["_meta"] = json!({"client.example/trace":42});
+    assert_eq!(request("tools/call", retry)["result"], result["result"]);
+}
+
+#[test]
 fn decision_rejects_duplicate_json_fields_before_recording_or_replay() {
     let home = Home::repo();
     let repo = home.root.path().join("repo");

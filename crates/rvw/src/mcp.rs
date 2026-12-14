@@ -48,6 +48,11 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
     let params = &request["params"];
     let info = json!({"name":"rvw","version":env!("CARGO_PKG_VERSION")});
     let meta = &params["_meta"];
+    // A legacy call may omit metadata. A malformed container must not
+    // select the legacy path just because it has no version field.
+    if method == "tools/call" && params.get("_meta").is_some() && !meta.is_object() {
+        return error(id, -32602, "Expected an object in _meta");
+    }
     let modern = method != "initialize"
         && (!legacy
             || meta

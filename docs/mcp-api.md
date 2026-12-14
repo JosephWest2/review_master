@@ -344,10 +344,11 @@ summary in `review`, with the same option attribution as `get_review`.
 Review ids use `rv_` followed by lowercase hexadecimal digits. In `rvw decide`,
 the positional id, `--review` and the `review_id` in `--input` must agree whenever
 you supply more than one. Give each JSON field once. MCP checks the whole request,
-including the tool name and metadata, before dispatch. Use a positive integer for
-`revision` and a boolean for `close`. A JSON object cannot stand in for a number,
-boolean or string. Wrong types, repeated fields, invalid ids and conflicting targets
-leave every review unchanged.
+including the tool name and metadata, before dispatch. A tool call from a client
+using the older handshake can omit `params._meta`. When supplied it must be
+an object. Use a positive integer for `revision` and a boolean for `close`.
+A JSON object cannot stand in for a number, boolean or string. Wrong types,
+repeated fields, invalid ids and conflicting targets leave every review unchanged.
 
 ```json
 { "review_id": "rv_7f3a", "revision": 2, "option": "approve", "note": "Looks good.", "close": true }
