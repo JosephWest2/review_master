@@ -350,6 +350,7 @@ impl Grammar {
         let mut pool = HashMap::new();
         let mut binding_scopes = HashMap::new();
         let mut shadows = Vec::new();
+        let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
         let mut count = 0;
         let mut last = 0;
@@ -493,7 +494,13 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
-                    site.reference_context(&mut n, &mut out, &mut shadows, &mut loop_writes);
+                    site.reference_context(
+                        &mut n,
+                        &mut out,
+                        &mut shadows,
+                        &mut loop_writes,
+                        &mut namespaces,
+                    );
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
                         && js_receivers.contains(token)
@@ -517,6 +524,7 @@ impl Grammar {
                         &mut out,
                         write_key,
                         binding_scopes.remove(&n.byte),
+                        &mut namespaces,
                     ) {
                         if def.js_member && site.field == "key" {
                             // The literal declares the property at this position.
@@ -559,6 +567,7 @@ impl Grammar {
                             out.uncertain_names.insert(n.name.clone());
                         }
                     }
+                    namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
                     return Ok(out);
                 }
@@ -571,6 +580,76 @@ impl Grammar {
 type Pool<'s> = HashMap<&'s str, Name>;
 fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
     pool.entry(s).or_insert_with(|| s.into()).clone()
+}
+
+// Reopened TypeScript namespaces share exported bindings, but private
+// children belong to a single block. Intern each path one segment at a
+// time so A.B and A { export namespace B ... } share the same identity.
+#[derive(Default)]
+struct Namespaces {
+    ids: HashMap<(usize, usize, Name), usize>,
+    owner: HashMap<usize, usize>,
+    bodies: Vec<(std::ops::Range<u32>, usize)>,
+    exports: HashMap<usize, HashSet<Name>>,
+}
+
+impl Namespaces {
+    fn segment(&mut self, scope: usize, body: Node<'_>, exported: bool, name: &Name) {
+        // A dotted continuation uses the previous segment's body as its scope.
+        let parent = if exported {
+            self.owner.get(&scope).copied()
+        } else {
+            None
+        };
+        let (parent, private) = parent.map_or((0, scope), |id| (id, 0));
+        if parent != 0 {
+            self.exports.entry(parent).or_default().insert(name.clone());
+        }
+        let next = self.ids.len() + 1;
+        let id = *self
+            .ids
+            .entry((parent, private, name.clone()))
+            .or_insert(next);
+        self.owner.insert(body.start_byte(), id);
+        self.bodies.push((range(body), id));
+    }
+
+    fn export(&mut self, mut outer: &[Edge<'_>], name: &Name) {
+        while let [rest @ .., edge] = outer
+            && matches!(
+                edge.node.kind(),
+                "lexical_declaration" | "variable_declaration" | "ambient_declaration"
+            )
+        {
+            outer = rest;
+        }
+        let [.., block, export] = outer else { return };
+        if export.node.kind() == "export_statement"
+            && let Some(&id) = self.owner.get(&block.node.start_byte())
+        {
+            self.exports.entry(id).or_default().insert(name.clone());
+        }
+    }
+
+    fn suppress(self, names: &mut [Occurrence], deadline: Instant) -> Result<(), Limit> {
+        // Visit only the names in each body, bounded by the parser depth
+        // limit. Never copy every export into every reopening.
+        for (body, id) in self.bodies {
+            let Some(exports) = self.exports.get(&id) else {
+                continue;
+            };
+            if Instant::now() >= deadline {
+                return Err(Limit::Timeout);
+            }
+            let start = names.partition_point(|n| n.byte < body.start);
+            for n in names[start..].iter_mut().take_while(|n| n.byte < body.end) {
+                if n.kind == OccurrenceKind::Reference && exports.contains(&n.name) {
+                    n.kind = OccurrenceKind::Other;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // These bindings rule out a catalog answer without establishing a jump.
@@ -1944,6 +2023,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         symbols: &mut Symbols,
         shadows: &mut Vec<(std::ops::Range<u32>, Name)>,
         loop_writes: &mut Vec<usize>,
+        namespaces: &mut Namespaces,
     ) {
         use Grammar::*;
         let family = resolve::family(self.grammar);
@@ -1982,19 +2062,34 @@ impl<'t, 's> Site<'_, 't, 's> {
                     loop_writes.push(symbols.names.len());
                     break;
                 }
+                (Typescript, "abstract_class_declaration", "name") => {
+                    namespaces.export(&self.ancestors[..i], &n.name);
+                    break;
+                }
                 (Typescript, "internal_module" | "module", "name") => {
                     // In A.B only A is bound in the surrounding scope.
                     let name = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
-                    let scope = if self.node.start_byte() == name.start_byte() {
+                    let first = self.node.start_byte() == name.start_byte();
+                    let body = edge.node.child_by_field_name("body");
+                    let scope = if first {
                         self.ancestors[..i]
                             .iter()
                             .rev()
                             .find(|e| matches!(e.node.kind(), "statement_block" | "program"))
                             .map(|e| range(e.node))
                     } else {
-                        edge.node.child_by_field_name("body").map(range)
+                        body.map(range)
                     };
                     if let Some(scope) = scope {
+                        if let Some(body) = body {
+                            let exported = !first
+                                || self.ancestors[..i]
+                                    .iter()
+                                    .rev()
+                                    .find(|e| e.node.kind() != "ambient_declaration")
+                                    .is_some_and(|e| e.node.kind() == "export_statement");
+                            namespaces.segment(scope.start as usize, body, exported, &n.name);
+                        }
                         shadows.push((scope, n.name.clone()));
                     }
                     n.kind = OccurrenceKind::Other;

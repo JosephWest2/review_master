@@ -479,6 +479,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         out: &mut Symbols,
         write_key: bool,
         binding_scope: Option<std::ops::Range<u32>>,
+        namespaces: &mut Namespaces,
     ) -> Option<Definition> {
         use Kind::*;
         let (i, mut kind) = binding_scope
@@ -504,6 +505,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         };
         let js = resolve::family(g) == Grammar::Typescript;
         let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");
+        if !namespaces.owner.is_empty() {
+            namespaces.export(outer, &n.name);
+        }
         let private_name =
             js && matches!(k, "function_expression" | "generator_function" | "class");
         let mut owner = outer

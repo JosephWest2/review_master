@@ -3904,3 +3904,34 @@ fn reference_typescript_namespaces() {
         }
     }
 }
+
+#[test]
+fn reference_reopened_typescript_namespaces() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export namespace Toolkit { export namespace Math { export const twice = (n:number) => 2*n } }
+             export namespace Toolkit { export const total = ~Math.twice(21) }
+             export const max = @Math.max(1,2);",
+            "namespace A { export const read = () => ~Math(1) }
+             namespace A { export function Math(n:number) { return n } } use(@Math);",
+            "namespace A.B { export class Map {} export enum Set { first } }
+             namespace A { export namespace B { use(new ~Map(), ~Set.first) } }
+             namespace C.B { use(new @Map(), new @Set()) }",
+            "namespace A { export namespace B { export type Math = number; export interface Set {} } }
+             namespace A.B { type Pair = [~Math, ~Set] } use(@Math, @Set);",
+            "namespace A.Map { export const x = 1 }
+             namespace A { use(~Map.x); export const Math = 2 }
+             namespace A.B { use(~Math) } use(@Map, @Math);",
+            "namespace A { export abstract class Map {} export const { value: Math } = source; }
+             namespace A { type Key = ~Map; use(~Math) } use(@Map, @Math);",
+            "namespace A { export function f(Math: number) { return Math } export const obj = { Map: 1 } }
+             namespace A { use(@Math, @Map) }",
+            "namespace A { namespace Math {} const Map = 1; }
+             namespace A { use(@Math, @Map) }",
+            "namespace A { namespace B { export const Math = 1 } }
+             namespace A { namespace B { use(@Math) } }",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
