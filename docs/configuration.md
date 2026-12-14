@@ -312,6 +312,17 @@ built-in default:
 | The guidelines | Returned by `get_guidelines`: the rubric, the suggested note length, the option sets, and how the loop is meant to go |
 | The wording of warnings | In tool results |
 
+**Coverage advice.** To skip reminders about changes outside the reading list,
+run `rvw config set guidance.warnings.unlisted_changes=`. Restore the default
+with `rvw config unset guidance.warnings.unlisted_changes`. The separate
+`guidance.warnings.range_outside_change` setting controls advice about ranges
+that show only context. Both settings are global. Give either key an empty
+string in `change_settings` to hide the entire advisory, or a nonempty string
+to change its wording. Setting it to `null` restores the default.
+
+An incomplete snapshot still reports `paths_omitted`, including the side,
+count and sample paths. An empty message keeps those facts visible.
+
 The default instructions ask agents to make clear which choices let the revision land.
 Edit `guidance.instructions` to change that advice in MCP initialization and CLI help.
 The text returned by `get_guidelines` is configured separately in `guidance.guidelines`.

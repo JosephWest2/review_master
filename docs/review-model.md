@@ -202,6 +202,9 @@ subject changes.
 
 The code kind checks coverage on submission, revision and amendments with items.
 Only the calling session sees that advice, in the receipt for that call.
+The two [coverage settings](configuration.md#what-agents-are-told-is-configuration-too)
+can hide each advisory independently. They leave the snapshot, validation of
+reading targets and eligibility for the gate unchanged.
 A file item covers the whole file, including a mode change, rename, binary change or empty file. A
 range covers only the changed lines inside it. A single line inside a large addition leaves the
 other lines uncovered. An unchanged file or range is valid context. Coverage creates no items,
