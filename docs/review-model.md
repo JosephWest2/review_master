@@ -369,6 +369,8 @@ new revision has one.
 Agents can inspect the revision you read with [`get_review` or `rvw status`](mcp-api.md#reading-and-updating-a-review-proposed).
 The revision keeps its own choices, list, policy and delivered answer. Thread locations
 follow the selected revision, while replies, claims and thread states stay current.
+A project can explicitly choose the built-in default. Each new revision records
+that choice of setting. Older records can leave its source unknown.
 
 ### Queue and history
 

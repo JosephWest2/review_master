@@ -40,6 +40,37 @@ fn saved_policy_marks_original_project_text_even_under_a_local_override() {
     assert!(agent_rules(&Value::Null).is_null());
 }
 
+#[test]
+fn old_snapshots_keep_the_value_when_the_source_is_ambiguous() {
+    let mut saved = json!({
+        "repository":{"config":true},
+        "policy":{"default_options":{"blocking":"repository:approve_or_reject","non_blocking":"seen"},
+                  "blocking_paths":[],"require_read":false},
+        "rubric":{"guidance":"Same advice"},"repository_rubric":{"guidance":"Same advice"},
+        "differences":{}
+    });
+    let rules = agent_rules(&saved);
+    assert_eq!(
+        rules["unattributed"]["options.default.non_blocking"],
+        "seen"
+    );
+    assert!(rules["policy"]["default_options"]["non_blocking"].is_null());
+    assert!(rules["repository"]["default_options"]["non_blocking"].is_null());
+    assert_eq!(
+        rules["repository"]["default_options"]["blocking"],
+        "repository:approve_or_reject"
+    );
+    assert_eq!(rules["unattributed"]["review.blocking_paths"], json!([]));
+    assert_eq!(rules["policy"]["require_read"], false);
+    assert_eq!(rules["repository"]["rubric"], saved["rubric"]);
+    assert!(rules["rubric"].is_null());
+
+    saved["repository"]["config"] = json!(false);
+    let rules = agent_rules(&saved);
+    assert!(rules.get("unattributed").is_none());
+    assert_eq!(rules["policy"]["default_options"]["non_blocking"], "seen");
+}
+
 #[derive(Default)]
 struct MemoryVault {
     credential: Mutex<Option<(String, String)>>,

@@ -377,7 +377,8 @@ impl Project {
             let default = declaration(key)?.default;
             let repository = baseline.value(key);
             let local = current.local(key);
-            if value != default || value != repository || local.is_some() {
+            // An explicit setting still has a source when it equals the built-in value.
+            if source != "default" || value != repository {
                 let change = local.and_then(|(_, layer)| {
                     let scope = if layer == "user" { "" } else { &self.scope };
                     snapshot.1.get(scope)?.get(key)
@@ -403,7 +404,8 @@ impl Project {
             warnings,
             rules: json!({"policy":policy,"rubric":current.value(RUBRIC),
                 "repository_rubric":self.values.get(RUBRIC), "repository":self.source(),
-                "original_repository":original.source(),"differences":differences}),
+                "original_repository":original.source(),"differences":differences,
+                "records_explicit_defaults":true}),
         })
     }
 }
@@ -440,19 +442,38 @@ pub(crate) fn agent_rules(saved: &Value) -> Value {
             Some("repository" | "combined")
         )
     };
-    if from_project(RUBRIC) {
+    // Older snapshots omitted project settings equal to the built-in value.
+    // With a config file present, absence alone cannot identify the source.
+    let ambiguous = |key: &str| {
+        saved["records_explicit_defaults"] != true
+            && saved["repository"]["config"] == true
+            && differences[key].is_null()
+    };
+    if from_project(RUBRIC)
+        || (differences[RUBRIC].is_null()
+            && !saved["repository_rubric"].is_null()
+            && saved["rubric"] == saved["repository_rubric"])
+    {
         rules["rubric"] = Value::Null;
     }
     if from_project(PATHS) {
         // A combined list was saved as a union. Keep it together.
         repository["blocking_paths"] = rules["policy"]["blocking_paths"].take();
+    } else if ambiguous(PATHS)
+        && policy["blocking_paths"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    {
+        rules["unattributed"][PATHS] = rules["policy"]["blocking_paths"].take();
     }
     for mode in ["blocking", "non_blocking"] {
+        let key = format!("options.default.{mode}");
         let name = &policy["default_options"][mode];
-        if from_project(&format!("options.default.{mode}"))
-            || name.as_str().is_some_and(|s| s.starts_with("repository:"))
-        {
+        if from_project(&key) || name.as_str().is_some_and(|s| s.starts_with("repository:")) {
             repository["default_options"][mode] = name.clone();
+            rules["policy"]["default_options"][mode] = Value::Null;
+        } else if ambiguous(&key) && name.is_string() {
+            rules["unattributed"][&key] = name.clone();
             rules["policy"]["default_options"][mode] = Value::Null;
         } else {
             rules["policy"]["default_options"][mode] = name.clone();

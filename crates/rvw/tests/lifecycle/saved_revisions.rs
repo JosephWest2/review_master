@@ -237,6 +237,72 @@ fn saved_rules_choices_and_locations_after_later_activity_and_restart() {
 }
 
 #[test]
+fn explicit_project_defaults_keep_their_source_across_revisions() {
+    let home = Home::repo();
+    home.project("options.default.non_blocking='seen'");
+    let first = home.rvw(&["guidelines"]);
+    let receipt = home.rvw(&["submit", "--head", "HEAD"]);
+    let id = receipt["review_id"].as_str().unwrap();
+    home.project(
+        "options.default.blocking='approve_or_reject'\nreview.blocking_paths=[]\n\
+         review.require_blocking=false\nreview.require_read=false\nreview.default_mode='blocking'",
+    );
+    let second = home.rvw(&["guidelines"]);
+    home.rvw(&["revise", id, "--head", "HEAD"]);
+    home.rvw(&[
+        "config",
+        "set",
+        "options.default.blocking=approve_or_reject",
+    ]);
+    home.rvw(&["revise", id, "--head", "HEAD"]);
+    home.stop();
+
+    let mut agent = mcp(&home);
+    for (number, guidelines) in [(1, first), (2, second)] {
+        let result = inspect(&mut agent, id, Some(number));
+        let rules = &result["revision"]["rules"];
+        for mode in ["blocking", "non_blocking"] {
+            for place in ["policy", "repository"] {
+                assert_eq!(
+                    rules[place]["default_options"][mode],
+                    guidelines[place]["default_options"][mode],
+                    "revision {number}, {place}, {mode}"
+                );
+            }
+        }
+        assert!(rules.get("unattributed").is_none());
+        let repository = &rules["repository"];
+        if number == 1 {
+            assert_eq!(repository["default_options"]["non_blocking"], "seen");
+        } else {
+            assert_eq!(
+                repository["default_options"]["blocking"],
+                "approve_or_reject"
+            );
+            assert_eq!(repository["blocking_paths"], json!([]));
+            assert!(rules["policy"]["blocking_paths"].is_null());
+            for key in [
+                "review.require_blocking",
+                "review.require_read",
+                "review.default_mode",
+            ] {
+                assert_eq!(rules["differences"][key]["source"], "repository");
+            }
+        }
+    }
+    let latest = inspect(&mut agent, id, None);
+    let rules = &latest["revision"]["rules"];
+    assert_eq!(
+        rules["policy"]["default_options"]["blocking"],
+        "approve_or_reject"
+    );
+    assert_eq!(
+        rules["differences"]["options.default.blocking"]["source"],
+        "user"
+    );
+}
+
+#[test]
 fn inspection_keeps_held_answers_checks_and_drafts_private_and_claims_untouched() {
     let home = Home::repo();
     home.rvw(&["config", "set", "review.undo_ms=3600000"]);

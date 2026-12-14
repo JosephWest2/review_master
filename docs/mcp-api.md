@@ -364,8 +364,16 @@ with the original branch details in `original`.
 
 `rules.differences` gives the saved setting values, sources, built-in and repository
 comparisons and any change ids for those rules. Comparisons containing project text
-are in `rules.repository.differences`. The choices on the revision are the ones offered,
-even if the defaults have since changed. If no policy was saved, `rules` is null.
+are in `rules.repository.differences`. Explicit settings retain their source even
+when the value equals the built-in default. The choices on the revision are the ones
+offered, even if the defaults have since changed.
+
+Older revisions sometimes saved a default value without recording whether the
+repository selected it. When the source is unclear, `rules.unattributed` gives
+the saved option name or empty blocking path list by setting key, such as
+`options.default.non_blocking`. The corresponding local field is null. The saved
+mode and flags still appear in `rules.policy`. An absent source on these older
+records does not establish who set them. If no policy was saved, `rules` is null.
 
 Reading leaves new activity, feedback cursors and claim deadlines alone. Drafts,
 individual check-offs and answers held for undo or left unsent stay private.
