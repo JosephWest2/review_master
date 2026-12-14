@@ -1522,7 +1522,7 @@ export function App() {
                       // being located. Escape or a new view cancels the jump.
                       dialog.inert = true;
                       v.rows
-                        .locate(side, line)
+                        .destination(side, line)
                         .then((i) => {
                           if (!dialog.isConnected || viewer() !== v) return;
                           closePanel();

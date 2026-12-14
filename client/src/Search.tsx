@@ -316,7 +316,7 @@ export function searchTools(
     const i = ((index() < 0 && delta < 0 ? 0 : index()) + delta + n) % n;
     setIndex(i);
     const hit = hits()[i];
-    const row = await v.rows.locate(hit.side, hit.line);
+    const row = await v.rows.destination(hit.side, hit.line);
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
     locations.jump(v, row, hit.side, hit.start + 1, hit.end);

@@ -52,6 +52,9 @@ export function codeFixture(root, env, rvw) {
       [
         `function countCalls(i:number){return i+${n};}`,
         ...Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`),
+        ...Array(1148).fill("// intervening lines"),
+        "countCalls(1199);",
+        "countCalls(1200);",
       ].join("\n"),
     );
     file(
@@ -964,6 +967,22 @@ async function visibleDestinations(page, review) {
     await page.getByLabel("Line number").fill("1");
     await press("Enter");
     await visibleMatch(1);
+    await press("Control+g");
+    await page.getByLabel("Line number").fill("1200");
+    await press("Enter");
+    await visibleMatch(1200);
+
+    // A fresh file has the offset but no rendered row at the far end.
+    // Find must move the list on the first jump there, just like Go to line.
+    await openFile(1280, 840, true, "counts.ts");
+    await press("Control+f");
+    await page.getByLabel("Search in the file", { exact: true }).fill("countCalls(1199)");
+    await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+    await page.mouse.click(...(await point(page, "function countCalls", "countCalls")));
+    await press("w");
+    await results.locator("button").first().waitFor();
+    await press("Enter");
+    await visibleMatch(1200);
 
     await open(1280, 840, false);
     await press("Shift+F8");
