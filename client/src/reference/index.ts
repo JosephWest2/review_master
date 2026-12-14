@@ -49,7 +49,7 @@ const entries = new Map(
           help,
           tag: versions.get(family),
           origin:
-            family === "statistics"
+            family === "statistics" || key.includes("::")
               ? "Library · Reference"
               : "Built-in · Reference",
           source: sources.get(key),

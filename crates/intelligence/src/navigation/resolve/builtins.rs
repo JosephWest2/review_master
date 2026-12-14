@@ -51,6 +51,78 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
 }
 
 impl Index {
+    pub(super) fn rust_method(&self, f: &File, n: &Occurrence) -> Option<&'static str> {
+        let symbols = &f.symbols;
+        let methods = symbols.rust_methods.as_ref()?;
+        let receiver = methods.calls.get(&n.byte)?;
+        let uncertain =
+            |name: &str| symbols.uncertain_names.contains(name) || methods.uncertain.contains(name);
+        let shadowed = |name: &str, site: &Occurrence| {
+            uncertain(name)
+                || f.named(name).any(|d| d.visible_at(site))
+                || self
+                    .definitions
+                    .get(&Grammar::Rust)
+                    .is_some_and(|defs| defs.contains_key(name))
+        };
+        if symbols.uncertain_bindings || shadowed(&n.name, n) {
+            return None;
+        }
+        let extension = methods
+            .trait_imports
+            .iter()
+            .any(|scope| scope.contains(&n.byte));
+        match *receiver {
+            RustReceiver::Literal => {}
+            RustReceiver::Name { pos, item } => {
+                let site = &symbols.names[pos as usize];
+                if uncertain(&site.name) {
+                    return None;
+                }
+                // Reuse lexical lookup for sequential lets, patterns and closures.
+                let Answer::Jump {
+                    badge: Badge::Scoped,
+                    target,
+                } = self.resolve(f, site, false)
+                else {
+                    return None;
+                };
+                let binding = f.named(&site.name).find(|d| {
+                    let at = &symbols.names[d.pos as usize];
+                    at.byte >= item
+                        && at.span.line == target.span.line
+                        && at.span.columns == target.span.columns
+                })?;
+                let at = &symbols.names[binding.pos as usize];
+                match binding.rust_string? {
+                    // A trait on String or &mut str can win before the
+                    // receiver is dereferenced or reborrowed as &str.
+                    RustString::Slice { mutable }
+                        if shadowed("str", at) || mutable && extension =>
+                    {
+                        return None;
+                    }
+                    RustString::Owned if shadowed("String", at) || extension => return None,
+                    _ => {}
+                }
+            }
+            RustReceiver::Chars(pos) => {
+                let chars = &symbols.names[pos as usize];
+                return (!extension
+                    && !shadowed("Iterator", n)
+                    && matches!(
+                        self.resolve(f, chars, false),
+                        Answer::Outside {
+                            reference: Some("rust.str::chars"),
+                            ..
+                        }
+                    ))
+                .then_some("rust.Iterator::count");
+            }
+        }
+        Some("rust.str::chars")
+    }
+
     pub(super) fn statistics(&self, f: &File, n: &Occurrence, i: &Import) -> Option<&'static str> {
         if f.symbols.grammar != Grammar::Python
             || i.module != "statistics"

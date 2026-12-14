@@ -206,6 +206,17 @@ impl Symbols {
                     let Some(path) = field("argument") else {
                         continue;
                     };
+                    // A trait can add a method without importing its name,
+                    // even in a nested use list or with an anonymous alias.
+                    if let Some(methods) = &mut self.rust_methods
+                        && !matches!(
+                            path.trim_start_matches("::").split("::").next(),
+                            Some("std" | "core" | "alloc")
+                        )
+                        && methods.trait_imports.last() != Some(&scope)
+                    {
+                        methods.trait_imports.push(scope.clone());
+                    }
                     let (prefix, items) = path
                         .split_once("::{")
                         .map_or(("", path), |(p, r)| (p, r.trim_end_matches('}')));

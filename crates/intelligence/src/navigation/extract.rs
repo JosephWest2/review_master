@@ -1,6 +1,7 @@
 mod bindings;
 mod conditions;
 mod documentation;
+mod rust;
 use super::*;
 use crate::{
     Limit,
@@ -328,6 +329,9 @@ impl Grammar {
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
             uncertain_names: HashSet::new(),
+            // Both supported methods require a chars call. Avoid collecting
+            // extra facts for the rest of a large snapshot.
+            rust_methods: (self == Grammar::Rust && source.contains("chars")).then(Box::default),
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
@@ -494,6 +498,15 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    if let Some(methods) = &mut out.rust_methods {
+                        if let Some(raw) = token.strip_prefix("r#") {
+                            // The same binding can be spelled with or without r#.
+                            methods.uncertain.insert(intern(&mut pool, raw));
+                        }
+                        if let Some(receiver) = site.rust_receiver(&n, &out.names) {
+                            methods.calls.insert(n.byte, receiver);
+                        }
+                    }
                     site.reference_context(
                         &mut n,
                         &mut out,
@@ -2080,6 +2093,31 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
                     n.kind = OccurrenceKind::Other;
+                    break;
+                }
+                // A capitalized pattern can be a constant or a new binding.
+                // Navigation deliberately doesn't choose one in this case.
+                (Rust, "match_pattern", "") | (Rust, "let_condition", "pattern")
+                    if self.field != "type"
+                        && n.name.starts_with(char::is_uppercase)
+                        && let Some(methods) = &mut symbols.rust_methods =>
+                {
+                    methods.uncertain.insert(n.name.clone());
+                    break;
+                }
+                (Rust, "extern_crate_declaration", _)
+                    if let Some(methods) = &mut symbols.rust_methods =>
+                {
+                    methods.uncertain.insert(n.name.clone());
+                    break;
+                }
+                (Rust, "attribute", _)
+                    if &*n.name == "no_implicit_prelude"
+                        && let Some(methods) = &mut symbols.rust_methods =>
+                {
+                    methods
+                        .uncertain
+                        .extend(["String".into(), "Iterator".into()]);
                     break;
                 }
                 (Typescript, "for_in_statement", "left")

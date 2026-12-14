@@ -1,0 +1,154 @@
+//! Exact syntax for the two Rust library cards. A navigation ranking hint
+//! discards qualification and patterns, so it cannot establish a string type.
+use super::*;
+
+fn ungroup(mut node: Node<'_>) -> Option<Node<'_>> {
+    while node.kind() == "parenthesized_expression" {
+        node = node
+            .named_children(&mut node.walk())
+            .find(|n| !n.is_extra())?;
+    }
+    Some(node)
+}
+
+fn literal(node: Node<'_>, source: &str) -> bool {
+    // Byte strings and C strings share these node kinds.
+    matches!(node.kind(), "string_literal" | "raw_string_literal")
+        && source[node.byte_range()].starts_with(['"', 'r'])
+}
+
+pub(super) fn string_binding(p: Node<'_>, name: Node<'_>, source: &str) -> Option<RustString> {
+    if !matches!(p.kind(), "parameter" | "let_declaration")
+        || p.child_by_field_name("pattern")? != name
+    {
+        return None;
+    }
+    // A cfg attribute can remove this declaration and expose an older one.
+    if std::iter::successors(p.prev_named_sibling(), |s| s.prev_named_sibling())
+        .find(|s| !s.is_extra())
+        .is_some_and(|s| s.kind() == "attribute_item")
+    {
+        return None;
+    }
+    let Some(ty) = p.child_by_field_name("type") else {
+        let value = ungroup(p.child_by_field_name("value")?)?;
+        return literal(value, source).then_some(RustString::Literal);
+    };
+    let borrowed = ty.kind() == "reference_type";
+    let inner = if borrowed {
+        ty.child_by_field_name("type")?
+    } else {
+        ty
+    };
+    match (inner.kind(), &source[inner.byte_range()]) {
+        ("primitive_type", "str") if borrowed => Some(RustString::Slice {
+            mutable: ty
+                .named_children(&mut ty.walk())
+                .any(|c| c.kind() == "mutable_specifier"),
+        }),
+        ("type_identifier", "String") => Some(RustString::Owned),
+        _ => None,
+    }
+}
+
+impl Site<'_, '_, '_> {
+    pub(super) fn rust_receiver(
+        &self,
+        n: &Occurrence,
+        names: &[Occurrence],
+    ) -> Option<RustReceiver> {
+        if n.role != Role::Call || !matches!(&*n.name, "chars" | "count") {
+            return None;
+        }
+        let [.., call, member] = self.ancestors else {
+            return None;
+        };
+        if self.field != "field"
+            || member.node.kind() != "field_expression"
+            || member.field != "function"
+            || call.node.kind() != "call_expression"
+        {
+            return None;
+        }
+        let args = call.node.child_by_field_name("arguments")?;
+        if args.named_children(&mut args.walk()).any(|n| !n.is_extra()) {
+            return None;
+        }
+        let value = ungroup(member.node.child_by_field_name("value")?)?;
+        let position = |node: Node<'_>| {
+            names
+                .binary_search_by_key(&(node.start_byte() as u32), |n| n.byte)
+                .ok()
+                .map(|i| i as u32)
+        };
+        if &*n.name == "count" {
+            // Recheck the inner call through the resolver on the same side.
+            // Parentheses and comments need no textual matching.
+            let inner = value.child_by_field_name("function")?;
+            if value.kind() == "call_expression"
+                && inner.kind() == "field_expression"
+                && field_text(inner, "field", self.source) == Some("chars")
+            {
+                return Some(RustReceiver::Chars(position(
+                    inner.child_by_field_name("field")?,
+                )?));
+            }
+        } else if literal(value, self.source) {
+            return Some(RustReceiver::Literal);
+        } else if value.kind() == "identifier" && !self.source[value.byte_range()].starts_with("r#")
+        {
+            // A nested item cannot capture the surrounding function's locals.
+            let item = self.ancestors.iter().rev().find(|e| {
+                matches!(
+                    e.node.kind(),
+                    "function_item" | "const_item" | "static_item" | "mod_item"
+                )
+            })?;
+            return Some(RustReceiver::Name {
+                pos: position(value)?,
+                item: item.node.start_byte() as u32,
+            });
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn rust_call_facts_link_the_exact_receiver_through_comments_and_grouping() {
+        let source = r#"fn measure(雪: &str) {
+    (雪 /* first */)
+        .chars(/* all */)
+        .count();
+    "🍐".chars();
+    object.雪.chars(); 雪.chars; 雪.chars(42); 雪.count();
+    (雪.chars)(); chars(); str::chars(雪); b"bytes".chars();
+}"#;
+        let symbols = Grammar::Rust
+            .symbols(source, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(!symbols.uncertain_bindings);
+        let calls = &symbols.rust_methods.as_ref().unwrap().calls;
+        let receiver = |at: &str| &calls[&(source.find(at).unwrap() as u32)];
+        assert_eq!(calls.len(), 3);
+        let RustReceiver::Name { pos, .. } = receiver("chars(") else {
+            panic!()
+        };
+        assert_eq!(
+            symbols.names[*pos as usize].byte as usize,
+            source.find("雪 /*").unwrap()
+        );
+        let RustReceiver::Chars(pos) = receiver("count(") else {
+            panic!()
+        };
+        assert_eq!(
+            symbols.names[*pos as usize].byte as usize,
+            source.find("chars(").unwrap()
+        );
+        assert!(matches!(receiver("chars();"), RustReceiver::Literal));
+    }
+}

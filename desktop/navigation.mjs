@@ -45,6 +45,18 @@ export function codeFixture(root, env, rvw) {
   );
   for (const n of [1, 2]) {
     file(
+      "labels.rs",
+      [
+        "fn length(label: &str) -> usize {",
+        n === 1 ? "    label.chars().count()" : "    label\n        .chars()\n        .count()",
+        "}",
+        "fn custom(data: Other) {",
+        "    data.chars().count();",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    file(
       "sales.py",
       [
         "import statistics as stats",
@@ -101,6 +113,7 @@ export function codeFixture(root, env, rvw) {
       { path: "late.ts", lines: [[201, 201]] },
       { path: "scroll.ts" },
       { path: "sales.py" },
+      { path: "labels.rs" },
     ],
   };
   const review = JSON.parse(
@@ -120,7 +133,7 @@ export function codeFixture(root, env, rvw) {
   return { repo, review, withdraw };
 }
 
-export async function point(page, line, name, side = "head") {
+async function moveToName(page, line, name, side) {
   const source = page
     .locator(`.code [data-side=${side}] .source`)
     .filter({ hasText: line })
@@ -139,6 +152,11 @@ export async function point(page, line, name, side = "head") {
     throw Error("No such name in source");
   }, name);
   await page.mouse.move(x, y);
+  return [x, y];
+}
+
+export async function point(page, line, name, side = "head") {
+  const position = await moveToName(page, line, name, side);
   await page.waitForFunction(
     ({ name, side }) => {
       const range = CSS.highlights.get("follow")?.values().next().value;
@@ -149,7 +167,7 @@ export async function point(page, line, name, side = "head") {
     },
     { name, side },
   );
-  return [x, y];
+  return position;
 }
 
 const delayKey = "viewer.signature_delay_ms";
@@ -872,6 +890,18 @@ export async function bundledReferences(page, { review, repo }, window) {
     )
       requests.push(pathname);
   };
+  const explore = async (file) => {
+    const id = await page.evaluate(
+      async (path) => {
+        const { owner } = await import("/session.js");
+        return (await (await owner("explore", { path })).json()).exploration_id;
+      },
+      join(repo, file),
+    );
+    await page.mouse.move(0, 0);
+    await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
+    await page.locator(`.code[aria-label="${file}"] .source`).first().waitFor();
+  };
   const open = async (key, expected, back) => {
     const before = page.url();
     await press(key);
@@ -939,17 +969,8 @@ export async function bundledReferences(page, { review, repo }, window) {
     await press("s");
     await page.locator(".code:not(.split)").waitFor();
 
-    const id = await page.evaluate(
-      async (path) => {
-        const { owner } = await import("/session.js");
-        return (await (await owner("explore", { path })).json()).exploration_id;
-      },
-      join(repo, "sales.py"),
-    );
     await resize(610, 900);
-    await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
-    await page.locator('.code[aria-label="sales.py"] .source').first().waitFor();
-    await page.mouse.move(0, 0);
+    await explore("sales.py");
     if (!window) await changeDelay(page, 400);
     const start = await page.evaluate(() => performance.now());
     await point(page, "total =", "sum");
@@ -960,6 +981,58 @@ export async function bundledReferences(page, { review, repo }, window) {
     await card.locator(".provenance").filter({ hasText: "CPython 3.14.10" }).waitFor();
     await open("g", /builtin_sum_impl\(/, "Escape");
     if (!window) await changeDelay(page, 0);
+
+    const rustCard = async (name, narrow) => {
+      const form =
+        name === "chars"
+          ? "str::chars(&self) -> Chars<'_>"
+          : "Iterator::count(self) -> usize where Self: Sized";
+      assert.equal(await card.locator("code").textContent(), form);
+      assert.equal(await card.locator(".provenance").textContent(), "Rust 1.95");
+      assert.match(await card.locator(".documentation").textContent(), /Unicode scalar values/);
+      assert.equal(await compact(), narrow);
+      assert.ok(
+        await card
+          .locator("code, .documentation")
+          .evaluateAll((parts) =>
+            parts.every(
+              (part) =>
+                part.scrollHeight <= part.clientHeight + 1 &&
+                part.scrollWidth <= part.clientWidth + 1,
+            ),
+          ),
+      );
+    };
+    await resize(1440, 900);
+    await page.goto(review.items[6].url);
+    await point(page, ".chars()", "chars");
+    await rustCard("chars", false);
+    requests.length = 0;
+    page.on("request", listen);
+    await point(page, "label.chars()", "count", "base");
+    await rustCard("count", false);
+    await point(page, ".count()", "count");
+    await rustCard("count", false);
+    await moveToName(page, "data.chars()", "chars", "head");
+    await card.waitFor({ state: "hidden" });
+    assert.deepEqual(requests, []);
+    page.off("request", listen);
+    await point(page, ".chars()", "chars");
+    await press("g");
+    await page.locator(".followMessage").filter({ hasText: "Rust standard library" }).waitFor();
+    assert.equal(await dialog.count(), 0);
+    await press("Escape");
+
+    await resize(610, 900);
+    await explore("labels.rs");
+    if (!window) await changeDelay(page, 400);
+    await point(page, ".count()", "count");
+    if (!window) assert.equal(await card.count(), 0);
+    await card.waitFor();
+    await rustCard("count", true);
+    if (!window) await changeDelay(page, 0);
+    await point(page, ".chars()", "chars");
+    await rustCard("chars", true);
   } finally {
     page.off("request", listen);
     await resize(...(window ? original : [original.width, original.height]));

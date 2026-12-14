@@ -82,6 +82,28 @@ struct ClassBinding {
     suite_end: u32,
 }
 
+#[derive(Clone, Copy)]
+enum RustString {
+    Literal,
+    Slice { mutable: bool },
+    Owned,
+}
+
+// Only recorded for the two supported call shapes. Positions refer to
+// occurrences in this blob, never to a result from a particular snapshot.
+enum RustReceiver {
+    Literal,
+    Name { pos: u32, item: u32 },
+    Chars(u32),
+}
+
+#[derive(Default)]
+struct RustMethods {
+    calls: HashMap<u32, RustReceiver>,
+    trait_imports: Vec<std::ops::Range<u32>>,
+    uncertain: HashSet<Name>,
+}
+
 struct Definition {
     pos: u32,
     kind: Kind,
@@ -106,6 +128,7 @@ struct Definition {
     js_value_name: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
+    rust_string: Option<RustString>,
 }
 
 impl Definition {
@@ -171,6 +194,7 @@ pub struct Symbols {
     imports: Vec<Import>,
     uncertain_bindings: bool,
     uncertain_names: HashSet<Name>,
+    rust_methods: Option<Box<RustMethods>>,
     // Binding position and property name, independent of statement order.
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
@@ -210,6 +234,12 @@ impl Symbols {
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
+            + self.rust_methods.as_ref().map_or(0, |m| {
+                size_of::<RustMethods>()
+                    + m.calls.capacity() * 20
+                    + m.trait_imports.capacity() * 8
+                    + m.uncertain.capacity() * 32
+            })
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
             + self.js_derived.capacity() * 8

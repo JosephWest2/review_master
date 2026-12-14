@@ -30,8 +30,14 @@ optional arguments. They do not enumerate every overload.
 | --- | --- |
 | CPython 3.14.10 | All 71 entries under [Built-in Functions](https://docs.python.org/3.14/library/functions.html), seven [exception classes](https://docs.python.org/3.14/library/exceptions.html) and two [statistics functions](https://docs.python.org/3.14/library/statistics.html). |
 | Go 1.24 | 42 [predeclared identifiers](https://go.dev/ref/spec#Predeclared_identifiers), including functions, types, `nil` and `iota`. |
-| Rust 1.95 | 17 [primitive types](https://doc.rust-lang.org/1.95.0/std/index.html#primitives), including integers, floats and `str`. |
+| Rust 1.95 | 17 [primitive types](https://doc.rust-lang.org/1.95.0/std/index.html#primitives), including integers, floats and `str`, plus [`str::chars`](https://doc.rust-lang.org/1.95.0/std/primitive.str.html#method.chars) and [`Iterator::count`](https://doc.rust-lang.org/1.95.0/std/iter/trait.Iterator.html#method.count) after `chars()`. |
 | JavaScript, ECMAScript 2025 | 25 [standard globals](https://262.ecma-international.org/16.0/#sec-global-object) shared by JavaScript, JSX, TypeScript and TSX. |
+
+For example, in `label.chars().count()` with `label: &str`, point at either
+method to read its signature and description. Each `char` is one Unicode
+scalar value. The letter `e` followed by a combining acute accent counts as
+two, even when displayed as one character. The Rust cards have no source
+view.
 
 ## Binding limits
 
@@ -40,6 +46,22 @@ side. Local declarations, parameters, imports and existing lists of candidate
 definitions take precedence. A namesake elsewhere in the snapshot can still
 produce a list instead of documentation. No key comes from highlighting,
 the filename, an import preview or the text under the pointer.
+
+In Rust, the parser recognizes ordinary and raw string literals and simple
+locals initialized from them. A parameter or local can also have an explicit
+type of `&str`, `String` or `&String`, including mutable borrows and explicit
+lifetimes. Both calls take no arguments. The card for `count()` requires a
+direct call to `chars()` with its own reference on the same side. Line
+breaks, comments and grouping parentheses can separate the calls. The parser
+doesn’t infer types through aliases, fields, constructors, iterator variables
+or adapters.
+
+The resolver follows the visible binding, including shadowing by patterns
+and closures. A conflicting type, method or import can suppress a card.
+An import outside `std`, `core` or `alloc` could bring a competing trait into
+scope. There the reader withholds `count` and also `chars` on owned or
+borrowed `String` and on `&mut str`. A plain `&str` still has its own `chars`
+method.
 
 In TypeScript and TSX, exported names can hide a built-in in another
 block of the same namespace in the same file, including dotted and nested
@@ -54,7 +76,7 @@ In JavaScript and TypeScript, `export { own as Math }` and
 name gets no built-in card. A separate `Math.max()` in that file can still
 refer to the global.
 
-The two library entries require a direct absolute import, including
+The two Python library entries require a direct absolute import, including
 `import statistics as stats` and `from statistics import median as middle`.
 A method like `table.sum()` has no built-in fallback. Competing or conditional
 imports, a potential local statistics module or package, or a visible write to

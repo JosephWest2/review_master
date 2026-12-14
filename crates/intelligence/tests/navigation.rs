@@ -3515,6 +3515,135 @@ fn bundled_catalog_is_reachable_through_both_navigation_paths() {
 }
 
 #[test]
+fn rust_string_method_links_and_lookups_agree() {
+    for code in [
+        "fn width(text: &str) -> usize { text.chars().count() }",
+        "fn f<'a>(雪: &'a mut str) { (雪)\r\n .chars(/* all */)\n .count(); }",
+        "fn f(value: String) { (value.chars()).count(); }",
+        "fn f(input: &String) { input.chars().count(); }",
+        "fn f() { let s: &str = read(); s.chars().count(); }",
+        r#"fn f() { let word = "🍐"; word.chars().count(); }"#,
+        r##"fn f() { r#"text"#.chars().count(); }"##,
+        r#"fn f() { "café".chars().count(); }"#,
+        "fn f() { let length = |s: &str| s.chars().count(); }",
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "labels.rs", code, false);
+        let keys = |index: &Index| {
+            index
+                .links("labels.rs")
+                .filter_map(|l| reference(l.answer))
+                .filter(|key| key.contains("::"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(&index),
+            ["rust.str::chars", "rust.Iterator::count"],
+            "{code}"
+        );
+        for (name, key) in [
+            ("chars", "rust.str::chars"),
+            ("count", "rust.Iterator::count"),
+        ] {
+            assert_eq!(
+                reference(lookup(&index, "labels.rs", code, name)),
+                Some(key),
+                "{code}"
+            );
+        }
+        index.incomplete = true;
+        assert!(keys(&index).is_empty(), "{code}");
+        assert!(reference(lookup(&index, "labels.rs", code, "count")).is_none());
+    }
+}
+
+#[test]
+fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
+    let code = "fn f(word: &str) { word.chars().count(); }";
+    let symbols = std::sync::Arc::new(
+        Grammar::Rust
+            .symbols(code, Instant::now() + Duration::from_secs(5))
+            .unwrap(),
+    );
+    let mut head = Index::default();
+    head.insert("a.rs".into(), symbols.clone(), false);
+    for name in ["chars", "count"] {
+        let mut base = Index::default();
+        base.insert("a.rs".into(), symbols.clone(), false);
+        add(
+            &mut base,
+            "other.rs",
+            &format!("impl Other {{ fn {name}(&self) {{}} }}"),
+            true,
+        );
+        assert!(matches!(lookup(&base, "a.rs", code, name),
+            Answer::Matches {badge: Badge::BestMatches, targets, ..} if targets[0].path == "other.rs"));
+        assert!(
+            base.links("a.rs")
+                .any(|l| matches!(l.answer, Answer::NameOnly))
+        );
+        assert_eq!(reference(lookup(&base, "a.rs", code, "count")), None);
+        assert_eq!(
+            reference(lookup(&base, "a.rs", code, "chars")).is_some(),
+            name == "count"
+        );
+    }
+    assert_eq!(
+        reference(lookup(&head, "a.rs", code, "count")),
+        Some("rust.Iterator::count")
+    );
+}
+
+#[test]
+fn rust_string_methods_require_a_clear_receiver_and_call() {
+    for code in [
+        "fn f(s: &str) { s.~chars; s.~count(); chars(); ~count(); }",
+        "fn f(s: &str) { s.~chars(1).~count(); s.@chars().~count(1); }",
+        "fn f(s: &str) { s.bytes().~count(); s.@chars().rev().~count(); }",
+        "fn f(s: &str) { (s.~chars)().~count(); other.s.~chars().~count(); }",
+        "fn f(s: &str) { s:: ~chars().~count(); read(s).~chars().~count(); }",
+        "fn f(s: &str) { let s = other; s.~chars().~count(); }",
+        "fn f(s: &str) { { let s = other; s.~chars().~count(); } s.@chars().@count(); }",
+        "fn f(s: &str) { let s = s.@chars().@count(); s.~chars().~count(); }",
+        "fn f(s: &str) { let f = |s| s.~chars().~count(); s.@chars().@count(); }",
+        "fn f(s: &str) { if let Some(s) = data { s.~chars().~count(); } s.@chars().@count(); }",
+        "fn f(s: &str) { match x { Some(s) => s.~chars().~count(), _ => s.@chars().@count() }; }",
+        "fn f(s: &str) { for s in items { s.~chars().~count(); } s.@chars().@count(); }",
+        "fn f(s: &str) { fn inner() { s.~chars().~count(); } s.@chars().@count(); }",
+        "fn f(s: &str) { let r#s = item; s.~chars().~count(); }",
+        "fn f(r#s: &str) { let s = item; r#s.~chars().~count(); }",
+        "fn f(S: &str) { if let Some(S) = data { S.~chars().~count(); } }",
+        r#"fn f(s: Other) { #[cfg(any())] /* off */ let s = ""; s.~chars().~count(); }"#,
+        "fn f(s: &str) { let chars = local; s.~chars().~count(); }",
+        "fn f(s: &str, count: F) { s.@chars().~count(); }",
+        "fn f(s: &str) { use foo::bar as chars; s.~chars().~count(); }",
+        "use foo::count; fn f(s: &str) { s.@chars().~count(); }",
+        "use foo::Iterator; fn f(s: &str) { s.@chars().~count(); }",
+        "use foreign::Extension; fn f(s: String) { s.~chars().~count(); }",
+        "use foreign::Extension as _; fn f(s: &mut str) { s.~chars().~count(); }",
+        "use ext::{group::{Extra as _}}; fn f(s: &str) { s.@chars().~count(); }",
+        "fn f(s: String) { { use ext::Extra; s.~chars().~count(); } s.@chars().@count(); }",
+        "use std::fmt::Write; fn f(s: String) { s.@chars().@count(); }",
+        "#![no_implicit_prelude] fn f(s: &str) { s.@chars().~count(); }",
+        "use foo::*; fn f(s: &str) { s.~chars().~count(); }",
+        "use foo::Thing as str; fn f(s: &str) { s.~chars().~count(); }",
+        "use foo::{bar::{Thing as String}}; fn f(s: String) { s.~chars().~count(); }",
+        "type str = Custom; fn f(s: &str) { s.~chars().~count(); }",
+        "struct String; fn f(s: String) { s.~chars().~count(); }",
+        "fn f<str>(s: &str) { s.~chars().~count(); }",
+        "fn f<String>(s: String) { s.~chars().~count(); }",
+        "fn f(s: &custom::str) { s.~chars().~count(); }",
+        "fn f(s: custom::String) { s.~chars().~count(); }",
+        "fn f(s: &T) { s.~chars().~count(); }",
+        "fn f() { let s: Other = \"test\"; s.~chars().~count(); }",
+        r#"fn f() { b"bytes".~chars().~count(); br"raw".~chars().~count(); c"abc".~chars().~count(); }"#,
+        "fn f(s: &str) { s.~chars().~count(); let = }",
+    ] {
+        check_reference_sites("sample.rs", code);
+    }
+}
+
+#[test]
 fn references_follow_bindings_and_snapshot_completeness() {
     let code = "import statistics as s\nfrom statistics import (mean as avg, median as mid)\nprint(s.mean(xs), s.median(xs), avg(xs), mid(xs), sum(xs))";
     let mut index = Index::default();

@@ -526,6 +526,38 @@ synchronous writes while preserving expiry and the order of feedback.
 [Issue #47](https://github.com/JosephWest2/review_master/issues/47)
 has the timing distributions and controls.
 
+### Offline Rust method cards
+
+We compared Linux release builds before and after adding the
+[`chars()` and `count()` cards](offline-reference.md) in 20 pairs of fresh
+processes, alternating which build ran first. All 5,000 Rust files indexed.
+Each of 4,999 files had a distinct function calling `name.chars().count()`
+on an `&str` parameter. The last file had 4,998 such calls in one function,
+for 5,000 lines and 14,997 identifiers.
+
+| Operation | Budget | Before, median / p95 / max in ms | With cards, median / p95 / max in ms |
+| --- | ---: | ---: | ---: |
+| Cold index | 10 s | 160.40 / 172.90 / 180.05 | 158.65 / 167.68 / 169.84 |
+| Resolve all identifiers | 20 ms | 1.18 / 1.33 / 1.36 | 3.04 / 3.15 / 3.15 |
+| Resolve and encode links | — | 3.06 / 3.24 / 3.34 | 5.79 / 5.91 / 6.07 |
+
+In five fresh runs on each upstream fixture above, median cold indexing
+took 1.06 s on Git and 5.54 s on Rust. Median whole-file resolution took
+5.50 and 3.78 ms respectively. Both builds reported 20 skipped Rust files,
+so the large Rust snapshot withholds offline cards. The estimated index
+size rose by 386,540 bytes to 1,060,011,419 bytes, below the 1 GiB limit.
+
+In Chrome we alternated between the two methods in the 5,000-line Rust
+example, with the card delay set to zero. We made 120 moves in each view
+at a height of 900 pixels. The unified review was 1,440 pixels wide, the
+split reviews were 2,120 and 1,440 pixels wide and the exploration was
+610 pixels wide. All 480 underlines and cards were in place on the first
+animation frame, including 240 compact cards. Element Timing measured
+2.1 / 4.2 / 6.0 ms to paint and 9.3 / 22.1 / 28.5 ms to presentation.
+No pointer move fetched data. Event polling continued, and the live
+exploration refreshed every 2.5 seconds both at rest and during movement.
+The viewer reported its location after movement stopped.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.
