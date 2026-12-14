@@ -10,6 +10,11 @@ pub(super) struct Sources<'a> {
     pub(super) automatic: Vec<(&'a str, &'a str)>,
 }
 
+enum Saved<'a> {
+    File(&'a str, &'a str),
+    Directory,
+}
+
 // For a file symlink rustc resolves the next include relative to the
 // spelling at the call site. The saved blob can be in another directory.
 // Directory links, including a link before "..", change that directory.
@@ -20,7 +25,7 @@ fn source<'a>(
     literal: &str,
     budget: &mut usize,
     linked: &mut bool,
-) -> Option<(&'a str, &'a str)> {
+) -> Option<Saved<'a>> {
     *budget = budget.saturating_sub(path.len() + literal.len());
     if *budget == 0 || literal.starts_with('/') || literal.len() > 4096 {
         return None;
@@ -59,14 +64,55 @@ fn source<'a>(
                     path.truncate(base);
                     remaining.extend(target.split('/').rev());
                 } else if matches!(entry.mode, 0o100644 | 0o100755) && remaining.is_empty() {
-                    return Some((name?, saved));
+                    return Some(Saved::File(name?, saved));
                 } else {
                     return None;
                 }
             }
         }
     }
-    None
+    Some(Saved::Directory)
+}
+
+// Apply the same target rules at the link as at an ordinary directory.
+// Only a possible target directory can lead to another scan, so the
+// depth is bounded by the target layout, even for a link back to a parent.
+fn linked_targets<'a>(
+    snapshot: &'a Snapshot,
+    links: &HashMap<&str, String>,
+    owner: &'a str,
+    link: &str,
+    budget: &mut usize,
+    targets: &mut Vec<(&'a str, String)>,
+) -> bool {
+    let mut dir = owner.to_owned();
+    match source(snapshot, links, &mut dir, link, budget, &mut false) {
+        Some(Saved::File(..)) => return true, // File links are checked separately.
+        None => return false,
+        Some(Saved::Directory) => {}
+    }
+    if !dir.is_empty() {
+        dir.push('/');
+    }
+    let start = targets.len();
+    let mut complete = true;
+    for (path, entry) in snapshot.files().range(dir.clone()..) {
+        let Some(child) = path.strip_prefix(&dir) else {
+            break;
+        };
+        *budget = budget.saturating_sub(link.len() + 1 + child.len());
+        if *budget == 0 {
+            return false;
+        }
+        let alias = format!("{link}/{child}");
+        if linked_directory(entry.mode) && automatic_target(&alias, true) {
+            complete &= linked_targets(snapshot, links, owner, &alias, budget, targets);
+        }
+        if automatic_target(&alias, false) {
+            targets.push((owner, alias));
+        }
+    }
+    complete && targets.len() > start
 }
 
 #[derive(Clone, Copy)]
@@ -129,8 +175,7 @@ struct Ownership<'a> {
     linked_sites: HashSet<(&'a str, usize)>,
 }
 
-// Unlike lexical imports, a package's prelude reaches a source through
-// both mod and include!. Traverse each saved edge once, including on cycles.
+// Find every possible caller of a hidden source, including on cycles.
 fn reachable<'a>(
     mut seen: HashSet<&'a str>,
     edges: impl Iterator<Item = (&'a str, &'a str)>,
@@ -226,56 +271,46 @@ impl<'a> Sources<'a> {
         let mut unseen = cargo.redirected();
         let targets_by_link = self.link_texts(reader, snapshot)?;
         let mut pending: Vec<_> = self.callers.into_iter().map(|p| (p, p)).collect();
-        let linked_rust: Vec<_> = self
-            .links
-            .iter()
-            .copied()
-            .filter(|p| Grammar::detect(p, "") == Some(Grammar::Rust))
-            .collect();
         let mut path_bytes = 16 << 20;
+        let mut discovered = Vec::new();
+        for &path in &self.links {
+            for owner in target_owners(snapshot, path, true) {
+                if !linked_targets(
+                    snapshot,
+                    &targets_by_link,
+                    owner,
+                    path[owner.len()..].trim_start_matches('/'),
+                    &mut path_bytes,
+                    &mut discovered,
+                ) {
+                    unseen.insert(owner);
+                }
+            }
+        }
         let mut resolve = |dir: &'a str, literal: &str| {
             let mut path = dir.to_owned();
             let mut linked = false;
-            source(
+            match source(
                 snapshot,
                 &targets_by_link,
                 &mut path,
                 literal,
                 &mut path_bytes,
                 &mut linked,
-            )
-            .ok_or_else(|| Missing {
-                owner: missing_owner(snapshot, cargo, dir, &path),
-                linked,
-            })
+            ) {
+                Some(Saved::File(name, saved)) => Ok((name, saved)),
+                _ => Err(Missing {
+                    owner: missing_owner(snapshot, cargo, dir, &path),
+                    linked,
+                }),
+            }
         };
 
-        // An unseen target directory can hide the crate root itself.
-        // Module directories are checked below at each declaration, even
-        // in auxiliary files that don't contribute navigation targets.
         let mut targets = self.automatic;
-        for path in self.links {
-            let name = path.rsplit('/').next().unwrap();
-            let dir = directory(path);
-            for owner in target_owners(snapshot, path, true) {
-                if resolve("", path).is_ok() {
-                    continue;
-                }
-                let mut visible = false;
-                for file in std::iter::once("main.rs").chain((name == "src").then_some("lib.rs")) {
-                    if let Ok(target) = resolve(dir, &format!("{name}/{file}")) {
-                        visible = true;
-                        targets.push((owner, target.0));
-                        pending.push(target);
-                    }
-                }
-                if !visible {
-                    unseen.insert(owner);
-                }
-            }
-        }
-        for (owner, dir, literal) in linked_rust
+        for (owner, dir, literal) in self
+            .links
             .into_iter()
+            .filter(|p| Grammar::detect(p, "") == Some(Grammar::Rust))
             .flat_map(|p| {
                 std::iter::once(cargo.package(directory(p)))
                     .chain(target_owners(snapshot, p, false))
@@ -285,6 +320,7 @@ impl<'a> Sources<'a> {
                 cargo
                     .targets
                     .iter()
+                    .chain(&discovered)
                     .map(|(dir, p)| (*dir, *dir, p.as_str())),
             )
         {
@@ -530,19 +566,16 @@ impl<'a> Ownership<'a> {
         includes.package_boundaries(cargo.packages.keys().copied());
         // Only selected sources inherit a second package's uncertainty.
         // Do not apply it to every neighbor below the nearer manifest.
-        let mut affected = HashSet::new();
         for (owner, name) in targets {
             if unseen.contains(owner) || callers.get(owner).is_some_and(|&p| p != name) {
-                affected.insert(name);
+                includes.uncertain_owner(name);
             }
         }
-        for &(from, to) in &self.edges {
-            if hosts.contains(from) || includes.uncertain(from) {
-                affected.insert(to);
+        for (from, to) in self.edges {
+            if hosts.contains(from) {
+                includes.uncertain_owner(to);
             }
-        }
-        for name in reachable(affected, self.edges.into_iter()) {
-            includes.uncertain_owner(name);
+            includes.selects(from, to);
         }
     }
 }

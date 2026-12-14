@@ -90,6 +90,19 @@ fn linked_directory(mode: u32) -> bool {
     matches!(mode, 0o120000 | 0o160000)
 }
 
+fn automatic_target(relative: &str, directory: bool) -> bool {
+    let targets = |dir: &str| matches!(dir, "src/bin" | "examples" | "tests" | "benches");
+    let within = |dir: &str| dir.rsplit_once('/').is_some_and(|(p, _)| targets(p));
+    if directory {
+        relative == "src" || targets(relative) || within(relative)
+    } else {
+        matches!(relative, "src/lib.rs" | "src/main.rs" | "build.rs")
+            || relative.rsplit_once('/').is_some_and(|(dir, file)| {
+                targets(dir) && file.ends_with(".rs") || within(dir) && file == "main.rs"
+            })
+    }
+}
+
 // An automatic target can belong to more than one package, e.g.
 // examples/src/main.rs. A link can also stand for a whole target directory.
 fn target_owners<'a>(
@@ -97,21 +110,12 @@ fn target_owners<'a>(
     path: &'a str,
     directory: bool,
 ) -> impl Iterator<Item = &'a str> {
-    let targets = |dir: &str| matches!(dir, "src/bin" | "examples" | "tests" | "benches");
     std::iter::once(0)
         .chain(path.rmatch_indices('/').take(4).map(|(i, _)| i + 1))
         .filter_map(move |i| {
             let (prefix, relative) = path.split_at(i);
-            let within = |dir: &str| dir.rsplit_once('/').is_some_and(|(p, _)| targets(p));
-            let possible = if directory {
-                relative == "src" || targets(relative) || within(relative)
-            } else {
-                matches!(relative, "src/lib.rs" | "src/main.rs" | "build.rs")
-                    || relative.rsplit_once('/').is_some_and(|(dir, file)| {
-                        targets(dir) && file.ends_with(".rs") || within(dir) && file == "main.rs"
-                    })
-            };
-            possible.then(|| saved_manifest(snapshot, prefix.trim_end_matches('/')))?
+            automatic_target(relative, directory)
+                .then(|| saved_manifest(snapshot, prefix.trim_end_matches('/')))?
         })
 }
 
@@ -460,13 +464,11 @@ impl<'a> CargoManifests<'a> {
                     .copied()
                     .filter(|dir| !self.packages.contains_key(dir)),
             );
+            // Each package inheriting these settings can start the build,
+            // even when its workspace is outside the settings directory.
+            let inherits = |dir: &str| cargo_ancestors(dir).any(|d| roots.contains(d));
             let mut pending = Vec::from_iter(roots.iter().copied());
-            pending.extend(
-                self.packages
-                    .keys()
-                    .copied()
-                    .filter(|dir| cargo_ancestors(dir).any(|d| roots.contains(d))),
-            );
+            pending.extend(self.packages.keys().copied().filter(|dir| inherits(dir)));
             let mut seen = HashSet::new();
             while let Some(dir) = pending.pop() {
                 if !seen.insert(dir) {
@@ -505,7 +507,7 @@ impl<'a> CargoManifests<'a> {
                         && let Some(workspace) = self.workspaces.get(root)
                     {
                         // From a member Cargo can select a sibling with -p.
-                        if roots.contains(dir)
+                        if inherits(dir)
                             && !cargo_ancestors(dir).any(|d| workspace.excluded.contains(d))
                         {
                             pending.push(root);
@@ -1213,6 +1215,133 @@ mod tests {
 
     const RECEIPT: &str =
         "fn receipt_width(description: &str) -> usize {\n    description.chars().count()\n}";
+
+    #[test]
+    fn rust_string_methods_carry_root_aliases_through_included_declarations() {
+        let package = "[package]\nname='shop'\nedition='2024'";
+        let include = r#"include!("../../src/list.in");"#;
+        let files = [("app/Cargo.toml", package), ("src/list.in", "mod receipt;")];
+        let nested = format!("mod nested {{ {include} }}");
+        for root in [include, nested.as_str()] {
+            rust_method_sides(
+                &files,
+                "app/src/main.rs",
+                &[
+                    (root, true),
+                    (&format!("extern crate self as core; {root}"), false),
+                    // Neither a lexical import nor a 2015-only alias enters the child.
+                    (
+                        &format!("use shop::Measure; use shop as core; {root}"),
+                        true,
+                    ),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn rust_string_methods_carry_a_prelude_through_included_declarations() {
+        let package = "[package]\nname='shop'\nedition='2024'\n[dependencies]";
+        for declaration in ["mod receipt;", r#"#[path="receipt.rs"] mod receipt;"#] {
+            rust_receiver_sides(
+                RECEIPT,
+                &[
+                    ("app/src/main.rs", r#"include!("../../src/list.in");"#),
+                    ("src/list.in", declaration),
+                ],
+                "app/Cargo.toml",
+                &[
+                    (&format!("{package}\nhelper='1'"), true),
+                    (&format!("{package}\nstd='1'"), false),
+                    (&format!("{package}\ncore='1'"), true),
+                ],
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_keep_all_automatic_targets_of_a_linked_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::create_dir_all(dir.join("alt/tools/receipt")).unwrap();
+        std::os::unix::fs::symlink("tools", dir.join("alt/bin")).unwrap();
+        fs::create_dir(dir.join(".cargo")).unwrap();
+        let package = "[package]\nname='shop'\n[dependencies]\nhelper='1'";
+        let nested = "[package]\nname='paper'\n[lib]\npath='receipt.rs'\n[[bin]]\nname='tool'\npath='tools/receipt/main.rs'";
+        let config = "[source.crates-io]\nreplace-with='vendor'";
+        let direct = "alt/receipt.rs";
+        let child = "alt/tools/receipt/main.rs";
+        for (path, text) in [
+            ("Cargo.toml", package),
+            (".cargo/config", config),
+            ("alt/Cargo.toml", nested),
+            ("alt/main.rs", "fn main() {}"),
+            (direct, RECEIPT),
+            (child, RECEIPT),
+        ] {
+            fs::write(dir.join(path), text).unwrap();
+        }
+        let mut blobs = Blobs::default();
+        // Both files are in the nested package. Only one is also an outer target.
+        for (link, shared, independent) in [("examples", direct, child), ("src", child, direct)] {
+            std::os::unix::fs::symlink("alt", dir.join(link)).unwrap();
+            let index = rust_index(dir, &mut blobs);
+            assert!(rust_cards(&index, shared).is_empty(), "{link}");
+            let cards = rust_cards(&index, independent);
+            assert!(cards.contains(&"rust.str::chars"));
+            assert!(cards.contains(&"rust.Iterator::count"));
+            assert!(matches!(
+                index.lookup(shared, 2, 5),
+                Answer::Jump {
+                    badge: Badge::Scoped,
+                    ..
+                }
+            ));
+            fs::remove_file(dir.join(link)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_check_hidden_callers_beside_a_visible_linked_target() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::create_dir(dir.join("alt")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname='shop'").unwrap();
+        fs::write(dir.join("receipt.rs"), RECEIPT).unwrap();
+        fs::write(dir.join("alt/main.rs"), "fn main() {}").unwrap();
+        std::os::unix::fs::symlink("../alt", dir.join("src/bin")).unwrap();
+        let mut blobs = Blobs::default();
+        for (target, show) in [("fn main() {}", true), ("mod hidden; fn main() {}", false)] {
+            fs::write(dir.join("alt/more.rs"), target).unwrap();
+            let cards = rust_cards(&rust_index(dir, &mut blobs), "receipt.rs");
+            assert_eq!(cards.contains(&"rust.str::chars"), show);
+            assert_eq!(cards.contains(&"rust.Iterator::count"), show);
+        }
+    }
+
+    #[test]
+    fn rust_string_methods_follow_an_inherited_redirect_to_a_workspace_patch() {
+        let app = "[package]\nname='run'\nworkspace='../../ws'\n[dependencies]\nbook='1'";
+        let patch = "[workspace]\nmembers=['../apps/run']\n[patch.crates-io]\nbook.path='../src'";
+        let book = "[package]\nname='book'\n[lib]\npath='receipt.rs'\n[dependencies]\nhelper='1'";
+        rust_receiver_sides(
+            RECEIPT,
+            &[
+                ("apps/run/Cargo.toml", app),
+                ("ws/Cargo.toml", patch),
+                ("src/Cargo.toml", book),
+            ],
+            "apps/.cargo/config.toml",
+            &[
+                ("# ordinary", true),
+                ("[source.crates-io]\nreplace-with='vendor'", false),
+                ("# ordinary", true),
+            ],
+        );
+    }
 
     #[test]
     fn rust_string_methods_keep_escaped_include_and_module_edges() {

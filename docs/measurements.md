@@ -558,6 +558,18 @@ No pointer move fetched data. Event polling continued, and the live
 exploration refreshed every 2.5 seconds both at rest and during movement.
 The viewer reported its location after movement stopped.
 
+We checked 47 synthetic pairs covering included modules, linked targets
+and inherited Cargo settings. Each pair changed one saved path outside
+the file with the calls. Of 188 calls, 101 used the standard methods.
+Checking these paths and settings reduced incorrect cards from 50 to zero.
+The reader also withheld 55 genuine cards, up from 25. An uncertain
+prelude can hide `chars` even when only `count` differs.
+
+In 20 alternating pairs of Linux release runs per 5,000-file snapshot,
+median cold indexing went from 192 to 198 ms with 4,995 candidate binaries
+under a linked directory and from 235 to 228 ms with 4,997 modules declared
+by an included file. Neither snapshot had skipped files.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.

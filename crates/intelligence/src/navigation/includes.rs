@@ -108,6 +108,7 @@ impl Symbols {
 struct Scope {
     facts: RustScope,
     module: bool,
+    file_root: Option<usize>,
     callers: Vec<usize>,
     children: Vec<usize>,
 }
@@ -117,6 +118,9 @@ struct Source<'a> {
     root: usize,
     blocks: HashMap<Range<u32>, usize>,
     uncertain_owner: bool,
+    // Both mod and include! inherit the selecting crate's context.
+    selected: Vec<&'a str>,
+    inherited: RustScope,
 }
 
 /// Transient graph of saved source paths and the blocks containing literal
@@ -145,6 +149,8 @@ impl<'a> RustIncludes<'a> {
                 root: self.scopes.len() - 1,
                 blocks: HashMap::new(),
                 uncertain_owner: false,
+                selected: Vec::new(),
+                inherited: RustScope::default(),
             }
         })
     }
@@ -155,7 +161,10 @@ impl<'a> RustIncludes<'a> {
             return source.root;
         }
         *source.blocks.entry(range.clone()).or_insert_with(|| {
-            self.scopes.push(Scope::default());
+            self.scopes.push(Scope {
+                file_root: Some(source.root),
+                ..Default::default()
+            });
             self.scopes.len() - 1
         })
     }
@@ -230,7 +239,14 @@ impl<'a> RustIncludes<'a> {
         self.source(name).uncertain_owner = true;
     }
 
-    pub fn uncertain(&self, path: &str) -> bool {
+    /// A selected module or inclusion inherits the crate's prelude and
+    /// library names. Only an inclusion also shares lexical bindings.
+    pub fn selects(&mut self, from: &'a str, to: &'a str) {
+        self.source(to);
+        self.source(from).selected.push(to);
+    }
+
+    fn uncertain(&self, path: &str) -> bool {
         if self.unseen.is_empty() {
             return false;
         }
@@ -258,6 +274,16 @@ impl<'a> RustIncludes<'a> {
         let mut pending: Vec<_> = (0..self.scopes.len()).collect();
         while let Some(id) = pending.pop() {
             let facts = self.scopes[id].facts;
+            // An included declaration inside a block still adds a module
+            // to this crate. Its lexical imports stay inside the block.
+            if upward
+                && facts.modules
+                && let Some(root) = self.scopes[id].file_root
+                && !self.scopes[root].facts.modules
+            {
+                self.scopes[root].facts.modules = true;
+                pending.push(root);
+            }
             for i in 0..edges(&self.scopes[id]).len() {
                 let to = edges(&self.scopes[id])[i];
                 // A nested module has its own imports. It still sees the
@@ -303,6 +329,7 @@ impl<'a> RustIncludes<'a> {
 
     pub(super) fn finish(mut self, index: &mut Index) {
         let mut events = Vec::new();
+        let mut pending = Vec::new();
         for (&path, source) in &self.sources {
             let mut ambient = RustScope::default();
             let file = index
@@ -310,10 +337,9 @@ impl<'a> RustIncludes<'a> {
                 .get(source.path)
                 .copied()
                 .filter(|&id| index.files[id].symbols.grammar == Grammar::Rust);
-            if let Some(id) = file {
-                ambient = index.files[id].rust;
-            }
-            ambient.prelude_overridden |= source.uncertain_owner || self.uncertain(path);
+            ambient.prelude_overridden = source.uncertain_owner
+                || self.uncertain(path)
+                || file.is_some_and(|id| index.files[id].rust.prelude_overridden);
             for (i, root) in RUST_LIBRARIES.into_iter().enumerate() {
                 if index.rust_library_overridden(path, root)
                     || index
@@ -324,7 +350,9 @@ impl<'a> RustIncludes<'a> {
                     ambient.roots[i] = Some(RustOverride::AllEditions);
                 }
             }
-            self.scopes[source.root].facts.merge(ambient);
+            if ambient != RustScope::default() {
+                pending.push((path, ambient));
+            }
             // The nearest enclosing include scope supplies the remaining
             // bindings. Closing a block restores the enclosing scope.
             let mut blocks: Vec<_> = source.blocks.iter().collect();
@@ -341,6 +369,16 @@ impl<'a> RustIncludes<'a> {
                     events.push((file, range.start, id));
                     events.push((file, range.end, parent));
                 }
+            }
+        }
+        // Carry only the prelude and edition-checked library overrides.
+        // Keep them separate from lexical facts even when a file is both
+        // included and declared as a module, or selected on a cycle.
+        while let Some((path, ambient)) = pending.pop() {
+            let source = self.sources.get_mut(path).unwrap();
+            if source.inherited.merge(ambient) {
+                self.scopes[source.root].facts.merge(ambient);
+                pending.extend(source.selected.iter().map(|&to| (to, ambient)));
             }
         }
         self.propagate(false);

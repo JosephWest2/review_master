@@ -123,9 +123,12 @@ card in that file. Each side uses its own saved names and bindings.
 More than one package can build the same file. A nearer `Cargo.toml`
 doesn’t rule out a target of an outer package. The reader checks explicit
 and conventional targets, then the files they select through modules and
-literal includes. A possible replacement prelude follows these paths
-across package boundaries. Other files in an independent nested package
-keep their own scope.
+literal includes. The crate’s prelude and possible library aliases follow
+these paths across package boundaries. For example, if an included file
+declares `mod receipt;`, the alias `extern crate self as core` at the crate
+root can change how `receipt.rs` resolves `use core::fmt::Write` in another
+directory. Ordinary imports stay in their module. Other files in an
+independent nested package keep their own scope.
 
 For `mod receipt;` the reader checks both `receipt.rs` and
 `receipt/mod.rs`. When `receipt.rs` is also a crate root, its children
@@ -178,6 +181,12 @@ saved Rust sources make all three import roots uncertain on that side.
 Calls without those imports can still qualify when the reader can
 account for the prelude and inclusions.
 
+For a linked target directory, the reader checks saved names as they
+appear under the link and counts them toward the same 16 MiB path limit.
+Under `src/bin`, `examples`, `tests` and `benches`, both `name.rs` and
+`name/main.rs` can be targets. Finding one doesn’t rule out a missing
+module in another.
+
 The reader also checks that it can see the manifest of each local package
 named in a saved `Cargo.toml`. This includes workspace roots and members,
 path dependencies (including inherited, renamed, target, build and
@@ -201,7 +210,9 @@ establish which version Cargo selected.
 The reader withholds affected cards in packages with dependencies that
 could use these redirects. A build’s settings apply to workspace members
 and local dependencies, including packages reached through `[patch]`,
-`[replace]` or `paths` and their own dependencies. An override alone
+`[replace]` or `paths` and their own dependencies. A member can inherit
+settings from a parent directory and use patches from a workspace
+in another directory named by `package.workspace`. An override alone
 doesn’t establish workspace membership. If there’s no visible package for
 the settings, the reader treats their directory as uncertain. If an
 unread settings file could name a local provider anywhere, the reader
