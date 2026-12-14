@@ -457,6 +457,108 @@ fn decision_rejects_conflicting_cli_targets() {
 }
 
 #[test]
+fn decision_rejects_duplicate_json_fields_before_recording_or_replay() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    let mut agent = Agent {
+        home: &home,
+        mcp: Some(Mcp::new(&home)),
+        pending: None,
+    };
+    let [first, second] = ["HEAD", "HEAD~1"].map(|head| {
+        agent.call("submit_review", json!({"repo":repo,"head":head}))["review_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let decision = json!({"review_id":second,"revision":1,"option":"approve",
+        "close":true,"key":"decision","note":"Looks good."});
+    let headers = format!(
+        "Authorization: Bearer {}\r\nX-Rvw-Session: author\r\n",
+        home.secret("token")
+    );
+    let file = home.root.path().join("decision.json");
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}});
+    let mut reject_call = |params: String| {
+        let mcp = agent.mcp.as_mut().unwrap();
+        mcp.id += 1;
+        writeln!(
+            mcp.input,
+            r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{params}}}"#,
+            mcp.id
+        )
+        .unwrap();
+        let mut line = String::new();
+        mcp.output.read_line(&mut line).unwrap();
+        let reply = parse(&line);
+        assert_eq!(reply["id"], mcp.id);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Duplicate"),
+            "{reply}"
+        );
+    };
+    // Keep the wire representation. Building a Value first would discard the conflict.
+    let valid = decision.to_string();
+    for earlier in [
+        format!(r#""review_id":"{first}""#),
+        format!(r#""review_\u0069d":"{first}""#),
+        r#""option":"changes""#.into(),
+        r#""option":"approve""#.into(),
+        r#""revision":2"#.into(),
+        r#""close":false"#.into(),
+        r#""note":"Needs work""#.into(),
+        r#""key":"another""#.into(),
+    ] {
+        let raw = format!("{{{earlier},{}", &valid[1..]);
+        fs::write(&file, &raw).unwrap();
+        let out = home
+            .agent()
+            .args(["decide", "--input"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{raw}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Duplicate"),
+            "{out:?}"
+        );
+        reject_call(format!(
+            r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{raw}}}"#
+        ));
+        let reply = home.post("api/record_review_decision", &headers, &raw);
+        assert!(reply.starts_with("HTTP/1.1 400") && reply.contains("Duplicate"));
+    }
+    reject_call(format!(
+        r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{{}},"arguments":{valid}}}"#
+    ));
+    for id in [&first, &second] {
+        let status = agent.call("get_review", json!({"review_id":id}));
+        assert_eq!(status["review"]["status"], "pending");
+        assert!(status["review"]["response"].is_null());
+    }
+    let gates = || {
+        ["HEAD", "HEAD~1"].map(|head| {
+            home.agent()
+                .args(["gate", head])
+                .output()
+                .unwrap()
+                .status
+                .code()
+        })
+    };
+    assert_eq!(gates(), [Some(1), Some(1)]);
+    let answer = agent.call("record_review_decision", decision.clone());
+    assert_eq!(answer["review"]["status"], "closed");
+    assert_eq!(agent.call("record_review_decision", decision), answer);
+    assert_eq!(gates(), [Some(1), Some(0)]);
+}
+
+#[test]
 fn decision_rejects_signed_review_ids_over_cli_and_mcp() {
     let home = Home::repo();
     let repo = home.root.path().join("repo");

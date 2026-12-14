@@ -8,7 +8,7 @@ mod mcp;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use rvw_server::operations::{Action, OPERATIONS, Operation};
+use rvw_server::operations::{Action, OPERATIONS, Operation, check_decision_fields};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -214,7 +214,7 @@ fn cli() -> Command {
     app.subcommand(list).subcommand(config).subcommand(guidance)
 }
 
-fn read(path: &str) -> Result<Value> {
+fn read(path: &str) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     let reader: Box<dyn Read> = if path == "-" {
         Box::new(io::stdin())
@@ -223,15 +223,19 @@ fn read(path: &str) -> Result<Value> {
     };
     reader.take((2 << 20) + 1).read_to_end(&mut data)?;
     ensure!(data.len() <= 2 << 20, "Input exceeds 2 MiB");
-    Ok(serde_json::from_slice(&data)?)
+    Ok(data)
 }
 
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
-    let mut args = m
-        .get_one::<String>("input")
-        .map(|s| read(s))
-        .transpose()?
-        .unwrap_or(json!({}));
+    let mut args = if let Some(path) = m.get_one::<String>("input") {
+        let data = read(path)?;
+        if op.action == Action::Decide {
+            check_decision_fields(&data, &[])?;
+        }
+        serde_json::from_slice(&data)?
+    } else {
+        json!({})
+    };
     let fields = args
         .as_object_mut()
         .context("Expected an object of arguments")?;
@@ -262,10 +266,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             let s = m.get_one::<String>(name).unwrap();
             match name {
                 "locations" | "notes" if op.viewer() && !s.trim_start().starts_with('[') => {
-                    read(s)?
+                    serde_json::from_slice(&read(s)?)?
                 }
                 "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
-                "items" if !s.trim_start().starts_with('[') => read(s)?,
+                "items" if !s.trim_start().starts_with('[') => serde_json::from_slice(&read(s)?)?,
                 "base" if s == "null" => Value::Null,
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {

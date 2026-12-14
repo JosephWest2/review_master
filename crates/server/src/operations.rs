@@ -1,6 +1,51 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
 use serde_json::{Value, json};
 
+/// A JSON object normally keeps the last value of a repeated key. Before a
+/// decision can change a review, check the original fields, including each
+/// enclosing MCP object on the path to the arguments. Skip unrelated values.
+pub fn check_decision_fields(input: &[u8], path: &[&str]) -> serde_json::Result<()> {
+    use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Visitor};
+
+    struct Fields<'a>(&'a [&'a str]);
+
+    impl<'de> DeserializeSeed<'de> for Fields<'_> {
+        type Value = ();
+
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_map(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for Fields<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+            let mut seen = std::collections::HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                let descend = self.0.first() == Some(&key.as_str());
+                if !seen.insert(key) {
+                    return Err(M::Error::custom("Duplicate field in review decision"));
+                }
+                if descend {
+                    map.next_value_seed(Fields(&self.0[1..]))?;
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut decoder = serde_json::Deserializer::from_slice(input);
+    Fields(path).deserialize(&mut decoder)?;
+    decoder.end()
+}
+
 pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. The reader sees your answer labels, so make clear which choices let this exact revision land (go_ahead). Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
 pub fn rubric() -> Value {

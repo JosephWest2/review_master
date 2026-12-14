@@ -364,6 +364,15 @@ async fn agent(
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };
+    if op.action == operations::Action::Decide
+        && operations::check_decision_fields(&body, &[]).is_err()
+    {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "Duplicate field in review decision",
+        );
+    }
     // Never park a wait in the slots reserved for short commands. At the
     // file budget, still check for events and return the usual poll cursor.
     let _permit = if let Some(axum::Extension(waits)) = waits

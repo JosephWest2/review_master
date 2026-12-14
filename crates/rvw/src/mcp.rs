@@ -2,7 +2,7 @@
 //! clients negotiate once with initialize on the same stdio pipe.
 use crate::client;
 use anyhow::Result;
-use rvw_server::operations::OPERATIONS;
+use rvw_server::operations::{OPERATIONS, check_decision_fields};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::{
@@ -177,6 +177,13 @@ impl Requests {
         }
         if self.active.len() >= 64 {
             return Some(error(&id, -32603, "Too many concurrent requests"));
+        }
+        if msg["method"] == "tools/call"
+            && msg["params"]["name"] == "record_review_decision"
+            && msg["params"]["arguments"].is_object()
+            && check_decision_fields(line, &["params", "arguments"]).is_err()
+        {
+            return Some(error(&id, -32602, "Duplicate field in review decision"));
         }
         if msg["method"] == "initialize" {
             if !msg["params"]["protocolVersion"].is_string()
