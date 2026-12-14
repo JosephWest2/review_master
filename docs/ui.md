@@ -531,8 +531,10 @@ a line. In the open file, each occurrence counts, including those on removed lin
 Across files, each matching line in the selected snapshot appears once. Editing the query
 replaces the results immediately. Pressing `Enter` or `F8` before the first matches arrive
 steps into the new results when they appear. Changing or closing the query cancels that
-pending jump. A directory limits results to the subtree at that relative path. The status shows
-skipped files and result limits. The file finder looks through the whole selected snapshot.
+pending jump. A later jump to a location or line takes priority over a match still
+loading in the open file. A directory limits results to the subtree at that relative
+path. The status shows skipped files and result limits. The file finder looks through
+the whole selected snapshot.
 
 **The symbols list** is every function, type and method in the open file, in file order and nested
 as the code is. It is hidden until you ask for it, and then it stays open in the right panel as
@@ -559,11 +561,14 @@ code.
 
 The list opens over the code, towards the bottom right when you're reading near the top and
 towards the top right when you're near the bottom. On a narrow screen it can span most of
-the width. It scrolls independently. Opening it, loading more results or closing it leaves
+the width. The list takes clicks and scrolls independently, even where it covers
+a comment or annotation marker. Opening it, loading more results or closing it leaves
 the code at the same size and position, with the same selection. Use the close button or
 press `Escape` to dismiss definition or use results. When you follow a result, step through
 matches or use Go to Line, the list moves above or below the destination. On a wrapped
-line it leaves the matched text visible.
+line it leaves the matched text visible. Go to Line keeps the text on the chosen side
+clear of the list. If the line takes more than half the view, it keeps the start of
+the text visible so there is still room for results.
 
 Definitions, Where used, search in all files and agent lists share this panel. A list stays
 until it is replaced or closed. *Earlier lists* recalls up to eight previous lists in this window. The command

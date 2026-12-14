@@ -316,7 +316,10 @@ export function searchTools(
     const i = ((index() < 0 && delta < 0 ? 0 : index()) + delta + n) % n;
     setIndex(i);
     const hit = hits()[i];
+    // A newer jump can leave both the viewer and the Find cursor intact.
+    const before = locations.jumped();
     const row = await v.rows.destination(hit.side, hit.line);
+    if (locations.jumped() !== before) return;
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
     locations.jump(v, row, hit.side, hit.start + 1, hit.end);

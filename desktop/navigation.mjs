@@ -46,12 +46,15 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(43),
     ].join("\n"),
   );
+  const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
+  counts[6] = "            countCalls(7);";
+  counts[49] += ` // ${"detail ".repeat(90)}`;
   for (const n of [1, 2]) {
     file(
       "counts.ts",
       [
         `function countCalls(i:number){return i+${n};}`,
-        ...Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`),
+        ...counts,
         ...Array(1148).fill("// intervening lines"),
         "countCalls(1199);",
         "countCalls(1200);",
@@ -867,13 +870,17 @@ async function refreshedDocumentation(tab, review) {
 
 // Check the destination ink and the selected result separately. A logical
 // row can be active even when the followed name is hidden by the panel.
-async function visibleDestinations(page, review) {
-  const original = page.viewportSize();
+export async function visibleDestinations(page, review, window) {
+  const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
+  const resize = (width, height) =>
+    window
+      ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
+      : page.setViewportSize({ width, height });
   const press = (key) => page.keyboard.press(key);
   const file = page.locator(".code");
   const results = page.locator(".locations .results");
   const openFile = async (width, height, wrap, path) => {
-    await page.setViewportSize({ width, height });
+    await resize(width, height);
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await press("Control+p");
@@ -923,12 +930,12 @@ async function visibleDestinations(page, review) {
       `hidden source or result at line ${line}`,
     );
   }
+  const painted = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   async function visibleMatch(line) {
     const active = file.locator(`.row.active[data-row="${line - 1}"]`);
     await active.waitFor();
-    await page.evaluate(
-      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
-    );
+    await painted();
     const name = await nameBox(active, "countCalls", "countCalls", "head");
     assert.ok(
       await file.evaluate(
@@ -942,7 +949,57 @@ async function visibleDestinations(page, review) {
     );
     assert.ok(await results.isVisible());
   }
+  async function goToLine(line) {
+    await press("Control+g");
+    await page.getByLabel("Line number").fill(String(line));
+    await press("Enter");
+    await visibleMatch(line);
+  }
+  async function uses() {
+    await page.mouse.click(...(await point(page, "function countCalls", "countCalls")));
+    await press("w");
+    await results.locator("button").first().waitFor();
+  }
+  async function findWithUses(query) {
+    await press("Control+f");
+    await page.getByLabel("Search in the file", { exact: true }).fill(query);
+    await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+    await uses();
+  }
   try {
+    // A draft in the head gutter sits directly beneath the first result.
+    await openFile(520, 385, false, "counts.ts");
+    await file.locator('[data-row="7"] [data-side=head] .source').hover();
+    await press("c");
+    await page.locator(".blurb textarea").fill("Keep this draft");
+    await press("Escape");
+    const draft = file.locator(".marker.draft");
+    await draft.waitFor();
+    await uses();
+    const overlap = await draft.evaluate((marker) => {
+      const box = marker.getBoundingClientRect();
+      const first = document.querySelector(".results button");
+      const row = first.getBoundingClientRect();
+      const top = Math.max(box.top, row.top);
+      const bottom = Math.min(box.bottom, row.bottom);
+      if (top >= bottom) throw Error("Expected the draft under the first result");
+      const x = box.left + box.width / 2;
+      const y = (top + bottom) / 2;
+      if (document.elementFromPoint(x, y)?.closest("button") !== first)
+        throw Error("The marker intercepted the first result");
+      return [x, y];
+    });
+    await page.mouse.move(...overlap);
+    await page.mouse.wheel(0, 54);
+    await page.waitForFunction(() => document.querySelector(".results").scrollTop > 0);
+    assert.equal(await file.evaluate((code) => code.scrollTop), 0);
+    await results.evaluate((list) => {
+      list.scrollTop = 0;
+    });
+    await page.mouse.click(...overlap);
+    await visible(2, "countCalls");
+    assert.equal(await page.locator(".blurb").count(), 0);
+
     // The name wraps below the start of the first line. Its columns
     // have to survive the trip from repository search to the viewer.
     await openFile(520, 385, true, "counts.ts");
@@ -954,35 +1011,81 @@ async function visibleDestinations(page, review) {
     await visibleMatch(1);
 
     // Neither of these moves the Where used cursor.
-    await openFile(520, 385, false, "counts.ts");
-    await press("Control+f");
-    await page.getByLabel("Search in the file", { exact: true }).fill("countCalls(4)");
-    await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
-    await page.mouse.click(...(await point(page, "function countCalls", "countCalls")));
-    await press("w");
-    await results.locator("button").first().waitFor();
-    await press("Enter");
-    await visibleMatch(5);
-    await press("Control+g");
-    await page.getByLabel("Line number").fill("1");
-    await press("Enter");
-    await visibleMatch(1);
-    await press("Control+g");
-    await page.getByLabel("Line number").fill("1200");
-    await press("Enter");
-    await visibleMatch(1200);
+    for (const wrap of [false, true]) {
+      await openFile(520, 385, wrap, "counts.ts");
+      await findWithUses("countCalls(4)");
+      await press("Enter");
+      await visibleMatch(5);
+      await goToLine(1);
+      if (wrap) {
+        await goToLine(8);
+        await goToLine(51);
+        assert.ok(
+          await results.evaluate((list) => {
+            const panel = list.closest(".locations").getBoundingClientRect();
+            const first = list.querySelector("button").getBoundingClientRect();
+            return first.top >= panel.top && first.bottom <= panel.bottom;
+          }),
+          "a very long wrapped line collapsed the list",
+        );
+      }
+      await goToLine(1200);
+    }
 
     // A fresh file has the offset but no rendered row at the far end.
     // Find must move the list on the first jump there, just like Go to line.
     await openFile(1280, 840, true, "counts.ts");
-    await press("Control+f");
-    await page.getByLabel("Search in the file", { exact: true }).fill("countCalls(1199)");
-    await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
-    await page.mouse.click(...(await point(page, "function countCalls", "countCalls")));
-    await press("w");
-    await results.locator("button").first().waitFor();
+    await findWithUses("countCalls(1199)");
     await press("Enter");
     await visibleMatch(1200);
+
+    // A newer jump can finish during either the lookup or the page read.
+    for (const [stage, newer] of [
+      ["page", 2],
+      ["page", 4],
+      ["lookup", 2],
+      ["lookup", 4],
+    ]) {
+      await openFile(520, 385, true, "counts.ts");
+      await findWithUses("countCalls(1199)");
+      const path = "**/owner/file_rows";
+      const destination = (req) => {
+        const { path, offset, limit } = req.postDataJSON();
+        return path === "counts.ts" && offset < 1200 && offset + limit >= 1200;
+      };
+      const hold = (req) =>
+        req.url().endsWith("/owner/file_rows") &&
+        (stage === "lookup" ? req.postDataJSON().lines?.[0][0] === 1200 : destination(req));
+      const release = Promise.withResolvers();
+      const wait = async (route) => {
+        if (hold(route.request())) await release.promise;
+        await route.continue();
+      };
+      await page.route(path, wait);
+      try {
+        const held = page.waitForRequest(hold);
+        await press("Enter");
+        await held;
+        if (newer === 2) {
+          await press("F8");
+          await visible(2, "countCalls");
+        } else await goToLine(newer);
+        const loaded = page.waitForResponse(
+          (r) => r.url().endsWith("/owner/file_rows") && destination(r.request()),
+        );
+        release.resolve();
+        await (await loaded).finished();
+        await painted();
+        assert.equal(
+          await file.locator(".row.active [data-side=head] .number").textContent(),
+          String(newer),
+          `a late Find ${stage} replaced the jump to line ${newer}`,
+        );
+      } finally {
+        release.resolve();
+        await page.unroute(path, wait);
+      }
+    }
 
     await open(1280, 840, false);
     await press("Shift+F8");
@@ -1149,7 +1252,7 @@ async function visibleDestinations(page, review) {
       "the list clipped the top of the pointed name",
     );
   } finally {
-    await page.setViewportSize(original);
+    await resize(...(window ? original : [original.width, original.height]));
   }
 }
 

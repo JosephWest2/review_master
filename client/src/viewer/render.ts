@@ -105,6 +105,7 @@ export function renderCode(
     side,
     column,
     lastColumn: restored.lastColumn,
+    whole: false,
   };
   function destinationBounds(columns?: Interval) {
     const line = lines.get(active);
@@ -117,12 +118,24 @@ export function renderCode(
     if (
       !span &&
       pinned &&
-      destination?.lastColumn !== undefined &&
-      destination.side === side &&
+      destination?.side === side &&
       destination.row === active &&
       destination.column === column
-    )
-      span = [column, destination.lastColumn];
+    ) {
+      if (destination.whole) {
+        // Go to Line has no name or match. Measure the addressed side's
+        // text, skipping indentation that can wrap onto lines of its own.
+        const first = cell.text.search(/\S/) + 1;
+        if (!first) return;
+        const range = sourceRange(line, side, cell.text, first);
+        const ink = range?.getBoundingClientRect();
+        // For very tall lines keep the start visible and leave room to
+        // use the list, even when the line fills the whole viewport.
+        if (!ink || ink.height <= host.clientHeight / 2) return ink;
+        span = [first, first];
+      } else if (destination.lastColumn !== undefined)
+        span = [column, destination.lastColumn];
+    }
     // Unresolved names still have a span. Before links arrive, measure
     // the word under the pointer or keyboard cursor directly.
     span ??= rows.links.at(side, cell.line, column)?.columns;
@@ -558,7 +571,7 @@ export function renderCode(
     row: number,
     which?: Side,
     col = 1,
-    mode?: "marker" | "extend",
+    mode?: "marker" | "extend" | "line",
     lastColumn?: number,
   ) {
     origin = pointer;
@@ -573,7 +586,13 @@ export function renderCode(
     pinned = mode === "marker" ? "marker" : which ? "jump" : "change";
     side = selection?.anchor.side ?? which ?? "head";
     column = col;
-    destination = { row: active, side, column, lastColumn };
+    destination = {
+      row: active,
+      side,
+      column,
+      lastColumn,
+      whole: mode === "line",
+    };
     nameTarget = false;
     const start = heights.top(active);
     if (
@@ -583,7 +602,7 @@ export function renderCode(
       host.scrollTop = Math.max(0, start - host.clientHeight * 0.25);
     focus();
     draw();
-    if (which && !mode) revealDestination();
+    if (which && (!mode || mode === "line")) revealDestination();
     shade(rows, lines, selection);
   }
   function revealDestination() {
@@ -1009,7 +1028,13 @@ export function renderCode(
     markers: markers.update,
     matches: find.show,
     jump: (row, side, column, lastColumn) =>
-      jump(row, side, column, undefined, lastColumn),
+      jump(
+        row,
+        side,
+        column,
+        column === undefined ? "line" : undefined,
+        lastColumn,
+      ),
     focus,
     target,
     selected,
