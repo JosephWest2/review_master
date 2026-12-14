@@ -68,11 +68,17 @@ fn operation(
             "session" => "session-label".into(),
             "review_id" => "review".into(),
             "thread_id" => "thread".into(),
+            "all_repositories" => "all".into(),
             s => s.replace('_', "-"),
         };
         let mut arg = Arg::new(field).long(long);
         if schema["properties"][field]["type"] == "boolean" {
             arg = arg.action(ArgAction::SetTrue);
+        }
+        if field == "all_repositories" {
+            arg = arg
+                .help("List review summaries across all repositories")
+                .conflicts_with("repo");
         }
         if field == "base" {
             arg = arg.help("Base commit, or null to remove the comparison");
@@ -283,7 +289,8 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         if matches!(
             op.action,
             Action::Gate | Action::Reply | Action::StartThread | Action::Status
-        ) {
+        ) || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
+        {
             ensure!(
                 fields.get(name).is_none_or(|prior| prior == &value),
                 "Conflicting {name} values for {}",
@@ -299,7 +306,14 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         }
         let value = if matches!(
             name,
-            "open_threads" | "claim" | "release" | "modified" | "tour" | "clear" | "close"
+            "all_repositories"
+                | "open_threads"
+                | "claim"
+                | "release"
+                | "modified"
+                | "tour"
+                | "clear"
+                | "close"
         ) {
             json!(true)
         } else {
@@ -407,7 +421,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             }
         }
     }
-    if op.required.contains(&"repo") || (op.viewer() && !fields.contains_key("review_id")) {
+    if op.required.contains(&"repo")
+        || (op.action == Action::List && !fields.get("all_repositories").is_some_and(|v| v == true))
+        || (op.viewer() && !fields.contains_key("review_id"))
+    {
         fields.entry("repo").or_insert(json!("."));
     }
     if let Some(repo) = fields.get_mut("repo")

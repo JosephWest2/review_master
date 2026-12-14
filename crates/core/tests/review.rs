@@ -1292,6 +1292,81 @@ async fn standalone_claims_lapse_after_inactivity_and_replies_are_atomic() {
 }
 
 #[tokio::test]
+async fn listing_open_work_during_a_reopen_keeps_activity_and_counts_together() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "answered").await;
+    let thread = comment(&db, id).await;
+    db.resolve(thread, true).await.unwrap();
+    approve(&db, id, 1).await;
+    clock.advance(15000);
+    let before = db.get(id).await.unwrap();
+    assert_eq!(before.status, Status::Responded);
+    assert_eq!(before.open_threads, 0);
+    assert!(!before.new_activity);
+
+    // Queue the reopen while the list is awaiting its first store read.
+    let list = || db.list_open("example".into(), "reader".into());
+    let reopen = Reply {
+        thread,
+        state: Some(State::Open),
+        ..Reply::default()
+    };
+    let (during, reopened) = tokio::join!(
+        biased;
+        list(),
+        db.reply("author".into(), None, reopen)
+    );
+    reopened.unwrap();
+    let (reviews, threads) = during.unwrap();
+    assert!(reviews.is_empty() && threads.is_empty());
+
+    let (reviews, threads) = list().await.unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].id, thread);
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].id, id);
+    assert_eq!(reviews[0].open_threads, 1);
+    assert!(reviews[0].new_activity);
+}
+
+#[tokio::test]
+async fn list_open_returns_each_review_once_with_all_available_threads() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let first = submit(&db, "first").await;
+    let a = comment(&db, first).await;
+    let b = comment(&db, first).await;
+    let second = submit(&db, "second").await;
+    let c = comment(&db, second).await;
+    let d = comment(&db, second).await;
+    db.reply(
+        "other".into(),
+        None,
+        Reply {
+            thread: d,
+            claim: true,
+            ..Reply::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let (reviews, threads) = db
+        .list_open("example".into(), "reader".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        json!(reviews),
+        json!(db.list("example".into()).await.unwrap())
+    );
+    assert_eq!(reviews.len(), 2);
+    assert_eq!(reviews[0].id, second);
+    assert_eq!(reviews[0].open_threads, 2);
+    assert_eq!(threads.iter().map(|t| t.id).collect::<Vec<_>>(), [a, b, c]);
+}
+
+#[tokio::test]
 async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let clock = Clock::default();

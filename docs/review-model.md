@@ -398,6 +398,11 @@ new discussion, reply or change of thread state marks the history entry as havin
 or releasing work alone leaves that mark unchanged. The queue is only for what needs an
 answer from you.
 
+An agent can [list review summaries](mcp-api.md#list_reviews) across repositories to
+find pending work and later activity. Agents see the activity marker only after
+answer delivery. Listing leaves it alone. The summaries include reading and thread counts. Answer notes, individual checks and
+discussion text stay out of the cross-repository list.
+
 **Both lists follow what you and the agent did in Review Master, and nothing else.** A review does
 not move because a branch was merged, rebased or deleted. See
 [D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git).

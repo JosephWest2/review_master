@@ -318,6 +318,24 @@ pub struct Summary {
     pub response: Option<Response>,
     pub items: Progress,
     pub open_threads: usize,
+    #[serde(default)]
+    pub new_activity: bool,
+    pub updated: Time,
+}
+
+/// The cross-repository list has no answer, session, item or discussion content.
+#[derive(Debug, Serialize)]
+pub struct InboxSummary {
+    #[serde(with = "review_id")]
+    pub id: Id,
+    pub scope: String,
+    pub title: String,
+    pub mode: Mode,
+    pub status: Status,
+    pub latest_revision: u32,
+    pub items: Progress,
+    pub open_threads: usize,
+    pub new_activity: bool,
     pub updated: Time,
 }
 
