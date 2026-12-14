@@ -1,9 +1,18 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow::{Break, Continue},
+};
 
 enum CommentAnchor {
     Request(Value),
+    Snapshot(Value, Box<Revision>),
     Quoted(Anchor),
+}
+
+enum Writer {
+    Reader { assistant_drafted: bool },
+    Agent(Call),
 }
 
 impl Store {
@@ -41,9 +50,46 @@ impl Store {
             target,
             CommentAnchor::Request(anchor),
             body,
-            assistant_drafted,
+            Writer::Reader { assistant_drafted },
         )
         .await
+    }
+
+    /// Start a published discussion on the latest submission or on a saved
+    /// exploration. Never resolve an agent's location against the live checkout.
+    pub async fn start_thread(
+        &self,
+        session: String,
+        key: Option<String>,
+        target: Target,
+        anchor: Value,
+        body: String,
+        snapshot: Option<Revision>,
+    ) -> Result<Id> {
+        let call = Call::new(
+            session,
+            "start_thread",
+            key,
+            &(
+                &target,
+                &anchor,
+                &body,
+                snapshot.as_ref().map(|r| &r.payload),
+            ),
+        )?;
+        let anchor = match (&target, snapshot) {
+            (Target::Review { .. }, None) => CommentAnchor::Request(anchor),
+            (Target::Scope { .. }, Some(revision)) if !anchor.is_null() => {
+                CommentAnchor::Snapshot(anchor, Box::new(revision))
+            }
+            _ => {
+                return Err(Error::Invalid(
+                    "Choose a review revision or a file in a saved exploration".into(),
+                ));
+            }
+        };
+        self.add_thread(target, anchor, body, Writer::Agent(call))
+            .await
     }
 
     pub async fn repository_threads(&self, scope: String) -> Result<Vec<Thread>> {
@@ -65,38 +111,65 @@ impl Store {
         anchor: Anchor,
         body: String,
     ) -> Result<Id> {
-        self.add_thread(target, CommentAnchor::Quoted(anchor), body, false)
-            .await
+        self.add_thread(
+            target,
+            CommentAnchor::Quoted(anchor),
+            body,
+            Writer::Reader {
+                assistant_drafted: false,
+            },
+        )
+        .await
     }
     async fn add_thread(
         &self,
         target: Target,
         anchor: CommentAnchor,
         body: String,
-        assistant_drafted: bool,
+        writer: Writer,
     ) -> Result<Id> {
         if body.trim().is_empty() {
             return Err(Error::Invalid("A comment needs a body".into()));
         }
-        let (scope, kind, id, revisions) = self
-            .run(move |db| match target {
-                Target::Review {
-                    review: id,
-                    revision: n,
-                } => {
-                    let review = db.active(id)?;
-                    let mut revisions = vec![db.revision(id, n)?];
-                    for number in n + 1..=review.latest_revision {
-                        revisions.push(db.revision(id, number)?);
-                    }
-                    Ok((review.scope, db.kind(&review.kind)?, Some(id), revisions))
+        let plan = self
+            .run(move |db| {
+                if let Writer::Agent(call) = &writer
+                    && let Some(id) = call.replay(db)?
+                {
+                    return Ok(Break(id));
                 }
-                Target::Scope { scope, kind } => Ok((scope, db.kind(&kind)?, None, vec![])),
+                let (scope, kind, id, revisions) = match target {
+                    Target::Review {
+                        review: id,
+                        revision: n,
+                    } => {
+                        let review = db.active(id)?;
+                        // Readers can post an old draft. An agent must address the
+                        // exact current revision, including after preparation below.
+                        if matches!(writer, Writer::Agent(_)) && n != review.latest_revision {
+                            return Err(Conflict::Stale(Box::new(review)).into());
+                        }
+                        let mut revisions = vec![db.revision(id, n)?];
+                        for number in n + 1..=review.latest_revision {
+                            revisions.push(db.revision(id, number)?);
+                        }
+                        (review.scope, db.kind(&review.kind)?, Some(id), revisions)
+                    }
+                    Target::Scope { scope, kind } => (scope, db.kind(&kind)?, None, vec![]),
+                };
+                Ok(Continue((writer, scope, kind, id, revisions)))
             })
             .await?;
+        let (writer, scope, kind, id, revisions) = match plan {
+            Break(id) => return Ok(id),
+            Continue(plan) => plan,
+        };
         let (scope, name, original, n, mapped) = blocking(move || {
             let original = match anchor {
                 CommentAnchor::Request(data) => kind.anchor(&scope, revisions.first(), data)?,
+                CommentAnchor::Snapshot(data, revision) => {
+                    kind.anchor(&scope, Some(&revision), data)?
+                }
                 CommentAnchor::Quoted(quoted) => quoted,
             };
             let mut mapped = vec![];
@@ -115,6 +188,11 @@ impl Store {
         })
         .await?;
         self.run(move |db| {
+            if let Writer::Agent(call) = &writer
+                && let Some(id) = call.replay(db)?
+            {
+                return Ok(id);
+            }
             if let (Some(id), Some(n)) = (id, n) {
                 let review = db.active(id)?;
                 if review.latest_revision != mapped.last().map_or(n, |(n, _)| *n) {
@@ -131,13 +209,24 @@ impl Store {
             for (number, anchor) in mapped {
                 db.map_anchor(thread, number, anchor)?;
             }
-            db.add_comment(
-                thread,
-                Author::Human { assistant_drafted },
-                body,
-                db.holding(id)?,
-            )?;
-            Ok(thread)
+            match writer {
+                Writer::Reader { assistant_drafted } => {
+                    db.add_comment(
+                        thread,
+                        Author::Human { assistant_drafted },
+                        body,
+                        db.holding(id)?,
+                    )?;
+                    Ok(thread)
+                }
+                Writer::Agent(call) => {
+                    db.add_comment(thread, call.author(), body, false)?;
+                    if let Some(id) = id {
+                        db.mark_activity(id)?;
+                    }
+                    call.save(db, id, thread)
+                }
+            }
         })
         .await
     }
@@ -233,11 +322,7 @@ impl Store {
                 db.transition(&t, state, None, &call.actor(), None)?;
             }
             if response && let Some(review) = t.review {
-                db.sql.execute(
-                    "UPDATE reviews SET new_activity=1 WHERE id=? AND EXISTS(
-                        SELECT 1 FROM responses WHERE review=? AND revision=reviews.latest)",
-                    params![review, review],
-                )?;
+                db.mark_activity(review)?;
             }
             call.save(db, t.review, db.thread(id, None, false)?)
         })
@@ -279,6 +364,15 @@ impl Thread {
 }
 
 impl Db {
+    fn mark_activity(&self, review: Id) -> Result<()> {
+        self.sql.execute(
+            "UPDATE reviews SET new_activity=1 WHERE id=? AND EXISTS(
+                SELECT 1 FROM responses WHERE review=? AND revision=reviews.latest)",
+            params![review, review],
+        )?;
+        Ok(())
+    }
+
     fn holding(&self, id: Option<Id>) -> Result<bool> {
         let Some(id) = id else { return Ok(false) };
         self.active(id)?;

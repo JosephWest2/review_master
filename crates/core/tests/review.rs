@@ -196,6 +196,13 @@ impl Kind for Sample {
     }
 
     fn anchor(&self, _: &str, _: Option<&Revision>, data: Value) -> Result<Anchor> {
+        if data == "pause" {
+            let pause = self.pause.lock().unwrap().take();
+            if let Some(pause) = pause {
+                self.entered.notify_one();
+                pause.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        }
         let summary = data
             .as_str()
             .ok_or(Error::Invalid("Expected a position".into()))?
@@ -332,6 +339,128 @@ async fn poll(db: &Store, id: Id, until: Until) -> Feedback {
 }
 fn names(page: &Feedback) -> Vec<&str> {
     page.events.iter().map(|e| e.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn start_thread_rechecks_the_revision_and_retry_in_the_write_transaction() {
+    for action in ["revise", "close", "retry"] {
+        let kind = Arc::new(Sample::default());
+        let db = Store::open(":memory:", vec![kind.clone()], Settings::default())
+            .await
+            .unwrap();
+        let review = submit(&db, "first").await;
+        let start = || {
+            let db = db.clone();
+            async move {
+                db.start_thread(
+                    "helper".into(),
+                    Some("why".into()),
+                    Target::Review {
+                        review,
+                        revision: 1,
+                    },
+                    json!("pause"),
+                    "Question".into(),
+                    None,
+                )
+                .await
+            }
+        };
+        let (release, pause) = std::sync::mpsc::channel();
+        *kind.pause.lock().unwrap() = Some(pause);
+        let task = tokio::spawn(start());
+        tokio::time::timeout(Duration::from_secs(5), kind.entered.notified())
+            .await
+            .unwrap();
+        let other = match action {
+            "revise" => {
+                db.revise("s".into(), None, next(review)).await.unwrap();
+                None
+            }
+            "close" => {
+                db.close(review).await.unwrap();
+                None
+            }
+            _ => Some(start().await.unwrap()),
+        };
+        release.send(()).unwrap();
+        let result = task.await.unwrap();
+        let threads = db.threads(review).await.unwrap();
+        if let Some(id) = other {
+            assert_eq!(result.unwrap(), id);
+            assert_eq!(threads.len(), 1);
+            assert_eq!(
+                names(&poll(&db, review, Until::Actionable).await),
+                ["thread.created"]
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(Error::Conflict(Conflict::Stale(_) | Conflict::Ended))
+            ));
+            assert!(threads.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn start_thread_keeps_pending_answers_private_and_marks_new_activity_after_delivery() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let review = submit(&db, "first").await;
+    let target = Target::Review {
+        review,
+        revision: 1,
+    };
+    let start = |key: &str| {
+        db.start_thread(
+            "helper".into(),
+            Some(key.into()),
+            target.clone(),
+            json!("survives"),
+            "Why?".into(),
+            None,
+        )
+    };
+    db.hold_comments(review, true).await.unwrap();
+    comment(&db, review).await;
+    approve(&db, review, 1).await;
+    let before = poll(&db, review, Until::Any).await.cursor;
+    let first = start("first").await.unwrap();
+    let state = db.view(review, None).await.unwrap();
+    assert_eq!(state.held_comments, 1);
+    assert!(state.entry.held.is_some());
+    let events = poll(&db, review, Until::Actionable).await;
+    assert_eq!(names(&events), ["thread.created"]);
+    assert!(events.reviews[&review].response.is_none());
+    assert!(
+        db.wait(
+            "helper".into(),
+            Watch::Reviews(vec![review]),
+            before,
+            Until::Actionable,
+            Duration::ZERO
+        )
+        .await
+        .unwrap()
+        .events
+        .is_empty()
+    );
+    clock.advance(60_000);
+    assert_eq!(db.get(review).await.unwrap().status, Status::Responded);
+    db.opened(review).await.unwrap();
+    assert_eq!(start("first").await.unwrap(), first);
+    assert!(!db.view(review, None).await.unwrap().entry.new_activity);
+    assert_ne!(start("second").await.unwrap(), first);
+    assert!(db.view(review, None).await.unwrap().entry.new_activity);
+    db.close(review).await.unwrap();
+    assert!(matches!(
+        start("late").await,
+        Err(Error::Conflict(Conflict::Ended))
+    ));
+    assert_eq!(start("first").await.unwrap(), first);
+    db.remove(review).await.unwrap();
+    assert!(matches!(start("first").await, Err(Error::Removed)));
 }
 
 #[tokio::test]
@@ -2515,6 +2644,18 @@ async fn stale_on_change(change: &str) {
         "comment" => {
             comment(&db, id).await;
         }
+        "start_thread" => {
+            db.start_thread(
+                "helper".into(),
+                None,
+                on_review(id),
+                json!("survives"),
+                "Why?".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        }
         "amend" => {
             let mut edit = amendment(id);
             edit.title = Some("Changed".into());
@@ -2536,6 +2677,10 @@ async fn generation_change_mode() {
 #[tokio::test]
 async fn generation_change_comment() {
     stale_on_change("comment").await
+}
+#[tokio::test]
+async fn start_thread_invalidates_an_in_flight_revision() {
+    stale_on_change("start_thread").await
 }
 #[tokio::test]
 async fn generation_change_amendment() {

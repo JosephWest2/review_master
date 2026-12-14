@@ -10,6 +10,7 @@ import {
   checkedRanges,
   desktopOverlap,
   openingShow,
+  publishedDiscussions,
   viewerActions,
   viewerComparison,
   viewerWindows,
@@ -472,6 +473,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await viewerComparison(tab, root, env, rvw, submission);
   await checkedRanges(tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
+  phase("published discussions");
+  await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative

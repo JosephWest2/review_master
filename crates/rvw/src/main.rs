@@ -86,6 +86,9 @@ fn operation(
         if field == "items" {
             arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
         }
+        if field == "anchor" {
+            arg = arg.help("JSON object with path and optional side, lines and columns, or path and the selection from rvw context");
+        }
         cmd = cmd.arg(arg);
     }
     if matches!(
@@ -212,6 +215,9 @@ fn cli() -> Command {
         .subcommand_required(true)
         .about("Find and change settings");
     let mut guidance = Command::new("guidance").subcommand_required(true);
+    let mut thread = Command::new("thread")
+        .subcommand_required(true)
+        .about("Start a discussion");
     for op in OPERATIONS {
         if let Some(name) = op.command.strip_prefix("reading-list ") {
             list = list.subcommand(operation(op, name, &settings));
@@ -219,11 +225,18 @@ fn cli() -> Command {
             config = config.subcommand(operation(op, name, &settings));
         } else if let Some(name) = op.command.strip_prefix("guidance ") {
             guidance = guidance.subcommand(operation(op, name, &settings));
+        } else if let Some(name) = op.command.strip_prefix("thread ") {
+            thread = thread.subcommand(operation(op, name, &settings));
         } else {
             app = app.subcommand(operation(op, op.command, &settings));
         }
     }
-    with_session(app.subcommand(list).subcommand(config).subcommand(guidance))
+    with_session(
+        app.subcommand(list)
+            .subcommand(config)
+            .subcommand(guidance)
+            .subcommand(thread),
+    )
 }
 
 fn read(path: &str) -> Result<Vec<u8>> {
@@ -241,7 +254,10 @@ fn read(path: &str) -> Result<Vec<u8>> {
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
         let data = read(path)?;
-        if matches!(op.action, Action::Decide | Action::Gate | Action::Reply) {
+        if matches!(
+            op.action,
+            Action::Decide | Action::Gate | Action::Reply | Action::StartThread
+        ) {
             RequestJson::unique(&data)?
         } else {
             serde_json::from_slice(&data)?
@@ -267,7 +283,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         }
     }
     let mut set = |name: &str, value: Value| -> Result<()> {
-        if matches!(op.action, Action::Gate | Action::Reply) {
+        if matches!(
+            op.action,
+            Action::Gate | Action::Reply | Action::StartThread
+        ) {
             ensure!(
                 fields.get(name).is_none_or(|prior| prior == &value),
                 "Conflicting {name} values for {}",
@@ -289,6 +308,9 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         } else {
             let s = m.get_one::<String>(name).unwrap();
             match name {
+                "anchor" | "revision" if op.action == Action::StartThread => {
+                    RequestJson::unique(s.as_bytes())?
+                }
                 "locations" | "notes" if op.viewer() && !s.trim_start().starts_with('[') => {
                     serde_json::from_slice(&read(s)?)?
                 }
@@ -514,7 +536,7 @@ async fn run() -> Result<ExitCode> {
             install::open(review, m.get_flag("browser")).await?;
         }
         Some((name, m)) => {
-            let (name, m) = if matches!(name, "reading-list" | "config" | "guidance") {
+            let (name, m) = if matches!(name, "reading-list" | "config" | "guidance" | "thread") {
                 let (sub, m) = m.subcommand().unwrap();
                 (format!("{name} {sub}"), m)
             } else {

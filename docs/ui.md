@@ -589,6 +589,11 @@ feedback, as you go or held until you respond, as
 [review-model.md](review-model.md#feedback-as-you-go) describes. It is not answered on the spot.
 For an answer now, ask the assistant with `q`.
 
+You can also select text and ask a coding agent to send the author a question.
+The [published discussion](mcp-api.md#start_thread) appears beside the selected
+code under that agent's session name. **Hold until I publish** still applies to
+your own comments. An annotation leaves a note for you without sending feedback.
+
 In the review client, **Feedback** in the footer holds the file and review commands,
 the switch **Hold until I publish**, the count of held messages and **Publish**.
 Use **Read threads** and **Next thread** to go through conversations one at a time,
@@ -600,7 +605,7 @@ to open work. You can also ask an agent to do either, including the agent that m
 the fix. When an agent changes the state, its session appears beside the state.
 The last reply and the claim each show their own author. An agent can give up
 its claim while leaving the thread open. These changes appear as you read, both in
-a review and while exploring. On an answered review, a reply or change of state
+a review and while exploring. On an answered review, a new discussion, reply or change of state
 marks the history entry until you open it again.
 
 Escape keeps unfinished text in this tab through a reload. Return to its marker or

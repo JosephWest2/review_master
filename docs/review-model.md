@@ -388,7 +388,7 @@ that window passes, an agent still sees the review as pending.
 returns to the queue, marked as a revision of something you have already answered.
 
 **Later activity does not bring it back.** Once you answer the latest revision, an agent's
-reply or change of thread state marks the history entry as having something new. Claiming
+new discussion, reply or change of thread state marks the history entry as having something new. Claiming
 or releasing work alone leaves that mark unchanged. The queue is only for what needs an
 answer from you.
 
@@ -585,6 +585,13 @@ expires at the same time as a call lapses first.
 you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that
 text from a model is never presented as if you had typed it.
 
+You can ask a coding agent to [start a discussion](mcp-api.md#start_thread) on
+your selection. Its session appears as the author. Its message goes out immediately
+and your held comments and replies stay private. The agent names the current
+submission or the saved exploration. If a newer submission arrives before the
+comment is saved, the call fails. Once posted, the thread follows later revisions
+like one you posted yourself.
+
 **Questions to the built-in assistant are not comments.** A question asked at the code with `q` is
 between you and the assistant. It is not a thread, it produces no events, and the submitting agent
 does not receive it. It enters the review only if you turn it into a comment and post it
@@ -659,6 +666,9 @@ Your work carries forward by content, not by position:
   *(proposed)*.
 - **Threads.** The anchored lines are mapped across the same way. If they survived, the thread moves
   with them. If they changed, the thread is shown as *outdated*, with the original quote kept.
+  Across a rename, the viewer shows the new name and follows the path on the selected side.
+  The selected bytes must still match. This includes any selected line endings and bytes
+  displayed as replacement characters. Changes outside a selection can leave it current.
 - **Interdiff.** You can view what changed between revision *n* and revision *n+1* instead of the
   whole change again. For a file whose base did not move, this is the diff of its two head versions.
   For a rebased file, it is the diff of the two head versions with a notice that the base also moved.
