@@ -3,6 +3,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   Show,
   untrack,
@@ -14,9 +15,30 @@ import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import type { Viewer } from "./viewer/target";
 
-function LocationPanel(props: { locations: Locations; close: () => void }) {
+function LocationPanel(props: {
+  locations: Locations;
+  viewer: () => Viewer | undefined;
+  close: () => void;
+}) {
   const { locations: l } = props;
+  let panel!: HTMLElement;
   let scroller!: HTMLDivElement;
+  const source = createMemo(() => l.list()?.origin ?? l.list()?.snapshot);
+  // Pick the other half of the code area on opening and after a jump.
+  // Paging or moving the pointer over the list must not move its controls.
+  createEffect(
+    on([props.viewer, source], ([viewer]) => {
+      const target = viewer?.target();
+      const area = panel.parentElement?.getBoundingClientRect();
+      panel.classList.toggle(
+        "above",
+        !!viewer &&
+          !!target &&
+          !!area &&
+          viewer.rect(target.row).top > area.top + area.height / 2,
+      );
+    }),
+  );
   const [offset, setOffset] = createSignal(0);
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
@@ -32,11 +54,20 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
       scroller.scrollTop = Math.max(0, index * 28 - scroller.clientHeight / 2);
   });
   return (
-    <section class="locations" aria-label="Location list">
+    <section
+      ref={panel}
+      class="locations"
+      classList={{ navigationResults: !!l.list()?.origin }}
+      aria-label="Location list"
+    >
       <div class="locationHeader">
         <Show
           when={l.list()?.by}
-          fallback={<strong class="cut">{l.list()?.title}</strong>}
+          fallback={
+            <strong class="cut" title={l.list()?.title}>
+              {l.list()?.title}
+            </strong>
+          }
         >
           <strong class="cut">
             <Markdown
@@ -46,14 +77,16 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
           </strong>
           <span class="cut">{l.list()?.by}</span>
         </Show>
-        <span>
+        <span class="locationCount">
           {l.index() >= 0 ? `${l.index() + 1} / ` : ""}
           {rows().length}
         </span>
         <Show when={l.list()?.badge}>
           {(badge) => <span class="provenance">{badge()}</span>}
         </Show>
-        <small>{l.list()?.status}</small>
+        <Show when={l.list()?.status}>
+          <small>{l.list()?.status}</small>
+        </Show>
         <Show when={l.list()?.more}>
           {(more) => (
             <button type="button" class="link" onClick={() => more()()}>
@@ -100,6 +133,20 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
           ×
         </button>
       </div>
+      <Show
+        when={
+          l.list()?.tour &&
+          props.viewer() &&
+          l.list()?.locations[l.index()]?.narration
+        }
+      >
+        {(text) => (
+          <div class="narration">
+            <b>Stop {l.index() + 1}</b>
+            <Markdown text={text()} />
+          </div>
+        )}
+      </Show>
       <div
         class="results"
         ref={scroller}
@@ -130,7 +177,9 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
                   style={{ top: `${index() * 28}px` }}
                   onClick={() => l.select(index())}
                 >
-                  <span class="cut">{showGroup() ? group() : ""}</span>
+                  <span class="cut">
+                    <bdi dir="ltr">{showGroup() ? group() : ""}</bdi>
+                  </span>
                   <small>
                     {range
                       ? range[0] === range[1]
@@ -205,8 +254,10 @@ export function searchTools(
     viewer()?.focus();
   }
   function dismiss() {
+    const floating = locations.list()?.origin;
     locations.show();
-    if (mode() === "all") close();
+    if (floating) viewer()?.focus();
+    else if (mode() === "all") close();
   }
   function stepLocation(delta: number) {
     if (results && results === locations.list() && !results.locations.length)
@@ -337,7 +388,11 @@ export function searchTools(
       stepLocation(e.shiftKey ? -1 : 1);
       return true;
     }
-    if (e.key === "Escape" && mode()) {
+    if (
+      e.key === "Escape" &&
+      mode() &&
+      (!locations.list()?.origin || e.target === field)
+    ) {
       e.preventDefault();
       close();
       return true;
@@ -357,6 +412,12 @@ export function searchTools(
     return false;
   }
   const commands = (): Command[] => [
+    {
+      name: "Close locations",
+      key: "Escape",
+      enabled: !!locations.list()?.origin,
+      run: dismiss,
+    },
     {
       name: "Search in the file",
       key: "Ctrl-f",
@@ -494,21 +555,7 @@ export function searchTools(
   );
   const Panel = () => (
     <Show when={locations.list()}>
-      <Show
-        when={
-          locations.list()?.tour &&
-          viewer() &&
-          locations.list()?.locations[locations.index()]?.narration
-        }
-      >
-        {(text) => (
-          <div class="narration">
-            <b>Stop {locations.index() + 1}</b>
-            <Markdown text={text()} />
-          </div>
-        )}
-      </Show>
-      <LocationPanel locations={locations} close={dismiss} />
+      <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
     </Show>
   );
   return { commands, start, Bar, Panel, key, stop: () => setMode() };

@@ -1419,9 +1419,10 @@ export function App() {
                   }}
                   follow={() => follow.follow()}
                   moved={follow.moved}
-                />
+                >
+                  <search.Panel />
+                </Code>
                 <follow.Panel />
-                <search.Panel />
               </main>
               <Show when={summary()}>
                 <Summary

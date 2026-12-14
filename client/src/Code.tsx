@@ -1,4 +1,10 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  type JSX,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { request } from "./api";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
@@ -28,6 +34,7 @@ export function markdown(path?: string) {
 }
 
 export function Code(props: {
+  children: JSX.Element;
   place: Place;
   badge?: string;
   input: Query | undefined;
@@ -232,23 +239,26 @@ export function Code(props: {
       <Show when={banner()}>
         <div class="banner">{banner()}</div>
       </Show>
-      <Show when={message()}>
-        <div class="empty" role="status">
-          {message()}
+      <div class="readingSurface">
+        <Show when={message()}>
+          <div class="empty" role="status">
+            {message()}
+          </div>
+        </Show>
+        <Show when={doc()}>
+          {(events) => <Markdown document events={events()} line={line()} />}
+        </Show>
+        <div class="canvas" hidden={!visible()}>
+          <div
+            class="code"
+            role="listbox"
+            aria-label="Source"
+            tabindex="0"
+            ref={host}
+          />
+          <div class="marks" ref={marks} aria-hidden="true" />
         </div>
-      </Show>
-      <Show when={doc()}>
-        {(events) => <Markdown document events={events()} line={line()} />}
-      </Show>
-      <div class="canvas" hidden={!visible()}>
-        <div
-          class="code"
-          role="listbox"
-          aria-label="Source"
-          tabindex="0"
-          ref={host}
-        />
-        <div class="marks" ref={marks} aria-hidden="true" />
+        {props.children}
       </div>
     </>
   );

@@ -120,11 +120,8 @@ export function codeFixture(root, env, rvw) {
   return { repo, review, withdraw };
 }
 
-export async function point(page, line, name, side = "head") {
-  const source = page
-    .locator(`.code [data-side=${side}] .source`)
-    .filter({ hasText: line })
-    .first();
+export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
+  const source = scope.locator(`[data-side=${side}] .source`).filter({ hasText: line }).first();
   const [x, y] = await source.evaluate((node, name) => {
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
@@ -239,6 +236,26 @@ export async function startupDocumentation(page, review) {
   } finally {
     await page.mouse.move(0, 0);
   }
+}
+
+// Compare the text as well as the scroller. Near EOF a docked list also
+// clamps scrollTop when it closes, even if no result was visited.
+async function readingPosition(page) {
+  return page.locator(".code").evaluate(async (code) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const bounds = (node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x, y, width, height];
+    };
+    const line = document.createRange();
+    line.selectNodeContents(code.querySelector(".row.active [data-side=head] .source"));
+    return {
+      viewport: bounds(code),
+      offset: [code.scrollLeft, code.scrollTop],
+      line: bounds(line),
+      selected: Array.from(CSS.highlights.get("selection") ?? [], String),
+    };
+  });
 }
 
 export async function followNames(page) {
@@ -383,29 +400,46 @@ export async function followNames(page) {
       .locator(".followMessage")
       .filter({ hasText: "Defined outside this repository" })
       .waitFor();
-    for (const [name, n] of [
-      ["find", 2],
-      ["only", 1],
+    const closeList = page.getByRole("button", { name: "Close locations" });
+    const checkOverlay = async (before) => {
+      assert.deepEqual(await readingPosition(page), before);
+      const [x, y, width, height] = before.viewport;
+      const pane = await page.locator(".locations").boundingBox();
+      assert.ok(pane.x > x && pane.x < x + width && pane.y >= y);
+      assert.ok(pane.y + pane.height <= y + height && pane.width < width);
+    };
+    for (const [name, key, n] of [
+      ["find", "g", 2],
+      ["only", "v", 1],
     ]) {
       await point(page, `obj.${name}`, name);
-      await press("g");
+      const before = await readingPosition(page);
+      await press(key);
       await page.locator(".locations .provenance").filter({ hasText: "Best matches" }).waitFor();
       assert.equal(await page.locator(".results button").count(), n);
       assert.equal(await page.locator(".code").getAttribute("aria-label"), "main.ts");
-      await page.getByRole("button", { name: "Close locations" }).click();
+      await checkOverlay(before);
+      if (key === "v") await press("Escape");
+      else await closeList.click();
+      await closeList.waitFor({ state: "hidden" });
+      assert.deepEqual(await readingPosition(page), before);
     }
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
     assert.equal(await card.count(), 0, "selecting a word hides its card");
     await point(page, "math.compute", "local");
     assert.equal(await card.count(), 0);
+    const selection = await readingPosition(page);
+    assert.deepEqual(selection.selected, ["compute"]);
     await press("w");
     await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
+    await checkOverlay(selection);
     const hits = await page.locator(".results button").allTextContents();
     assert.match(hits[0], /Changed/);
     assert.match(hits[1], /uses\.ts/);
     const more = page.getByRole("button", { name: "More uses" });
     await more.click();
     await page.locator(".locationHeader").getByText("69", { exact: true }).waitFor();
+    assert.deepEqual(await readingPosition(page), selection);
     await press("Shift+F8");
     await active("uses.ts", "head", 68);
     await page.goBack();
@@ -422,7 +456,21 @@ export async function followNames(page) {
     await page.goForward();
     await active("uses.ts", "head", 67);
     assert.match(await banner.textContent(), /Syntactic uses · head · line 67/);
-    await page.getByRole("button", { name: "Close locations" }).click();
+    await closeList.click();
+    await point(page, "compute(1)", "compute", "head", page.locator(".code .row.active"));
+    const end = await readingPosition(page);
+    assert.ok(end.offset[1] > 0);
+    await press("w");
+    await more.waitFor();
+    const results = page.locator(".results");
+    await results.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    assert.ok(await results.evaluate((node) => node.scrollTop > 0));
+    await checkOverlay(end);
+    await press("Escape");
+    await closeList.waitFor({ state: "hidden" });
+    assert.deepEqual(await readingPosition(page), end);
     const code = page.locator(".code");
     await code.evaluate(async (el) => {
       el.scrollTop = 0;
