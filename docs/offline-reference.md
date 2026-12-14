@@ -108,8 +108,10 @@ another directory. The reader then treats matching dependencies as
 possible overrides across the snapshot.
 
 For a literal `include!("../receipt.rs")`, the reader checks the saved
-source relative to the caller. It decodes escapes in ordinary strings,
-including separators in Unicode escapes such as `"rece\u{6_9}pt.rs"`.
+source relative to the caller. Braces and pipes in comments or in the
+path leave the caller’s imports in scope. The reader decodes escapes in
+ordinary strings, including separators in Unicode escapes such as
+`"rece\u{6_9}pt.rs"`.
 Raw strings keep their spelling. An included file can introduce items into
 the enclosing scope. For example, a file containing only
 `use support::Ticket as str` can hide the primitive type and both methods
@@ -165,7 +167,10 @@ names, bindings, scopes and include or module paths together. To bound
 combinations of conditional directories, generating module paths has a
 separate limit of 16 MiB per file, counting each prefix and 32 bytes
 of overhead per choice. Exhausting any of these totals leaves Rust
-preludes uncertain across the side. Ordinary navigation stays available.
+preludes uncertain across the side. The same applies if the reader
+can’t read a needed link’s text or parse a selected saved source, for
+example because a line exceeds 16 KiB. That source could include a file
+in any other package. Ordinary navigation stays available.
 
 A symlink or Git submodule can conceal a directory. A module there can
 refer back to a file in another package. When a link could be a module
@@ -212,11 +217,16 @@ could use these redirects. A build’s settings apply to workspace members
 and local dependencies, including packages reached through `[patch]`,
 `[replace]` or `paths` and their own dependencies. A member can inherit
 settings from a parent directory and use patches from a workspace
-in another directory named by `package.workspace`. An override alone
-doesn’t establish workspace membership. If there’s no visible package for
-the settings, the reader treats their directory as uncertain. If an
-unread settings file could name a local provider anywhere, the reader
-also checks other packages with dependencies that could be redirected.
+in another directory named by `package.workspace`. A package named
+directly in `members` still belongs to the workspace when `exclude`
+lists its directory or an ancestor. For wildcard matches and path
+dependencies the reader checks excluded directory prefixes. An exclusion
+containing `..` can’t rule out a member in a sibling directory.
+An override alone doesn’t establish workspace membership. If there’s no
+visible package for the settings, the reader treats their directory as
+uncertain. If an unread settings file could name a local provider
+anywhere, the reader also checks other packages with dependencies
+that could be redirected.
 This can hide genuine cards in an unrelated package. Source replacement
 alone doesn’t redirect a path dependency. An included `paths` override
 can. A package without relevant dependencies and an independent sibling

@@ -214,9 +214,12 @@ impl<'a> RustIncludes<'a> {
         }
     }
 
-    pub fn unread(&mut self, name: &'a str) {
-        let root = self.source(name).root;
-        self.scopes[root].facts.prelude_overridden = true;
+    /// A skipped source may be the only record of a caller in another
+    /// package. No package boundary can rule out that caller on this side.
+    pub fn uncertain_side() -> Self {
+        let mut includes = Self::default();
+        includes.unseen_package("", None);
+        includes
     }
 
     /// An unseen root or provider can change the prelude or include files

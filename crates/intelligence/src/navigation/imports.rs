@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     Limit,
-    tree_sitter::{Query, QueryCursor, QueryCursorOptions, StreamingIterator, Tree},
+    tree_sitter::{Node, Query, QueryCursor, QueryCursorOptions, StreamingIterator, Tree},
 };
 use std::{sync::OnceLock, time::Instant};
 
@@ -414,6 +414,30 @@ fn alias(s: &str) -> (&str, &str) {
         .map_or((s, s), |(a, b)| (a.trim(), b.trim()))
 }
 
+// Look only at macro tokens, including nested groups. Punctuation in a
+// comment or string must not turn a literal include! into an ordinary call.
+fn closure_tokens(args: Node<'_>) -> bool {
+    let mut cursor = args.walk();
+    let mut pipe = false;
+    let mut block = false;
+    loop {
+        match cursor.node().kind() {
+            "token_tree" if cursor.goto_first_child() => continue,
+            "|" | "||" => pipe = true,
+            "{" => block = true,
+            _ => {}
+        }
+        if pipe && block {
+            return true;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+        }
+    }
+}
+
 pub(super) fn closure_arguments(src: &str, tree: &Tree, deadline: Instant) -> Option<Tree> {
     static QUERY: OnceLock<Query> = OnceLock::new();
     let q = QUERY.get_or_init(|| {
@@ -433,8 +457,10 @@ pub(super) fn closure_arguments(src: &str, tree: &Tree, deadline: Instant) -> Op
     );
     let mut rewritten = None;
     while let Some(m) = matches.next() {
-        let args = &src[m.captures[1].node.byte_range()];
-        if args.starts_with('(') && args.contains('|') && args.contains('{') {
+        let args = m.captures[1].node;
+        let text = &src[args.byte_range()];
+        if text.starts_with('(') && text.contains('|') && text.contains('{') && closure_tokens(args)
+        {
             rewritten
                 .get_or_insert_with(|| src.to_owned())
                 .replace_range(m.captures[0].node.byte_range(), " ");

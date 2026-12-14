@@ -261,10 +261,27 @@ enum WorkspaceField {
 
 #[derive(Default)]
 struct Workspace<'a> {
-    members: Vec<&'a str>,
+    named: HashSet<&'a str>,
+    expanded: Vec<&'a str>,
     excluded: HashSet<String>,
     // Only a dependency can also name a local package.
     fields: HashMap<WorkspaceField, Option<&'a str>>,
+}
+
+impl<'a> Workspace<'a> {
+    fn members(&self) -> impl Iterator<Item = &'a str> {
+        self.named
+            .iter()
+            .chain(&self.expanded)
+            .copied()
+            .filter(|dir| !self.excludes(dir))
+    }
+
+    // A literal member takes precedence over an excluded directory.
+    // Pattern matches and implicit path dependencies still honor it.
+    fn excludes(&self, dir: &str) -> bool {
+        !self.named.contains(dir) && cargo_ancestors(dir).any(|d| self.excluded.contains(d))
+    }
 }
 
 #[derive(Default)]
@@ -495,7 +512,7 @@ impl<'a> CargoManifests<'a> {
                     }
                 }
                 if let Some(workspace) = self.workspaces.get(dir) {
-                    pending.extend(&workspace.members);
+                    pending.extend(workspace.members());
                 }
                 if let Some(package) = self.packages.get(dir) {
                     if package.nonlocal || paths && !package.paths.is_empty() {
@@ -507,9 +524,7 @@ impl<'a> CargoManifests<'a> {
                         && let Some(workspace) = self.workspaces.get(root)
                     {
                         // From a member Cargo can select a sibling with -p.
-                        if inherits(dir)
-                            && !cargo_ancestors(dir).any(|d| workspace.excluded.contains(d))
-                        {
+                        if inherits(dir) && !workspace.excludes(dir) {
                             pending.push(root);
                         }
                         for field in &package.inherited {
@@ -544,17 +559,18 @@ impl<'a> CargoManifests<'a> {
         snapshot: &'a Snapshot,
         dir: &str,
         member: &str,
-        members: &mut Vec<&'a str>,
+        workspace: &mut Workspace<'a>,
     ) -> Option<()> {
         let path = cargo_path(snapshot, dir, member)?;
         if !member.contains(['*', '?', '[']) {
-            members.push(saved_manifest(snapshot, &path)?);
+            workspace.named.insert(saved_manifest(snapshot, &path)?);
             return Some(());
         }
         let (prefix, suffix) = path.rsplit_once('*')?;
         if member.contains(['?', '[']) || member.matches('*').count() != 1 || suffix.contains('/') {
             return None;
         }
+        let members = &mut workspace.expanded;
         let start = members.len();
         for (name, entry) in snapshot.files().range(prefix.to_owned()..) {
             let Some(rest) = name.strip_prefix(prefix) else {
@@ -622,13 +638,16 @@ impl<'a> CargoManifests<'a> {
         if let Some(workspace) = manifest.get("workspace").and_then(toml::Value::as_table) {
             let mut root = Workspace::default();
             for path in cargo_paths(workspace, "members") {
-                self.collect_member(snapshot, dir, path, &mut root.members)?;
+                self.collect_member(snapshot, dir, path, &mut root)?;
             }
             // Default members must be visible but cannot establish membership.
             for path in cargo_paths(workspace, "default-members") {
-                self.collect_member(snapshot, dir, path, &mut Vec::new())?;
+                self.collect_member(snapshot, dir, path, &mut Workspace::default())?;
             }
             root.excluded = cargo_paths(workspace, "exclude")
+                // Exclusions match directory prefixes. Collapsing ".." for
+                // a saved lookup can invent a match for a sibling workspace.
+                .filter(|path| !path.split('/').any(|part| part == ".."))
                 .filter_map(|path| cargo_path(snapshot, dir, path))
                 .collect();
             if let Some(fields) = workspace.get("package").and_then(toml::Value::as_table) {
@@ -694,13 +713,13 @@ impl<'a> CargoManifests<'a> {
         let mut seen = HashSet::new();
         for (&root, workspace) in &self.workspaces {
             let mut pending = vec![root];
-            pending.extend(&workspace.members);
+            pending.extend(workspace.members());
             while let Some(dir) = pending.pop() {
                 let Some(package) = self.packages.get(dir) else {
                     continue;
                 };
                 if self.workspace_root(dir, package) != Some(root)
-                    || cargo_ancestors(dir).any(|d| workspace.excluded.contains(d))
+                    || workspace.excludes(dir)
                     || !seen.insert(dir)
                 {
                     continue;
@@ -1134,6 +1153,10 @@ mod tests {
     fn rust_string_methods_use_the_scope_of_a_literal_include_on_each_side() {
         let receipt = "fn width(description: &str) -> usize {\n    description.chars().count()\n}";
         let plain = r#"mod support; include!("../src/receipt.rs");"#;
+        let commented = r#"mod support; include!(
+            // Columns: {description} | {price}
+            "../src/receipt.rs"
+        );"#;
         let support = r#"pub struct Ticket; impl Ticket {
             pub fn r#chars(&self) -> Self { Ticket }
             pub fn r#count(self) -> usize { 93 }
@@ -1146,6 +1169,8 @@ mod tests {
             &[
                 (plain, true),
                 (&format!("use support::Ticket as str; {plain}"), false),
+                (commented, true),
+                (&format!("use support::Ticket as str; {commented}"), false),
                 (&format!("use support::{{Ticket as str}}; {plain}"), false),
                 (&format!("type r#str = support::Ticket; {plain}"), false),
                 (&format!("use support::*; {plain}"), false),
@@ -1341,6 +1366,56 @@ mod tests {
                 ("# ordinary", true),
             ],
         );
+        let excluded = patch.replace("members=", "exclude=['../apps']\nmembers=");
+        rust_receiver_sides(
+            RECEIPT,
+            &[
+                ("apps/run/Cargo.toml", app),
+                (
+                    "apps/run/.cargo/config.toml",
+                    "[source.crates-io]\nreplace-with='vendor'",
+                ),
+                ("src/Cargo.toml", book),
+            ],
+            "ws/Cargo.toml",
+            &[
+                (&excluded, false),
+                (&excluded.replace("../apps/run", "../apps/*"), false),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_distinguish_named_members_from_excluded_glob_matches() {
+        let app = "[package]\nname='run'\n[dependencies]\nbook='1'";
+        let book = "[package]\nname='book'\n[lib]\npath='receipt.rs'\n[dependencies]\nhelper='1'";
+        let config = "[source.crates-io]\nreplace-with='vendor'";
+        let workspace = |members: &str| {
+            format!(
+                "[workspace]\nmembers=[{members}]\nexclude=['apps']\n[patch.crates-io]\nbook.path='src'"
+            )
+        };
+        rust_receiver_sides(
+            RECEIPT,
+            &[
+                ("apps/run/Cargo.toml", app),
+                ("apps/run/.cargo/config.toml", config),
+                ("src/Cargo.toml", book),
+            ],
+            "Cargo.toml",
+            &[
+                (&workspace("'apps/*'"), true),
+                (&workspace("'apps/run'"), false),
+                (&workspace("'apps/*', 'apps/./run'"), false),
+                (&workspace(""), true),
+                // No patch. The member's config can't reach the excluded
+                // sibling just because a second pattern matches it.
+                (
+                    "[workspace]\nmembers=['apps/run','s*']\nexclude=['apps','src']",
+                    true,
+                ),
+            ],
+        );
     }
 
     #[test]
@@ -1514,6 +1589,137 @@ mod tests {
                 ("mod src;", true),
             ],
         );
+    }
+
+    #[test]
+    fn rust_string_methods_allow_for_an_unparsed_include_to_cross_packages() {
+        let bridge = r#"include!("../../src/receipt.rs");"#;
+        let hidden = format!("use crate::support::Ticket as str; {bridge}");
+        let line = format!("//{}", ".".repeat(16382));
+        rust_receiver_sides(
+            RECEIPT,
+            &[
+                ("app/Cargo.toml", "[package]\nname='app'"),
+                ("app/src/main.rs", r#"include!("bridge.in");"#),
+                (
+                    "src/Cargo.toml",
+                    "[package]\nname='paper'\n[lib]\npath='receipt.rs'",
+                ),
+            ],
+            "app/src/bridge.in",
+            &[
+                (&format!("{bridge}\n{line}"), true),
+                (&format!("{hidden}\n{line}"), false),
+                (&format!("{hidden}\n{line}."), false),
+                (&format!("{bridge}\n{line}."), false),
+                (bridge, true),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_keep_navigation_when_an_extra_source_exceeds_the_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::create_dir(dir.join("app")).unwrap();
+        fs::write(dir.join("app/Cargo.toml"), "[package]\nname='shop'").unwrap();
+        fs::write(dir.join("receipt.rs"), RECEIPT).unwrap();
+        let mut blobs = Blobs::default();
+        let plain = r#"include!("../receipt.rs");"#;
+        // Stay under the line limit while exercising the per-file and
+        // aggregate byte limits. The bridge itself also uses one slot.
+        let mib = format!("//{}\n", ".".repeat(4093)).repeat(256);
+        for (n, body, complete) in [
+            (127, "// generated", true),
+            (128, "// generated", false),
+            (1, mib.as_str(), true),
+            (1, &format!("{mib}\n"), false),
+            (4, &mib[..mib.len() - 1024], true),
+            (4, mib.as_str(), false),
+        ] {
+            let mut main = String::from("include!(\"bridge.in\");\n");
+            for i in 0..n {
+                fs::write(dir.join(format!("app/{i}.in")), body).unwrap();
+                main.push_str(&format!("include!(\"{i}.in\");\n"));
+            }
+            fs::write(dir.join("app/main.rs"), &main).unwrap();
+            for alias in ["", "use support::Ticket as str;"] {
+                fs::write(dir.join("app/bridge.in"), format!("{alias}{plain}")).unwrap();
+                let index = rust_index(dir, &mut blobs);
+                let cards = rust_cards(&index, "receipt.rs");
+                let show = complete && alias.is_empty();
+                assert_eq!(cards.contains(&"rust.str::chars"), show);
+                assert_eq!(cards.contains(&"rust.Iterator::count"), show);
+                assert!(matches!(
+                    index.lookup("receipt.rs", 2, 5),
+                    Answer::Jump {
+                        badge: Badge::Scoped,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_check_the_link_text_budget_across_packages() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::create_dir(dir.join("app")).unwrap();
+        fs::write(dir.join("app/Cargo.toml"), "[package]\nname='shop'").unwrap();
+        fs::write(dir.join("receipt.rs"), RECEIPT).unwrap();
+        fs::write(dir.join("app/main.rs"), r#"include!("bridge.in");"#).unwrap();
+        let target = "./".repeat(64) + "saved.in";
+        symlink("note", dir.join("a.txt")).unwrap();
+        symlink(&target, dir.join("app/bridge.in")).unwrap();
+        symlink("note", dir.join("z.txt")).unwrap();
+        symlink("x".repeat(target.len() + 1), dir.join("unused.txt")).unwrap();
+        // Three readable links and the fixed 100 bytes per entry. An unrelated
+        // link above the capture limit doesn't use this budget.
+        let note = 100 + "note".len();
+        let full = 2 * note + 100 + target.len();
+        let objects = tempfile::tempdir().unwrap();
+        let reader =
+            Reader::new(dir, Arc::new(DirectoryStore::new(objects.path()).unwrap())).unwrap();
+        let mut blobs = Blobs::default();
+        for alias in ["", "use support::Ticket as str;"] {
+            fs::write(
+                dir.join("app/saved.in"),
+                format!(r#"{alias}include!("../receipt.rs");"#),
+            )
+            .unwrap();
+            for (file_bytes, bytes) in [
+                (target.len(), full),
+                (target.len(), full - 1),
+                (target.len(), full - note - 1),
+                (target.len() - 1, full),
+            ] {
+                let shot = reader
+                    .clone()
+                    .with_budgets(Budgets {
+                        file_bytes,
+                        ..Default::default()
+                    })
+                    .snapshot("WORKTREE")
+                    .unwrap();
+                assert!(shot.files()["unused.txt"].unavailable());
+                assert_eq!(
+                    shot.files()["app/bridge.in"].unavailable(),
+                    file_bytes < target.len()
+                );
+                let reader = reader.clone().with_budgets(Budgets {
+                    bytes,
+                    ..Default::default()
+                });
+                let index = rust_snapshot(&reader, &shot, &mut blobs);
+                let cards = rust_cards(&index, "receipt.rs");
+                let show = bytes == full && file_bytes == target.len() && alias.is_empty();
+                assert_eq!(cards.contains(&"rust.str::chars"), show);
+                assert_eq!(cards.contains(&"rust.Iterator::count"), show);
+            }
+        }
     }
 
     #[test]
@@ -2509,6 +2715,13 @@ mod tests {
                 (
                     &root.replace("members=", "exclude=['nested']\nmembers="),
                     false,
+                ),
+                (
+                    &root.replace(
+                        "members=['nested/*']",
+                        "exclude=['nested']\nmembers=['nested/app']",
+                    ),
+                    true,
                 ),
                 (
                     &root.replace("members=", "exclude=['other']\nmembers="),

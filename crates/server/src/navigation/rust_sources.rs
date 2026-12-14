@@ -55,7 +55,12 @@ fn source<'a>(
                 }
                 *linked |= linked_directory(entry.mode);
                 if entry.mode == 0o120000 {
-                    let target = links.get(saved.as_str())?;
+                    let Some(target) = links.get(saved.as_str()) else {
+                        // This lookup needs the unread link. Its destination
+                        // could be in any package on the side.
+                        *budget = 0;
+                        return None;
+                    };
                     hops += 1;
                     *budget = budget.saturating_sub(target.len());
                     if *budget == 0 || hops > 40 || target.starts_with('/') {
@@ -170,7 +175,6 @@ struct MissingSite<'a> {
 struct Ownership<'a> {
     selected: HashMap<&'a str, Directory>,
     edges: Vec<(&'a str, &'a str)>,
-    hidden: HashSet<&'a str>,
     missing: Vec<MissingSite<'a>>,
     linked_sites: HashSet<(&'a str, usize)>,
 }
@@ -228,32 +232,30 @@ impl<'a> Sources<'a> {
         &self,
         reader: &Reader,
         snapshot: &Snapshot,
-    ) -> anyhow::Result<HashMap<&'a str, String>> {
+    ) -> anyhow::Result<Option<HashMap<&'a str, String>>> {
         let mut budget = reader.budgets().bytes.min(1 << 20);
-        let links: Vec<_> = self
-            .links
-            .iter()
-            .copied()
-            .filter(|&p| {
-                let e = &snapshot.files()[p];
-                if e.mode != 0o120000
-                    || e.unavailable()
-                    || e.size > 4096
-                    || e.size as usize + 100 > budget
-                {
-                    return false;
-                }
-                budget -= e.size as usize + 100;
-                true
-            })
-            .collect();
+        let mut links = Vec::new();
+        for &path in &self.links {
+            let entry = &snapshot.files()[path];
+            if entry.mode != 0o120000 || entry.unavailable() || entry.size > 4096 {
+                continue;
+            }
+            let Some(left) = budget.checked_sub(entry.size as usize + 100) else {
+                return Ok(None);
+            };
+            budget = left;
+            links.push(path);
+        }
         let texts = reader.link_texts(snapshot, &links)?;
-        Ok(links
-            .iter()
-            .copied()
-            .zip(texts)
-            .filter_map(|(path, bytes)| Some((path, std::str::from_utf8(&bytes?).ok()?.to_owned())))
-            .collect())
+        Ok(Some(
+            links
+                .into_iter()
+                .zip(texts)
+                .filter_map(|(path, bytes)| {
+                    Some((path, std::str::from_utf8(&bytes?).ok()?.to_owned()))
+                })
+                .collect(),
+        ))
     }
 
     pub(super) fn collect(
@@ -268,8 +270,10 @@ impl<'a> Sources<'a> {
         if !self.has_rust {
             return Ok(includes);
         }
+        let Some(targets_by_link) = self.link_texts(reader, snapshot)? else {
+            return Ok(RustIncludes::uncertain_side());
+        };
         let mut unseen = cargo.redirected();
-        let targets_by_link = self.link_texts(reader, snapshot)?;
         let mut pending: Vec<_> = self.callers.into_iter().map(|p| (p, p)).collect();
         let mut path_bytes = 16 << 20;
         let mut discovered = Vec::new();
@@ -491,13 +495,12 @@ impl<'a> Sources<'a> {
                     continue;
                 }
             }
-            includes.unread(name);
-            unseen.insert(owner);
-            ownership.hidden.insert(name);
+            // Unlike an absent path, a saved source we could not inspect
+            // can contain an arbitrary chain of includes across packages.
+            return Ok(RustIncludes::uncertain_side());
         }
         if path_bytes == 0 || work == 0 {
-            includes.unseen_package("", None);
-            return Ok(includes);
+            return Ok(RustIncludes::uncertain_side());
         }
         ownership.apply(cargo, targets, unseen, &mut includes);
         Ok(includes)
@@ -506,7 +509,7 @@ impl<'a> Sources<'a> {
 
 impl<'a> Ownership<'a> {
     fn apply(
-        mut self,
+        self,
         cargo: &CargoManifests<'a>,
         targets: Vec<(&'a str, &'a str)>,
         mut unseen: HashSet<&'a str>,
@@ -515,6 +518,7 @@ impl<'a> Ownership<'a> {
         // A linked crate root need not compile at its storage location.
         // Check each literal against its saved spelling at the link.
         let mut callers = HashMap::new();
+        let mut hidden = HashSet::new();
         for MissingSite {
             name,
             site,
@@ -529,7 +533,7 @@ impl<'a> Ownership<'a> {
                 continue;
             }
             let owner = cargo.package(directory(name));
-            self.hidden.insert(name);
+            hidden.insert(name);
             if target.owner != owner {
                 unseen.insert(target.owner);
             }
@@ -545,7 +549,7 @@ impl<'a> Ownership<'a> {
         // An unseen caller might itself be shared by several crates.
         // Check all of its possible parents before applying the exception
         // for a single missing include with a known lexical scope.
-        let hosts = reachable(self.hidden, self.edges.iter().map(|&(a, b)| (b, a)));
+        let hosts = reachable(hidden, self.edges.iter().map(|&(a, b)| (b, a)));
         for &path in &hosts {
             let owner = cargo.package(directory(path));
             if callers.get(owner) != Some(&path) {

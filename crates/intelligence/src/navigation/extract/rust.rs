@@ -503,6 +503,28 @@ mod tests {
     }
 
     #[test]
+    fn rust_closure_recovery_keeps_literal_includes() {
+        let source = r##"
+            include!(
+                // Columns: {description} | {price}
+                "receipt.rs"
+            );
+            ::std::r#include!(r#"{shop}|labels.rs"# /* |x| { x } */);
+            fn example() {
+                visit!(|s: &str| { s.chars() });
+                check!(run(|| { "text".chars() }));
+            }
+        "##;
+        let symbols = Grammar::Rust
+            .symbols(source, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        let methods = symbols.rust_methods.unwrap();
+        let paths: Vec<_> = methods.includes.iter().map(|(_, path)| &**path).collect();
+        assert_eq!(paths, ["receipt.rs", "{shop}|labels.rs"]);
+        assert_eq!(methods.calls.len(), 2);
+    }
+
+    #[test]
     fn rust_module_identifiers_use_nfc_but_literal_directories_keep_their_spelling() {
         // Do not depend on whether the host filesystem can store both names.
         let source = concat!(
