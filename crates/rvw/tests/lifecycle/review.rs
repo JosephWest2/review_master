@@ -557,7 +557,7 @@ fn decision_requires_scalar_fields_in_the_original_json() {
 }
 
 #[test]
-fn legacy_decisions_allow_omitted_metadata_but_reject_non_objects() {
+fn decisions_validate_standard_mcp_fields_before_recording_or_replaying() {
     let h = Home::repo();
     let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
     let mut mcp = Mcp::new(&h);
@@ -601,6 +601,62 @@ fn legacy_decisions_allow_omitted_metadata_but_reject_non_objects() {
         let reply = request("tools/call", invalid);
         assert_eq!(reply["error"]["code"], -32602, "{reply}");
     }
+    let modern = json!({
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}
+    });
+    for mut meta in [json!({}), modern.clone()] {
+        for token in [json!([]), json!({}), json!(null), json!(false), json!(1.5)] {
+            meta["progressToken"] = token;
+            let mut invalid = params.clone();
+            invalid["_meta"] = meta.clone();
+            let reply = request("tools/call", invalid);
+            assert_eq!(reply["error"]["code"], -32602, "{meta} {reply}");
+        }
+    }
+    for (task, code) in [
+        (json!(false), -32602),
+        (json!({"ttl":"1"}), -32602),
+        (json!({"ttl":1000}), -32601),
+    ] {
+        let mut invalid = params.clone();
+        invalid["task"] = task;
+        assert_eq!(request("tools/call", invalid)["error"]["code"], code);
+    }
+    for extra in [
+        json!({"io.modelcontextprotocol/clientInfo":false}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor"}}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor","version":"1","title":false}}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor","version":"1","description":[]}}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor","version":"1","websiteUrl":{}}}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor","version":"1","icons":[{"src":null}]}}),
+        json!({"io.modelcontextprotocol/logLevel":[]}),
+        json!({"io.modelcontextprotocol/logLevel":"verbose"}),
+        json!({"io.modelcontextprotocol/clientCapabilities":{"extensions":[]}}),
+        json!({"io.modelcontextprotocol/clientCapabilities":{"extensions":{"demo":false}}}),
+        json!({"io.modelcontextprotocol/clientCapabilities":{"sampling":{"tools":[]}}}),
+        json!({"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":null}}}),
+    ] {
+        let mut invalid = params.clone();
+        invalid["_meta"] = modern.clone();
+        invalid["_meta"]
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let reply = request("tools/call", invalid);
+        assert_eq!(reply["error"]["code"], -32602, "{extra} {reply}");
+    }
+    for (name, value) in [
+        ("requestState", json!(false)),
+        ("requestState", json!("not-issued")),
+        ("inputResponses", json!([])),
+        ("inputResponses", json!({"other":{"action":"accept"}})),
+    ] {
+        let mut invalid = params.clone();
+        invalid["_meta"] = modern.clone();
+        invalid[name] = value;
+        assert_eq!(request("tools/call", invalid)["error"]["code"], -32602);
+    }
     let before = h.rvw(&["status", id.as_str().unwrap()]);
     assert_eq!(before["review"]["status"], "pending");
     assert!(before["review"]["response"].is_null());
@@ -610,8 +666,29 @@ fn legacy_decisions_allow_omitted_metadata_but_reject_non_objects() {
         "closed"
     );
     let mut retry = params;
-    retry["_meta"] = json!({"client.example/trace":42});
-    assert_eq!(request("tools/call", retry)["result"], result["result"]);
+    retry["_meta"] = json!({"client.example/trace":[{"id":42}], "progressToken":"step"});
+    assert_eq!(
+        request("tools/call", retry.clone())["result"],
+        result["result"]
+    );
+    retry["_meta"] = modern;
+    retry["_meta"]["io.modelcontextprotocol/clientCapabilities"] = json!({
+        "extensions":{"example.org/trace":{"detail":[1,2]}},
+        "sampling":{"tools":{}}, "roots":{}, "experimental":{"feature":{}}
+    });
+    retry["_meta"]["io.modelcontextprotocol/clientInfo"] = json!({
+        "name":"editor","version":"1","title":"Editor","description":"Code editor",
+        "icons":[{"src":"https://example.org/icon","sizes":["64x64"]}]
+    });
+    retry["_meta"]["io.modelcontextprotocol/logLevel"] = json!("notice");
+    retry["_meta"]["progressToken"] = json!(-1);
+    let replay = request("tools/call", retry.clone());
+    assert_eq!(
+        replay["result"]["structuredContent"],
+        result["result"]["structuredContent"]
+    );
+    retry["_meta"]["progressToken"] = json!(null);
+    assert_eq!(request("tools/call", retry)["error"]["code"], -32602);
 }
 
 #[test]

@@ -42,17 +42,87 @@ fn transport_error(error: anyhow::Error) -> Value {
     json!({"error":{"code":code,"message":error.to_string()}})
 }
 
+// Check fields defined by MCP. Custom metadata and capability extensions
+// stay opaque, including their nested data.
+fn client_capabilities(v: &Value) -> bool {
+    let group = |key: &str, fields: &[&str]| {
+        v.get(key).is_none_or(|group| {
+            group.is_object()
+                && fields
+                    .iter()
+                    .all(|&k| group.get(k).is_none_or(Value::is_object))
+        })
+    };
+    v.is_object()
+        && group("roots", &[])
+        && group("sampling", &["context", "tools"])
+        && group("elicitation", &["form", "url"])
+        && ["extensions", "experimental"].iter().all(|&key| {
+            v.get(key).is_none_or(|map| {
+                map.as_object()
+                    .is_some_and(|m| m.values().all(Value::is_object))
+            })
+        })
+}
+
+fn client_info(v: &Value) -> bool {
+    let icon = |icon: &Value| {
+        icon["src"].is_string()
+            && icon.get("mimeType").is_none_or(Value::is_string)
+            && icon
+                .get("theme")
+                .is_none_or(|t| matches!(t.as_str(), Some("dark" | "light")))
+            && icon.get("sizes").is_none_or(|sizes| {
+                sizes
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(Value::is_string))
+            })
+    };
+    v["name"].is_string()
+        && v["version"].is_string()
+        && ["title", "description", "websiteUrl"]
+            .iter()
+            .all(|&key| v.get(key).is_none_or(Value::is_string))
+        && v.get("icons")
+            .is_none_or(|icons| icons.as_array().is_some_and(|a| a.iter().all(icon)))
+}
+
+fn call_metadata(meta: &Value) -> bool {
+    meta.is_object()
+        && meta
+            .get("progressToken")
+            .is_none_or(|t| t.is_string() || t.is_i64() || t.is_u64())
+        && meta
+            .get("io.modelcontextprotocol/clientInfo")
+            .is_none_or(client_info)
+        && meta
+            .get("io.modelcontextprotocol/clientCapabilities")
+            .is_none_or(client_capabilities)
+        && meta
+            .get("io.modelcontextprotocol/logLevel")
+            .is_none_or(|level| {
+                matches!(
+                    level.as_str(),
+                    Some(
+                        "debug"
+                            | "info"
+                            | "notice"
+                            | "warning"
+                            | "error"
+                            | "critical"
+                            | "alert"
+                            | "emergency"
+                    )
+                )
+            })
+}
+
 async fn process(request: Value, legacy: bool, session: Option<String>) -> Value {
     let id = &request["id"];
     let method = request["method"].as_str().unwrap_or_default();
     let params = &request["params"];
     let info = json!({"name":"rvw","version":env!("CARGO_PKG_VERSION")});
     let meta = &params["_meta"];
-    // A legacy call may omit metadata. A malformed container must not
-    // select the legacy path just because it has no version field.
-    if method == "tools/call" && params.get("_meta").is_some() && !meta.is_object() {
-        return error(id, -32602, "Expected an object in _meta");
-    }
     let modern = method != "initialize"
         && (!legacy
             || meta
@@ -105,6 +175,28 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
             json!({"tools":tools})
         }
         "tools/call" => {
+            // A call after the legacy handshake may omit _meta. When present,
+            // validate it before a tool can record a decision or replay a key.
+            if params.get("_meta").is_some() && !call_metadata(meta) {
+                return error(id, -32602, "Invalid tool call metadata");
+            }
+            // rvw never issues an input request. A continuation must not
+            // silently turn into a fresh call.
+            if modern
+                && (params.get("requestState").is_some()
+                    || params
+                        .get("inputResponses")
+                        .is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty())))
+            {
+                return error(id, -32602, "No input was requested for this tool call");
+            }
+            if !modern && let Some(task) = params.get("task") {
+                if !task.is_object() || task.get("ttl").is_some_and(|t| !(t.is_i64() || t.is_u64()))
+                {
+                    return error(id, -32602, "Invalid task metadata");
+                }
+                return error(id, -32601, "This tool does not support tasks");
+            }
             let Some(op) = OPERATIONS
                 .iter()
                 .find(|o| o.mcp() && params["name"] == o.name)

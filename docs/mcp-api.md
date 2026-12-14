@@ -346,7 +346,14 @@ the positional id, `--review` and the `review_id` in `--input` must agree whenev
 you supply more than one. Give each JSON field once. MCP checks the whole request,
 including the tool name and metadata, before dispatch. A tool call from a client
 using the older handshake can omit `params._meta`. When supplied it must be
-an object. Use a positive integer for `revision` and a boolean for `close`.
+an object. A `progressToken` is a string or integer. The shim checks the types
+of standard client metadata and leaves custom metadata to the client. It
+runs tools directly. It does not accept [legacy task requests](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks)
+or ask clients for [additional input](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr).
+A request carrying continuation state or answers to an input request
+cannot start a fresh decision.
+
+Use a positive integer for `revision` and a boolean for `close`.
 A JSON object cannot stand in for a number, boolean or string. Wrong types,
 repeated fields, invalid ids and conflicting targets leave every review unchanged.
 
