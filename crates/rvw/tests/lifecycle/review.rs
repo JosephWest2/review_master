@@ -494,6 +494,69 @@ fn decision_rejects_conflicting_sessions_across_subcommands() {
 }
 
 #[test]
+fn decision_requires_scalar_fields_in_the_original_json() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    let mut agent = Agent {
+        home: &home,
+        mcp: Some(Mcp::new(&home)),
+        pending: None,
+    };
+    let review = agent.call("submit_review", json!({"repo":repo,"head":"HEAD"}));
+    let id = review["review_id"].as_str().unwrap();
+    let headers = format!(
+        "Authorization: Bearer {}\r\nX-Rvw-Session: author\r\n",
+        home.secret("token")
+    );
+    let file = home.root.path().join("decision.json");
+    // RawValue support in the installer must not give an object on the
+    // wire the type of the JSON text it contains. The same text is a valid note.
+    let marker = "$serde_json::private::RawValue";
+    let valid = json!({"review_id":id,"revision":1,"option":"approve","note":marker,"close":true});
+    for field in ["review_id", "revision", "option", "note", "close"] {
+        let mut args = valid.clone();
+        args[field] = json!({(marker):valid[field].to_string()});
+        let raw = args.to_string();
+        fs::write(&file, &raw).unwrap();
+        let out = home
+            .agent()
+            .args(["decide", "--input"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{field}: {out:?}");
+        let mcp = agent.mcp.as_mut().unwrap();
+        mcp.send(
+            "tools/call",
+            json!({"name":"record_review_decision","arguments":args}),
+        );
+        assert_eq!(mcp.receive()["isError"], true, "{field}");
+        let reply = home.post("api/record_review_decision", &headers, &raw);
+        assert!(reply.starts_with("HTTP/1.1 400"), "{field}: {reply}");
+    }
+    let object = json!({(marker):"1"}).to_string();
+    let out = home
+        .agent()
+        .args([
+            "decide",
+            id,
+            "--revision",
+            &object,
+            "--option",
+            "approve",
+            "--close",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let pending = agent.call("get_review", json!({"review_id":id}));
+    assert_eq!(pending["review"]["status"], "pending");
+    assert!(pending["review"]["response"].is_null());
+    let recorded = agent.call("record_review_decision", valid);
+    assert_eq!(recorded["review"]["response"]["note"], marker);
+}
+
+#[test]
 fn decision_rejects_duplicate_json_fields_before_recording_or_replay() {
     let home = Home::repo();
     let repo = home.root.path().join("repo");

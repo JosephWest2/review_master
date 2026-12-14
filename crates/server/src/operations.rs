@@ -1,57 +1,87 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
 use serde_json::{Value, json};
 
-/// Check the wire representation before dispatch. A JSON Value keeps only
-/// the last occurrence, so even the apparent operation can be misleading.
-pub fn check_unique_fields(input: &[u8]) -> serde_json::Result<()> {
-    use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+/// Read the original JSON types before checking an operation or its request id.
+/// The installer needs serde_json's raw_value feature. Its Value deserializer
+/// can interpret a specially named object field as embedded JSON. Build maps
+/// directly so every object stays an object, including inside an array.
+pub struct RequestJson {
+    pub value: Value,
+    pub repeated: bool,
+}
 
-    struct Fields;
-    impl<'de> Deserialize<'de> for Fields {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_any(Fields)
+impl RequestJson {
+    pub fn unique(input: &[u8]) -> serde_json::Result<Value> {
+        let request: Self = serde_json::from_slice(input)?;
+        if request.repeated {
+            return Err(serde::de::Error::custom("Duplicate field in request"));
+        }
+        Ok(request.value)
+    }
+
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            repeated: false,
         }
     }
-    impl<'de> Visitor<'de> for Fields {
-        type Value = Self;
+}
 
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("JSON with unique object fields")
-        }
-        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
-            let mut seen = std::collections::HashSet::new();
-            while let Some(key) = map.next_key::<String>()? {
-                if !seen.insert(key) {
-                    return Err(M::Error::custom("Duplicate field in request"));
-                }
-                map.next_value::<Fields>()?;
+impl<'de> serde::Deserialize<'de> for RequestJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+        struct Json;
+        impl<'de> Visitor<'de> for Json {
+            type Value = RequestJson;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
             }
-            Ok(self)
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<RequestJson, M::Error> {
+                let mut fields = serde_json::Map::new();
+                let mut repeated = false;
+                while let Some((key, entry)) = map.next_entry::<String, RequestJson>()? {
+                    repeated |= entry.repeated;
+                    repeated |= fields.insert(key, entry.value).is_some();
+                }
+                Ok(RequestJson {
+                    value: Value::Object(fields),
+                    repeated,
+                })
+            }
+            fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<RequestJson, S::Error> {
+                let mut items = vec![];
+                let mut repeated = false;
+                while let Some(entry) = seq.next_element::<RequestJson>()? {
+                    repeated |= entry.repeated;
+                    items.push(entry.value);
+                }
+                Ok(RequestJson {
+                    value: Value::Array(items),
+                    repeated,
+                })
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_unit<E>(self) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(Value::Null))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
         }
-        fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self, S::Error> {
-            while seq.next_element::<Fields>()?.is_some() {}
-            Ok(self)
-        }
-        fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
-            Ok(self)
-        }
-        fn visit_str<E>(self, _: &str) -> Result<Self, E> {
-            Ok(self)
-        }
-        fn visit_unit<E>(self) -> Result<Self, E> {
-            Ok(self)
-        }
-        fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
-            Ok(self)
-        }
-        fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
-            Ok(self)
-        }
-        fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
-            Ok(self)
-        }
+        d.deserialize_any(Json)
     }
-    serde_json::from_slice::<Fields>(input).map(|_| ())
 }
 
 pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. The reader sees your answer labels, so make clear which choices let this exact revision land (go_ahead). Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";

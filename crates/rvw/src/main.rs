@@ -8,7 +8,7 @@ mod mcp;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use rvw_server::operations::{Action, OPERATIONS, Operation, check_unique_fields};
+use rvw_server::operations::{Action, OPERATIONS, Operation, RequestJson};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -236,9 +236,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
         let data = read(path)?;
         if op.action == Action::Decide {
-            check_unique_fields(&data)?;
+            RequestJson::unique(&data)?
+        } else {
+            serde_json::from_slice(&data)?
         }
-        serde_json::from_slice(&data)?
     } else {
         json!({})
     };
@@ -277,6 +278,11 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
                 "items" if !s.trim_start().starts_with('[') => serde_json::from_slice(&read(s)?)?,
                 "base" if s == "null" => Value::Null,
+                "revision" if op.action == Action::Decide => {
+                    let revision: u32 = serde_json::from_str(s)?;
+                    ensure!(revision > 0, "Expected a positive revision");
+                    json!(revision)
+                }
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?

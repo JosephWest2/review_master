@@ -2,7 +2,7 @@
 //! clients negotiate once with initialize on the same stdio pipe.
 use crate::client;
 use anyhow::Result;
-use rvw_server::operations::{OPERATIONS, check_unique_fields};
+use rvw_server::operations::{OPERATIONS, RequestJson};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::{
@@ -154,13 +154,16 @@ impl Requests {
     }
 
     fn accept(&mut self, line: &[u8], session: Option<String>) -> Option<Value> {
-        let Ok(msg) = serde_json::from_slice::<Value>(line) else {
+        let Ok(RequestJson {
+            value: msg,
+            repeated,
+        }) = serde_json::from_slice(line)
+        else {
             return Some(error(&Value::Null, -32700, "Parse error"));
         };
         if msg["jsonrpc"] != "2.0" || !msg["method"].is_string() {
             return Some(error(&Value::Null, -32600, "Invalid request"));
         }
-        let repeated = check_unique_fields(line).is_err();
         let Some(id) = msg.get("id").cloned() else {
             if !repeated
                 && msg["method"] == "notifications/cancelled"
@@ -182,10 +185,10 @@ impl Requests {
             // occurrence can identify the caller. A Value kept just the last.
             #[derive(serde::Deserialize)]
             struct Envelope {
-                id: Value,
+                id: RequestJson,
             }
             let id = serde_json::from_slice::<Envelope>(line)
-                .map(|request| request.id)
+                .map(|request| request.id.value)
                 .unwrap_or(Value::Null);
             return Some(error(&id, -32602, "Duplicate field in request"));
         }
@@ -276,6 +279,20 @@ pub async fn serve(session: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn an_object_is_never_a_request_id() {
+        let mut calls = Requests::default();
+        for extra in ["", r#","params":{},"params":{}"#] {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","method":"ping","id":{{"$serde_json::private::RawValue":"27"}}{extra}}}"#
+            );
+            let reply = calls.accept(line.as_bytes(), None).unwrap();
+            assert_eq!(reply.get("id"), Some(&Value::Null));
+            assert_eq!(reply["error"]["code"], -32600);
+            assert!(calls.active.is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn malformed_siblings_cannot_answer_an_active_decision() {
         for legacy in [false, true] {
