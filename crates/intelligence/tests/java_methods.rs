@@ -2,7 +2,7 @@
 //! needs an explicit lookup, even when it has only one candidate.
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Index, Kind},
+    navigation::{Answer, Badge, Index, Kind, SkippedJava},
 };
 use std::time::{Duration, Instant};
 
@@ -565,4 +565,356 @@ fn many_namesakes_keep_the_declaring_scope_and_all_overloads() {
         jump(&index, &source, &prefix, CALLER, i + 2);
     }
     list(&index, &source, "overloaded(View view) { view.render");
+}
+
+#[test]
+fn anonymous_member_types_end_with_their_own_body() {
+    for (container, declaration) in [
+        ("class Use", "Object obj = new Object() { BODY };"),
+        (
+            "class Use",
+            "void init() { Object obj = new Object() { BODY }; AFTER }",
+        ),
+        ("enum Use", "ONE { BODY };"),
+    ] {
+        let body = "class View { void render() {} }";
+        let members = declaration
+            .replace("BODY", body)
+            .replace("AFTER", "View local = new View(); local.render();");
+        let source = format!(
+            "class View {{ void render() {{}} }}\n{container} {{ {members}
+                void run(View v) {{ v.render(); }}
+            }}"
+        );
+        let index = index(&source, &[]);
+        jump(&index, &source, "v.render", CALLER, 1);
+        if declaration.contains("AFTER") {
+            jump(&index, &source, "local.render", CALLER, 1);
+        }
+    }
+}
+
+#[test]
+fn inherited_member_types_shadow_imports_in_each_kind_of_derived_body() {
+    for caller in [
+        "class Use { Base b = new Base() { BODY }; }",
+        "enum Use implements Base { ONE; BODY }",
+        "enum Use implements Base { ONE { BODY }; }",
+        "record Use(int n) implements Base { BODY }",
+        "interface Use extends Base { default BODY }",
+        "class Use { Base b = new Base() { class Inner { BODY } }; }",
+    ] {
+        let source = format!(
+            "package app; import api.View;
+             interface Base {{ class View {{ public void render() {{}} }} }}
+             {}
+             class Separate {{ void test(View fresh) {{ fresh.render(); }} }}",
+            caller.replace(
+                "BODY",
+                "void run(View v) { v.render(); new View().render(); }"
+            )
+        );
+        let index = index(&source, TYPES);
+        list(&index, &source, "v.render");
+        list(&index, &source, "new View().render");
+        jump(&index, &source, "fresh.render", "api/View.java", 4);
+    }
+}
+
+#[test]
+fn a_missing_ancestor_may_supply_a_type_even_in_a_complete_index() {
+    let source = "class Entry<K,V> { V getValue() { return null; } }
+        abstract class Use implements java.util.Map<String, String> {
+            void run(Entry<String, String> v) { v.getValue(); }
+        }";
+    list(&index(source, &[]), source, "v.getValue");
+    for caller in [
+        "class Use extends lib.Base { BODY }",
+        "class Use extends Mid { BODY } class Mid extends lib.Base {}",
+        "class Use implements Known, Missing<View> { BODY } interface Known {}",
+        "class Use extends Missing { class Inner { BODY } }",
+        "class Use { Object o = new Missing() { BODY }; }",
+        "class Use { Outer outer; Object o = outer.new Nested() { BODY }; }",
+        "enum Use implements Missing { ONE; BODY }",
+        "record Use(int n) implements Missing { BODY }",
+        "class Use extends Mid { BODY } class Mid extends Use {}",
+    ] {
+        let source = format!(
+            "package app; import api.View; {}",
+            caller.replace("BODY", "void run(View v) { v.render(); }")
+        );
+        list(&index(&source, TYPES), &source, "v.render");
+    }
+}
+
+#[test]
+fn an_indexed_ancestry_preserves_declared_interface_methods() {
+    let source = "package app; import api.View; import lib.Middle;
+        class Use extends Middle {
+            void run(View v) { v.render(); }
+        }";
+    let mut idx = index(source, TYPES);
+    insert(
+        &mut idx,
+        "lib/Middle.java",
+        "package lib; import java.util.EventListener;
+         public abstract class Middle extends Foundation implements Listener<String> {}
+         interface Listener<T> extends EventListener {}",
+    );
+    list(&idx, source, "v.render");
+    insert(
+        &mut idx,
+        "lib/Foundation.java",
+        "package lib; class Foundation {}",
+    );
+    jump(&idx, source, "v.render", "api/View.java", 4);
+}
+
+#[test]
+fn package_components_ignore_spaces_newlines_and_comments() {
+    for package in [
+        "my . app",
+        "my.\napp",
+        "my./*another.name*/app",
+        "my /*a*/ . // b\n app",
+    ] {
+        let source = "package my.app; import api.*; class Use { void run(View v) { v.render(); } }";
+        let mut idx = index(source, TYPES);
+        let sibling = format!("package {package};\nclass View {{ void render() {{}} }}");
+        insert(&mut idx, "src/View.java", &sibling);
+        jump(
+            &idx,
+            source,
+            "v.render",
+            "src/View.java",
+            sibling.lines().count() as u32,
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_package_does_not_hand_a_method_to_a_wildcard() {
+    let source = "package my.app; import api.*; class Use { void run(View v) { v.render(); } }";
+    let mut idx = index(source, TYPES);
+    insert(
+        &mut idx,
+        "src/View.java",
+        r"package my./*\u0061*/app;
+        class View { void render() {} }",
+    );
+    list(&idx, source, "v.render");
+}
+
+#[test]
+fn a_base_name_can_itself_be_inherited() {
+    let source = "package app; import api.View;
+        class Parent {}
+        class Root { static class Parent extends missing.Library {} }
+        class Use extends Root {
+            class Inner extends Parent { void run(View v) { v.render(); } }
+        }";
+    list(&index(source, TYPES), source, "v.render");
+}
+
+#[test]
+fn a_known_external_base_needs_exact_identity_and_package_coverage() {
+    for (base, relation) in [
+        ("java.util.EventListener", "implements"),
+        ("javax.servlet.http.HttpServlet", "extends"),
+        ("javax.portlet.GenericPortlet", "extends"),
+        ("java.io.Serializable", "implements"),
+        ("javax.servlet.jsp.tagext.TagSupport", "extends"),
+        ("junit.framework.TestCase", "extends"),
+    ] {
+        let (package, name) = base.rsplit_once('.').unwrap();
+        let source = format!(
+            "package app; import api.View; import {base};
+             abstract class Use {relation} {name} {{ void run(View v) {{ v.render(); }} }}"
+        );
+        let mut exact = index(&source, TYPES);
+        jump(&exact, &source, "v.render", "api/View.java", 4);
+        let other = source.replace(base, &format!("other.{name}"));
+        list(&index(&other, TYPES), &other, "v.render");
+
+        let mut skipped = SkippedJava::default();
+        skipped.record(
+            Grammar::Java,
+            Some(format!("package {package};").as_bytes()),
+        );
+        exact.incomplete = true;
+        exact.set_skipped_java(skipped);
+        list(&exact, &source, "v.render");
+        exact.incomplete = false;
+        let kind = if relation == "implements" {
+            "interface"
+        } else {
+            "class"
+        };
+        insert(
+            &mut exact,
+            &format!("{name}.java"),
+            &format!("package {package}; public {kind} {name} extends missing.Base {{}}"),
+        );
+        list(&exact, &source, "v.render");
+    }
+}
+
+#[test]
+fn known_anonymous_and_record_bases_keep_ordinary_cards() {
+    let source = "package app; import api.View;
+        interface Marker {}
+        class Use {
+            Object o = new Object() { void run(View v) { v.render(); } };
+            Marker m = new Marker() { void run(View w) { w.render(); } };
+        }
+        record Pair(int n) implements Marker { void run(View p) { p.render(); } }
+        enum Choice implements Marker { A; void run(View c) { c.render(); } }";
+    let idx = index(source, TYPES);
+    for site in ["v.render", "w.render", "p.render", "c.render"] {
+        jump(&idx, source, site, "api/View.java", 4);
+    }
+}
+
+#[test]
+fn inherited_annotation_types_can_shadow_a_class() {
+    let source = "package app; import api.View;
+        interface Contract { @interface View { int render(); } }
+        record Use(int n) implements Contract { void run(View v) { v.render(); } }";
+    list(&index(source, TYPES), source, "v.render");
+}
+
+#[test]
+fn formatted_imports_and_skipped_package_headers_use_the_same_identity() {
+    for import in ["my /* note */ . app.View", "my.\napp. *"] {
+        let source = format!(
+            "package client; import {import}; class Use {{ void run(View v) {{ v.render(); }} }}"
+        );
+        let mut idx = index(
+            &source,
+            &[(
+                "View.java",
+                "package my.app; public interface View { void render(); }",
+            )],
+        );
+        jump(&idx, &source, "v.render", "View.java", 1);
+        let mut skipped = SkippedJava::default();
+        skipped.record(Grammar::Java, Some(b"package my./* gap */app; // \xe9"));
+        idx.incomplete = true;
+        idx.set_skipped_java(skipped);
+        list(&idx, &source, "v.render");
+    }
+}
+
+#[test]
+fn inheritance_work_is_bounded_across_indirect_bases() {
+    let mut declarations = String::from("interface B0 {}");
+    for n in 1..=16 {
+        declarations.push_str(&format!(" interface B{n} extends B{} {{}}", n - 1));
+    }
+    let source = format!(
+        "package app; import api.View; {declarations}
+        class A implements B15 {{ void show(View a) {{ a.render(); }} }}
+        class B implements B16 {{ void show(View b) {{ b.render(); }} }}"
+    );
+    let idx = index(&source, TYPES);
+    jump(&idx, &source, "a.render", "api/View.java", 4);
+    list(&idx, &source, "b.render");
+}
+
+#[test]
+fn an_enum_inherits_enum_desc_even_without_an_implements_clause() {
+    let source = "class EnumDesc<E> { String constantName() { return null; } }
+        enum Use {
+            ONE;
+            void show(EnumDesc<Use> d) { d.constantName(); }
+        }
+        class Other { void show(EnumDesc<Use> e) { e.constantName(); } }";
+    let idx = index(source, &[]);
+    list(&idx, source, "d.constantName");
+    jump(&idx, source, "e.constantName", CALLER, 1);
+}
+
+#[test]
+fn a_skipped_file_can_rule_out_a_duplicate_of_an_indexed_base() {
+    let source = "package app; import api.View; import lib.Base;
+        class Use extends Base { void run(View v) { v.render(); } }";
+    let check = |skipped: &[&[u8]], direct: bool| {
+        let mut idx = index(source, TYPES);
+        insert(
+            &mut idx,
+            "lib/Base.java",
+            "package lib; public class Base {}",
+        );
+        let mut coverage = SkippedJava::default();
+        for file in skipped {
+            coverage.record(Grammar::Java, Some(file));
+        }
+        idx.incomplete = true;
+        idx.set_skipped_java(coverage);
+        if direct {
+            jump(&idx, source, "v.render", "api/View.java", 4);
+        } else {
+            list(&idx, source, "v.render");
+        }
+    };
+    let unrelated = &b"package lib; class Other { String s = \"caf\xe9\"; }"[..];
+    check(&[unrelated], true);
+    check(
+        &[b"package lib; /* caf\xe9 */ class Other extends Base {}"],
+        true,
+    );
+    check(&[b"package lib; class Base {} // caf\xe9"], false);
+    check(
+        &[b"package lib; class Other {} class Base {} // caf\xe9"],
+        false,
+    );
+    check(&[b"package lib; class Other { // caf\xe9"], false);
+    check(&[b"package lib; class Oth\xe9r {}"], false);
+    check(
+        &[b"package lib; class Other {} // \xe9 \\u000a class Base {}"],
+        false,
+    );
+    check(&[unrelated, b"package lib; class Base {} // \xe9"], false);
+    check(&[b"package lib; class Base {} // \xe9", unrelated], false);
+    check(
+        &[b"package lib; class Other {} // \xe9\0 class Base {}"],
+        false,
+    );
+    check(&[b"package api; class Other {} // \xe9"], false);
+    let mut long = unrelated.to_vec();
+    long.resize(32 * 1024, b' ');
+    long.extend_from_slice(b"class Base {}");
+    check(&[&long], false);
+}
+
+#[test]
+fn anonymous_fields_of_annotation_types_do_not_declare_package_siblings() {
+    let source = "package web; import api.*;
+        @interface Config {
+            Object config = new Object() {
+                class View { void render() {} }
+            };
+        }
+        class Use { void run(View v) { v.render(); } }";
+    jump(
+        &index(source, TYPES),
+        source,
+        "v.render",
+        "api/View.java",
+        4,
+    );
+}
+
+#[test]
+fn an_unknown_package_can_hide_an_implicit_platform_base() {
+    let source = "package my.app; import api.View;
+        class Use extends Object { void run(View v) { v.render(); } }";
+    let mut idx = index(source, TYPES);
+    insert(
+        &mut idx,
+        "Object.java",
+        r"package my./*\u0061*/app;
+        public class Object extends lib.Base {}",
+    );
+    list(&idx, source, "v.render");
 }

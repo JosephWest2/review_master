@@ -367,6 +367,12 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             let field = cursor.field_name().unwrap_or("");
+            if let Some(java) = &mut out.java
+                && matches!(kind, "class_body" | "interface_body" | "enum_body")
+                && let Some(Edge { node: parent, .. }) = stack.last()
+            {
+                java.record_bases(node, *parent, source, |s| intern(&mut pool, s));
+            }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
                 if kind == "query_expression" {
@@ -1789,6 +1795,7 @@ fn ty(k: &str) -> bool {
             | "trait_item"
             | "trait_declaration"
             | "interface_declaration"
+            | "annotation_type_declaration"
             | "type_spec"
             | "struct_declaration"
             | "record_declaration"

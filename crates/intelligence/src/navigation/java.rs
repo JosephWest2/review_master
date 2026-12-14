@@ -3,6 +3,7 @@
 use super::*;
 use crate::tree_sitter::Node;
 use std::{
+    borrow::Cow,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -11,7 +12,9 @@ use std::{
 /// in a different package cannot add another declaration of api.View.
 #[derive(Default)]
 pub struct SkippedJava {
-    packages: HashSet<String>,
+    // A single skipped source can sometimes rule out a duplicate base.
+    // None means that any type in this package is possible.
+    packages: HashMap<String, Option<Box<str>>>,
     unknown: bool,
 }
 
@@ -22,25 +25,31 @@ impl SkippedJava {
         }
         // Bound the extra state even for a snapshot full of unreadable files.
         if self.packages.len() < 1024
-            && let Some(package) = bytes.and_then(package_prefix)
+            && let Some((package, only_type)) = bytes.and_then(skipped_header)
         {
-            self.packages.insert(package.to_owned());
+            self.packages
+                .entry(package)
+                .and_modify(|n| *n = None)
+                .or_insert(only_type);
         } else {
             self.unknown = true;
-            self.packages = HashSet::new();
+            self.packages = HashMap::new();
         }
     }
 }
 
 // A bad byte later in a source file need not invalidate its package header.
 // Only trust a complete declaration at the start, never the directory name.
-fn package_prefix(bytes: &[u8]) -> Option<&str> {
-    let bytes = &bytes[..bytes.len().min(8192)];
-    let bytes = bytes.split(|&b| b == 0).next()?;
-    let end = std::str::from_utf8(bytes).map_or_else(|e| e.valid_up_to(), str::len);
-    let src = std::str::from_utf8(&bytes[..end]).ok()?;
+fn skipped_header(bytes: &[u8]) -> Option<(String, Option<Box<str>>)> {
+    let sample = if bytes.len() <= 16384 {
+        bytes
+    } else {
+        &bytes[..8192]
+    };
+    let sample = sample.split(|&b| b == 0).next()?;
+    let src = String::from_utf8_lossy(sample);
     let tree = Grammar::Java
-        .parse(src, Instant::now() + Duration::from_millis(20))
+        .parse(&src, Instant::now() + Duration::from_millis(20))
         .ok()?;
     let root = tree.root_node();
     let package = root
@@ -48,18 +57,88 @@ fn package_prefix(bytes: &[u8]) -> Option<&str> {
         .find(|n| !matches!(n.kind(), "line_comment" | "block_comment"))?;
     if package.kind() != "package_declaration"
         || package.has_error()
+        || package.end_byte() > 8192
         || src[..package.end_byte()].contains("\\u")
+        || src[..package.end_byte()].contains(char::REPLACEMENT_CHARACTER)
     {
         return None;
     }
-    package_name(package, src)
+    let name = package_name(package, &src)?.into_owned();
+    let only_type = if bytes.len() == sample.len() {
+        skipped_type(root, &src)
+    } else {
+        None
+    };
+    Some((name, only_type))
 }
 
-pub(super) fn package_name<'s>(package: Node<'_>, src: &'s str) -> Option<&'s str> {
+// A bad byte in a comment or string cannot change the name of a top-level
+// type. Use this only to rule out a duplicate of an already indexed base.
+// Never take a declaration or method from the damaged file.
+fn skipped_type(root: Node<'_>, src: &str) -> Option<Box<str>> {
+    if root.has_error() || src.contains("\\u") {
+        return None;
+    }
+    let bad = char::REPLACEMENT_CHARACTER;
+    let damaged =
+        root.descendant_for_byte_range(src.find(bad)?, src.rfind(bad)? + bad.len_utf8())?;
+    if !matches!(
+        damaged.kind(),
+        "line_comment" | "block_comment" | "string_fragment"
+    ) {
+        return None;
+    }
+    let decl = unique(root.named_children(&mut root.walk()).filter(|n| {
+        !n.is_extra() && !matches!(n.kind(), "package_declaration" | "import_declaration")
+    }))?;
+    if !matches!(
+        decl.kind(),
+        "class_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration"
+            | "annotation_type_declaration"
+    ) {
+        return None;
+    }
+    let name = path_text(decl.child_by_field_name("name")?, src)?;
+    name.is_ascii().then(|| name.into())
+}
+
+pub(super) fn package_name<'s>(package: Node<'_>, src: &'s str) -> Option<Cow<'s, str>> {
     let name = package
         .named_children(&mut package.walk())
         .find(|n| matches!(n.kind(), "identifier" | "scoped_identifier"))?;
-    path_text(name, src)
+    package_path(name, src)
+}
+
+// Dots can have whitespace and comments on either side. Keep the limit on
+// the actual package name, independent of the source formatting.
+pub(super) fn package_path<'s>(mut node: Node<'_>, src: &'s str) -> Option<Cow<'s, str>> {
+    if node.has_error() || src[node.byte_range()].contains("\\u") {
+        return None;
+    }
+    if let Some(path) = path_text(node, src) {
+        return Some(Cow::Borrowed(path));
+    }
+    let mut parts = Vec::new();
+    let mut len = 0;
+    while node.kind() == "scoped_identifier" {
+        let part = path_text(node.child_by_field_name("name")?, src)?;
+        len += part.len() + 1;
+        if len > 512 {
+            return None;
+        }
+        parts.push(part);
+        node = node.child_by_field_name("scope")?;
+    }
+    let first = path_text(node, src)?;
+    if node.kind() != "identifier" || len + first.len() > 512 {
+        return None;
+    }
+    parts.push(first);
+    parts.reverse();
+    Some(Cow::Owned(parts.join(".")))
 }
 
 // Entries are appended in name-byte order by the normal symbol walk. The
@@ -70,10 +149,10 @@ pub(super) struct Facts {
     methods: Vec<Method>,
     bindings: Vec<Binding>,
     calls: Vec<Call>,
-    parameters: Vec<(Name, Range<u32>)>,
+    // Type parameters and implicit inherited types can hide imports.
+    type_shadows: Vec<(Name, Range<u32>)>,
     disjoint: Vec<(u32, u32)>,
-    // Furthest enclosing derived body seen so far in the source-order walk.
-    derived_until: u32,
+    bases: Vec<Bases>,
     // Sorted by alias. The file limit is 1024 imports.
     imports: Vec<(u16, bool)>,
 }
@@ -83,7 +162,44 @@ struct Owner {
     body: u32,
     public: bool,
     interface: bool,
-    derived: bool,
+}
+
+// A nested body also sees member types inherited by its enclosing class.
+// The outer link skips siblings in the source-order table.
+struct Bases {
+    scope: Range<u32>,
+    names: Box<[Option<Name>]>,
+    outer: Option<usize>,
+}
+
+enum Type<'a> {
+    Source(&'a File, &'a Owner),
+    NoMemberTypes,
+}
+
+// A few common external APIs declare and inherit no visible member types.
+// This is only evidence about shadowing. They never supply a jump target.
+fn no_member_types(package: &str, name: &str) -> bool {
+    matches!(
+        (package, name),
+        (
+            "java.lang",
+            "Object" | "Cloneable" | "Runnable" | "Comparable" | "Exception" | "RuntimeException"
+        ) | ("java.io", "Serializable")
+            | ("java.util", "EventListener")
+            | ("javax.servlet", "ServletContext" | "ServletException")
+            | ("javax.servlet.http", "HttpServlet")
+            | (
+                "javax.servlet.jsp.tagext",
+                "TagSupport"
+                    | "BodyTagSupport"
+                    | "BodyTag"
+                    | "DynamicAttributes"
+                    | "TryCatchFinally"
+            )
+            | ("javax.portlet", "GenericPortlet" | "PortletContext")
+            | ("junit.framework", "TestCase")
+    )
 }
 
 struct Method {
@@ -122,7 +238,6 @@ struct Binding {
     body: u32,
     ty: Name,
     constructed: bool,
-    in_derived: bool,
 }
 
 struct Call {
@@ -230,10 +345,12 @@ impl Facts {
         size_of::<Self>()
             // Include space in the per-snapshot package table.
             + self.types.capacity() * size_of::<Owner>() + self.types.len() * 128
+            + self.bases.capacity() * size_of::<Bases>()
+            + self.bases.iter().map(|b| size_of_val(&*b.names)).sum::<usize>()
             + self.methods.capacity() * size_of::<Method>()
             + self.bindings.capacity() * size_of::<Binding>()
             + self.calls.capacity() * size_of::<Call>()
-            + self.parameters.capacity() * size_of::<(Name, Range<u32>)>()
+            + self.type_shadows.capacity() * size_of::<(Name, Range<u32>)>()
             + self.disjoint.capacity() * size_of::<(u32, u32)>()
             + self.imports.capacity() * size_of::<(u16, bool)>()
     }
@@ -259,6 +376,72 @@ impl Facts {
             .take_while(move |(i, _)| i.alias == name)
     }
 
+    fn base_at(&self, byte: u32) -> Option<usize> {
+        let mut i = self
+            .bases
+            .partition_point(|base| base.scope.start <= byte)
+            .checked_sub(1)?;
+        while byte >= self.bases[i].scope.end {
+            i = self.bases[i].outer?;
+        }
+        Some(i)
+    }
+
+    pub(super) fn record_bases<'s>(
+        &mut self,
+        body: Node<'_>,
+        declaration: Node<'_>,
+        src: &'s str,
+        mut intern: impl FnMut(&'s str) -> Name,
+    ) {
+        let scope = body.start_byte() as u32..body.end_byte() as u32;
+        if declaration.kind() == "enum_declaration" {
+            // Enum.EnumDesc is inherited even without an explicit implements clause.
+            self.type_shadows.push((intern("EnumDesc"), scope.clone()));
+        }
+        // Retain an unknown entry for an unsupported base. Dropping it
+        // would make the other declarations look complete.
+        let mut names = Vec::new();
+        let mut add = |ty: Option<Node<'_>>| {
+            names.push(ty.and_then(|t| type_name(t, src)).map(&mut intern));
+        };
+        if declaration.kind() == "object_creation_expression" {
+            let ty = declaration
+                .child_by_field_name("type")
+                .filter(|_| declaration.child(0).is_some_and(|c| c.kind() == "new"));
+            add(ty);
+        } else {
+            for clause in declaration.named_children(&mut declaration.walk()) {
+                if !matches!(
+                    clause.kind(),
+                    "superclass" | "super_interfaces" | "extends_interfaces"
+                ) {
+                    continue;
+                }
+                for child in clause
+                    .named_children(&mut clause.walk())
+                    .filter(|n| !n.is_extra())
+                {
+                    if child.kind() == "type_list" {
+                        child
+                            .named_children(&mut child.walk())
+                            .filter(|n| !n.is_extra())
+                            .for_each(|ty| add(Some(ty)));
+                    } else {
+                        add(Some(child));
+                    }
+                }
+            }
+        }
+        if !names.is_empty() {
+            self.bases.push(Bases {
+                outer: self.base_at(scope.start),
+                scope,
+                names: names.into_boxed_slice(),
+            });
+        }
+    }
+
     pub(super) fn record<'s, 't>(
         &mut self,
         node: Node<'t>,
@@ -271,7 +454,7 @@ impl Facts {
         let byte = node.start_byte() as u32;
         if parent.kind() == "type_parameter" && node.kind() == "type_identifier" {
             let scope = parents.nth(1)?;
-            self.parameters.push((
+            self.type_shadows.push((
                 intern(&src[node.byte_range()]),
                 scope.start_byte() as u32..scope.end_byte() as u32,
             ));
@@ -281,21 +464,11 @@ impl Facts {
         }
         match parent.kind() {
             "class_declaration" | "interface_declaration" => {
-                let derived = parent.named_children(&mut parent.walk()).any(|n| {
-                    matches!(
-                        n.kind(),
-                        "superclass" | "super_interfaces" | "extends_interfaces"
-                    )
-                });
-                if derived {
-                    self.derived_until = self.derived_until.max(parent.end_byte() as u32);
-                }
                 self.types.push(Owner {
                     byte,
                     body: parent.child_by_field_name("body")?.start_byte() as u32,
                     public: modifier(parent, "public"),
                     interface: parent.kind() == "interface_declaration",
-                    derived,
                 });
             }
             "method_declaration" => {
@@ -341,7 +514,6 @@ impl Facts {
                         body,
                         ty: intern(constructed(object, src)?),
                         constructed: true,
-                        in_derived: byte < self.derived_until,
                     }),
                 }
                 let args = parent.child_by_field_name("arguments")?;
@@ -357,7 +529,6 @@ impl Facts {
                     byte,
                     ty: intern(ty),
                     constructed,
-                    in_derived: byte < self.derived_until,
                     body: body(parents)?,
                 });
             }
@@ -372,7 +543,7 @@ impl Facts {
     ) {
         self.imports
             .sort_unstable_by_key(|&(i, _)| &imports[i as usize].alias);
-        self.parameters.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.type_shadows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         // A name repeated in thousands of methods can also be a field.
         // Keep up to two runs of disjoint scopes, searched independently.
         // More overlaps use the ordinary scan, so a tie stays visible.
@@ -500,41 +671,56 @@ impl Index {
         self.skipped_java = Some(skipped);
     }
 
-    fn java_package_covered(&self, package: &str) -> bool {
-        !self.incomplete
-            || self
-                .skipped_java
-                .as_ref()
-                .is_some_and(|missing| !missing.unknown && !missing.packages.contains(package))
+    fn java_package_covered(&self, package: &str, indexed_base: Option<&str>) -> bool {
+        if !self.incomplete {
+            return true;
+        }
+        let Some(skipped) = self.skipped_java.as_ref().filter(|s| !s.unknown) else {
+            return false;
+        };
+        match skipped.packages.get(package) {
+            None => true,
+            Some(Some(other)) => indexed_base.is_some_and(|name| name != other.as_ref()),
+            Some(None) => false,
+        }
     }
 
     fn java_type<'a>(
         &'a self,
         from: &'a File,
-        binding: &'a Binding,
-    ) -> Option<(&'a File, &'a Owner)> {
+        byte: u32,
+        text: &str,
+        base: bool,
+    ) -> Option<Type<'a>> {
         let s = &from.symbols;
         let facts = s.java.as_ref()?;
-        let byte = binding.byte;
-        let text = binding.ty.as_ref();
         let (qualified, name) = text
             .rsplit_once('.')
             .map_or((None, text), |(p, n)| (Some(p), n));
         let first = text.split('.').next()?;
+        // A type in an unreadable package could be a sibling, including
+        // one that hides a package prefix or an implicit java.lang base.
+        if self
+            .java_types
+            .named
+            .get("?")
+            .is_some_and(|p| p.contains_key(name) || p.contains_key(first))
+        {
+            return None;
+        }
         let start = facts
-            .parameters
+            .type_shadows
             .partition_point(|(p, _)| p.as_ref() < first);
-        if facts.parameters[start..]
+        if facts.type_shadows[start..]
             .iter()
             .take_while(|(p, _)| p.as_ref() == first)
             .any(|(_, range)| range.contains(&byte))
         {
             return None;
         }
-        // An inherited member type can hide even a single-type import.
-        // Without a class hierarchy, a competing member declaration keeps
-        // lookup on the list path inside derived classes.
-        if binding.in_derived && self.java_types.members.contains(first) {
+        // The first component of a receiver or a base name can itself
+        // denote an inherited member type, ahead of a single-type import.
+        if facts.base_at(byte).is_some() && self.java_types.members.contains(first) {
             return None;
         }
         let nested = || {
@@ -547,26 +733,39 @@ impl Index {
         };
         let mut imports = facts.imports(&s.imports, first);
         let siblings = self.java_types.package(from)?;
-        let top_level = |pkg: &str| {
-            if !self.java_package_covered(pkg) {
+        let declared = |file: &'a File, byte| {
+            let owner = &file.symbols;
+            if owner.uncertain_bindings || owner.package == "?" {
                 return None;
             }
-            let (id, byte) = (*self.java_types.named.get(pkg)?.get(name)?)?;
-            Some((&self.files[id], byte))
+            let types = &owner.java.as_ref()?.types;
+            let ty = &types[types.binary_search_by_key(&byte, |t| t.byte).ok()?];
+            (ty.public || owner.package == s.package).then_some(Type::Source(file, ty))
         };
-        let (file, byte) = if let Some(pkg) = qualified {
+        let top_level = |pkg: &str| {
+            if let Some(hit) = self.java_types.named.get(pkg).and_then(|p| p.get(name)) {
+                let (id, byte) = (*hit)?;
+                if !self.java_package_covered(pkg, base.then_some(name)) {
+                    return None;
+                }
+                return declared(&self.files[id], byte);
+            }
+            (self.java_package_covered(pkg, None) && no_member_types(pkg, name))
+                .then_some(Type::NoMemberTypes)
+        };
+        if let Some(pkg) = qualified {
             // The leading component could denote a type instead of a package.
-            if !self.java_package_covered(&s.package)
+            if !self.java_package_covered(&s.package, None)
                 || nested().next().is_some()
                 || imports.next().is_some()
                 || siblings.contains_key(first)
             {
                 return None;
             }
-            top_level(pkg)?
+            top_level(pkg)
         } else if let Some(inner) = nested().min_by_key(|d| d.scope.len()) {
             let def = unique(nested().filter(|d| d.scope.len() == inner.scope.len()))?;
-            (from, s.names[def.pos as usize].byte)
+            declared(from, s.names[def.pos as usize].byte)
         } else if let Some((explicit, is_static)) = imports.next() {
             if imports.next().is_some()
                 || is_static
@@ -576,14 +775,23 @@ impl Index {
             {
                 return None;
             }
-            top_level(&explicit.module)?
+            top_level(&explicit.module)
         } else if let Some(hit) = siblings.get(name) {
             let (id, byte) = (*hit)?;
             let file = &self.files[id];
-            if !std::ptr::eq(from, file) && !self.java_package_covered(&s.package) {
+            if (base || !std::ptr::eq(from, file))
+                && !self.java_package_covered(&s.package, base.then_some(name))
+            {
                 return None;
             }
-            (file, byte)
+            declared(file, byte)
+        } else if no_member_types("java.lang", name) {
+            if !self.java_package_covered(&s.package, None)
+                || facts.imports(&s.imports, "*").next().is_some()
+            {
+                return None;
+            }
+            top_level("java.lang")
         } else {
             if self.incomplete {
                 return None;
@@ -592,15 +800,33 @@ impl Index {
             if is_static {
                 return None;
             }
-            top_level(&import.module)?
-        };
-        let owner = &file.symbols;
-        if owner.uncertain_bindings || owner.package == "?" {
-            return None;
+            top_level(&import.module)
         }
-        let types = &owner.java.as_ref()?.types;
-        let ty = &types[types.binary_search_by_key(&byte, |t| t.byte).ok()?];
-        (ty.public || owner.package == s.package).then_some((file, ty))
+    }
+
+    // Absence from the member set is evidence only when all the bases
+    // are accounted for. Bound the whole walk, including cycles and diamonds.
+    fn check_java_bases(&self, from: &File, byte: u32, remaining: &mut usize) -> Option<()> {
+        let facts = from.symbols.java.as_ref()?;
+        let mut next = facts.base_at(byte);
+        while let Some(i) = next {
+            let bases = &facts.bases[i];
+            for name in &bases.names {
+                *remaining = remaining.checked_sub(1)?;
+                // Resolve in the header, outside the body that inherits the name.
+                let ty = self.java_type(
+                    from,
+                    bases.scope.start.checked_sub(1)?,
+                    name.as_deref()?,
+                    true,
+                )?;
+                if let Type::Source(file, owner) = ty {
+                    self.check_java_bases(file, owner.body, remaining)?;
+                }
+            }
+            next = bases.outer;
+        }
+        Some(())
     }
 
     pub(super) fn java_method<'a>(
@@ -612,23 +838,33 @@ impl Index {
         if from.symbols.uncertain_bindings || from.symbols.package == "?" {
             return None;
         }
-        let calls = &from.symbols.java.as_ref()?.calls;
+        let facts = from.symbols.java.as_ref()?;
+        let calls = &facts.calls;
         let call = &calls[calls.binary_search_by_key(&site.byte, |c| c.byte).ok()?];
         let binding = from.java_binding(site, receiver, call)?;
-        let (file, owner) = self.java_type(from, binding)?;
-        let methods = &file.symbols.java.as_ref()?.methods;
+        let Type::Source(file, owner) = self.java_type(from, binding.byte, &binding.ty, false)?
+        else {
+            return None;
+        };
+        let owner_facts = file.symbols.java.as_ref()?;
+        let methods = &owner_facts.methods;
         let (def, method) = unique(file.scoped(&site.name, owner.body).filter_map(|d| {
             let byte = file.symbols.names[d.pos as usize].byte;
             let m = &methods[methods.binary_search_by_key(&byte, |m| m.byte).ok()?];
             (m.body == owner.body && d.kind == Kind::Method).then_some((d, m))
         }))?;
-        if !method.accepts(&site.name, call.arity, owner.derived)
+        let derived = owner_facts
+            .bases
+            .binary_search_by_key(&owner.body, |b| b.scope.start)
+            .is_ok();
+        if !method.accepts(&site.name, call.arity, derived)
             || method.private && (!std::ptr::eq(from, file) || call.body != owner.body)
             || !method.public && file.symbols.package != from.symbols.package
             || owner.interface && binding.constructed
         {
             return None;
         }
+        self.check_java_bases(from, binding.byte, &mut 16)?;
         Some((file, def))
     }
 }

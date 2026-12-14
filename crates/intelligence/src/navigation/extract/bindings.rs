@@ -580,6 +580,21 @@ impl<'t, 's> Site<'_, 't, 's> {
                 scope = range(e.node);
                 break;
             }
+            // A member type of an anonymous class belongs to that body,
+            // even when the expression itself is a local initializer.
+            if g == Grammar::Java
+                && kind == Type
+                && !scoped
+                && block == "class_body"
+                && depth > 0
+                && matches!(
+                    outer[depth - 1].node.kind(),
+                    "object_creation_expression" | "enum_constant"
+                )
+            {
+                scope = range(e.node);
+                break;
+            }
             if ty(block) || block == "impl_item" {
                 if g == Grammar::Java && scoped {
                     // An initializer block has locals just like a method body.

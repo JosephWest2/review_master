@@ -584,14 +584,35 @@ declaring class unchanged. An array of that class has a different type.
 
 Navigation checks lexical types and type parameters, single-type imports,
 the same package and, with a complete index, a single package wildcard.
-A package-qualified type uses its own package. Methods must belong to
-the exact declaration, even when another class has the same short name.
-Duplicate types, an unresolved import, a possible inherited type hiding
-the name, static methods and overloads keep the usual candidates. The
-argument count can rule out a method but never select one overload.
-For a type with an explicit base class or interfaces, only a direct
-zero-argument method with fixed arity can settle the call. Navigation
-doesn’t search base classes for methods.
+Spaces, line breaks and comments around the dots in a package or import
+leave its identity unchanged. If the package name is unreadable, a
+possible sibling keeps the call on the list. A package-qualified type
+uses its own package.
+A member type declared in an anonymous class or an enum constant’s body
+stays inside that body. A method must belong to the exact declaration,
+even when another class has the same short name.
+
+An inherited type can hide even an explicit import. For example, a class
+that implements `java.util.Map` can use `Entry` for `Map.Entry`. The viewer
+checks the enclosing classes and interfaces, including anonymous classes,
+enums and records. This includes annotation types and the `EnumDesc`
+type an enum inherits implicitly. If a member type might hide the name,
+or a base is unknown or ambiguous, the viewer keeps candidates.
+The check follows up to 16 base references, including indirect ones.
+Longer chains and cycles keep candidates.
+
+Some common external APIs, including `java.io.Serializable`,
+`java.util.EventListener`, `javax.servlet.http.HttpServlet`,
+`javax.portlet.GenericPortlet` and `junit.framework.TestCase`, expose no
+inheritable member types. An exact package and name can settle that
+part of the check. A declaration in the snapshot takes precedence, and
+only saved source can supply a method card.
+
+Duplicate types, unresolved imports, static methods and overloads also
+keep the usual candidates. The argument count can rule out a method but
+never select one overload. For a type with an explicit base class or
+interfaces, only a direct zero-argument method with fixed arity can
+settle the call. Navigation doesn’t search base classes for methods.
 
 While indexing runs, cross-file method links wait for the whole side.
 Afterwards, a skipped file from another language or a different Java
@@ -601,6 +622,12 @@ the package, or the table of 1,024 skipped packages fills up, navigation
 keeps cross-file calls as candidates. A missing file that could belong
 to the owner’s package also keeps the list. The side still reports incomplete
 coverage.
+
+A skipped file can also make an indexed base ambiguous. In one case
+the viewer can rule out a duplicate. The package has just one skipped
+file, at most 16 KiB, with one different top-level type. Its syntax
+must be intact and the bad bytes confined to a comment or a string.
+This check never supplies a missing base or a method declaration.
 
 In C++, a name declared in an `if`, `switch`, `while` or `for` condition
 is visible through the end of the statement, including an `else` branch or

@@ -86,8 +86,10 @@ impl Symbols {
                 k,
                 "namespace_definition" | "package_clause" | "package_declaration"
             ) {
+                let java_package;
                 let package = if self.grammar == Grammar::Java {
-                    java::package_name(node, src).unwrap_or("?")
+                    java_package = java::package_name(node, src);
+                    java_package.as_deref().unwrap_or("?")
                 } else {
                     field("name")
                         .or_else(|| node.named_child(0).map(|n| &src[n.byte_range()]))
@@ -307,14 +309,19 @@ impl Symbols {
                     let mut walk = node.walk();
                     let mut parts = node.named_children(&mut walk).filter(|n| !n.is_extra());
                     let Some(path) = parts.next() else { continue };
-                    if parts.next().is_some_and(|n| n.kind() == "asterisk") {
-                        add(&src[path.byte_range()], "*", "*")
+                    let (package, name) = if parts.next().is_some_and(|n| n.kind() == "asterisk") {
+                        (path, "*")
                     } else if let (Some(package), Some(name)) = (
                         path.child_by_field_name("scope"),
                         path.child_by_field_name("name"),
                     ) {
-                        let name = &src[name.byte_range()];
-                        add(&src[package.byte_range()], name, name)
+                        (package, &src[name.byte_range()])
+                    } else {
+                        self.uncertain_bindings = true;
+                        continue;
+                    };
+                    if let Some(module) = java::package_path(package, src) {
+                        add(&module, name, name)
                     } else {
                         self.uncertain_bindings = true;
                     }
