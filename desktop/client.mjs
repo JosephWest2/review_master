@@ -321,6 +321,19 @@ Count all three.`,
   await code.focus();
   await press("Home");
   await active(0);
+  // Keyboard focus stays on the source list and follows its active line.
+  await code.locator(".active [data-side=head] .sign").waitFor();
+  assert.deepEqual(
+    await code.evaluate((el) => {
+      const sign = el.querySelector(".active [data-side=head] .sign");
+      return [
+        el.matches(":focus-visible"),
+        getComputedStyle(el).outlineStyle,
+        getComputedStyle(sign).borderLeftStyle,
+      ];
+    }),
+    [true, "none", "solid"],
+  );
   await press("y");
   await find(".code.wrap #row-1").waitFor();
   assert.ok(
