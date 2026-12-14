@@ -698,13 +698,13 @@ export function App() {
     });
   });
   function visit(at: Comparison, location: Location, from?: Place) {
-    const { target, column = 1, badge } = location;
+    const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
     const line = (target.base_lines ?? target.lines)?.[0]?.[0] ?? 1;
     const position = {
       side,
       line,
-      active: { side, line, column, offset: 0 },
+      active: { side, line, column, lastColumn, offset: 0 },
     } as const;
     const next: Place = {
       ...at,
@@ -736,7 +736,7 @@ export function App() {
         // The first arrival banner takes height from the code viewport.
         // Scroll against the space the destination will actually have.
         setArrival(next);
-        v.jump(row, side, column);
+        v.jump(row, side, column, lastColumn);
         remember(state(here));
         return;
       }

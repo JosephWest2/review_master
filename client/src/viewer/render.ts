@@ -6,7 +6,7 @@ import { hover } from "./hover";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import { type Page, Rows } from "./rows";
-import { copy, shade, word } from "./selection";
+import { copy, shade, sourceRange, word } from "./selection";
 import {
   type Point,
   type Selection,
@@ -98,16 +98,58 @@ export function renderCode(
     options.fail,
     signal,
   );
+  // The result supplies its full span. The file's links can arrive after
+  // the first paint, so place the panel using the text already on screen.
+  let destination = restored && {
+    row: active,
+    side,
+    column,
+    lastColumn: restored.lastColumn,
+  };
+  function destinationBounds() {
+    const line = lines.get(active);
+    const cell = rows.data.get(active)?.[side];
+    if (!line || !cell) return;
+    // A selected name wins even if the pointer has moved to a different
+    // visual line of this row. Use the same choice as the lookup.
+    const point = selection && target();
+    const chosen = point && rows.links.name(point).selected;
+    if (chosen)
+      return sourceRange(
+        line,
+        side,
+        cell.text,
+        chosen[0],
+        chosen[1] + 1,
+      )?.getBoundingClientRect();
+    if (
+      pinned &&
+      destination?.lastColumn !== undefined &&
+      destination.side === side &&
+      destination.row === active &&
+      destination.column === column
+    )
+      return sourceRange(
+        line,
+        side,
+        cell.text,
+        column,
+        destination.lastColumn + 1,
+      )?.getBoundingClientRect();
+    return hint.bounds();
+  }
   function rect(row: number) {
     // A followed name can be several visual lines into a wrapped row.
-    if (row === active && pinned && wrap) {
-      const ink = hint.bounds();
+    if (row === active && wrap) {
+      const ink = destinationBounds();
       if (ink?.height) return ink;
     }
     const box = host.getBoundingClientRect();
     const top = box.top + heights.top(row) - host.scrollTop;
     const y =
-      pointer && !pinned && row === active ? pointer.y : Math.max(box.top, top);
+      wrap && pointer && !pinned && row === active
+        ? pointer.y
+        : Math.max(box.top, top);
     return new DOMRect(pointer?.x ?? box.left + 80, y, 0, heights.line);
   }
   function visible(row: number) {
@@ -517,6 +559,7 @@ export function renderCode(
     which?: Side,
     col = 1,
     mode?: "marker" | "extend",
+    lastColumn?: number,
   ) {
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
@@ -530,6 +573,7 @@ export function renderCode(
     pinned = mode === "marker" ? "marker" : which ? "jump" : "change";
     side = selection?.anchor.side ?? which ?? "head";
     column = col;
+    destination = { row: active, side, column, lastColumn };
     nameTarget = false;
     const start = heights.top(active);
     if (
@@ -539,9 +583,13 @@ export function renderCode(
       host.scrollTop = Math.max(0, start - host.clientHeight * 0.25);
     focus();
     draw();
-    if (wrap && which && !mode) {
+    if (which && !mode) revealDestination();
+    shade(rows, lines, selection);
+  }
+  function revealDestination() {
+    if (wrap) {
       // The logical row can start in view but wrap past the bottom.
-      const ink = hint.bounds();
+      const ink = destinationBounds();
       const box = host.getBoundingClientRect();
       if (
         ink &&
@@ -551,7 +599,6 @@ export function renderCode(
         draw();
       }
     }
-    shade(rows, lines, selection);
   }
   function change(direction: number) {
     const places = page.marks?.changes.map((r) => r[0]);
@@ -902,6 +949,11 @@ export function renderCode(
     : heights.top(options.start) + (options.position?.offset ?? 0);
   host.scrollLeft = options.position?.left ?? 0;
   draw();
+  if (
+    restored?.lastColumn !== undefined &&
+    options.position?.offset === undefined
+  )
+    revealDestination();
   rows.links.watch(rows.input, page, markName, signal, options.fail);
   window.addEventListener(
     "blur",
@@ -956,7 +1008,8 @@ export function renderCode(
     signatureDelay: hint.setDelay,
     markers: markers.update,
     matches: find.show,
-    jump,
+    jump: (row, side, column, lastColumn) =>
+      jump(row, side, column, undefined, lastColumn),
     focus,
     target,
     selected,

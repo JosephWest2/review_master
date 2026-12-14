@@ -34,6 +34,7 @@ function location(
       .filter(Boolean)
       .join(" · "),
     column: target.columns[0],
+    lastColumn: target.columns[1],
     badge: badges[badge],
   };
 }

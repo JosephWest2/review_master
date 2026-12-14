@@ -6,6 +6,7 @@ import type { Place } from "./navigation";
 export interface Location {
   target: Target;
   column?: number;
+  lastColumn?: number;
   badge?: string;
   preview?: string;
   reason?: string;

@@ -47,6 +47,16 @@ export function codeFixture(root, env, rvw) {
     ].join("\n"),
   );
   for (const n of [1, 2]) {
+    file("reader.ts", `export function readTitle() { return ${n}; }`);
+    file(
+      "calls.ts",
+      [
+        "import * as mod from './reader';",
+        ...Array(15).fill("// space"),
+        `const ${n === 1 ? "opts" : "args"} = { name: '${"q ".repeat(65)}', fn: mod.readTitle() };`,
+        ...Array(18).fill("mod.readTitle();"),
+      ].join("\n"),
+    );
     file(
       "sales.py",
       [
@@ -827,16 +837,16 @@ async function refreshedDocumentation(tab, review) {
 async function visibleDestinations(page, review) {
   const original = page.viewportSize();
   const press = (key) => page.keyboard.press(key);
-  const file = page.locator('.code[aria-label="locations.ts"]');
+  const file = page.locator(".code");
   const results = page.locator(".locations .results");
-  const open = async (width, height, wrap) => {
+  const open = async (width, height, wrap, path = "locations.ts") => {
     await page.setViewportSize({ width, height });
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill("locations.ts");
-    await page.locator(".finder .option").filter({ hasText: "locations.ts" }).first().click();
-    await file.locator(".source").first().waitFor();
+    await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+    await page.locator(".finder .option").filter({ hasText: path }).first().click();
+    await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
     if (!(await file.evaluate((e) => e.classList.contains("split")))) await press("s");
     await page.locator(".code.split").waitFor();
@@ -846,21 +856,22 @@ async function visibleDestinations(page, review) {
       e.scrollTop = 0;
     });
     await page.mouse.move(10, 10);
-    await point(page, "tally(2)", "tally");
+    if (path === "reader.ts") await point(page, "function readTitle", "readTitle");
+    else await point(page, "tally(2)", "tally");
     await press("w");
     await results.locator("button").first().waitFor();
   };
-  async function visible(line) {
+  async function visible(line, word = "tally") {
     await file.locator(`.row.active[data-row="${line - 1}"]`).waitFor();
     await results
       .locator(".chosen small")
       .filter({ hasText: new RegExp(`^${line}$`) })
       .waitFor();
     assert.ok(
-      await results.evaluate(async (list) => {
+      await results.evaluate(async (list, word) => {
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const name = CSS.highlights.get("follow")?.values().next().value;
-        if (name?.toString() !== "tally") return false;
+        if (name?.toString() !== word) return false;
         const ink = name.getBoundingClientRect();
         const row = list.querySelector(".chosen").getBoundingClientRect();
         const viewport = list.getBoundingClientRect();
@@ -872,7 +883,7 @@ async function visibleDestinations(page, review) {
           row.bottom <= viewport.bottom + 1 &&
           !!document.elementFromPoint(row.left + row.width / 2, row.bottom - 2)?.closest(".chosen")
         );
-      }),
+      }, word),
       `hidden source or result at line ${line}`,
     );
   }
@@ -881,16 +892,88 @@ async function visibleDestinations(page, review) {
     await press("Shift+F8");
     await visible(51);
     await open(1280, 840, true);
+    await press("Escape");
+    await page.mouse.dblclick(...(await point(page, "tally(16)", "tally")));
+    await point(page, "tally(16)", "args");
+    await press("w");
+    await page.locator(".locationHeader").filter({ hasText: "Where used · tally" }).waitFor();
+    assert.ok(
+      await file.evaluate((code) => {
+        const selected = CSS.highlights.get("selection")?.values().next().value;
+        if (selected?.toString() !== "tally") return false;
+        const box = selected.getBoundingClientRect();
+        return (
+          document
+            .elementFromPoint((box.left + box.right) / 2, box.bottom - 1)
+            ?.closest(".code") === code
+        );
+      }),
+      "the selected name takes precedence over the pointer on a wrapped line",
+    );
     await results
       .locator("button")
       .filter({ has: page.locator("small").filter({ hasText: /^17$/ }) })
       .click();
     await visible(17);
+    // A different file can be painted before it has any link highlights.
+    await open(1280, 840, true, "reader.ts");
+    const release = Promise.withResolvers();
+    const wait = async (route) => {
+      const input = route.request().postDataJSON();
+      if (input.path !== "calls.ts" || input.side !== "head" || input.action !== "links")
+        return route.continue();
+      await release.promise;
+      await route.continue();
+    };
+    const pending = async (route) => {
+      const input = route.request().postDataJSON();
+      if (input.path !== "calls.ts" || !input.navigation) return route.continue();
+      const response = await route.fetch();
+      const [rows, tail] = (await response.text()).trim().split("\n");
+      const links = JSON.parse(tail);
+      links.head = { links: [], pending: true, incomplete: true, next: null };
+      await route.fulfill({ response, body: `${rows}\n${JSON.stringify(links)}\n` });
+    };
+    await page.route("**/owner/file_rows", pending);
+    await page.route("**/owner/navigation", wait);
+    try {
+      await press("F8");
+      await page.locator('.code[aria-label="calls.ts"] .row.active[data-row="16"]').waitFor();
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+      assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
+      release.resolve();
+      await page.waitForFunction(
+        () => CSS.highlights.get("follow")?.values().next().value?.toString() === "readTitle",
+      );
+      await visible(17, "readTitle");
+    } finally {
+      release.resolve();
+      await page.unroute("**/owner/file_rows", pending);
+      await page.unroute("**/owner/navigation", wait);
+    }
     await open(520, 385, false);
     for (let line = 2; line <= 11; line++) {
       await press("F8");
       await visible(line);
     }
+    await open(520, 385, false);
+    await press("Escape");
+    const [x, y] = await point(page, "tally(5)", "tally");
+    // Trigger at the bottom of a glyph. The panel must clear its whole height.
+    await page.mouse.move(x, y + 7);
+    await press("w");
+    await results.locator("button").first().waitFor();
+    assert.ok(
+      await file.evaluate((code) => {
+        const box = CSS.highlights.get("follow")?.values().next().value?.getBoundingClientRect();
+        return (
+          box &&
+          document.elementFromPoint((box.left + box.right) / 2, box.top + 1)?.closest(".code") ===
+            code
+        );
+      }),
+      "the list clipped the top of the pointed name",
+    );
   } finally {
     await page.setViewportSize(original);
   }
