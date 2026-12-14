@@ -254,10 +254,7 @@ fn read(path: &str) -> Result<Vec<u8>> {
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
         let data = read(path)?;
-        if matches!(
-            op.action,
-            Action::Decide | Action::Gate | Action::Reply | Action::StartThread
-        ) {
+        if op.requires_unique_fields() {
             RequestJson::unique(&data)?
         } else {
             serde_json::from_slice(&data)?
@@ -285,7 +282,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut set = |name: &str, value: Value| -> Result<()> {
         if matches!(
             op.action,
-            Action::Gate | Action::Reply | Action::StartThread
+            Action::Gate | Action::Reply | Action::StartThread | Action::Status
         ) {
             ensure!(
                 fields.get(name).is_none_or(|prior| prior == &value),
@@ -322,6 +319,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     ensure!(revision > 0, "Expected a positive revision");
                     json!(revision)
                 }
+                "revision" if op.action == Action::Status => RequestJson::unique(s.as_bytes())?,
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?

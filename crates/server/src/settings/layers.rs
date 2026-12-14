@@ -377,7 +377,8 @@ impl Project {
             let default = declaration(key)?.default;
             let repository = baseline.value(key);
             let local = current.local(key);
-            if value != default || value != repository || local.is_some() {
+            // An explicit setting still has a source when it equals the built-in value.
+            if source != "default" || value != repository {
                 let change = local.and_then(|(_, layer)| {
                     let scope = if layer == "user" { "" } else { &self.scope };
                     snapshot.1.get(scope)?.get(key)
@@ -403,9 +404,108 @@ impl Project {
             warnings,
             rules: json!({"policy":policy,"rubric":current.value(RUBRIC),
                 "repository_rubric":self.values.get(RUBRIC), "repository":self.source(),
-                "original_repository":original.source(),"differences":differences}),
+                "original_repository":original.source(),"differences":differences,
+                "records_explicit_defaults":true}),
         })
     }
+}
+
+/// Give agents the recorded review rules, without looking up current settings.
+/// Project text stays in a marked section, as it does in guidelines.
+pub(crate) fn agent_rules(saved: &Value) -> Value {
+    let policy = &saved["policy"];
+    if !policy.is_object() {
+        return Value::Null;
+    }
+    let fields = |record: &Value, names: &[&str]| {
+        let mut result = json!({});
+        for &name in names {
+            result[name] = record[name].clone();
+        }
+        result
+    };
+    let origin = &["branch", "commit", "config", "override", "requested"];
+    let mut repository = fields(&saved["repository"], origin);
+    repository["source"] = json!("repository");
+    repository["original"] = fields(&saved["original_repository"], origin);
+    repository["rubric"] = saved["repository_rubric"].clone();
+    let mut rules = json!({
+        "policy":{"default_mode":policy["default_mode"],"require_blocking":policy["require_blocking"],
+                  "require_read":policy["require_read"],"blocking_paths":policy["blocking_paths"],
+                  "default_options":{}},
+        "rubric":saved["rubric"],"differences":{}
+    });
+    let differences = &saved["differences"];
+    let from_project = |key: &str| {
+        matches!(
+            differences[key]["source"].as_str(),
+            Some("repository" | "combined")
+        )
+    };
+    // Older snapshots omitted project settings equal to the built-in value.
+    // With a config file present, absence alone cannot identify the source.
+    let ambiguous = |key: &str| {
+        saved["records_explicit_defaults"] != true
+            && saved["repository"]["config"] == true
+            && differences[key].is_null()
+    };
+    if from_project(RUBRIC)
+        || (differences[RUBRIC].is_null()
+            && !saved["repository_rubric"].is_null()
+            && saved["rubric"] == saved["repository_rubric"])
+    {
+        rules["rubric"] = Value::Null;
+    }
+    if from_project(PATHS) {
+        // A combined list was saved as a union. Keep it together.
+        repository["blocking_paths"] = rules["policy"]["blocking_paths"].take();
+    } else if ambiguous(PATHS)
+        && policy["blocking_paths"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    {
+        rules["unattributed"][PATHS] = rules["policy"]["blocking_paths"].take();
+    }
+    for mode in ["blocking", "non_blocking"] {
+        let key = format!("options.default.{mode}");
+        let name = &policy["default_options"][mode];
+        if from_project(&key) || name.as_str().is_some_and(|s| s.starts_with("repository:")) {
+            repository["default_options"][mode] = name.clone();
+            rules["policy"]["default_options"][mode] = Value::Null;
+        } else if ambiguous(&key) && name.is_string() {
+            rules["unattributed"][&key] = name.clone();
+            rules["policy"]["default_options"][mode] = Value::Null;
+        } else {
+            rules["policy"]["default_options"][mode] = name.clone();
+        }
+    }
+    // The saved differences can also include definitions of option sets
+    // that were never offered. Only return comparisons for these rules.
+    if let Some(changes) = differences.as_object() {
+        for (key, change) in changes {
+            let target = match key.as_str() {
+                BRANCH
+                | "review.default_mode"
+                | "review.require_blocking"
+                | "review.require_read" => &mut rules,
+                PATHS | RUBRIC | "options.default.blocking" | "options.default.non_blocking" => {
+                    // A local override can still be compared with repository text.
+                    if from_project(key) || change["repository"] != change["default"] {
+                        &mut repository
+                    } else {
+                        &mut rules
+                    }
+                }
+                _ => continue,
+            };
+            target["differences"][key] = fields(
+                change,
+                &["value", "source", "default", "repository", "change_id"],
+            );
+        }
+    }
+    rules["repository"] = repository;
+    rules
 }
 
 pub struct View<'a> {

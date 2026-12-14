@@ -366,6 +366,12 @@ The review's status comes from its latest revision. When the agent submits anoth
 response still stands as the answer to what you read, and the review is pending again until the
 new revision has one.
 
+Agents can inspect the revision you read with [`get_review` or `rvw status`](mcp-api.md#reading-and-updating-a-review-proposed).
+The revision keeps its own choices, list, policy and delivered answer. Thread locations
+follow the selected revision, while replies, claims and thread states stay current.
+A project can explicitly choose the built-in default. Each new revision records
+that choice of setting. Older records can leave its source unknown.
+
 ### Queue and history
 
 *(From the owner, 2026-12-11. The details are proposed.)*
@@ -574,9 +580,10 @@ lines change in a new revision.
 
 **Claims.** Several agents may work in one repository. Before working on a thread an agent claims
 it, and a claimed thread is not offered to others. A claim is a field on the thread, not a state.
-It records the claiming session, and it lapses when that session has made no call for 30 minutes
-(a setting). The claiming session can release its claim to offer the open thread to
-others immediately. Leaving the open state also releases the claim. Another agent
+It records the claiming session and lapses after 30 minutes of inactivity (a setting).
+Inspecting a revision with `get_review` or `rvw status` leaves the deadline alone.
+The claiming session can release its claim to offer the open thread to others
+immediately. Leaving the open state also releases the claim. Another agent
 cannot reply, change the state, release the claim or list the thread as addressed
 in a revision while the claim lasts. You retain the reader controls. A claim that
 expires at the same time as a call lapses first.

@@ -523,6 +523,10 @@ async fn two_revisions_step_by_step() {
     assert_eq!(second.threads[0].addressed_in, Some(2));
     assert_eq!(second.revision.options, first.revision.options);
     assert_eq!(db.inbox().await.unwrap().0.len(), 1);
+    let inspected = db.get_review_at(id, Some(1)).await.unwrap();
+    assert!(inspected.response.is_none());
+    assert!(!inspected.threads[0].outdated);
+    assert_eq!(inspected.threads[0].state, State::Addressed);
 
     clock.advance(10000);
     let page = db
@@ -540,6 +544,11 @@ async fn two_revisions_step_by_step() {
     assert_eq!(page.reviews[&id].status, Status::Pending);
     assert_eq!(page.reviews[&id].latest_revision, 2);
     assert!(page.reviews[&id].response.is_none());
+    let inspected = db.get_review_at(id, Some(1)).await.unwrap();
+    assert_eq!(inspected.response.unwrap().revision, 1);
+    assert_eq!(inspected.revision.rules, first.revision.rules);
+    assert_eq!(inspected.review.latest_revision, 2);
+    assert!(inspected.review.response.is_none());
     for name in ["first", "second"] {
         assert!(!matches_answer(&db, name, id, 2, "approve").await);
     }
@@ -922,6 +931,10 @@ async fn changing_wait_set_preserves_each_position_and_replays() {
         .unwrap();
     assert_eq!(names(&end), ["review.closed"]);
     db.remove(a).await.unwrap();
+    assert!(matches!(
+        db.get_review_at(a, Some(1)).await,
+        Err(Error::Missing(Missing::Review))
+    ));
     let removed = db
         .wait("s".into(), both, end.cursor, Until::Any, Duration::ZERO)
         .await
