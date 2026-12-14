@@ -190,6 +190,34 @@ Count all three.`,
   await badge.waitFor();
   assert.equal(read().mode, "blocking");
   assert.deepEqual(await find(".summary .option .markdown").allTextContents(), details);
+  // The agent completes the action while the reader is still pressing it.
+  // Releasing must not activate the opposite action that has just appeared.
+  const amendments = [];
+  const recordMode = (request) => {
+    if (request.url().endsWith("/owner/amend_review")) amendments.push(request.postDataJSON().mode);
+  };
+  page.on("request", recordMode);
+  for (const input of ["mouse", "Space"]) {
+    for (const mode of ["non_blocking", "blocking"]) {
+      const blocking = mode === "blocking";
+      const action = button(blocking ? "Make blocking" : "Make informational");
+      if (input === "mouse") {
+        await action.hover();
+        await page.mouse.down();
+      } else {
+        await action.focus();
+        await page.keyboard.down(input);
+      }
+      agent("amend", { review_id, revision: 1, mode });
+      await button(blocking ? "Make informational" : "Make blocking").waitFor();
+      if (input === "mouse") await page.mouse.up();
+      else await page.keyboard.up(input);
+      assert.equal(await badge.count(), Number(blocking));
+      assert.deepEqual(amendments, []);
+      assert.equal(read().mode, mode);
+    }
+  }
+  page.off("request", recordMode);
   await page.mouse.move(0, 0);
   const colors = await choices.evaluateAll((buttons) =>
     buttons.map((button) => getComputedStyle(button).backgroundColor),

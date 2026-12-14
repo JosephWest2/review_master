@@ -172,20 +172,24 @@ export function Respond(props: {
   );
 }
 
+type ReviewMode = Entry["review"]["mode"];
+
 export function Summary(props: {
   view: View;
   close: () => void;
-  changeMode: (mode: Entry["review"]["mode"]) => Promise<void>;
+  changeMode: (mode: ReviewMode) => Promise<void>;
 }) {
   const revision = () => props.view.revision;
   const review = () => props.view.entry.review;
   const blocking = () => review().mode === "blocking";
+  const targetMode = (): ReviewMode =>
+    blocking() ? "non_blocking" : "blocking";
   const [changing, setChanging] = createSignal(false);
-  async function changeMode() {
+  async function changeMode(mode: ReviewMode) {
     if (changing()) return;
     setChanging(true);
     try {
-      await props.changeMode(blocking() ? "non_blocking" : "blocking");
+      await props.changeMode(mode);
     } finally {
       setChanging(false);
     }
@@ -223,14 +227,21 @@ export function Summary(props: {
                   ? "The agent waits for your answer."
                   : "The agent can continue without an answer."}
               </small>
-              <button
-                type="button"
-                class="btn"
-                disabled={changing()}
-                onClick={changeMode}
-              >
-                {blocking() ? "Make informational" : "Make blocking"}
-              </button>
+              {/* A press in progress belongs to the action the reader saw. */}
+              <Show when={targetMode()} keyed>
+                {(mode) => (
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={changing()}
+                    onClick={() => changeMode(mode)}
+                  >
+                    {mode === "blocking"
+                      ? "Make blocking"
+                      : "Make informational"}
+                  </button>
+                )}
+              </Show>
             </Show>
           </div>
         </Show>
