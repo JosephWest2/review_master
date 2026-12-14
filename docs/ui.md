@@ -142,7 +142,10 @@ COMPARE WITH
 - *Working tree* and the local branch names. In a review, *Compare with* also offers earlier
   revisions.
 
-Type to find a tag or enter a commit id or expression such as `HEAD~1`. An agent can set
+The menu scrolls vertically, with one choice per row. Long names wrap within the row.
+Use the arrow keys to move between branches or type to narrow the list. The first match
+comes into view as you type. You can also find a tag or enter a commit id or expression
+such as `HEAD~1`. An agent can set
 either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
 
 Changing either one changes what the diff layer shows and nothing else. The file stays open at the

@@ -4,6 +4,34 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 
+async function branchMenus(page, repo, env) {
+  const prefix = "topic/" + "long-name-".repeat(7);
+  const refs = Array.from({ length: 16 }, (_, i) => `create refs/heads/${prefix}${i} HEAD\n`);
+  execFileSync("git", ["update-ref", "--stdin"], { cwd: repo, env, input: refs.join("") });
+  const field = page.getByLabel("Search branches, tags or commits");
+  const list = page.locator(".picker .choices");
+  for (const name of ["At", "Compare with"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await list.getByTitle(`refs/heads/${prefix}0`).waitFor();
+    const fits = () => list.evaluate((el) => el.scrollWidth === el.clientWidth);
+    assert.ok(await fits());
+    assert.ok(
+      await list.evaluate((el) => {
+        const rows = Array.from(el.querySelectorAll("button"), (b) => b.getBoundingClientRect());
+        return rows.every((row, i) => !i || row.top >= rows[i - 1].bottom);
+      }),
+    );
+    for (let i = 0; i < 14; i++) await field.press("ArrowDown");
+    assert.ok(await list.evaluate((el) => el.scrollTop > 0));
+    await field.fill("topic/");
+    assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+    await field.fill("other/" + "x".repeat(90));
+    assert.ok(await fits());
+    await field.press("Escape");
+    await list.waitFor({ state: "hidden" });
+  }
+}
+
 export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
@@ -22,6 +50,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await source("new value").waitFor();
   assert.equal(await button("Summary").count(), 0);
   assert.equal(await button("Respond").count(), 0);
+  await branchMenus(page, repo, env);
   await button("Compare with").click();
   const picker = page.getByLabel("Search branches, tags or commits");
   await picker.fill("HEAD~1");

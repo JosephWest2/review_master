@@ -35,6 +35,7 @@ export function Selectors(props: {
   const [left, setLeft] = createSignal(0),
     [top, setTop] = createSignal(0);
   let button!: HTMLButtonElement;
+  let list!: HTMLDivElement;
   const head = () => {
     const { requested, live } = props.payload.head;
     return requested === "WORKTREE" && !live
@@ -127,6 +128,7 @@ export function Selectors(props: {
             onInput={(e) => {
               setText(e.currentTarget.value);
               setIndex(0);
+              list.scrollTop = 0;
             }}
             onKeyDown={(e) => {
               if (e.isComposing) return;
@@ -154,15 +156,15 @@ export function Selectors(props: {
                     ),
                   ),
                 );
-                e.currentTarget.parentElement
-                  ?.querySelector(".chosen")
+                list
+                  .querySelector(".chosen")
                   ?.scrollIntoView({ block: "nearest" });
               } else return;
               e.preventDefault();
               e.stopPropagation();
             }}
           />
-          <div class="choices">
+          <div class="choices" ref={list}>
             <For each={choices()}>
               {(name, i) => (
                 <button

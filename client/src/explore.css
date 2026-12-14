@@ -48,10 +48,15 @@
   overflow: auto;
 }
 .choices button {
+  display: flex;
   width: 100%;
+  align-items: baseline;
   justify-content: flex-start;
   padding: 0.5rem 1rem;
   gap: 1rem;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .choices :where(button) span {
   color: var(--blue);
