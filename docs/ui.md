@@ -459,7 +459,10 @@ or with any comparison.
   leaves you in the file.
 - **Documentation** appears with the underline when you point at a resolved
   name or move to it with the left or right arrow. The card shows the signature,
-  how the viewer found it and any attached documentation. It sits 16 pixels to
+  how the viewer found it and any attached documentation. When the declaration
+  names an enclosing type or other container, the muted source line shows it
+  before the path and line number, even on the compact card. Long names and
+  paths end in an ellipsis. The card sits 16 pixels to
   the right of the visible source in that pane, aligned with the line. If it
   cannot fit there, a shorter card floats above the code. At the top of a small
   window it can go below the name to keep it visible. The card ignores clicks
@@ -473,7 +476,7 @@ or with any comparison.
   a horizontal scroll makes peek follow the name now under the pointer.
   The global setting `viewer.signature_delay_ms` defaults to zero.
   An explicit delay of up to 10,000 milliseconds counts from the
-  underline. When indexing returns the same definition and documentation
+  underline. When indexing returns the same definition, container and documentation
   for the same occurrence, the delay keeps running and a visible card stays
   in place. While the setting loads, only the card waits. If the read fails,
   the viewer uses the last known delay or the default on startup.

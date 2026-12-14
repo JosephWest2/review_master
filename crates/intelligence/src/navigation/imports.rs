@@ -61,6 +61,7 @@ impl Symbols {
         src: &'s str,
         tree: &Tree,
         deadline: Instant,
+        rust_types: &mut extract::rust::Imports,
     ) -> Result<HashSet<&'s str>, Limit> {
         let mut receivers = HashSet::new();
         let mut cursor = QueryCursor::new();
@@ -203,6 +204,7 @@ impl Symbols {
             use Grammar::*;
             match self.grammar {
                 Rust => {
+                    rust_types.record(node, src, scope.clone());
                     let Some(path) = field("argument") else {
                         continue;
                     };

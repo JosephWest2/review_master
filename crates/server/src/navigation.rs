@@ -106,6 +106,7 @@ impl Blobs {
                 .set_go_module(module.trim_matches('"'));
         }
         let mut stats = Stats::default();
+        let mut skipped_sources = Vec::new();
         let mut entries = snapshot
             .files()
             .iter()
@@ -126,6 +127,7 @@ impl Blobs {
                     // overload can make the remaining candidate look unique.
                     if Grammar::detect(path, "").is_some_and(Grammar::navigable) {
                         stats.skipped += 1;
+                        skipped_sources.push(path.as_str());
                     }
                     entries.next();
                     continue;
@@ -181,6 +183,7 @@ impl Blobs {
                     Ok(None) => continue,
                     Err(()) => {
                         stats.skipped += 1;
+                        skipped_sources.push(path);
                         continue;
                     }
                 };
@@ -200,7 +203,11 @@ impl Blobs {
                     .insert(path.into(), symbols, changed.contains(path));
             }
         }
-        index.write().unwrap().incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
+        let mut index = index.write().unwrap();
+        index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
+        if index.incomplete && snapshot.omitted_count() == 0 {
+            index.finish_rust_sources(&skipped_sources);
+        }
         Ok(stats)
     }
 }
@@ -211,6 +218,75 @@ mod tests {
     use rvw_git::{Budgets, DirectoryStore};
     use rvw_intelligence::navigation::{Answer, Badge};
     use std::fs;
+
+    #[test]
+    fn rust_method_links_need_complete_evidence_in_the_receivers_source_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        let src = root.path().join("service/src");
+        fs::create_dir_all(&src).unwrap();
+        let call = "mod state; use crate::state::State; fn send(s: &State) { s.respond(); }";
+        let column = call.find("respond").unwrap() as u32 + 1;
+        fs::write(src.join("lib.rs"), call).unwrap();
+        fs::write(
+            src.join("state.rs"),
+            "pub struct State; impl State { pub fn respond(&self) {} }",
+        )
+        .unwrap();
+        let mut blobs = Blobs::default();
+        let build = |blobs: &mut Blobs| {
+            let snapshot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            let stats = blobs
+                .build(&reader, &snapshot, &HashSet::new(), &index, || false)
+                .unwrap();
+            assert!(!stats.limited);
+            (index.into_inner().unwrap(), stats.skipped)
+        };
+        let path = "service/src/lib.rs";
+        let (complete, skipped) = build(&mut blobs);
+        assert_eq!(skipped, 0);
+        assert!(!complete.incomplete);
+        fs::write(root.path().join("fixture.rs"), b"\0").unwrap();
+        let (partial, skipped) = build(&mut blobs);
+        assert_eq!(skipped, 1);
+        assert!(partial.incomplete);
+        for index in [&complete, &partial] {
+            let link = index
+                .links(path)
+                .find(|l| l.span.columns[0] == column)
+                .unwrap();
+            for answer in [link.answer, index.lookup(path, 1, column)] {
+                assert!(
+                    matches!(answer, Answer::Jump {badge: Badge::Resolved,target}
+                    if target.path=="service/src/state.rs" && target.container == Some("State"))
+                );
+            }
+        }
+        fs::write(src.join("more.RUST"), b"\0").unwrap();
+        let (missing, skipped) = build(&mut blobs);
+        assert_eq!(skipped, 2);
+        assert!(matches!(
+            missing.lookup(path, 1, column),
+            Answer::Matches {
+                badge: Badge::BestMatches,
+                ..
+            }
+        ));
+        assert!(matches!(
+            missing
+                .links(path)
+                .find(|l| l.span.columns[0] == column)
+                .unwrap()
+                .answer,
+            Answer::NameOnly
+        ));
+    }
 
     #[test]
     fn an_unindexed_overload_cannot_turn_a_list_into_a_jump() {

@@ -1,6 +1,7 @@
 mod builtins;
 mod cs;
 mod modules;
+mod rust;
 use super::*;
 use builtins::builtin;
 use std::cmp::Reverse;
@@ -136,6 +137,13 @@ impl Index {
             .definitions
             .get(&family(g))
             .is_some_and(|map| map.contains_key(name));
+        if g == Rust
+            && known
+            && n.role == Role::Call
+            && let Some(target) = self.rust_method(f, n)
+        {
+            return target;
+        }
         let mut hint = None;
         if let Some(receiver) = n.receiver.as_deref() {
             if g == CSharp && (n.qualified || receiver == "this") {
@@ -218,6 +226,9 @@ impl Index {
                     })
                     .min_by_key(|d| d.scope.len());
                 hint = bound.and_then(|d| d.hint.as_deref());
+                if g == Rust {
+                    hint = hint.and_then(|path| path.rsplit("::").next());
+                }
                 if g == Python {
                     if let Some(imports) = class.modules(f, n, receiver, bound)
                         && let Some(result) =

@@ -82,7 +82,39 @@ struct ClassBinding {
     suite_end: u32,
 }
 
+// Only parser-checked Rust declarations can establish a receiver. Keep the
+// ordinary (lossy) ranking hints separate from that decision.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RustDecl {
+    Other,
+    Nominal,
+    Module,
+    Typed,
+    Imported,
+    Method(u8),
+    ImportedMethod(u8),
+    RenamedMethod,
+    Alias,
+}
+
+impl RustDecl {
+    fn typed(self) -> bool {
+        matches!(self, Self::Typed | Self::Imported)
+    }
+
+    fn imported(self) -> bool {
+        matches!(self, Self::Imported | Self::ImportedMethod(_))
+    }
+}
+
+struct RustCall {
+    byte: u32,
+    function: u32,
+    arguments: u8,
+}
+
 struct Definition {
+    rust: RustDecl,
     pos: u32,
     kind: Kind,
     scope: std::ops::Range<u32>,
@@ -166,6 +198,7 @@ pub struct Symbols {
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
+    rust_calls: Vec<RustCall>,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
@@ -199,7 +232,16 @@ impl Symbols {
                     112 + v.capacity() * size_of::<Definition>()
                         + v.iter()
                             .map(|d| {
-                                d.signature.len() + d.documentation.as_deref().map_or(0, str::len)
+                                // A qualified type can retain a path in addition
+                                // to its name. Count shared use paths conservatively.
+                                let path = d
+                                    .hint
+                                    .as_deref()
+                                    .filter(|s| d.rust != RustDecl::Other && s.contains("::"))
+                                    .map_or(0, |s| s.len() + 16);
+                                d.signature.len()
+                                    + d.documentation.as_deref().map_or(0, str::len)
+                                    + path
                             })
                             .sum::<usize>()
                 })
@@ -209,6 +251,7 @@ impl Symbols {
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
+            + self.rust_calls.capacity() * size_of::<RustCall>()
             + self.uncertain_names.capacity() * 32
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
@@ -305,6 +348,8 @@ pub struct Index {
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
     local_statistics: bool,
+    // Known only after a full pass with no omitted paths.
+    missing_rust_roots: Option<HashSet<String>>,
     pub incomplete: bool,
 }
 

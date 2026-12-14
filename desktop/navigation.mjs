@@ -43,7 +43,33 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(43),
     ].join("\n"),
   );
+  file(
+    "dispatch.rs",
+    [
+      "use crate::{state::{GlobalState, Request}};",
+      "struct Dispatcher<'a> { state: &'a mut GlobalState }",
+      "impl Dispatcher<'_> {",
+      "    fn run(&mut self, req: Request) {",
+      "        self.state.respond(req);",
+      "    }",
+      "}",
+      "fn unknown(x: External) { x.respond(); }",
+    ].join("\n"),
+  );
   for (const n of [1, 2]) {
+    file(
+      "state.rs",
+      [
+        "pub struct GlobalState;",
+        "pub struct Request;",
+        "impl GlobalState {",
+        `    /// Send response ${n}.`,
+        "    pub fn respond(&mut self, req: Request) {",
+        `        send(req, ${n});`,
+        "    }",
+        "}",
+      ].join("\n"),
+    );
     file(
       "sales.py",
       [
@@ -101,6 +127,7 @@ export function codeFixture(root, env, rvw) {
       { path: "late.ts", lines: [[201, 201]] },
       { path: "scroll.ts" },
       { path: "sales.py" },
+      { path: "dispatch.rs" },
     ],
   };
   const review = JSON.parse(
@@ -445,6 +472,56 @@ export async function followNames(page) {
   }
 }
 
+export async function declaredMethods(page, review) {
+  const requests = [];
+  const listen = (request) => {
+    if (request.url().endsWith("/owner/navigation")) requests.push(request.postDataJSON().action);
+  };
+  await page.goto(review.items.find((item) => item.path === "dispatch.rs").url);
+  await page.locator('.code[aria-label="dispatch.rs"] .source').first().waitFor();
+  if (!(await page.locator(".code.split").count())) await page.keyboard.press("s");
+  await page.locator(".code.split").waitFor();
+  const card = page.locator(".signature");
+  page.on("request", listen);
+  try {
+    for (const [side, n] of [
+      ["head", 2],
+      ["base", 1],
+    ]) {
+      await point(page, "self.state.respond", "respond", side);
+      await card
+        .locator(".definitionPath")
+        .filter({ hasText: "GlobalState · state.rs · 5" })
+        .waitFor();
+      assert.equal(
+        await card.locator("code").textContent(),
+        "pub fn respond(&mut self, req: Request) {",
+      );
+      assert.equal(await card.locator(".documentation").textContent(), `Send response ${n}.`);
+      await page.keyboard.press("v");
+      await page
+        .locator(".peek")
+        .filter({ hasText: `send(req, ${n});` })
+        .waitFor();
+      await page.keyboard.press("Escape");
+    }
+    await point(page, "x.respond", "respond");
+    assert.equal(await card.count(), 0);
+    assert.ok(!requests.includes("definition"), JSON.stringify(requests));
+    await page.keyboard.press("g");
+    await page.locator(".locations .provenance").filter({ hasText: "Best matches" }).waitFor();
+    assert.equal(await page.locator(".results button").count(), 1);
+    await page.getByRole("button", { name: "Close locations" }).click();
+    requests.length = 0;
+    await point(page, "self.state.respond", "respond", "base");
+    await page.keyboard.press("g");
+    await page.locator('.code[aria-label="state.rs"] .row.active[data-active=base]').waitFor();
+    assert.ok(!requests.includes("definition"), JSON.stringify(requests));
+  } finally {
+    page.off("request", listen);
+  }
+}
+
 // Keep the same file open while changing the snapshots behind it.
 export async function followExploration(page, { repo, review }) {
   const press = (key) => page.keyboard.press(key);
@@ -692,7 +769,7 @@ async function refreshedDocumentation(tab, review) {
   const page = await context.browser().newPage({ storageState: await context.storageState() });
   const file = "**/owner/file_rows";
   const navigation = "**/owner/navigation";
-  const polls = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const polls = Array.from({ length: 4 }, () => Promise.withResolvers());
   let index = 0;
   await page.clock.install();
   await page.route(file, async (route) => {
@@ -727,8 +804,19 @@ async function refreshedDocumentation(tab, review) {
     const third = await polls[2].promise;
     assert.ok(await visible.evaluate((node) => node.isConnected), "refresh replaced the card");
     await changeDelay(page, 0);
+    // The owner alone can change when a fresh page replaces provisional links.
+    const owner = "Account".repeat(40);
+    for (const { answer } of batch.links) {
+      if (answer.kind === "jump") answer.target.container = owner;
+    }
+    await third.fulfill({ response, json: { ...batch, pending: true } });
+    const fourth = await polls[3].promise;
+    const origin = card.locator(".definitionPath");
+    assert.equal(await origin.textContent(), `${owner} · main.ts · 10`);
+    assert.ok(await origin.evaluate((el) => el.scrollWidth > el.clientWidth));
+    assert.ok(await card.evaluate((el) => el.scrollWidth === el.clientWidth));
     batch.docs = batch.docs.map((doc) => (doc === "Doubles the argument." ? "Updated." : doc));
-    await third.fulfill({ response, json: batch });
+    await fourth.fulfill({ response, json: batch });
     await card.filter({ hasText: "Updated." }).waitFor();
   } finally {
     await page.close();

@@ -22,6 +22,7 @@ import { flags, installation, mac } from "./installation.mjs";
 import {
   bundledReferences,
   codeFixture,
+  declaredMethods,
   followExploration,
   followNames,
   lateAnswers,
@@ -406,6 +407,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
   await followNames(page);
+  await declaredMethods(page, code.review);
   phase("installed reference");
   await bundledReferences(page, code, window);
   const submission = fixture(root, env, rvw);
@@ -440,6 +442,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await tab.goto(code.review.items[0].url);
   await followNames(tab);
   await followExploration(tab, code);
+  await declaredMethods(tab, code.review);
   phase("browser reference");
   await bundledReferences(tab, code);
   await startupDocumentation(tab, code.review);

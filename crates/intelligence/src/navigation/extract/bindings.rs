@@ -933,6 +933,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             owner.map(|s| intern(pool, s))
         };
         Some(Definition {
+            rust: RustDecl::Other,
             kind,
             pos: 0,
             scope,

@@ -496,6 +496,12 @@ Files identified as source by their path or a readable first line also count as
 skipped if they contain NUL bytes or invalid UTF-8. An unseen overload in another
 file can change the answer.
 
+For a declared Rust receiver, a skipped file outside the receiver’s source tree
+need not block a link. Once the full path list has been checked, the index knows
+which conventional `src` trees have missing Rust files. A missing file in the
+same tree, an unfinished pass or an omitted path keeps the answer uncertain.
+The side still reports any gaps in the snapshot.
+
 On Linux with glibc, the daemon sets a 1 MiB heap trim threshold at startup. This
 keeps large index allocations from raising the threshold and leaving free pages
 resident after eviction. The release test `navigation_idle_memory` measures daemon
@@ -746,6 +752,27 @@ In Rust, a binding in an `if let` or `while let` is visible in later conditions 
 body. Its initializer and any `else` branch still see the outer name. A match pattern
 binds names in its own guard and arm. If alternatives bind the same name in different
 places, navigation lists those places.
+
+For a call such as `state.respond(reply)`, the parser can follow an explicit
+type on a simple parameter or `let` binding to a struct or enum and its
+inherent method. It also follows one declared field, as in
+`self.global_state.respond(reply)`. A field typed `&'a mut GlobalState` uses the
+imports at the field declaration, including nested groups such as
+`use crate::{global_state::{GlobalState, Snapshot}, Request};`. The parser
+looks for top-level declarations in conventional Rust module files. It checks
+the module path, the owner in the `impl`, the self parameter and the argument
+count. An inner binding hides the earlier type after its initializer.
+
+This identifies the declaration in the saved source. It does not predict
+runtime dispatch or check argument types. Inferred types, aliases, trait
+dispatch, type arguments other than lifetimes and ambiguous or incomplete
+evidence stay in *Best matches* when there are candidates. A raw identifier
+such as `r#state` can hide a binding called `state`, even when the parser
+cannot follow the raw spelling itself. A macro in a binding pattern can hide
+a local until the end of the scope. A capitalized pattern can name a constant
+or a variant, so capitalized receivers also keep the list. A lone matching
+method name is still a list. A resolved declaration travels with the file’s
+links and stays available in the open viewer when the index expires.
 
 In Python, a comprehension evaluates its first iterable in the enclosing scope. Each
 `for` target is visible in later clauses and in the result expression, including both

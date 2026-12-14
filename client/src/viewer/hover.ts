@@ -94,6 +94,7 @@ function sameHover(a: Link, b: Link) {
     x.columns[0] === y.columns[0] &&
     x.columns[1] === y.columns[1] &&
     x.signature === y.signature &&
+    x.container === y.container &&
     a.answer.badge === b.answer.badge &&
     a.documentation === b.documentation
   );
@@ -199,10 +200,15 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
 
       const hint = element("div", "signature");
       hint.role = "tooltip";
+      const origin = element("span", "cut definitionPath", card.origin);
+      if (answer.kind === "jump" && answer.target.container) {
+        origin.classList.add("withOwner");
+        origin.prepend(`${answer.target.container} · `);
+      }
       hint.append(
         element("code", "", card.form),
         element("span", "provenance", card.tag),
-        element("span", "cut definitionPath", card.origin),
+        origin,
       );
       if (card.help) hint.append(element("p", "documentation", card.help));
       document.body.append(hint);

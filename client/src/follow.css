@@ -61,8 +61,11 @@
   padding-block: 0.35rem;
   overflow: hidden;
 }
-.signature.aboveSource .definitionPath {
+.signature.aboveSource .definitionPath:not(.withOwner) {
   display: none;
+}
+.signature.aboveSource .definitionPath.withOwner {
+  grid-column: 1 / -1;
 }
 .signature code,
 .signature.aboveSource .documentation {

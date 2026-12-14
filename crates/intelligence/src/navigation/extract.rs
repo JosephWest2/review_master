@@ -1,6 +1,7 @@
 mod bindings;
 mod conditions;
 mod documentation;
+pub(super) mod rust;
 use super::*;
 use crate::{
     Limit,
@@ -323,6 +324,7 @@ impl Grammar {
             package: String::new(),
             csharp: Default::default(),
             names: vec![],
+            rust_calls: vec![],
             definitions: HashMap::new(),
             containers: vec![],
             imports: vec![],
@@ -338,7 +340,8 @@ impl Grammar {
         if !self.navigable() {
             return Ok(out);
         }
-        let js_receivers = out.read_imports(source, tree, deadline)?;
+        let mut rust_types = rust::Imports::default();
+        let js_receivers = out.read_imports(source, tree, deadline, &mut rust_types)?;
         // A cursor retains the ancestry and field edges in one pass. In
         // particular, don't search from the root for each identifier's parent.
         let mut cursor = tree.walk();
@@ -394,6 +397,9 @@ impl Grammar {
                 grammar: self,
                 typedefs: &conditions.typedefs,
             };
+            if self == Grammar::Rust && kind == "macro_invocation" {
+                rust_types.pattern_macro(&site);
+            }
             if js {
                 if kind == "class_heritage"
                     && let Some(class) = stack.last()
@@ -494,6 +500,12 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    if self == Grammar::Rust
+                        && n.role == Role::Call
+                        && let Some(call) = site.rust_call(&n, &rust_types, &out)
+                    {
+                        out.rust_calls.push(call);
+                    }
                     site.reference_context(
                         &mut n,
                         &mut out,
@@ -532,6 +544,9 @@ impl Grammar {
                         }
                         if conditions.uncertain.contains(&n.byte) {
                             def.uncertain_from = n.byte;
+                        }
+                        if self == Grammar::Rust {
+                            site.rust_declaration(&mut def, &rust_types, &mut pool);
                         }
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);
