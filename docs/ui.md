@@ -219,6 +219,8 @@ Choose an earlier revision to inspect it. The missing item has its own checkbox 
 The header shows each answer as a button with the label supplied for this review.
 One review may offer only *Seen*, another *Approve* and *Reject*, another three alternatives.
 The summary, response dialog, undo notice and history use those same labels.
+If you give the choice to a coding agent, the summary shows which agent session
+recorded it. The history can show a closed review and its chosen answer together.
 
 `r` opens the choices from the keyboard. A number picks an option, and there is a field
 for a note. Each option can include a description of what the agent will do next.

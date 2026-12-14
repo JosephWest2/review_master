@@ -326,6 +326,8 @@ count and sample paths. An empty message keeps those facts visible.
 The default instructions ask agents to make clear which choices let the revision land.
 Edit `guidance.instructions` to change that advice in MCP initialization and CLI help.
 The text returned by `get_guidelines` is configured separately in `guidance.guidelines`.
+For example, `guidance.tools.record_review_decision` sets the description of the
+decision tool and the matching `rvw decide` command.
 
 You can add to any of these or replace it. "Tell agents to always offer a *Seen* option on
 documentation changes" is a sentence added to the guidelines. Someone who works differently can

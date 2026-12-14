@@ -1,6 +1,89 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
 use serde_json::{Value, json};
 
+/// Read the original JSON types before checking an operation or its request id.
+/// The installer needs serde_json's raw_value feature. Its Value deserializer
+/// can interpret a specially named object field as embedded JSON. Build maps
+/// directly so every object stays an object, including inside an array.
+pub struct RequestJson {
+    pub value: Value,
+    pub repeated: bool,
+}
+
+impl RequestJson {
+    pub fn unique(input: &[u8]) -> serde_json::Result<Value> {
+        let request: Self = serde_json::from_slice(input)?;
+        if request.repeated {
+            return Err(serde::de::Error::custom("Duplicate field in request"));
+        }
+        Ok(request.value)
+    }
+
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            repeated: false,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RequestJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+        struct Json;
+        impl<'de> Visitor<'de> for Json {
+            type Value = RequestJson;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<RequestJson, M::Error> {
+                let mut fields = serde_json::Map::new();
+                let mut repeated = false;
+                while let Some((key, entry)) = map.next_entry::<String, RequestJson>()? {
+                    repeated |= entry.repeated;
+                    repeated |= fields.insert(key, entry.value).is_some();
+                }
+                Ok(RequestJson {
+                    value: Value::Object(fields),
+                    repeated,
+                })
+            }
+            fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<RequestJson, S::Error> {
+                let mut items = vec![];
+                let mut repeated = false;
+                while let Some(entry) = seq.next_element::<RequestJson>()? {
+                    repeated |= entry.repeated;
+                    items.push(entry.value);
+                }
+                Ok(RequestJson {
+                    value: Value::Array(items),
+                    repeated,
+                })
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_unit<E>(self) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(Value::Null))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+        }
+        d.deserialize_any(Json)
+    }
+}
+
 pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. The reader sees your answer labels, so make clear which choices let this exact revision land (go_ahead). Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
 pub fn rubric() -> Value {
@@ -81,6 +164,8 @@ operations! {
         &["thread_id"], &["claim","body","state","key"], &["thread"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["key"], &["withdrawn"];
+    Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
+        &["review_id","revision"], &["option","note","close","key"], &["review"];
     List, "list_reviews", "list", "Find reviews and outstanding feedback, including standalone threads.",
         &["repo"], &["open_threads","status"], &["reviews","threads"];
     Add, "add_items", "add-items", "Append reading suggestions. Give either review_id and revision together, or repo alone.",
@@ -122,6 +207,13 @@ fn field(name: &str) -> Value {
         "thread_id" => json!({"type":"string","pattern":"^th_[0-9]+$"}),
         "claim" | "open_threads" => json!({"type":"boolean"}),
         "revision" => json!({"type":"integer","minimum":1}),
+        "option" => {
+            json!({"type":"string","description":"ID of an answer offered on this revision."})
+        }
+        "note" => json!({"type":"string","description":"Note delivered with the selected option."}),
+        "close" => {
+            json!({"type":"boolean","description":"End the review, preserving any delivered answer."})
+        }
         "reviews" | "addresses" => {
             json!({"type":"array","items":field(if name=="reviews" {"review_id"}else{"thread_id"})})
         }

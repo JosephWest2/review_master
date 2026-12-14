@@ -127,6 +127,8 @@ pub enum Conflict {
     Pending,
     #[error("Delivery of the due response is pending")]
     DeliveryPending,
+    #[error("The reader has an answer awaiting delivery")]
+    AnswerPending,
 }
 
 #[derive(Clone)]

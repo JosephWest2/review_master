@@ -127,8 +127,9 @@ logs. While the daemon is down another user could take the port and serve a page
 the same origin. The daemon reports an occupied port and refuses to start.
 As with [D4's hooks](decisions.md#d4-enforcing-a-blocking-review), a process running
 as you, including an agent with a shell and any code it runs, can act as you by using
-the socket or changing the store. Separate entry points prevent accidental approvals.
-The event log records when each browser paired and which session made each response.
+the socket or changing the store. When you ask an agent to record your choice, it
+uses its own session. The event log distinguishes these decisions from ones made
+through a paired browser.
 
 ### Desktop window
 

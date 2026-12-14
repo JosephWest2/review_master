@@ -637,6 +637,34 @@ Count all three.`,
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
+  // The reader asks the submitting agent to record the answer and finish.
+  const delegated = agent("submit", {
+    repo,
+    head: revision,
+    title: "Final inventory",
+    options: [{ id: "ship", label: "Approve", go_ahead: true }],
+  });
+  await page.goto(delegated.url);
+  await find(".top .answer").filter({ hasText: "Approve" }).waitFor();
+  agent("decide", {
+    review_id: delegated.review_id,
+    revision: 1,
+    option: "ship",
+    note: "Ready to ship.",
+    close: true,
+  });
+  await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  await button("Summary").click();
+  await find(".summary").getByText("Recorded by agent session reader-test").waitFor();
+  await find(".summary").getByText("Ready to ship.").waitFor();
+  await press("Escape");
+  await button("Launcher").click();
+  await find(".resolved").click();
+  const finished = find(".entry").filter({ hasText: "Final inventory" });
+  await finished.locator("small").filter({ hasText: "closed Approve" }).waitFor();
+  assert.equal(await finished.locator(".resolve").count(), 0);
+  await finished.getByRole("button").click();
+  await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });

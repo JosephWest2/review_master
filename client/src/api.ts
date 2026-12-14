@@ -71,6 +71,7 @@ export interface Choice {
 }
 export interface Answer {
   revision: number;
+  agent_session?: string;
   option: Choice;
   note: string | null;
   answered_at: number;

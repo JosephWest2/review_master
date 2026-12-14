@@ -406,6 +406,568 @@ fn run(stdio: bool) {
 }
 
 #[test]
+fn decision_rejects_conflicting_cli_targets() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    fs::create_dir(repo.join("sub")).unwrap();
+    let mut agent = Agent {
+        home: &home,
+        mcp: None,
+        pending: None,
+    };
+    let [first, second] = ["HEAD", "HEAD~1"].map(|head| {
+        agent.call("submit_review", json!({"repo":repo,"head":head}))["review_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let input = home.root.path().join("decision.json");
+    fs::write(&input, json!({"review_id":second}).to_string()).unwrap();
+    let file = input.to_str().unwrap();
+    let decide = |targets: &[&str]| {
+        home.agent()
+            .arg("decide")
+            .args(targets)
+            .args(["--revision", "1", "--option", "approve", "--close"])
+            .output()
+            .unwrap()
+    };
+    for targets in [
+        vec![first.as_str(), "--review", &second],
+        vec!["--review", &first, &second],
+        vec![&first, "--input", file],
+        vec!["--review", &first, "--input", file],
+        vec![&first, "--review", &first, "--input", file],
+    ] {
+        let out = decide(&targets);
+        assert!(!out.status.success(), "{targets:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Conflicting review"),
+            "{out:?}"
+        );
+    }
+    for id in [&first, &second] {
+        let status = agent.call("get_review", json!({"review_id":id}));
+        assert_eq!(status["review"]["status"], "pending");
+        assert!(status["review"]["response"].is_null());
+    }
+    home.gate(false);
+    success(decide(&[&first, "--review", &first]));
+    home.gate(true);
+}
+
+#[test]
+fn decision_rejects_conflicting_sessions_across_subcommands() {
+    let home = Home::repo();
+    let submitted = home.rvw(&["submit", "--head", "HEAD"]);
+    let review = submitted["review_id"].as_str().unwrap();
+    let decide = [
+        "decide",
+        review,
+        "--revision",
+        "1",
+        "--option",
+        "approve",
+        "--close",
+        "--key",
+        "reader-choice",
+    ];
+    for command in [&decide[..], &["mcp"], &["config", "get", "review.undo_ms"]] {
+        let result = home
+            .agent()
+            .args(["--session", "one"])
+            .args(command)
+            .arg("--session=two")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--session"));
+    }
+    let pending = home.rvw(&["status", review]);
+    assert_eq!(pending["review"]["status"], "pending");
+    assert!(pending["review"]["response"].is_null());
+    let before = home.rvw(&[&["--session", "one"][..], &decide[..]].concat());
+    let after = home.rvw(&[&decide[..], &["--session", "one"][..]].concat());
+    assert_eq!(before, after);
+    assert_eq!(after["review"]["response"]["agent_session"], "one");
+}
+
+#[test]
+fn decision_requires_scalar_fields_in_the_original_json() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    let mut agent = Agent {
+        home: &home,
+        mcp: Some(Mcp::new(&home)),
+        pending: None,
+    };
+    let review = agent.call("submit_review", json!({"repo":repo,"head":"HEAD"}));
+    let id = review["review_id"].as_str().unwrap();
+    let headers = format!(
+        "Authorization: Bearer {}\r\nX-Rvw-Session: author\r\n",
+        home.secret("token")
+    );
+    let file = home.root.path().join("decision.json");
+    // RawValue support in the installer must not give an object on the
+    // wire the type of the JSON text it contains. The same text is a valid note.
+    let marker = "$serde_json::private::RawValue";
+    let valid = json!({"review_id":id,"revision":1,"option":"approve","note":marker,"close":true});
+    for field in ["review_id", "revision", "option", "note", "close"] {
+        let mut args = valid.clone();
+        args[field] = json!({(marker):valid[field].to_string()});
+        let raw = args.to_string();
+        fs::write(&file, &raw).unwrap();
+        let out = home
+            .agent()
+            .args(["decide", "--input"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{field}: {out:?}");
+        let mcp = agent.mcp.as_mut().unwrap();
+        mcp.send(
+            "tools/call",
+            json!({"name":"record_review_decision","arguments":args}),
+        );
+        assert_eq!(mcp.receive()["isError"], true, "{field}");
+        let reply = home.post("api/record_review_decision", &headers, &raw);
+        assert!(reply.starts_with("HTTP/1.1 400"), "{field}: {reply}");
+    }
+    let object = json!({(marker):"1"}).to_string();
+    let out = home
+        .agent()
+        .args([
+            "decide",
+            id,
+            "--revision",
+            &object,
+            "--option",
+            "approve",
+            "--close",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let pending = agent.call("get_review", json!({"review_id":id}));
+    assert_eq!(pending["review"]["status"], "pending");
+    assert!(pending["review"]["response"].is_null());
+    let recorded = agent.call("record_review_decision", valid);
+    assert_eq!(recorded["review"]["response"]["note"], marker);
+}
+
+#[test]
+fn decisions_validate_standard_mcp_fields_before_recording_or_replaying() {
+    let h = Home::repo();
+    let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
+    let mut mcp = Mcp::new(&h);
+    let mut request = |method: &str, params: Value| {
+        mcp.id += 1;
+        let msg = json!({"jsonrpc":"2.0","id":mcp.id,"method":method,"params":params});
+        writeln!(mcp.input, "{msg}").unwrap();
+        let mut line = String::new();
+        mcp.output.read_line(&mut line).unwrap();
+        let reply = parse(&line);
+        assert_eq!(reply["id"], mcp.id);
+        if method == "initialize" {
+            writeln!(
+                mcp.input,
+                "{}",
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+            )
+            .unwrap();
+        }
+        reply
+    };
+    let init = request(
+        "initialize",
+        json!({"protocolVersion":"2025-11-25","capabilities":{},
+        "clientInfo":{"name":"test","version":"1"}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    let params = json!({"name":"record_review_decision","arguments":{
+        "review_id":id,"revision":1,"option":"approve","close":true,"key":"answer"
+    }});
+    for meta in [
+        Value::Null,
+        json!([]),
+        json!([{}]),
+        json!("{}"),
+        json!(false),
+        json!(5),
+    ] {
+        let mut invalid = params.clone();
+        invalid["_meta"] = meta;
+        let reply = request("tools/call", invalid);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+    let modern = json!({
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}
+    });
+    for mut meta in [json!({}), modern.clone()] {
+        for token in [json!([]), json!({}), json!(null), json!(false), json!(1.5)] {
+            meta["progressToken"] = token;
+            let mut invalid = params.clone();
+            invalid["_meta"] = meta.clone();
+            let reply = request("tools/call", invalid);
+            assert_eq!(reply["error"]["code"], -32602, "{meta} {reply}");
+        }
+    }
+    for extra in [
+        json!({"io.modelcontextprotocol/clientInfo":false}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor"}}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor","version":"1","title":false}}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor","version":"1","description":[]}}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor","version":"1","websiteUrl":{}}}),
+        json!({"io.modelcontextprotocol/clientInfo":{"name":"editor","version":"1","icons":[{"src":null}]}}),
+        json!({"io.modelcontextprotocol/logLevel":[]}),
+        json!({"io.modelcontextprotocol/logLevel":"verbose"}),
+        json!({"io.modelcontextprotocol/clientCapabilities":{"extensions":[]}}),
+        json!({"io.modelcontextprotocol/clientCapabilities":{"extensions":{"demo":false}}}),
+        json!({"io.modelcontextprotocol/clientCapabilities":{"sampling":{"tools":[]}}}),
+        json!({"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":null}}}),
+    ] {
+        let mut invalid = params.clone();
+        invalid["_meta"] = modern.clone();
+        invalid["_meta"]
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let reply = request("tools/call", invalid);
+        assert_eq!(reply["error"]["code"], -32602, "{extra} {reply}");
+    }
+    // Changing the protocol a client uses must not turn a continuation or a
+    // request for deferred execution into a new synchronous decision.
+    let mut current = params.clone();
+    current["_meta"] = modern.clone();
+    for call in [&params, &current] {
+        for (field, value, code) in [
+            ("requestState", json!("not-issued"), -32602),
+            ("requestState", json!(false), -32602),
+            ("inputResponses", json!([]), -32602),
+            (
+                "inputResponses",
+                json!({"other":{"action":"accept"}}),
+                -32602,
+            ),
+            ("task", json!(false), -32602),
+            ("task", json!({"ttl":"1"}), -32602),
+            ("task", json!({"ttl":1000}), -32601),
+        ] {
+            let mut invalid = call.clone();
+            invalid[field] = value;
+            let reply = request("tools/call", invalid);
+            assert_eq!(reply["error"]["code"], code, "{field}: {reply}");
+        }
+    }
+    let before = h.rvw(&["status", id.as_str().unwrap()]);
+    assert_eq!(before["review"]["status"], "pending");
+    assert!(before["review"]["response"].is_null());
+    let result = request("tools/call", params.clone());
+    assert_eq!(
+        result["result"]["structuredContent"]["review"]["status"],
+        "closed"
+    );
+    let mut retry = params;
+    retry["_meta"] = json!({"client.example/trace":[{"id":42}], "progressToken":"step"});
+    assert_eq!(
+        request("tools/call", retry.clone())["result"],
+        result["result"]
+    );
+    retry["_meta"] = modern;
+    retry["_meta"]["io.modelcontextprotocol/clientCapabilities"] = json!({
+        "extensions":{"example.org/trace":{"detail":[1,2]}},
+        "sampling":{"tools":{}}, "roots":{}, "experimental":{"feature":{}}
+    });
+    retry["_meta"]["io.modelcontextprotocol/clientInfo"] = json!({
+        "name":"editor","version":"1","title":"Editor","description":"Code editor",
+        "icons":[{"src":"https://example.org/icon","sizes":["64x64"]}]
+    });
+    retry["_meta"]["io.modelcontextprotocol/logLevel"] = json!("notice");
+    retry["_meta"]["progressToken"] = json!(-1);
+    let replay = request("tools/call", retry.clone());
+    assert_eq!(
+        replay["result"]["structuredContent"],
+        result["result"]["structuredContent"]
+    );
+    retry["_meta"]["progressToken"] = json!(null);
+    assert_eq!(request("tools/call", retry)["error"]["code"], -32602);
+}
+
+#[test]
+fn decision_rejects_duplicate_json_fields_before_recording_or_replay() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    let mut agent = Agent {
+        home: &home,
+        mcp: Some(Mcp::new(&home)),
+        pending: None,
+    };
+    let [first, second] = ["HEAD", "HEAD~1"].map(|head| {
+        agent.call("submit_review", json!({"repo":repo,"head":head}))["review_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let decision = json!({"review_id":second,"revision":1,"option":"approve",
+        "close":true,"key":"decision","note":"Looks good."});
+    let headers = format!(
+        "Authorization: Bearer {}\r\nX-Rvw-Session: author\r\n",
+        home.secret("token")
+    );
+    let file = home.root.path().join("decision.json");
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}});
+    let mut reject_call = |params: String| {
+        let mcp = agent.mcp.as_mut().unwrap();
+        mcp.id += 1;
+        writeln!(
+            mcp.input,
+            r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{params}}}"#,
+            mcp.id
+        )
+        .unwrap();
+        let mut line = String::new();
+        mcp.output.read_line(&mut line).unwrap();
+        let reply = parse(&line);
+        assert_eq!(reply["id"], mcp.id);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Duplicate"),
+            "{reply}"
+        );
+    };
+    // Keep the wire representation. Building a Value first would discard the conflict.
+    let valid = decision.to_string();
+    for earlier in [
+        format!(r#""review_id":"{first}""#),
+        format!(r#""review_\u0069d":"{first}""#),
+        r#""option":"changes""#.into(),
+        r#""option":"approve""#.into(),
+        r#""revision":2"#.into(),
+        r#""close":false"#.into(),
+        r#""note":"Needs work""#.into(),
+        r#""key":"another""#.into(),
+    ] {
+        let raw = format!("{{{earlier},{}", &valid[1..]);
+        fs::write(&file, &raw).unwrap();
+        let out = home
+            .agent()
+            .args(["decide", "--input"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{raw}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Duplicate"),
+            "{out:?}"
+        );
+        reject_call(format!(
+            r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{raw}}}"#
+        ));
+        let reply = home.post("api/record_review_decision", &headers, &raw);
+        assert!(reply.starts_with("HTTP/1.1 400") && reply.contains("Duplicate"));
+    }
+    reject_call(format!(
+        r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{{}},"arguments":{valid}}}"#
+    ));
+    // The last copy could dispatch another operation. Neither order can be trusted.
+    let decide =
+        format!(r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{valid}}}"#);
+    let withdraw = format!(
+        r#"{{"_meta":{meta},"name":"withdraw_review","arguments":{{"review_id":"{first}"}}}}"#
+    );
+    reject_call(format!(r#"{decide},"par\u0061ms":{withdraw}"#));
+    reject_call(format!(r#"{withdraw},"params":{decide}"#));
+    reject_call(format!(
+        r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{valid},"name":"withdraw_review","arguments":{{"review_id":"{first}"}}}}"#
+    ));
+    for key in ["protocolVersion", "clientCapabilities"] {
+        let repeated = format!(
+            r#"{{"io.modelcontextprotocol/{key}":null,{}"#,
+            &meta.to_string()[1..]
+        );
+        reject_call(format!(
+            r#"{{"_meta":{repeated},"name":"record_review_decision","arguments":{valid}}}"#
+        ));
+    }
+    for id in [&first, &second] {
+        let status = agent.call("get_review", json!({"review_id":id}));
+        assert_eq!(status["review"]["status"], "pending");
+        assert!(status["review"]["response"].is_null());
+    }
+    let gates = || {
+        ["HEAD", "HEAD~1"].map(|head| {
+            home.agent()
+                .args(["gate", head])
+                .output()
+                .unwrap()
+                .status
+                .code()
+        })
+    };
+    assert_eq!(gates(), [Some(1), Some(1)]);
+    let answer = agent.call("record_review_decision", decision.clone());
+    assert_eq!(answer["review"]["status"], "closed");
+    assert_eq!(agent.call("record_review_decision", decision), answer);
+    assert_eq!(gates(), [Some(1), Some(0)]);
+}
+
+#[test]
+fn decision_rejects_signed_review_ids_over_cli_and_mcp() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    fs::create_dir(repo.join("sub")).unwrap();
+    let mut agent = Agent {
+        home: &home,
+        mcp: Some(Mcp::new(&home)),
+        pending: None,
+    };
+    let submitted = agent.call("submit_review", json!({"repo":repo,"head":"HEAD"}));
+    let id = submitted["review_id"].as_str().unwrap();
+    let signed = id.replacen("rv_", "rv_+", 1);
+    let out = home
+        .agent()
+        .args([
+            "decide",
+            &signed,
+            "--revision",
+            "1",
+            "--option",
+            "approve",
+            "--close",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    agent.start(
+        "record_review_decision",
+        json!({"review_id":signed,"revision":1,"option":"approve","close":true}),
+    );
+    let error = agent.mcp.as_mut().unwrap().receive();
+    assert_eq!(error["isError"], true, "{error}");
+    let status = agent.call("get_review", json!({"review_id":id}));
+    assert_eq!(status["review"]["status"], "pending");
+    assert!(status["review"]["response"].is_null());
+    home.gate(false);
+    agent.call(
+        "record_review_decision",
+        json!({"review_id":id,"revision":1,"option":"approve","close":true}),
+    );
+    home.gate(true);
+}
+
+#[test]
+fn agent_records_the_readers_decision_through_cli_and_mcp() {
+    for stdio in [false, true] {
+        let home = Home::repo();
+        let repo = home.root.path().join("repo");
+        fs::create_dir(repo.join("sub")).unwrap();
+        let mut agent = Agent {
+            home: &home,
+            mcp: stdio.then(|| Mcp::new(&home)),
+            pending: None,
+        };
+        let offered = json!({"id":"land","label":"Ship this version","go_ahead":true});
+        let first = agent.call(
+            "submit_review",
+            json!({"repo":repo,"head":"HEAD","options":[offered]}),
+        );
+        let id = first["review_id"].as_str().unwrap();
+        home.gate(false);
+        let args = json!({"review_id":id,"revision":1,"option":"land","note":"Looks good.","close":true,"key":"finish"});
+        let result = if stdio {
+            agent.call("record_review_decision", args.clone())
+        } else {
+            parse(&success(
+                home.agent()
+                    .args([
+                        "decide",
+                        id,
+                        "--close",
+                        "--revision",
+                        "1",
+                        "--option",
+                        "land",
+                        "--note",
+                        "Looks good.",
+                        "--key",
+                        "finish",
+                    ])
+                    .output()
+                    .unwrap(),
+            ))
+        };
+        assert_eq!(agent.call("record_review_decision", args), result);
+        assert_eq!(result["review"]["status"], "closed");
+        let answer = &result["review"]["response"];
+        assert_eq!(answer["option"], offered);
+        assert_eq!(answer["note"], "Looks good.");
+        assert_eq!(answer["agent_session"], "author");
+        assert!(answer.get("browser_session").is_none());
+        assert_eq!(
+            agent.call("get_review", json!({"review_id":id}))["review"],
+            result["review"]
+        );
+        home.gate(true);
+        let response = agent.call(
+            "wait_for_feedback",
+            json!({"reviews":[id],"until":"response"}),
+        );
+        let events = response["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], "response.set");
+        assert_eq!(events[1]["type"], "review.closed");
+        for event in events {
+            assert_eq!(event["by"], "agent");
+            assert_eq!(event["session"], "author");
+        }
+
+        home.change("another tree");
+        let comparison = agent.call(
+            "submit_review",
+            json!({"repo":repo,"base":"HEAD~1","head":"HEAD","mode":"blocking","options":[
+                {"id":"a","label":"Use A","detail":"Start from the first implementation."},
+                {"id":"b","label":"Use B","detail":"Adapt the second implementation and send a revision."}
+            ]}),
+        );
+        let id = &comparison["review_id"];
+        let chosen = agent.call(
+            "record_review_decision",
+            json!({"review_id":id,"revision":1,"option":"b"}),
+        );
+        assert_eq!(chosen["review"]["status"], "responded");
+        let answer = &chosen["review"]["response"]["option"];
+        assert_eq!(answer["label"], "Use B");
+        assert_eq!(
+            answer["detail"],
+            "Adapt the second implementation and send a revision."
+        );
+        assert_eq!(answer["go_ahead"], false);
+        home.gate(false);
+        home.change("revised implementation");
+        agent.call(
+            "submit_revision",
+            json!({"review_id":id,"head":"HEAD","notes":"Updated B"}),
+        );
+        let latest = agent.call("get_review", json!({"review_id":id}));
+        assert_eq!(latest["review"]["status"], "pending");
+        assert!(latest["review"]["response"].is_null());
+        let closed = agent.call(
+            "record_review_decision",
+            json!({"review_id":id,"revision":2,"close":true}),
+        );
+        assert_eq!(closed["review"]["status"], "closed");
+        assert!(closed["review"]["response"].is_null());
+        home.gate(false);
+    }
+}
+
+#[test]
 fn commands_http_and_tools_have_one_contract() {
     let home = Home::repo();
     success(home.agent().output().unwrap());
@@ -1773,6 +2335,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
         json!({"changes":[
             {"key":"guidance.instructions","value":"New instructions"},
             {"key":"guidance.tools.submit_review","value":"New description"},
+            {"key":"guidance.tools.record_review_decision","value":"Record my decision."},
             {"key":"guidance.guidelines","value":"New guidelines\nSecond line"},
             {"key":"review.rubric","value":{"high":"H","medium":"M","low":"L"}}
         ]}),
@@ -1791,6 +2354,12 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     }
     assert_eq!(shown["tools"], descriptions);
     assert_eq!(descriptions["submit_review"], "New description");
+    assert_eq!(
+        descriptions["record_review_decision"],
+        "Record my decision."
+    );
+    let decision_help = success(h.agent().args(["decide", "--help"]).output().unwrap());
+    assert!(decision_help.contains("Record my decision."));
     let help = success(h.agent().args(["submit", "--help"]).output().unwrap());
     assert!(help.contains("New description") && !help.contains("project advice"));
     assert!(help.contains("New instructions") && !help.contains("go_ahead"));
@@ -1815,6 +2384,18 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     ]);
     assert_eq!(result["mode"], "blocking");
     assert_eq!(result["repository"]["options"][0]["id"], "read");
+    let decided = agent.call(
+        "record_review_decision",
+        json!({
+            "review_id":result["review_id"], "revision":1, "option":"read", "close":true
+        }),
+    );
+    let answer = &decided["review"]["response"];
+    assert_eq!(
+        answer["repository"]["option"],
+        result["repository"]["options"][0]
+    );
+    assert_eq!(answer["option"], json!({"go_ahead":false}));
     h.rvw(&[
         "config",
         "set",

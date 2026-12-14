@@ -213,7 +213,15 @@ export function Summary(props: { view: View; close: () => void }) {
         <Show when={props.view.response}>
           {(answer) => (
             <>
-              <h3>Your response · {answer().option.label}</h3>
+              <h3>
+                {answer().agent_session ? "Response" : "Your response"} ·{" "}
+                <bdi>{answer().option.label}</bdi>
+              </h3>
+              <Show when={answer().agent_session}>
+                <small>
+                  Recorded by agent session <bdi>{answer().agent_session}</bdi>
+                </small>
+              </Show>
               <Markdown text={answer().note ?? ""} />
             </>
           )}

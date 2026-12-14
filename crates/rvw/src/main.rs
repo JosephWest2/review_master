@@ -8,7 +8,7 @@ mod mcp;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use rvw_server::operations::{Action, OPERATIONS, Operation};
+use rvw_server::operations::{Action, OPERATIONS, Operation, RequestJson};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -87,6 +87,7 @@ fn operation(
         Action::Wait
             | Action::Status
             | Action::Withdraw
+            | Action::Decide
             | Action::Gate
             | Action::Revise
             | Action::Amend
@@ -124,18 +125,24 @@ fn operation(
     cmd
 }
 
+// A global clap option keeps only the last value across subcommands.
+// Keep each occurrence until the caller identity has been checked.
+fn with_session(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("identity")
+                .long("session")
+                .help("Caller name, defaults to RVW_SESSION"),
+        )
+        .mut_subcommands(with_session)
+}
+
 fn cli() -> Command {
     let settings = data::settings();
     let mut app = Command::new("rvw")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Review Master")
         .after_help(settings.instructions())
-        .arg(
-            Arg::new("identity")
-                .long("session")
-                .global(true)
-                .help("Caller name, defaults to RVW_SESSION"),
-        )
         .subcommand(
             Command::new("serve")
                 .about("Run the local daemon in the foreground")
@@ -210,10 +217,10 @@ fn cli() -> Command {
             app = app.subcommand(operation(op, op.command, &settings));
         }
     }
-    app.subcommand(list).subcommand(config).subcommand(guidance)
+    with_session(app.subcommand(list).subcommand(config).subcommand(guidance))
 }
 
-fn read(path: &str) -> Result<Value> {
+fn read(path: &str) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     let reader: Box<dyn Read> = if path == "-" {
         Box::new(io::stdin())
@@ -222,36 +229,60 @@ fn read(path: &str) -> Result<Value> {
     };
     reader.take((2 << 20) + 1).read_to_end(&mut data)?;
     ensure!(data.len() <= 2 << 20, "Input exceeds 2 MiB");
-    Ok(serde_json::from_slice(&data)?)
+    Ok(data)
 }
 
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
-    let mut args = m
-        .get_one::<String>("input")
-        .map(|s| read(s))
-        .transpose()?
-        .unwrap_or(json!({}));
+    let mut args = if let Some(path) = m.get_one::<String>("input") {
+        let data = read(path)?;
+        if op.action == Action::Decide {
+            RequestJson::unique(&data)?
+        } else {
+            serde_json::from_slice(&data)?
+        }
+    } else {
+        json!({})
+    };
     let fields = args
         .as_object_mut()
         .context("Expected an object of arguments")?;
+    if op.action == Action::Decide {
+        // Check all three sources before a flag or positional id replaces the JSON target.
+        let positional = m.get_one::<String>("target");
+        let named = m.get_one::<String>("review_id");
+        if let Some(id) = positional.or(named) {
+            ensure!(
+                named.is_none_or(|s| s == id)
+                    && fields
+                        .get("review_id")
+                        .is_none_or(|value| value == id.as_str()),
+                "Conflicting review ids for decide"
+            );
+        }
+    }
     for name in op.fields() {
         if m.value_source(name) != Some(clap::parser::ValueSource::CommandLine) {
             continue;
         }
         let value = if matches!(
             name,
-            "open_threads" | "claim" | "modified" | "tour" | "clear"
+            "open_threads" | "claim" | "modified" | "tour" | "clear" | "close"
         ) {
             json!(true)
         } else {
             let s = m.get_one::<String>(name).unwrap();
             match name {
                 "locations" | "notes" if op.viewer() && !s.trim_start().starts_with('[') => {
-                    read(s)?
+                    serde_json::from_slice(&read(s)?)?
                 }
                 "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
-                "items" if !s.trim_start().starts_with('[') => read(s)?,
+                "items" if !s.trim_start().starts_with('[') => serde_json::from_slice(&read(s)?)?,
                 "base" if s == "null" => Value::Null,
+                "revision" if op.action == Action::Decide => {
+                    let revision: u32 = serde_json::from_str(s)?;
+                    ensure!(revision > 0, "Expected a positive revision");
+                    json!(revision)
+                }
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?
@@ -352,7 +383,15 @@ async fn run() -> Result<ExitCode> {
         });
     }
     let matches = cli().get_matches();
-    let session = matches.get_one::<String>("identity").cloned().or_else(|| {
+    let mut explicit =
+        std::iter::successors(Some(&matches), |m| m.subcommand().map(|(_, sub)| sub))
+            .filter_map(|m| m.get_one::<String>("identity"));
+    let name = explicit.next();
+    ensure!(
+        explicit.next().is_none(),
+        "Give --session once, before or after the command"
+    );
+    let session = name.cloned().or_else(|| {
         env::var("RVW_SESSION")
             .ok()
             .filter(|s| !s.trim().is_empty())
