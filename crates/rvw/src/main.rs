@@ -235,6 +235,20 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let fields = args
         .as_object_mut()
         .context("Expected an object of arguments")?;
+    if op.action == Action::Decide {
+        // Check all three sources before a flag or positional id replaces the JSON target.
+        let positional = m.get_one::<String>("target");
+        let named = m.get_one::<String>("review_id");
+        if let Some(id) = positional.or(named) {
+            ensure!(
+                named.is_none_or(|s| s == id)
+                    && fields
+                        .get("review_id")
+                        .is_none_or(|value| value == id.as_str()),
+                "Conflicting review ids for decide"
+            );
+        }
+    }
     for name in op.fields() {
         if m.value_source(name) != Some(clap::parser::ValueSource::CommandLine) {
             continue;

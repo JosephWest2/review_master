@@ -406,6 +406,101 @@ fn run(stdio: bool) {
 }
 
 #[test]
+fn decision_rejects_conflicting_cli_targets() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    fs::create_dir(repo.join("sub")).unwrap();
+    let mut agent = Agent {
+        home: &home,
+        mcp: None,
+        pending: None,
+    };
+    let [first, second] = ["HEAD", "HEAD~1"].map(|head| {
+        agent.call("submit_review", json!({"repo":repo,"head":head}))["review_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let input = home.root.path().join("decision.json");
+    fs::write(&input, json!({"review_id":second}).to_string()).unwrap();
+    let file = input.to_str().unwrap();
+    let decide = |targets: &[&str]| {
+        home.agent()
+            .arg("decide")
+            .args(targets)
+            .args(["--revision", "1", "--option", "approve", "--close"])
+            .output()
+            .unwrap()
+    };
+    for targets in [
+        vec![first.as_str(), "--review", &second],
+        vec!["--review", &first, &second],
+        vec![&first, "--input", file],
+        vec!["--review", &first, "--input", file],
+        vec![&first, "--review", &first, "--input", file],
+    ] {
+        let out = decide(&targets);
+        assert!(!out.status.success(), "{targets:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Conflicting review"),
+            "{out:?}"
+        );
+    }
+    for id in [&first, &second] {
+        let status = agent.call("get_review", json!({"review_id":id}));
+        assert_eq!(status["review"]["status"], "pending");
+        assert!(status["review"]["response"].is_null());
+    }
+    home.gate(false);
+    success(decide(&[&first, "--review", &first]));
+    home.gate(true);
+}
+
+#[test]
+fn decision_rejects_signed_review_ids_over_cli_and_mcp() {
+    let home = Home::repo();
+    let repo = home.root.path().join("repo");
+    fs::create_dir(repo.join("sub")).unwrap();
+    let mut agent = Agent {
+        home: &home,
+        mcp: Some(Mcp::new(&home)),
+        pending: None,
+    };
+    let submitted = agent.call("submit_review", json!({"repo":repo,"head":"HEAD"}));
+    let id = submitted["review_id"].as_str().unwrap();
+    let signed = id.replacen("rv_", "rv_+", 1);
+    let out = home
+        .agent()
+        .args([
+            "decide",
+            &signed,
+            "--revision",
+            "1",
+            "--option",
+            "approve",
+            "--close",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    agent.start(
+        "record_review_decision",
+        json!({"review_id":signed,"revision":1,"option":"approve","close":true}),
+    );
+    let error = agent.mcp.as_mut().unwrap().receive();
+    assert_eq!(error["isError"], true, "{error}");
+    let status = agent.call("get_review", json!({"review_id":id}));
+    assert_eq!(status["review"]["status"], "pending");
+    assert!(status["review"]["response"].is_null());
+    home.gate(false);
+    agent.call(
+        "record_review_decision",
+        json!({"review_id":id,"revision":1,"option":"approve","close":true}),
+    );
+    home.gate(true);
+}
+
+#[test]
 fn agent_records_the_readers_decision_through_cli_and_mcp() {
     for stdio in [false, true] {
         let home = Home::repo();

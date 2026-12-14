@@ -338,6 +338,10 @@ record the answer they chose, `close: true` to finish the review, or both. A `no
 goes with an option. The optional `key` makes retries safe. The result is the updated
 summary in `review`, with the same option attribution as `get_review`.
 
+Review ids use `rv_` followed by lowercase hexadecimal digits. In `rvw decide`,
+the positional id, `--review` and the `review_id` in `--input` must agree whenever
+you supply more than one. An invalid or conflicting target leaves every review unchanged.
+
 ```json
 { "review_id": "rv_7f3a", "revision": 2, "option": "approve", "note": "Looks good.", "close": true }
 ```

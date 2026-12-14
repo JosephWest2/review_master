@@ -21,6 +21,8 @@ macro_rules! ids {
             pub fn parse<E: Error>(value: &str) -> std::result::Result<Id, E> {
                 value
                     .strip_prefix($prefix)
+                    // The numeric parser also accepts signs and uppercase hex digits.
+                    .filter(|s| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
                     .and_then(|s| Id::from_str_radix(s, $radix).ok())
                     .filter(|&id| id > 0)
                     .ok_or_else(|| E::custom("Invalid id"))

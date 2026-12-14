@@ -494,6 +494,17 @@ async fn undo_replacement_and_drafts() {
     ));
 }
 
+#[test]
+fn decision_uses_the_published_review_id_format() {
+    let parse = |id| {
+        serde_json::from_value::<ReviewDecision>(json!({"review_id":id,"revision":1,"close":true}))
+    };
+    assert_eq!(parse("rv_0ab").unwrap().review, 0xab);
+    for id in ["rv_+ab", "rv_AB", "rv_1A", "rv_0", "rv_", "rv_-1", "th_1"] {
+        assert!(parse(id).is_err(), "{id}");
+    }
+}
+
 #[tokio::test]
 async fn agent_decision_checks_the_revision_choice_and_reading_policy_before_closing() {
     let db = Clock::default().memory().await;
