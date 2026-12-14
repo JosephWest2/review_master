@@ -545,6 +545,7 @@ main {
 }
 .code {
   overflow: auto;
+  scrollbar-width: none;
   position: relative;
   flex: 1;
   min-width: 0;
@@ -553,6 +554,22 @@ main {
   font-variant-ligatures: none;
   tab-size: 4;
   user-select: none;
+}
+/* The marks strip is the vertical scrollbar. Keep the native horizontal
+   control in unwrapped files where the engine supports separate axes. */
+@supports selector(::-webkit-scrollbar) {
+  .code {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .code::-webkit-scrollbar {
+    width: 0;
+    height: 9px;
+  }
+  .code::-webkit-scrollbar-thumb {
+    background: #414a5b;
+    border-radius: 5px;
+  }
 }
 .code:focus-visible {
   outline: 1px solid #5678ba;
@@ -694,14 +711,26 @@ main {
   border-left: 1px solid var(--line);
   cursor: pointer;
   overflow: hidden;
+  touch-action: none;
+  user-select: none;
 }
 .viewport {
   position: absolute;
   left: 0;
   right: 0;
-  background: #afc3eb16;
-  border-block: 1px solid #404a60;
-  min-height: 4px;
+  background: #afc3eb36;
+  border-block: 1px solid #59667f;
+  cursor: grab;
+}
+.marks:hover .viewport {
+  background: #afc3eb4a;
+}
+.marks.dragging,
+:where(.marks.dragging) * {
+  cursor: grabbing;
+}
+.marks.dragging .viewport {
+  background: #afc3eb60;
 }
 footer {
   border-top: 1px solid var(--line);

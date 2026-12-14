@@ -68,8 +68,8 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
 - **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
   or an annotation is a marker beside its line (`i` and `2` in the picture), and what it holds
   opens over the code. See [Over the code, never between the lines](#over-the-code-never-between-the-lines).
-- **Marks strip.** At the right edge, the whole file zoomed out, with a coloured mark where each
-  annotation, comment and question is. Clicking a mark goes to it.
+- **Marks strip.** The scrollbar at the right edge shows the whole file, with a coloured mark
+  for each annotation, comment and question. Click a mark to go to it.
 - **Right panel.** It can be put away, and so can the left panel. It is where you talk to the
   assistant, including asking it to write a reading list
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). It holds no list of the threads
@@ -343,7 +343,11 @@ side. Ctrl-C or Cmd-C copies that side from the saved source, with the original 
 endings, including unmounted rows and context between changes. The operating system
 may normalize line endings on the clipboard. Soft wraps and the gutter add no text.
 
-The green track beside the scrollbar marks changes and the amber track marks requested
+Drag the shaded thumb on the right to scroll. You can also start a drag anywhere on
+the strip and keep moving outside it. Dragging past a mark leaves its discussion closed.
+Click the strip to jump to a line. The thumb disappears when the whole file fits.
+
+The green track in the scrollbar marks changes and the amber track marks requested
 ranges. Their positions follow display rows across the file, with mark heights limited
 to 3–24 pixels for legibility. Clicking an amber mark targets its first row on the
 marked side, even on a shared line. Where amber marks overlap, clicking the overlap

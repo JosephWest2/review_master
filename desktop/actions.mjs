@@ -125,6 +125,36 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
   agent("withdraw", { review_id });
 }
 
+// The 5,000-line file is a comparison on desktop and a snapshot in the
+// browser. Its first two annotations share a marker over the thumb.
+async function scrollStrip(page, code, marker) {
+  const strip = page.locator(".marks");
+  const thumb = strip.locator(".viewport");
+  const box = await strip.boundingBox();
+  const x = box.x + box.width / 2;
+  assert.equal(await code.evaluate((el) => el.offsetWidth - el.clientWidth), 0);
+  assert.ok((await thumb.boundingBox()).height >= 20);
+  await marker.hover();
+  await page.mouse.down();
+  await page.mouse.move(x - 120, box.y + box.height / 2, { steps: 4 });
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".code");
+    return Math.abs(el.scrollTop / (el.scrollHeight - el.clientHeight) - 0.5) < 0.05;
+  });
+  await page.mouse.move(x, box.y + box.height + 4);
+  await page.mouse.up();
+  await code.locator(".source").filter({ hasText: "label 4999" }).first().waitFor();
+  assert.equal(await page.locator(".annotationBox").count(), 0);
+  const end = await thumb.boundingBox();
+  assert.ok(Math.abs(end.y + end.height - box.y - box.height) < 2);
+  await page.mouse.move(x, end.y + end.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y - 5, { steps: 4 });
+  await page.mouse.up();
+  await code.locator(".source").filter({ hasText: "new value" }).first().waitFor();
+  assert.equal(await code.evaluate((el) => el.scrollTop), 0);
+}
+
 async function report(page, action, ready = () => true) {
   const sent = page.waitForResponse(
     (r) =>
@@ -358,6 +388,7 @@ export async function viewerActions(
   const shared = page.locator('.threadMarks .annotation[aria-label*="Updated value"]');
   await shared.waitFor();
   assert.match(await shared.getAttribute("aria-label"), /Read/);
+  await scrollStrip(page, code, shared);
   for (const body of ["Read together", "Updated value"]) {
     await shared.click();
     await page.locator(".annotationBox").filter({ hasText: body }).waitFor();

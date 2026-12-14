@@ -87,7 +87,7 @@ export function renderCode(
   function stripJump(row: number, side?: Side) {
     jump(row, side, 1, side ? "marker" : undefined);
   }
-  const rail = strip(marks, page, stripJump);
+  const rail = strip(marks, host, page, stripJump, signal);
   const find = findLayer(marks, rows, lines);
   const markers = markerLayer(
     marks,
@@ -333,6 +333,7 @@ export function renderCode(
     }
   }
   function draw() {
+    const atEnd = rail.atEnd();
     const y = host.scrollTop;
     const top = heights.row(y);
     const bottom = heights.row(y + host.clientHeight);
@@ -395,11 +396,12 @@ export function renderCode(
     } else previousTop = top;
     if (dirty) {
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
+      if (atEnd) host.scrollTop = host.scrollHeight;
       if (selection) shade(rows, lines, selection);
       find.paint();
       hint.layoutChanged();
     }
-    rail.move(top, bottom);
+    rail.move();
     if (pinned && !visible(active)) pinned = false;
     if (pointer && !pinned) point(pointer.x, pointer.y);
     else announce();
@@ -952,7 +954,6 @@ export function renderCode(
       CSS.highlights.delete("selection");
       host.removeAttribute("aria-activedescendant");
       host.replaceChildren();
-      marks.onclick = null;
       marks.replaceChildren();
     },
   };
