@@ -180,17 +180,16 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
             if params.get("_meta").is_some() && !call_metadata(meta) {
                 return error(id, -32602, "Invalid tool call metadata");
             }
-            // rvw never issues an input request. A continuation must not
-            // silently turn into a fresh call.
-            if modern
-                && (params.get("requestState").is_some()
-                    || params
-                        .get("inputResponses")
-                        .is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty())))
+            // Both protocols run tools directly. The meaning of a continuation
+            // or a task is independent of the handshake used for this call.
+            if params.get("requestState").is_some()
+                || params
+                    .get("inputResponses")
+                    .is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty()))
             {
                 return error(id, -32602, "No input was requested for this tool call");
             }
-            if !modern && let Some(task) = params.get("task") {
+            if let Some(task) = params.get("task") {
                 if !task.is_object() || task.get("ttl").is_some_and(|t| !(t.is_i64() || t.is_u64()))
                 {
                     return error(id, -32602, "Invalid task metadata");

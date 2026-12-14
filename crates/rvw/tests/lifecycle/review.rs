@@ -614,15 +614,6 @@ fn decisions_validate_standard_mcp_fields_before_recording_or_replaying() {
             assert_eq!(reply["error"]["code"], -32602, "{meta} {reply}");
         }
     }
-    for (task, code) in [
-        (json!(false), -32602),
-        (json!({"ttl":"1"}), -32602),
-        (json!({"ttl":1000}), -32601),
-    ] {
-        let mut invalid = params.clone();
-        invalid["task"] = task;
-        assert_eq!(request("tools/call", invalid)["error"]["code"], code);
-    }
     for extra in [
         json!({"io.modelcontextprotocol/clientInfo":false}),
         json!({"io.modelcontextprotocol/clientInfo":{"name":"editor"}}),
@@ -646,16 +637,29 @@ fn decisions_validate_standard_mcp_fields_before_recording_or_replaying() {
         let reply = request("tools/call", invalid);
         assert_eq!(reply["error"]["code"], -32602, "{extra} {reply}");
     }
-    for (name, value) in [
-        ("requestState", json!(false)),
-        ("requestState", json!("not-issued")),
-        ("inputResponses", json!([])),
-        ("inputResponses", json!({"other":{"action":"accept"}})),
-    ] {
-        let mut invalid = params.clone();
-        invalid["_meta"] = modern.clone();
-        invalid[name] = value;
-        assert_eq!(request("tools/call", invalid)["error"]["code"], -32602);
+    // Changing the protocol a client uses must not turn a continuation or a
+    // request for deferred execution into a new synchronous decision.
+    let mut current = params.clone();
+    current["_meta"] = modern.clone();
+    for call in [&params, &current] {
+        for (field, value, code) in [
+            ("requestState", json!("not-issued"), -32602),
+            ("requestState", json!(false), -32602),
+            ("inputResponses", json!([]), -32602),
+            (
+                "inputResponses",
+                json!({"other":{"action":"accept"}}),
+                -32602,
+            ),
+            ("task", json!(false), -32602),
+            ("task", json!({"ttl":"1"}), -32602),
+            ("task", json!({"ttl":1000}), -32601),
+        ] {
+            let mut invalid = call.clone();
+            invalid[field] = value;
+            let reply = request("tools/call", invalid);
+            assert_eq!(reply["error"]["code"], code, "{field}: {reply}");
+        }
     }
     let before = h.rvw(&["status", id.as_str().unwrap()]);
     assert_eq!(before["review"]["status"], "pending");
