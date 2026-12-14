@@ -2424,6 +2424,13 @@ fn java_wildcard_prefix_coverage_belongs_to_each_snapshot() {
         (&b"package lib; public class api {} // \xe9"[..], 1, false),
         (br"package lib; public class a\u0070i {}", 0, false),
         (br"package other; public class a\u0070i {}", 0, true),
+        (
+            "package lib; public class a\u{200c}pi {}".as_bytes(),
+            0,
+            false,
+        ),
+        (b"package lib; // note\rpublic class api {}", 0, false),
+        (b"package lib; // note\rpublic class Other {}", 0, true),
         (b"package other; public class api {} // \xe9", 1, true),
     ] {
         let (index, stats) = build_with(

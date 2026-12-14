@@ -323,7 +323,7 @@ impl Grammar {
             package: String::new(),
             csharp: Default::default(),
             java: (self == Grammar::Java)
-                .then(|| Box::new(java::Facts::new(tree.root_node(), source))),
+                .then(|| Box::new(java::Facts::new(tree.root_node(), source, deadline))),
             names: vec![],
             definitions: HashMap::new(),
             containers: vec![],

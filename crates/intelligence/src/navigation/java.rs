@@ -4,9 +4,11 @@ mod lang;
 
 use super::*;
 use crate::tree_sitter::Node;
+use regex::Regex;
 use std::{
     borrow::Cow,
     ops::Range,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
@@ -61,14 +63,16 @@ fn skipped_header(bytes: &[u8]) -> Option<(String, Option<Box<str>>)> {
         .ok()?;
     let root = tree.root_node();
     let package = package_header(root)?;
+    let ambiguous = ambiguous_character(root, &src);
     if package.end_byte() > 8192
+        || ambiguous.is_some_and(|i| i < package.end_byte())
         || src[..package.end_byte()].contains("\\u")
         || src[..package.end_byte()].contains(char::REPLACEMENT_CHARACTER)
     {
         return None;
     }
     let name = package_name(package, &src)?.into_owned();
-    let only_type = if bytes.len() == sample.len() {
+    let only_type = if bytes.len() == sample.len() && ambiguous.is_none() {
         skipped_type(root, &src)
     } else {
         None
@@ -80,9 +84,6 @@ fn skipped_header(bytes: &[u8]) -> Option<(String, Option<Box<str>>)> {
 // type. Use this only to rule out a duplicate of an already indexed base.
 // Never take a declaration or method from the damaged file.
 fn skipped_type(root: Node<'_>, src: &str) -> Option<Box<str>> {
-    if root.has_error() || src.contains("\\u") {
-        return None;
-    }
     let bad = char::REPLACEMENT_CHARACTER;
     let damaged =
         root.descendant_for_byte_range(src.find(bad)?, src.rfind(bad)? + bad.len_utf8())?;
@@ -90,6 +91,13 @@ fn skipped_type(root: Node<'_>, src: &str) -> Option<Box<str>> {
         damaged.kind(),
         "line_comment" | "block_comment" | "string_fragment"
     ) {
+        return None;
+    }
+    single_type(root, src).map(Into::into)
+}
+
+fn single_type<'s>(root: Node<'_>, src: &'s str) -> Option<&'s str> {
+    if root.has_error() || src.contains("\\u") {
         return None;
     }
     let decl = unique(root.named_children(&mut root.walk()).filter(|n| {
@@ -106,7 +114,7 @@ fn skipped_type(root: Node<'_>, src: &str) -> Option<Box<str>> {
         return None;
     }
     let name = path_text(decl.child_by_field_name("name")?, src)?;
-    name.is_ascii().then(|| name.into())
+    name.is_ascii().then_some(name)
 }
 
 pub(super) fn package_name<'s>(package: Node<'_>, src: &'s str) -> Option<Cow<'s, str>> {
@@ -145,15 +153,50 @@ pub(super) fn package_path<'s>(mut node: Node<'_>, src: &'s str) -> Option<Cow<'
     Some(Cow::Owned(parts.join(".")))
 }
 
-enum Escapes {
+enum UncertainSource {
+    OnlyType(Name),
     AfterPackage,
     UnknownPackage,
+}
+
+// Java ignores format characters and certain controls in identifiers
+// (Character.isIdentifierIgnorable). Search the source since the parser
+// can split a name or miss a declaration altogether. A bare CR also ends
+// a Java line comment, while the grammar consumes through the next LF.
+fn ambiguous_character(root: Node<'_>, src: &str) -> Option<usize> {
+    static CHARS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\r|[\p{Cf}\x00-\x08\x0e-\x1b\x7f-\x9f]").unwrap());
+    for m in CHARS.find_iter(src) {
+        let kind = || {
+            root.descendant_for_byte_range(m.start(), m.end())
+                .map(|n| n.kind())
+        };
+        if m.as_str() == "\r" {
+            if src.as_bytes().get(m.end()).is_some_and(|&b| b != b'\n')
+                && kind() == Some("line_comment")
+            {
+                return Some(m.start());
+            }
+        } else if !matches!(
+            kind(),
+            Some(
+                "line_comment"
+                    | "block_comment"
+                    | "character_literal"
+                    | "string_fragment"
+                    | "multiline_string_fragment"
+            )
+        ) {
+            return Some(m.start());
+        }
+    }
+    None
 }
 
 // Java translates Unicode escapes before tokenizing, even inside comments
 // (JLS 3.3). The raw tree is still useful for candidates. Trust an escape
 // inside a literal only when it cannot change the token boundaries.
-fn untranslated_escapes(root: Node<'_>, src: &str) -> Option<Escapes> {
+fn untranslated_escape(root: Node<'_>, src: &str) -> Option<usize> {
     for (start, _) in src.match_indices("\\u") {
         let before = &src[..start];
         // A pair of raw backslashes isn't an escape introducer. We stop
@@ -171,22 +214,39 @@ fn untranslated_escapes(root: Node<'_>, src: &str) -> Option<Escapes> {
         {
             continue;
         }
-        return Some(
-            if package_header(root).is_some_and(|p| p.end_byte() <= start) {
-                Escapes::AfterPackage
-            } else {
-                Escapes::UnknownPackage
-            },
-        );
+        return Some(start);
     }
     None
+}
+
+fn uncertain_source(root: Node<'_>, src: &str, deadline: Instant) -> Option<UncertainSource> {
+    let start = untranslated_escape(root, src)
+        .into_iter()
+        .chain(ambiguous_character(root, src))
+        .min()?;
+    if package_header(root).is_none_or(|p| p.end_byte() > start) {
+        return Some(UncertainSource::UnknownPackage);
+    }
+    // A file with CR line endings needn't hide unrelated types in its
+    // package. Recheck just the top-level name within the original budget.
+    // Never take positions or methods from the translated tree.
+    if src.as_bytes()[start] == b'\r' {
+        let normalized = src.replace('\r', "\n");
+        if let Ok(tree) = Grammar::Java.parse(&normalized, deadline)
+            && let Some(name) = single_type(tree.root_node(), &normalized)
+            && ambiguous_character(tree.root_node(), &normalized).is_none()
+        {
+            return Some(UncertainSource::OnlyType(name.into()));
+        }
+    }
+    Some(UncertainSource::AfterPackage)
 }
 
 // Entries are appended in name-byte order by the normal symbol walk. The
 // body's opening brace identifies a type even inside another namesake.
 #[derive(Default)]
 pub(super) struct Facts {
-    escapes: Option<Escapes>,
+    uncertain_source: Option<UncertainSource>,
     types: Vec<Owner>,
     methods: Vec<Method>,
     bindings: Vec<Binding>,
@@ -383,15 +443,19 @@ fn modifier(node: Node<'_>, kind: &str) -> bool {
 }
 
 impl Facts {
-    pub(super) fn new(root: Node<'_>, src: &str) -> Self {
+    pub(super) fn new(root: Node<'_>, src: &str, deadline: Instant) -> Self {
         Self {
-            escapes: untranslated_escapes(root, src),
+            uncertain_source: uncertain_source(root, src, deadline),
             ..Self::default()
         }
     }
 
     pub(super) fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
+            + match &self.uncertain_source {
+                Some(UncertainSource::OnlyType(name)) => name.len() + 128,
+                _ => 0,
+            }
             // Include space in the per-snapshot package table.
             + self.types.capacity() * size_of::<Owner>() + self.types.len() * 128
             + self.bases.capacity() * size_of::<Bases>()
@@ -670,8 +734,8 @@ impl File {
 
 // Per snapshot, key top-level type declarations by package first. Hundreds
 // of packages can have an Output, and one file can call output.render()
-// thousands of times. None marks a duplicate, even if only one declaration
-// has a method with the right name.
+// thousands of times. None marks a duplicate or a known type whose
+// declarations the raw tree cannot reliably supply.
 type Package = HashMap<Name, Option<(usize, u32)>>;
 
 #[derive(Default)]
@@ -679,22 +743,12 @@ pub(super) struct Types {
     named: HashMap<String, Package>,
     unnamed: HashMap<String, Package>,
     members: HashSet<Name>,
-    // An escape can hide an entire declaration, including its name.
-    escaped_packages: HashSet<String>,
+    // Raw source can hide an entire declaration, including its name.
+    uncertain_packages: HashSet<String>,
 }
 
 impl Types {
     pub(super) fn insert(&mut self, id: usize, path: &str, symbols: &Symbols) {
-        if let Some(escapes) = symbols
-            .java
-            .as_ref()
-            .and_then(|facts| facts.escapes.as_ref())
-        {
-            self.escaped_packages.insert(match escapes {
-                Escapes::AfterPackage => symbols.package.clone(),
-                Escapes::UnknownPackage => "?".into(),
-            });
-        }
         let package = if symbols.package.is_empty() {
             self.unnamed
                 .entry(resolve::directory(path).into())
@@ -702,6 +756,23 @@ impl Types {
         } else {
             self.named.entry(symbols.package.clone()).or_default()
         };
+        match symbols
+            .java
+            .as_ref()
+            .and_then(|facts| facts.uncertain_source.as_ref())
+        {
+            Some(UncertainSource::OnlyType(name)) => {
+                package.insert(name.clone(), None);
+                return;
+            }
+            Some(UncertainSource::AfterPackage) => {
+                self.uncertain_packages.insert(symbols.package.clone());
+            }
+            Some(UncertainSource::UnknownPackage) => {
+                self.uncertain_packages.insert("?".into());
+            }
+            None => {}
+        }
         for (name, defs) in &symbols.definitions {
             for d in defs.iter().filter(|d| d.kind == Kind::Type && !d.local) {
                 if d.owner.is_some() {
@@ -733,8 +804,8 @@ impl Index {
     }
 
     fn java_package_covered(&self, package: &str, indexed_base: Option<&str>) -> bool {
-        let escaped = &self.java_types.escaped_packages;
-        if escaped.contains("?") || escaped.contains(package) {
+        let uncertain = &self.java_types.uncertain_packages;
+        if uncertain.contains("?") || uncertain.contains(package) {
             return false;
         }
         if !self.incomplete {
@@ -762,12 +833,14 @@ impl Index {
                 .is_some_and(|p| p.contains_key(name))
     }
 
-    // A type wildcard can import member types, including inherited ones.
-    // A snapshot with multiple source roots can contain both a package and
-    // a type on the same path.
-    fn java_wildcard_may_name_type(&self, mut path: &str) -> bool {
+    // A package in one source root can be a type in another. Any prefix
+    // that names a type could make the remaining names member types.
+    fn java_path_may_name_type(&self, mut path: &str) -> bool {
+        let unknown = self.java_types.named.get("?");
         while let Some((package, name)) = path.rsplit_once('.') {
-            if self.java_package_may_declare(package, name) {
+            if self.java_package_may_declare(package, name)
+                || unknown.is_some_and(|p| p.contains_key(name))
+            {
                 return true;
             }
             path = package;
@@ -833,6 +906,9 @@ impl Index {
             (ty.public || owner.package == s.package).then_some(Type::Source(file, ty))
         };
         let top_level = |pkg: &str| {
+            if self.java_path_may_name_type(pkg) {
+                return None;
+            }
             if let Some(hit) = self.java_types.named.get(pkg).and_then(|p| p.get(name)) {
                 let (id, byte) = (*hit)?;
                 if !self.java_package_covered(pkg, base.then_some(name)) {
@@ -855,7 +931,7 @@ impl Index {
                     is_static
                         || path != "java.lang"
                             && (!self.java_types.named.contains_key(path)
-                                || self.java_wildcard_may_name_type(path)
+                                || self.java_path_may_name_type(path)
                                 || self.java_package_may_declare(path, first))
                 })
             {
@@ -896,7 +972,7 @@ impl Index {
                 return None;
             }
             let (import, is_static) = unique(facts.imports(&s.imports, "*"))?;
-            if is_static || self.java_wildcard_may_name_type(&import.module) {
+            if is_static {
                 return None;
             }
             top_level(&import.module)
@@ -938,7 +1014,7 @@ impl Index {
             return None;
         }
         let facts = from.symbols.java.as_ref()?;
-        if facts.escapes.is_some() {
+        if facts.uncertain_source.is_some() {
             return None;
         }
         let calls = &facts.calls;

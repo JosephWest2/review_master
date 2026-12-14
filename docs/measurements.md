@@ -526,6 +526,28 @@ synchronous writes while preserving expiry and the order of feedback.
 [Issue #47](https://github.com/JosephWest2/review_master/issues/47)
 has the timing distributions and controls.
 
+### Declared Java receiver types
+
+Before and after tightening the checks for switch groups, package paths
+and ambiguous source, the reader found the same 9,402 method links in
+Spring Framework `v3.0.0.RELEASE`. This excludes declarations linking to
+themselves. We checked the owners of all 43 in
+`DispatcherServlet` and 64 in `DispatcherPortlet` against the saved source.
+The ready snapshot responses stayed at 327,542 and 415,555 bytes respectively.
+
+Across 20 alternating pairs of fresh release processes on Linux with a
+warm filesystem cache, median index time went from 835 to 853 ms for
+5,173 files. The estimated index grew from 192.21 to 192.27 MiB. With
+100 resolutions per file per process, the median p95 went from 0.292 to
+0.293 ms for the servlet and 0.385 to 0.516 ms for the portlet. Across
+19 synthetic 5,000-line Java files, the largest median p95 in four runs
+was 4.36 ms, within the 20 ms budget. These times exclude encoding.
+
+In both Chrome and the packaged desktop app, all 538 hovers per reader
+showed the expected underline and 408 showed a signature by the next
+animation frame. None sent a request. The signatures were still available
+after the daemon released the index on a snapshot and a comparison.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.
@@ -782,6 +804,7 @@ column includes implicit parameters for which no jump was appropriate.
 | C++ attributes, templates and nested callbacks | 98 | 98 | 0 | 0 | 0 |
 | C++ braced initializers and lambdas inside callback declarations | 489 | 489 | 0 | 0 | 0 |
 | C++ callback typedefs inside lambdas in other declarations | 446 | 446 | 0 | 0 | 0 |
+| Java switch groups, type and package paths, ignorable characters and line endings | 42 | 19 | 0 | 23 | 0 |
 
 For the first and third rows, 20 of 68 and 24 of 60 lists omitted the
 expected replacement. A computed key can hide which property changed.
@@ -977,5 +1000,11 @@ In 446 checks, the earlier build had 98 wrong jumps and 176 missing results.
 Tracking the inner and outer declarations separately gave 446 correct jumps.
 I also checked peek, follow, Back and references with no comparison and on
 each side of unified and split comparisons. All 20 cases passed, up from ten.
+
+Of the 42 Java calls, 28 previously opened the wrong method. Nine now
+reach the type visible in a later switch group. The other 19 keep the
+same ranked candidates as before the viewer used declared receiver types.
+A list can still omit an overload hidden by the parser. Chrome and the
+packaged desktop app agreed on all 42 hovers and destinations.
 
 These sets overlap and are regression checks.

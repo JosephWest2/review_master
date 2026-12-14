@@ -619,6 +619,8 @@ impl<'t, 's> Site<'_, 't, 's> {
                 break;
             }
             // Python suites do not create a scope, including at module level.
+            // A Java local type ends with its switch statement group. An
+            // ordinary variable can still be used under a later label.
             if g != Grammar::Python
                 && !scoped
                 && (matches!(
@@ -635,11 +637,14 @@ impl<'t, 's> Site<'_, 't, 's> {
                         | "namespace_definition"
                         | "switch_body"
                         | "switch_block"
-                ) || g == Grammar::Cpp
-                    && matches!(
-                        block,
-                        "switch_statement" | "while_statement" | "for_range_loop"
-                    ))
+                ) || g == Grammar::Java
+                    && kind == Type
+                    && block == "switch_block_statement_group"
+                    || g == Grammar::Cpp
+                        && matches!(
+                            block,
+                            "switch_statement" | "while_statement" | "for_range_loop"
+                        ))
             {
                 scoped = true;
                 scope = range(e.node);

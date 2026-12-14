@@ -875,6 +875,11 @@ fn a_skipped_file_can_rule_out_a_duplicate_of_an_indexed_base() {
         &[b"package lib; class Other {} // \xe9 \\u000a class Base {}"],
         false,
     );
+    check(
+        &[b"package lib; class Other {} // \xe9\rclass Base {}"],
+        false,
+    );
+    check(&[b"package l\xe2\x80\x8cib; class Base {} // \xe9"], false);
     check(&[unrelated, b"package lib; class Base {} // \xe9"], false);
     check(&[b"package lib; class Base {} // \xe9", unrelated], false);
     check(
@@ -1149,6 +1154,188 @@ fn ordinary_literal_escapes_and_unrelated_packages_do_not_hide_declarations() {
         &index(source, &[TYPES[0], other]),
         source,
         "v.render",
+        "api/View.java",
+        4,
+    );
+}
+
+#[test]
+fn a_switch_group_limits_local_types_but_not_ordinary_variables() {
+    let source = "package test; import app.View;
+        class Use { void show(int n) {
+            switch (n) {
+                case 1:
+                    class View { void render() {} }
+                    View first = new View();
+                    first.render(/* here */);
+                default:
+                    first = null;
+                    first.render(/* later */);
+                    View next = new View();
+                    next.render();
+                    var local = new View();
+                    local.render();
+                    new View().render();
+            }
+        } }";
+    let idx = index(source, TYPES);
+    for site in ["first.render(/* here", "first.render(/* later"] {
+        jump(&idx, source, site, CALLER, 5);
+    }
+    for site in ["next.render", "local.render", "new View().render"] {
+        jump(&idx, source, site, "app/View.java", 2);
+    }
+
+    let source = "class View { int value() { return 0; } }
+        class Use { int show(int n) {
+            return switch (n) {
+                case 1:
+                    interface View { int value(); }
+                    View one = () -> 1;
+                    yield one.value();
+                default:
+                    yield new View().value();
+            };
+        } }";
+    let idx = index(source, &[]);
+    jump(&idx, source, "one.value", CALLER, 5);
+    jump(&idx, source, "new View().value", CALLER, 1);
+}
+
+#[test]
+fn a_type_can_own_an_intermediate_part_of_a_package_path() {
+    // Separate modules can use the same name for a type and a package.
+    let view = (
+        "other/View.java",
+        "package lib.Widgets.Pages; public class View { public void render() {} }",
+    );
+    let widgets = "package lib; public class Widgets {
+        public static class Pages { public static class View { public void render() {} } }
+    }";
+    for (import, ty) in [
+        ("import lib.Widgets.Pages.View;", "View"),
+        ("import lib.Widgets.Pages.*;", "View"),
+        ("", "lib.Widgets.Pages.View"),
+    ] {
+        let source = format!(
+            "package app; {import} class Use {{
+                void run({ty} v) {{
+                    v.render();
+                    var local = new {ty}();
+                    local.render();
+                    new {ty}().render();
+                }}
+            }}"
+        );
+        let clear = index(&source, &[view]);
+        let conflict = index(&source, &[view, ("lib/Widgets.java", widgets)]);
+        let unknown = index(
+            &source,
+            &[
+                view,
+                (
+                    "Widgets.java",
+                    "package lib; package bad; public class Widgets {}",
+                ),
+            ],
+        );
+        let mut partial = index(&source, &[view]);
+        let mut skipped = SkippedJava::default();
+        skipped.record(
+            Grammar::Java,
+            Some(b"package lib; public class Widgets {} // \xe9"),
+        );
+        partial.incomplete = true;
+        partial.set_skipped_java(skipped);
+        for site in ["v.render", "local.render", &format!("new {ty}().render")] {
+            jump(&clear, &source, site, view.0, 1);
+            list(&conflict, &source, site);
+            list(&unknown, &source, site);
+            list(&partial, &source, site);
+        }
+    }
+}
+
+#[test]
+fn java_ignorable_characters_can_hide_declarations() {
+    let caller = "package test; import api.*; class Use { void show(View v) { v.render(); } }";
+    for ch in [
+        '\u{200c}',
+        '\u{200d}',
+        '\u{ad}',
+        '\u{e0001}',
+        '\u{7f}',
+        '\u{8}',
+        '\u{9f}',
+    ] {
+        let sibling = format!("package test; class Vi{ch}ew {{ void render() {{}} }}");
+        list(
+            &index(caller, &[TYPES[0], ("Sibling.java", &sibling)]),
+            caller,
+            "v.render",
+        );
+    }
+    let source = "class A { void render() {} }
+        class B { void render() {} }
+        class Use {
+            A view;
+            void show(B vi\u{200c}ew) { view.render(); }
+        }";
+    list(&index(source, &[]), source, "view.render");
+
+    let caller = "package test; import api.View;
+        class Use { void show(View v) { v.render(\"hello\"); } }";
+    let owner = "package api; public class View {
+        public void render(int n) {}
+        public void ren\u{200d}der(String s) {}
+    }";
+    list(&index(caller, &[("View.java", owner)]), caller, "v.render");
+}
+
+#[test]
+fn a_bare_carriage_return_can_end_a_java_line_comment_early() {
+    let caller = "package test; import api.*; class Use { void show(View v) { v.render(); } }";
+    for sibling in [
+        "package test; // note\rclass View { void render() {} }",
+        "package test; // note\rclass Vi\u{200c}ew { void render() {} }",
+        "package test; class Other {} // note\rclass View { void render() {} }",
+    ] {
+        list(
+            &index(caller, &[TYPES[0], ("Sibling.java", sibling)]),
+            caller,
+            "v.render",
+        );
+    }
+    let caller = "package test; import api.View;
+        class Use { void show(View v) { v.render(\"hello\"); } }";
+    let owner = "package api; public class View {
+        public void render(int n) {}
+        // note\rpublic void render(String s) {}
+    }";
+    list(&index(caller, &[("View.java", owner)]), caller, "v.render");
+}
+
+#[test]
+fn harmless_characters_and_unrelated_packages_keep_method_cards() {
+    let source = "package test; import api.View; // a\u{200c}b\r\n\
+        class Use {
+            String text = \"a\u{200d}b\";
+            /* a\rb */
+            void show(View café) { café.render(); }
+        }";
+    let unrelated = [
+        TYPES[0],
+        ("Other.java", "package other; class Vi\u{200c}ew {}"),
+        ("Extra.java", "package extra; // note\rclass View {}"),
+        (
+            "Page.java",
+            "package api;\rpublic class Page {\r// note\rvoid render() {}\r}",
+        ),
+    ];
+    jump(
+        &index(source, &unrelated),
+        source,
+        "café.render",
         "api/View.java",
         4,
     );

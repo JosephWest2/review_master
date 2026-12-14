@@ -555,9 +555,12 @@ across files (C#'s partial types), a definition that exists under more than one 
 
 In Java and C++, a catch parameter belongs to its own handler. A Java resource
 declared in a `try` header is visible to later resources and the try body. Its
-scope ends before any `catch` or `finally` clause. Java locals declared directly
-under a switch label end with the switch block. A case pattern instead binds
-in its guard and its own arm. A Java lambda parameter belongs to that lambda,
+scope ends before any `catch` or `finally` clause. A Java variable declared
+directly under a switch label stays in scope through the rest of the switch
+block. A local class or interface ends with its own statement group, even
+when control falls through. A variable used under a later label keeps the
+type it had at its declaration. A case pattern binds in its guard and its
+own arm. A Java lambda parameter belongs to that lambda,
 with or without parentheses. A local declared in a Java instance or static
 initializer belongs to that block.
 
@@ -608,13 +611,28 @@ or from another type. Static wildcards, missing sources and unrecognized
 wildcard targets keep the call on the list. The same check applies to a
 constructor and to the name of a base class.
 
+The viewer checks each part of a package path in a qualified name or
+import. One module might declare a class `lib.Widgets` with a member
+`View` while another declares a package `lib.Widgets` with a top-level
+`View`. Both `import lib.Widgets.View` and a fully qualified use keep
+candidates when the saved code leaves that distinction open. A skipped
+source in `lib` can also leave the owner uncertain.
+
 Java translates Unicode escapes before reading comments and identifiers.
-An escape can hide a type or an overload even in a comment. Where the
-raw syntax can miss a declaration, the viewer keeps candidates for calls
-in that file and for lookups that need its package to be complete. If
-the escape could change the package itself, any package may be affected.
-Ordinary escapes inside string and character literals that leave their
-boundaries intact still allow navigation.
+An escape can hide a type or an overload even in a comment. Java also
+ignores certain control and format characters when comparing identifiers.
+For example, a zero-width joiner in a parameter name can hide a field
+with the same visible spelling. Where the raw syntax can miss a declaration,
+the viewer keeps candidates for calls in that file and for lookups that
+need its package to be complete. If the package itself is uncertain, any
+package may be affected. Ordinary escapes inside string and character
+literals that leave their boundaries intact still allow navigation.
+
+A carriage return alone ends a Java `//` comment. If the parser reads
+past it, the viewer keeps the original candidates. A second parse with
+normalized line endings can rule out a conflict with other types in the
+package when the file declares a single top-level type. Only the original
+source supplies locations. Ordinary CRLF line endings work as usual.
 
 A member type declared in an anonymous class or an enum constant’s body
 stays inside that body. A method must belong to the exact declaration,
