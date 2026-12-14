@@ -1657,6 +1657,13 @@ fn settings_file_empty_reset_and_in_place_edit() {
 #[test]
 fn settings_guidance_matches_discovery_and_live_guidelines() {
     let h = Home::repo();
+    let defaults = h.rvw(&["guidance", "show"]);
+    assert!(
+        defaults["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("go_ahead")
+    );
     let repo = h.root.path().join("repo");
     h.project(
         r#"
@@ -1701,6 +1708,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     assert_eq!(descriptions["submit_review"], "New description");
     let help = success(h.agent().args(["submit", "--help"]).output().unwrap());
     assert!(help.contains("New description") && !help.contains("project advice"));
+    assert!(help.contains("New instructions") && !help.contains("go_ahead"));
     let g = agent.call("get_guidelines", json!({"repo":repo}));
     assert_eq!(shown["guidelines"], g);
     assert_eq!(g["guidance"], "New guidelines\nSecond line");

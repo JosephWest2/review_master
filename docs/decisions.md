@@ -195,10 +195,9 @@ blocking review still waiting. A review that offered no go-ahead cannot stand in
 and once it is answered it does not stop one: a review that only asked whether to carry on is an
 example. An answer to an earlier revision does not count.
 
-The flag is read by the gate and by nothing else. The agent that submitted a review wrote its
-options and knows what each one means, so it needs no flag to understand your answer. The gate is
-a separate program that knows nothing about the labels, which is the only reason an option says
-whether it is a go-ahead.
+The gate reads the saved `go_ahead` flag. The reader uses the same flag to highlight those
+choices and to apply required reading. The submitting agent decides how to label each option.
+
 Anything added, amended or rebased after approval fails too, unless the result has the same tree. Comparing trees and
 not commit ids means a rebase or squash that changes nothing passes. A response still inside its
 undo window does not count. A review of uncommitted work approves the snapshot's tree, so the commit
@@ -766,6 +765,8 @@ where you have something to say and then answer the whole, not to put a yes or n
 
 - **The submission sets the options.** The agent that submits a review says what answers it
   offers. An option is an id, a label and an optional line saying what the agent will do with it.
+  The reader shows the label as written. Advice on wording belongs in the configurable
+  [agent instructions](configuration.md#what-agents-are-told-is-configuration-too).
 - **A response is the option chosen, plus a note.** Comments carry the detail.
 - **Nothing is fixed as accept or reject.** They are one set of options. No part of the core is
   built around them.

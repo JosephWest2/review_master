@@ -1,7 +1,7 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
 use serde_json::{Value, json};
 
-pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. Only a go-ahead covers landing that exact revision. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
+pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. The reader sees your answer labels, so make clear which choices let this exact revision land (go_ahead). Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
 pub fn rubric() -> Value {
     json!({"guidance":"Choose the places and reading order that help the reader understand the work. Notes can explain why each place matters."})

@@ -171,14 +171,19 @@ Count all three.`,
   }
   const after = await find(".summary").getByText("Count all three.").boundingBox();
   assert.ok(after.y >= bounds.at(-1).bottom);
-  for (const selector of [".summary .option", ".answers button"]) {
-    const choices = await find(selector).allTextContents();
-    assert.match(choices[0], /Request changes.*Allows gate/);
-    assert.match(choices[1], /Publish.*No go-ahead/);
-  }
+  // The labels come from the submission, even when the flags are unexpected.
+  const labels = submission.options.map((option) => option.label);
+  assert.deepEqual(await find(".summary .option").allTextContents(), labels);
+  assert.deepEqual(await find(".answers button").allTextContents(), labels);
   await press("Escape");
   await find(".answers button").first().click();
   assert.equal(await button("Send response").isDisabled(), true);
+  assert.deepEqual(
+    await find("dialog .option").allTextContents(),
+    labels.map((label, index) => `${index + 1}${label}`),
+  );
+  await find("dialog .option").last().click();
+  assert.equal(await button("Send response").isEnabled(), true);
   await press("Escape");
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
@@ -396,6 +401,7 @@ Count all three.`,
   assert.equal(await note.evaluate((el) => el === document.activeElement), true);
   assert.equal(await code.evaluate((el) => el.scrollTop), before);
   await button("Send response").click();
+  assert.equal(await find(".top .hold .cut").textContent(), "Request changes · r1");
   await find(".top .hold button").click();
   await find(".answers button").first().waitFor();
   assert.equal(read().status, "pending");
@@ -427,16 +433,23 @@ Count all three.`,
   await press("1");
   await note.fill("Ready.");
   await button("Send response").click();
-  await find(".top .response").waitFor();
+  assert.equal(await find(".top .response").textContent(), "Request changes · r1");
   assert.equal(read().response.note, "Ready.");
   assert.equal(read().response.option.go_ahead, true);
+  await button("Summary").click();
+  const response = find(".summary h3").filter({ hasText: "Your response" });
+  assert.equal(await response.textContent(), "Your response · Request changes");
+  await press("Escape");
   await setting.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
     .filter({ hasText: /browser:.*review.undo_ms/ })
     .waitFor();
   await button("Launcher").click();
   await find(".resolved").click();
-  await find(".entry button").first().click();
+  const reviewed = find(".entry").filter({ hasText: "Autumn harvest" });
+  const historyAnswer = reviewed.locator("small").filter({ hasText: "responded" });
+  assert.equal(await historyAnswer.textContent(), "responded Request changes");
+  await reviewed.getByRole("button").first().click();
   await find(".top .response").waitFor();
   unlinkSync(join(repo, "extra"));
   const revision = commit();

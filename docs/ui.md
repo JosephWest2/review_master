@@ -216,14 +216,15 @@ Choose an earlier revision to inspect it. The missing item has its own checkbox 
 
 ## Responding
 
-The header shows the answers this review offers, as buttons. The submitting agent chose them, so
-one review may offer only *Seen*, another *Approve* and *Reject*, another three alternatives. Each
-can carry a line saying what the agent will do if you choose it.
+The header shows each answer as a button with the label supplied for this review.
+One review may offer only *Seen*, another *Approve* and *Reject*, another three alternatives.
+The summary, response dialog, undo notice and history use those same labels.
 
-`r` opens them from the keyboard: a number picks an option, and there is a field for a note.
-The option's gate indicator always comes from its saved go-ahead flag. By default
-you can answer at any time. With required reading, a go-ahead waits for a check on every
-listed item, including missing ones. Other answers remain available. See [review-model.md](review-model.md#responding).
+`r` opens the choices from the keyboard. A number picks an option, and there is a field
+for a note. Each option can include a description of what the agent will do next.
+The reader highlights go-aheads. By default you can answer at any time. With required
+reading, a go-ahead waits for a check on every listed item, including missing ones.
+Other answers remain available. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 

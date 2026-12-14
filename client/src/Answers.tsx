@@ -10,13 +10,6 @@ import {
 import { Markdown } from "./Markdown";
 import { Overlay } from "./Overlay";
 
-export function Gate(props: { option: Choice }) {
-  return (
-    <span class="gate" classList={{ allowed: props.option.go_ahead }}>
-      {props.option.go_ahead ? "Allows gate" : "No go-ahead"}
-    </span>
-  );
-}
 export function required(view: View) {
   return (
     view.revision.rules.policy?.require_read &&
@@ -38,7 +31,6 @@ export function AnswerButtons(props: {
           onClick={() => props.choose(option)}
         >
           <bdi class="cut">{option.label}</bdi>
-          <Gate option={option} />
         </button>
       )}
     </For>
@@ -56,8 +48,7 @@ export function Hold(props: { entry: Entry; undo: () => void }) {
         <Show when={held()}>
           {(h) => (
             <>
-              {h().response.option.label} <Gate option={h().response.option} />{" "}
-              · r{h().response.revision}
+              {h().response.option.label} · r{h().response.revision}
             </>
           )}
         </Show>
@@ -165,7 +156,6 @@ export function Respond(props: {
                   <Markdown text={option.detail ?? ""} />
                 </Show>
               </span>
-              <Gate option={option} />
             </button>
           )}
         </For>
@@ -217,17 +207,13 @@ export function Summary(props: { view: View; close: () => void }) {
                 <bdi>{option.label}</bdi>
                 <Markdown text={option.detail ?? ""} />
               </span>
-              <Gate option={option} />
             </div>
           )}
         </For>
         <Show when={props.view.response}>
           {(answer) => (
             <>
-              <h3>
-                Your response · {answer().option.label}{" "}
-                <Gate option={answer().option} />
-              </h3>
+              <h3>Your response · {answer().option.label}</h3>
               <Markdown text={answer().note ?? ""} />
             </>
           )}

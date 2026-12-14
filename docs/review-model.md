@@ -297,11 +297,6 @@ review's state, and is not woken by them.
 
 ## Responding
 
-**For the owner screen in #8 (proposed).** The submitting agent supplies the options
-and decides which carry `go_ahead`, directly or by selecting a default set. Show which
-choices allow the gate before the owner answers. Use the flag on each option even if
-the label suggests something else.
-
 **The submission sets the options.** A review ends with a small set of answers to choose from. The
 agent that submits it says what they are, because it knows what it is asking and what it will do
 with each answer.
@@ -313,9 +308,10 @@ with each answer.
 | "I built it two ways. Which do you want?" | *Keep the first*, *Keep the second*, *Neither* |
 | "This is the approach, before I go further." | *Go on*, *Rethink* |
 
-An option has an id, a label, and optionally a line saying what the agent will do if you choose
-it. Nothing else is fixed. Accept and reject are one set of options among many, and nothing in the
-core is built around them.
+An option has an id, a label, an optional description and a `go_ahead` flag. The reader
+shows the label as supplied. The agent or the configured option set chooses the wording
+and the flag independently. Required reading and `rvw gate` use the flag. Delivering any
+answer to the latest revision moves a pending review to `responded`.
 
 **You respond by choosing an option**, with a note if you want one. Your comments carry the detail.
 You might leave a comment on one file saying you dislike how it is set up, one on another saying
