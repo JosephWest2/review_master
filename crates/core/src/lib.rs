@@ -7,6 +7,7 @@ mod browsers;
 pub use browsers::*;
 mod effects;
 mod kind;
+mod legacy;
 mod lists;
 mod model;
 mod owner;
@@ -15,6 +16,7 @@ mod threads;
 mod wait;
 
 pub use kind::*;
+pub use legacy::normalize_saved_option_set;
 pub use model::*;
 pub use wait::*;
 
@@ -101,7 +103,7 @@ pub enum Missing {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Precondition {
-    #[error("Read all items before giving the go-ahead")]
+    #[error("Read all listed items before answering")]
     ReadAllItems,
 }
 
@@ -386,6 +388,7 @@ fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value
     )?;
     let rows = query.query_map(params![after, notices], |row| {
         let mut data: Value = row.get(3)?;
+        legacy::settings(&mut data);
         data["id"] = json!(row.get::<_, Id>(0)?);
         data["by"] = json!(row.get::<_, String>(1)?);
         data["at"] = json!(row.get::<_, Time>(2)?);
@@ -630,7 +633,9 @@ impl Store {
             }
             result => result?,
         };
-        Ok(saved.unwrap_or_default())
+        let mut saved = saved.unwrap_or_default();
+        normalize_saved_option_set(key, &mut saved);
+        Ok(saved)
     }
 
     pub async fn settings_events(&self, after: Id, wait: Duration) -> Result<Vec<Value>> {
@@ -790,6 +795,7 @@ impl Call {
             return Err(Error::Removed);
         }
         if original != self.input {
+            legacy::submission(self.tool, &mut original);
             // Old calls used "priority" in the serialized request. Normalize
             // only the list, never an opaque kind payload or item target.
             let items = match self.tool {

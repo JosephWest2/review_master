@@ -674,16 +674,24 @@ impl Store {
         .await
     }
 
-    /// Only latest revisions participate. A closed answer stands.
-    pub async fn gate(&self, scope: String, identity: String) -> Result<bool> {
+    /// Match the hook's exact answer. Every pending blocker on this tree
+    /// still participates, even if it belongs to a different review.
+    pub async fn gate(
+        &self,
+        scope: String,
+        identity: String,
+        review: Id,
+        revision: u32,
+        option: String,
+    ) -> Result<bool> {
         self.run(move |db| {
             Ok(db.sql.query_row(
-                "SELECT coalesce(max(json_extract(a.answer,'$.option.go_ahead')),0)
+                "SELECT coalesce(max(r.id=? AND v.number=? AND json_extract(a.answer,'$.option.id')=?),0)
                 AND NOT coalesce(max(r.blocking AND r.ended IS NULL AND a.answer IS NULL),0)
              FROM revisions v JOIN reviews r ON r.id=v.review AND r.latest=v.number
              LEFT JOIN responses a ON a.review=r.id AND a.revision=r.latest AND a.state='delivered'
              WHERE r.scope=? AND v.identity=? AND r.ended IS NOT 'withdrawn'",
-                params![scope, identity],
+                params![review, revision, option, scope, identity],
                 |r| r.get(0),
             )?)
         })
@@ -1210,7 +1218,7 @@ impl Db {
             params![id, n],
             |r| r.get(0),
         )?;
-        if require_read && choice.go_ahead && self.checks(id, n)?.len() != revision.items.len() {
+        if require_read && self.checks(id, n)?.len() != revision.items.len() {
             return Err(Error::Precondition(Precondition::ReadAllItems));
         }
         Ok(Response {
@@ -1249,7 +1257,9 @@ impl Db {
         self.record_answer(id, "human", answer)
     }
 
-    fn record_answer(&self, id: Id, actor: &str, answer: Value) -> Result<()> {
+    fn record_answer(&self, id: Id, actor: &str, mut answer: Value) -> Result<()> {
+        // An answer may already have been held when the reader was upgraded.
+        crate::legacy::answer(&mut answer);
         self.sql.execute(
             "UPDATE reviews SET updated=? WHERE id=? AND latest=?",
             params![self.now, id, answer["revision"]],

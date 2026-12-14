@@ -360,7 +360,14 @@ async fn agent(
     let Some(op) = operations::OPERATIONS.iter().find(|op| op.name == name) else {
         return failure(StatusCode::NOT_FOUND, "missing", "Unknown agent operation");
     };
-    let input = match parse(&api, &body, op.action == operations::Action::Decide) {
+    let input = match parse(
+        &api,
+        &body,
+        matches!(
+            op.action,
+            operations::Action::Decide | operations::Action::Gate
+        ),
+    ) {
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };

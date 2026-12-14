@@ -67,7 +67,6 @@ export interface Choice {
   id: string;
   label: string;
   detail?: string;
-  go_ahead: boolean;
 }
 export interface Answer {
   revision: number;

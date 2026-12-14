@@ -108,12 +108,21 @@ impl Home {
         );
         parse(result.split_once("\r\n\r\n").unwrap().1)
     }
-    fn gate(&self, expected: bool) {
+    fn gate(&self, review: &str, revision: u32, option: &str, expected: bool) {
         let out = self
             .agent()
             .env_remove("RVW_SESSION")
             .current_dir(self.root.path().join("repo/sub"))
-            .args(["gate", "HEAD"])
+            .args([
+                "gate",
+                "HEAD",
+                "--review",
+                review,
+                "--revision",
+                &revision.to_string(),
+                "--option",
+                option,
+            ])
             .output()
             .unwrap();
         assert_eq!(
@@ -248,8 +257,8 @@ fn run(stdio: bool) {
     let repo = if stdio { sub.to_str().unwrap() } else { "sub" };
     let guidelines = agent.call("get_guidelines", json!({"repo":repo}));
     assert_eq!(
-        guidelines["option_sets"]["approve_or_reject"][0]["go_ahead"],
-        true
+        guidelines["option_sets"]["approve_or_reject"][0],
+        json!({"id":"approve","label":"Approve"})
     );
     let items = json!([{"path":"f","priority":"high","lines":[[1,1]],"note":"read this"}]);
     let submit = json!({"repo":repo,"base":"HEAD~1","head":"HEAD","mode":"blocking","title":"rvwb_","summary":"rvwt_","items":items,"key":"first"});
@@ -289,7 +298,7 @@ fn run(stdio: bool) {
         json!({"review_id":id,"revision":1,"items":[{"path":"f","priority":"low"}]}),
     );
     assert_eq!(added["items"][0]["added_by"]["session"], "author");
-    home.gate(false);
+    home.gate(id.as_str().unwrap(), 1, "approve", false);
     agent.start("wait_for_feedback", json!({"reviews":[id]}));
     let thread=home.owner("comment",json!({"review_id":id,"revision":1,"body":"Fix rvwt_ and rvwb_","anchor":{"path":"f","lines":[1,1]}}));
     let feedback = agent.finish();
@@ -335,7 +344,7 @@ fn run(stdio: bool) {
         "respond",
         json!({"review_id":id,"revision":2,"option":"approve"}),
     );
-    home.gate(false);
+    home.gate(id.as_str().unwrap(), 2, "approve", false);
     fs::create_dir_all(home.root.path().join("repo/crates")).unwrap();
     fs::write(home.root.path().join("repo/crates/rvwt_parser.rs"), "").unwrap();
     let list = agent.call(
@@ -368,8 +377,11 @@ fn run(stdio: bool) {
         "wait_for_feedback",
         json!({"reviews":[id],"until":"response","cursor":response["cursor"]}),
     );
-    assert_eq!(approval["events"][0]["option"]["go_ahead"], true);
-    home.gate(true);
+    assert_eq!(
+        approval["events"][0]["option"],
+        json!({"id":"approve","label":"Approve"})
+    );
+    home.gate(id.as_str().unwrap(), 2, "approve", true);
     let status = agent.call("get_review", json!({"review_id":id}));
     assert_eq!(status["review"]["status"], "responded");
     assert_eq!(status["review"]["title"], "Amended");
@@ -398,11 +410,11 @@ fn run(stdio: bool) {
     assert_eq!(audit["ended"], "revoked");
     assert_eq!(audit["responses"], json!([{"review_id":id,"revision":1}]));
     let other = agent.call("submit_review", json!({"repo":repo,"head":"HEAD"}));
-    home.gate(false);
+    home.gate(id.as_str().unwrap(), 2, "approve", false);
     agent.call("withdraw_review", json!({"review_id":other["review_id"]}));
-    home.gate(true);
+    home.gate(id.as_str().unwrap(), 2, "approve", true);
     home.change("unreviewed");
-    home.gate(false);
+    home.gate(id.as_str().unwrap(), 2, "approve", false);
 }
 
 #[test]
@@ -451,9 +463,9 @@ fn decision_rejects_conflicting_cli_targets() {
         assert_eq!(status["review"]["status"], "pending");
         assert!(status["review"]["response"].is_null());
     }
-    home.gate(false);
+    home.gate(&first, 1, "approve", false);
     success(decide(&[&first, "--review", &first]));
-    home.gate(true);
+    home.gate(&first, 1, "approve", true);
 }
 
 #[test]
@@ -803,7 +815,16 @@ fn decision_rejects_duplicate_json_fields_before_recording_or_replay() {
     let gates = || {
         ["HEAD", "HEAD~1"].map(|head| {
             home.agent()
-                .args(["gate", head])
+                .args([
+                    "gate",
+                    head,
+                    "--review",
+                    &second,
+                    "--revision",
+                    "1",
+                    "--option",
+                    "approve",
+                ])
                 .output()
                 .unwrap()
                 .status
@@ -853,12 +874,12 @@ fn decision_rejects_signed_review_ids_over_cli_and_mcp() {
     let status = agent.call("get_review", json!({"review_id":id}));
     assert_eq!(status["review"]["status"], "pending");
     assert!(status["review"]["response"].is_null());
-    home.gate(false);
+    home.gate(id, 1, "approve", false);
     agent.call(
         "record_review_decision",
         json!({"review_id":id,"revision":1,"option":"approve","close":true}),
     );
-    home.gate(true);
+    home.gate(id, 1, "approve", true);
 }
 
 #[test]
@@ -872,13 +893,14 @@ fn agent_records_the_readers_decision_through_cli_and_mcp() {
             mcp: stdio.then(|| Mcp::new(&home)),
             pending: None,
         };
-        let offered = json!({"id":"land","label":"Ship this version","go_ahead":true});
+        let offered =
+            json!({"id":"land","label":"Ship this version","detail":"Publish this snapshot."});
         let first = agent.call(
             "submit_review",
             json!({"repo":repo,"head":"HEAD","options":[offered]}),
         );
         let id = first["review_id"].as_str().unwrap();
-        home.gate(false);
+        home.gate(id, 1, "land", false);
         let args = json!({"review_id":id,"revision":1,"option":"land","note":"Looks good.","close":true,"key":"finish"});
         let result = if stdio {
             agent.call("record_review_decision", args.clone())
@@ -913,7 +935,7 @@ fn agent_records_the_readers_decision_through_cli_and_mcp() {
             agent.call("get_review", json!({"review_id":id}))["review"],
             result["review"]
         );
-        home.gate(true);
+        home.gate(id, 1, "land", true);
         let response = agent.call(
             "wait_for_feedback",
             json!({"reviews":[id],"until":"response"}),
@@ -947,8 +969,9 @@ fn agent_records_the_readers_decision_through_cli_and_mcp() {
             answer["detail"],
             "Adapt the second implementation and send a revision."
         );
-        assert_eq!(answer["go_ahead"], false);
-        home.gate(false);
+        assert_eq!(answer.as_object().unwrap().len(), 3);
+        home.gate(id.as_str().unwrap(), 1, "a", false);
+        home.gate(id.as_str().unwrap(), 1, "b", true);
         home.change("revised implementation");
         agent.call(
             "submit_revision",
@@ -963,8 +986,156 @@ fn agent_records_the_readers_decision_through_cli_and_mcp() {
         );
         assert_eq!(closed["review"]["status"], "closed");
         assert!(closed["review"]["response"].is_null());
-        home.gate(false);
+        home.gate(id.as_str().unwrap(), 2, "b", false);
     }
+}
+
+#[test]
+fn gate_rejects_ambiguous_inputs_instead_of_matching_another_answer() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    h.rvw(&["decide", id, "--revision", "1", "--option", "approve"]);
+    let args = json!({"commit":"HEAD","review_id":id,"revision":1,"option":"approve"});
+    let file = h.root.path().join("gate.json");
+    let gate = |input: &str, extra: &[&str]| {
+        fs::write(&file, input).unwrap();
+        h.agent()
+            .env_remove("RVW_SESSION")
+            .arg("gate")
+            .args(extra)
+            .arg("--input")
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    let input = args.to_string();
+    assert_eq!(
+        gate(&input, &["HEAD", "--review", id]).status.code(),
+        Some(0)
+    );
+    for extra in [
+        &["HEAD~1"][..],
+        &["--commit", "HEAD~1"],
+        &["--review", "rv_99"],
+        &["--revision", "2"],
+        &["--option", "reject"],
+    ] {
+        let out = gate(&input, extra);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Conflicting"));
+    }
+    for (name, value) in [
+        ("review_id", json!("rv_+1")),
+        ("revision", json!(0)),
+        ("option", json!(" ")),
+    ] {
+        let mut invalid = args.clone();
+        invalid[name] = value;
+        assert_eq!(gate(&invalid.to_string(), &[]).status.code(), Some(2));
+    }
+    let object = r#"{"$serde_json::private::RawValue":"1"}"#;
+    let invalid = input.replace(r#""revision":1"#, &format!(r#""revision":{object}"#));
+    assert_eq!(gate(&invalid, &[]).status.code(), Some(2));
+    assert_eq!(gate(&input, &["--revision", object]).status.code(), Some(2));
+    let duplicate = input.replace(
+        r#""option":"approve""#,
+        r#""option":"reject","option":"approve""#,
+    );
+    assert_eq!(gate(&duplicate, &[]).status.code(), Some(2));
+}
+
+#[test]
+fn required_reading_applies_to_arbitrary_answers_but_allows_closure_without_an_answer() {
+    let h = Home::repo();
+    h.project("review.require_read=true");
+    for (mode, option) in [("non_blocking", "seen"), ("blocking", "reject")] {
+        let receipt = h.rvw(&[
+            "submit",
+            "--head",
+            "HEAD",
+            "--mode",
+            mode,
+            "--items",
+            r#"[{"id":"one","path":"f"}]"#,
+        ]);
+        let id = receipt["review_id"].as_str().unwrap();
+        let refusal = h.refused(&[
+            "decide",
+            id,
+            "--revision",
+            "1",
+            "--option",
+            option,
+            "--close",
+        ]);
+        assert_eq!(refusal["code"], "conflict");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .unwrap()
+                .contains("Read all listed items")
+        );
+        assert_eq!(h.rvw(&["status", id])["review"]["status"], "pending");
+        if option == "seen" {
+            let closed = h.rvw(&["decide", id, "--revision", "1", "--close"]);
+            assert_eq!(closed["review"]["status"], "closed");
+            assert!(closed["review"]["response"].is_null());
+        } else {
+            let view = h.owner("get_review", json!({"review_id":id,"revision":1}));
+            let target = &view["revision"]["items"][0]["target"];
+            h.owner(
+                "check_item",
+                json!({"review_id":id,"revision":1,"item":"one","read":true,"target":target}),
+            );
+            let saved = h.rvw(&["decide", id, "--revision", "1", "--option", option]);
+            assert_eq!(saved["review"]["response"]["option"]["id"], option);
+        }
+    }
+}
+
+#[test]
+fn existing_user_and_project_choice_sets_load_without_rewriting_files() {
+    let h = Home::repo();
+    let user = r#"review.undo_ms=1234
+options.sets.route.options=[{id='mine',label='My route',detail='Take the bridge.',go_ahead=false}]
+options.default.non_blocking='route'
+"#;
+    let file = h.config_file();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, user).unwrap();
+    let project = "options.sets.publish.options=[{id='ship',label='Release',go_ahead=true}]\noptions.default.blocking='publish'\n";
+    h.project(project);
+    let reader = h.rvw(&["submit", "--head", "HEAD", "--mode", "non_blocking"]);
+    assert_eq!(
+        reader["options"][0],
+        json!({"id":"mine","label":"My route","detail":"Take the bridge."})
+    );
+    assert_eq!(
+        h.rvw(&["config", "get", "review.undo_ms"])["settings"][0]["value"],
+        1234
+    );
+    let project_review = h.rvw(&["submit", "--head", "HEAD", "--mode", "blocking"]);
+    let id = project_review["review_id"].as_str().unwrap();
+    let result = h.rvw(&["decide", id, "--revision", "1", "--option", "ship"]);
+    let answer = &result["review"]["response"];
+    assert!(answer.get("option").is_none());
+    assert_eq!(answer["repository"]["option"]["label"], "Release");
+    for doc in [
+        h.rvw(&["guidelines"]),
+        h.rvw(&["config", "log"]),
+        h.rvw(&["wait", id, "--response"]),
+        h.owner("get_review", json!({"review_id":id,"revision":1})),
+        project_review,
+        result,
+    ] {
+        assert!(!doc.to_string().contains("go_ahead"));
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), user);
+    assert_eq!(
+        fs::read_to_string(h.root.path().join("repo/.review-master/config.toml")).unwrap(),
+        project
+    );
 }
 
 #[test]
@@ -1349,7 +1520,12 @@ fn hook_and_cli_flags() {
         .args(["gate", "HEAD"])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let message = String::from_utf8_lossy(&out.stderr);
+    for field in ["--review", "--revision", "--option"] {
+        assert!(message.contains(field), "{out:?}");
+    }
+
     let receipt = parse(&success(
         home.agent()
             .args(["submit", "--head", "HEAD", "--base", "null"])
@@ -1876,7 +2052,7 @@ fn idle_http_connections_leave_room_for_commands() {
     success(home.agent().arg("sessions").output().unwrap());
     success(home.agent().arg("list").output().unwrap());
     fs::create_dir(home.root.path().join("repo/sub")).unwrap();
-    home.gate(false);
+    home.gate("rv_1", 1, "approve", false);
     let mut shim = Mcp::new(&home);
     shim.send(
         "tools/call",
@@ -1919,7 +2095,7 @@ fn held_private_waits_leave_room_for_list_and_gate() {
     }
     let start = Instant::now();
     success(home.agent().arg("list").output().unwrap());
-    home.gate(false);
+    home.gate("rv_1", 1, "approve", false);
     assert!(start.elapsed() < Duration::from_secs(5));
     home.owner("comment",json!({"review_id":"rv_1","revision":1,"body":"Update","anchor":{"path":"f","lines":[1,1]}}));
     for mut wait in waits {
@@ -2309,7 +2485,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
         defaults["instructions"]
             .as_str()
             .unwrap()
-            .contains("go_ahead")
+            .contains("optional detail")
     );
     let repo = h.root.path().join("repo");
     h.project(
@@ -2362,7 +2538,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     assert!(decision_help.contains("Record my decision."));
     let help = success(h.agent().args(["submit", "--help"]).output().unwrap());
     assert!(help.contains("New description") && !help.contains("project advice"));
-    assert!(help.contains("New instructions") && !help.contains("go_ahead"));
+    assert!(help.contains("New instructions") && !help.contains("optional detail"));
     let g = agent.call("get_guidelines", json!({"repo":repo}));
     assert_eq!(shown["guidelines"], g);
     assert_eq!(g["guidance"], "New guidelines\nSecond line");
@@ -2395,7 +2571,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
         answer["repository"]["option"],
         result["repository"]["options"][0]
     );
-    assert_eq!(answer["option"], json!({"go_ahead":false}));
+    assert!(answer.get("option").is_none());
     h.rvw(&[
         "config",
         "set",

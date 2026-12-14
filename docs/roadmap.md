@@ -239,8 +239,8 @@ built with the MVP.
 - Repository rubric and policy under `.review-master/`, read from the default branch. The record
   in a review's header of the rules it was submitted under.
 
-**Done when** a change goes from submission through a request for changes to a go-ahead with the agent
-waiting the whole time and no manual relay.
+**Done when** a change goes from submission through a request for changes to an answer on
+the revised code, with the agent waiting the whole time and no manual relay.
 
 ### M5: assistant and voice
 

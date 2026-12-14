@@ -106,8 +106,6 @@ pub struct Choice {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    #[serde(default)]
-    pub go_ahead: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,6 +246,7 @@ pub struct Revision {
     pub summary: String,
     pub notes: String,
     pub payload: Value,
+    #[serde(deserialize_with = "crate::legacy::rules")]
     pub rules: Value,
     pub items: Vec<Item>,
     pub changed: BTreeSet<String>,

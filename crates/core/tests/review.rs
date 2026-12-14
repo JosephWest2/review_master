@@ -33,22 +33,21 @@ impl Kind for Sample {
     }
 
     fn options(&self, _: &str) -> OptionSets {
-        let choice = |id: &str, label: &str, go_ahead| Choice {
+        let choice = |id: &str, label: &str| Choice {
             id: id.into(),
             label: label.into(),
             detail: None,
-            go_ahead,
         };
         OptionSets {
             sets: std::collections::BTreeMap::from([
                 (
                     "approve_or_reject".into(),
                     vec![
-                        choice("approve", "Approve", true),
-                        choice("reject", "Request changes", false),
+                        choice("approve", "Approve"),
+                        choice("reject", "Request changes"),
                     ],
                 ),
-                ("seen".into(), vec![choice("seen", "Seen", false)]),
+                ("seen".into(), vec![choice("seen", "Seen")]),
             ]),
             blocking: "approve_or_reject".into(),
             non_blocking: "seen".into(),
@@ -309,6 +308,12 @@ async fn comment(db: &Store, id: Id) -> Id {
     .await
     .unwrap()
 }
+async fn matches_answer(db: &Store, tree: &str, id: Id, n: u32, option: &str) -> bool {
+    db.gate("example".into(), tree.into(), id, n, option.into())
+        .await
+        .unwrap()
+}
+
 async fn approve(db: &Store, id: Id, n: u32) {
     db.respond(id, n, "approve".into(), None, Value::Null)
         .await
@@ -369,7 +374,7 @@ async fn two_revisions_step_by_step() {
         names(&poll(&db, id, Until::Any).await),
         ["review.submitted", "thread.created"]
     );
-    assert!(!db.gate("example".into(), "first".into()).await.unwrap());
+    assert!(!matches_answer(&db, "first", id, 1, "approve").await);
 
     clock.advance(5000);
     let mut revision = next(id);
@@ -407,7 +412,7 @@ async fn two_revisions_step_by_step() {
     assert_eq!(page.reviews[&id].latest_revision, 2);
     assert!(page.reviews[&id].response.is_none());
     for name in ["first", "second"] {
-        assert!(!db.gate("example".into(), name.into()).await.unwrap());
+        assert!(!matches_answer(&db, name, id, 2, "approve").await);
     }
 
     db.check(id, 2, "it_1".into(), true).await.unwrap();
@@ -416,7 +421,7 @@ async fn two_revisions_step_by_step() {
     clock.advance(15000);
     assert_eq!(db.get(id).await.unwrap().status, Status::Responded);
     assert!(db.inbox().await.unwrap().0.is_empty());
-    assert!(db.gate("example".into(), "second".into()).await.unwrap());
+    assert!(matches_answer(&db, "second", id, 2, "approve").await);
 
     clock.advance(604800000);
     let old = db.view(id, Some(1)).await.unwrap();
@@ -487,7 +492,7 @@ async fn undo_replacement_and_drafts() {
             assistant_drafted: true
         }
     ));
-    assert!(!db.gate("example".into(), "a".into()).await.unwrap());
+    assert!(!matches_answer(&db, "a", id, 1, "approve").await);
     assert!(matches!(
         db.respond(id, 1, "approve".into(), None, Value::Null).await,
         Err(Error::Conflict(Conflict::Answered))
@@ -546,7 +551,7 @@ async fn agent_decision_checks_the_revision_choice_and_reading_policy_before_clo
     close.option = Some("approve".into());
     let closed = attempt(close.clone()).await.unwrap();
     assert_eq!(closed.status, Status::Closed);
-    assert!(db.gate("example".into(), "strict".into()).await.unwrap());
+    assert!(matches_answer(&db, "strict", id, 1, "approve").await);
     assert_eq!(json!(attempt(close.clone()).await.unwrap()), json!(closed));
     close.option = Some("reject".into());
     assert!(matches!(
@@ -614,7 +619,7 @@ async fn agent_close_preserves_private_work_and_delivered_answers() {
         names(&poll(&db, id, Until::Response).await),
         ["response.set", "review.closed"]
     );
-    assert!(db.gate("example".into(), "held".into()).await.unwrap());
+    assert!(matches_answer(&db, "held", id, 1, "approve").await);
 
     for choice in [None, Some("reject")] {
         let id = submit(&db, choice.unwrap_or("no answer")).await;
@@ -658,8 +663,8 @@ async fn closing_delivers_with_drafts_but_withdrawing_keeps_them_private() {
         names(&poll(&db, b, Until::Response).await),
         ["review.withdrawn"]
     );
-    assert!(db.gate("example".into(), "a".into()).await.unwrap());
-    assert!(!db.gate("example".into(), "b".into()).await.unwrap());
+    assert!(matches_answer(&db, "a", a, 1, "approve").await);
+    assert!(!matches_answer(&db, "b", b, 1, "approve").await);
     let history = db.view(b, None).await.unwrap();
     assert_eq!(history.entry.held.unwrap().due, None);
     assert!(history.threads[0].comments[0].draft);
@@ -710,7 +715,7 @@ async fn restart_drains_due_answers_and_retains_future_ones() {
         Some(23000)
     );
     clock.advance(7000);
-    assert!(db.gate("example".into(), "b".into()).await.unwrap());
+    assert!(matches_answer(&db, "b", b, 1, "approve").await);
     assert_eq!(
         names(&poll(&db, a, Until::Response).await),
         ["response.set"]
@@ -933,14 +938,62 @@ async fn keys_are_per_tool_and_session_and_replay_the_first_result() {
 }
 
 #[tokio::test]
-async fn gate_requires_one_latest_go_ahead_and_no_pending_blocker() {
+async fn gate_matches_the_named_answer_only_on_that_review_and_latest_revision() {
     let clock = Clock::default();
     let db = clock.memory().await;
-    assert!(!db.gate("example".into(), "tree".into()).await.unwrap());
+    let mut request = input("tree");
+    request.options = Some(Options::Inline(vec![
+        Choice {
+            id: "keep".into(),
+            label: "Request changes".into(),
+            detail: None,
+        },
+        Choice {
+            id: "other".into(),
+            label: "Approve".into(),
+            detail: None,
+        },
+    ]));
+    let a = db
+        .submit("s".into(), None, request.clone())
+        .await
+        .unwrap()
+        .review;
+    let b = db.submit("s".into(), None, request).await.unwrap().review;
+    db.respond(a, 1, "keep".into(), None, Value::Null)
+        .await
+        .unwrap();
+    db.respond(b, 1, "other".into(), None, Value::Null)
+        .await
+        .unwrap();
+    clock.advance(15000);
+    assert!(matches_answer(&db, "tree", a, 1, "keep").await);
+    assert!(!matches_answer(&db, "tree", a, 1, "other").await);
+    assert!(!matches_answer(&db, "tree", b, 1, "keep").await);
+    assert!(!matches_answer(&db, "tree", a, 1, "Request changes").await);
+    assert!(!matches_answer(&db, "tree", a, 2, "keep").await);
+    assert!(!matches_answer(&db, "different", a, 1, "keep").await);
+
+    let mut update = next(a);
+    update.payload = json!({"identity":"tree","v":2});
+    db.revise("s".into(), None, update).await.unwrap();
+    db.respond(a, 2, "keep".into(), None, Value::Null)
+        .await
+        .unwrap();
+    clock.advance(15000);
+    assert!(!matches_answer(&db, "tree", a, 1, "keep").await);
+    assert!(matches_answer(&db, "tree", a, 2, "keep").await);
+}
+
+#[tokio::test]
+async fn gate_requires_the_requested_latest_answer_and_no_pending_blocker() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    assert!(!matches_answer(&db, "tree", 1, 1, "approve").await);
     let a = submit(&db, "tree").await;
     approve(&db, a, 1).await;
     clock.advance(15000);
-    assert!(db.gate("example".into(), "tree".into()).await.unwrap());
+    assert!(matches_answer(&db, "tree", a, 1, "approve").await);
     let mut request = input("tree");
     request.options = Some(Options::Named("seen".into()));
     let b = db
@@ -948,23 +1001,22 @@ async fn gate_requires_one_latest_go_ahead_and_no_pending_blocker() {
         .await
         .unwrap()
         .review;
-    assert!(!db.gate("example".into(), "tree".into()).await.unwrap());
+    assert!(!matches_answer(&db, "tree", a, 1, "approve").await);
     db.respond(b, 1, "seen".into(), None, Value::Null)
         .await
         .unwrap();
-    assert!(!db.gate("example".into(), "tree".into()).await.unwrap());
+    assert!(!matches_answer(&db, "tree", a, 1, "approve").await);
     clock.advance(15000);
-    assert!(db.gate("example".into(), "tree".into()).await.unwrap());
+    assert!(matches_answer(&db, "tree", a, 1, "approve").await);
     db.withdraw("s".into(), Some("end".into()), a)
         .await
         .unwrap();
-    assert!(!db.gate("example".into(), "tree".into()).await.unwrap());
+    assert!(!matches_answer(&db, "tree", a, 1, "approve").await);
     let mut request = input("tree");
     request.options = Some(Options::Inline(vec![Choice {
         id: "ship".into(),
         label: "Ship".into(),
         detail: None,
-        go_ahead: true,
     }]));
     let c = db
         .submit("s".into(), Some("c".into()), request)
@@ -975,14 +1027,14 @@ async fn gate_requires_one_latest_go_ahead_and_no_pending_blocker() {
         .await
         .unwrap();
     db.close(c).await.unwrap();
-    assert!(db.gate("example".into(), "tree".into()).await.unwrap());
+    assert!(matches_answer(&db, "tree", c, 1, "ship").await);
     let d = db
         .submit("s".into(), Some("d".into()), input("tree"))
         .await
         .unwrap()
         .review;
     db.mode(d, Mode::NonBlocking).await.unwrap();
-    assert!(db.gate("example".into(), "tree".into()).await.unwrap());
+    assert!(matches_answer(&db, "tree", c, 1, "ship").await);
 }
 
 #[tokio::test]
@@ -1200,7 +1252,7 @@ async fn history_activity_and_queue_order() {
         .await
         .unwrap();
     assert_eq!(db.inbox().await.unwrap().0.len(), 2);
-    assert!(!db.gate("example".into(), "a".into()).await.unwrap());
+    assert!(!matches_answer(&db, "a", a, 1, "approve").await);
 }
 
 #[tokio::test]
@@ -1349,7 +1401,7 @@ async fn explicit_publish_human_replies_and_agent_actions_use_distinct_filters()
 }
 
 #[tokio::test]
-async fn policy_precedes_defaults_and_checks_only_go_aheads() {
+async fn policy_precedes_defaults_and_requires_reading_for_every_answer() {
     let db = Clock::default().memory().await;
     let mut input = input("strict");
     input.mode = Mode::NonBlocking;
@@ -1359,26 +1411,14 @@ async fn policy_precedes_defaults_and_checks_only_go_aheads() {
         .unwrap();
     let id = receipt.review;
     assert_eq!(receipt.mode, Mode::Blocking);
-    assert!(receipt.revision.options[0].go_ahead);
-    db.respond(id, 1, "reject".into(), None, Value::Null)
-        .await
-        .unwrap();
-    assert!(matches!(
-        db.respond(id, 1, "approve".into(), None, Value::Null).await,
-        Err(Error::Precondition(_))
-    ));
-    assert_eq!(
-        db.view(id, None)
-            .await
-            .unwrap()
-            .entry
-            .held
-            .unwrap()
-            .response
-            .option
-            .id,
-        "reject"
-    );
+    assert_eq!(receipt.revision.options[0].id, "approve");
+    for option in ["reject", "approve"] {
+        assert!(matches!(
+            db.respond(id, 1, option.into(), None, Value::Null).await,
+            Err(Error::Precondition(Precondition::ReadAllItems))
+        ));
+        assert!(db.view(id, None).await.unwrap().entry.held.is_none());
+    }
     for item in receipt.revision.items {
         db.check(id, 1, item.id, true).await.unwrap();
     }
@@ -1554,7 +1594,7 @@ async fn preparation_allows_gate_and_rechecks_the_revision_at_commit() {
         });
         kind.entered.notified().await;
         tokio::time::timeout(Duration::from_secs(2), async {
-            assert!(!db.gate("example".into(), "start".into()).await.unwrap());
+            assert!(!matches_answer(&db, "start", id, 1, "approve").await);
             if close {
                 db.close(id).await.unwrap();
             } else {
@@ -1693,9 +1733,12 @@ async fn deadline_beats_withdrawal_and_gate_checks_scope_and_answer_separately()
         names(&poll(&db, id, Until::Response).await),
         ["response.set", "review.withdrawn"]
     );
-    assert!(db.get(id).await.unwrap().response.unwrap().option.go_ahead);
+    assert_eq!(
+        db.get(id).await.unwrap().response.unwrap().option.id,
+        "approve"
+    );
     assert!(
-        !db.gate("example".into(), "tree".into()).await.unwrap(),
+        !matches_answer(&db, "tree", id, 1, "approve").await,
         "withdrawn approval"
     );
 
@@ -1708,18 +1751,57 @@ async fn deadline_beats_withdrawal_and_gate_checks_scope_and_answer_separately()
     clock.advance(15000);
     assert_eq!(db.get(answered).await.unwrap().status, Status::Responded);
     assert!(
-        !db.gate("example".into(), "separate".into()).await.unwrap(),
-        "no go-ahead"
+        !db.gate(
+            "example".into(),
+            "separate".into(),
+            answered,
+            1,
+            "approve".into()
+        )
+        .await
+        .unwrap(),
+        "a different option was selected"
     );
 
+    assert!(
+        db.gate(
+            "example".into(),
+            "separate".into(),
+            answered,
+            1,
+            "seen".into()
+        )
+        .await
+        .unwrap()
+    );
     let approval = submit(&db, "shared").await;
     approve(&db, approval, 1).await;
     clock.advance(15000);
     let mut other = input("shared");
     other.scope = "other".into();
     db.submit("s".into(), None, other).await.unwrap();
-    assert!(db.gate("example".into(), "shared".into()).await.unwrap());
-    assert!(!db.gate("other".into(), "shared".into()).await.unwrap());
+    assert!(
+        db.gate(
+            "example".into(),
+            "shared".into(),
+            approval,
+            1,
+            "approve".into()
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !db.gate(
+            "other".into(),
+            "shared".into(),
+            approval,
+            1,
+            "approve".into()
+        )
+        .await
+        .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1734,15 +1816,18 @@ async fn implicit_options_follow_mode_and_explicit_options_stay() {
         let id = receipt.review;
         db.mode(id, Mode::Blocking).await.unwrap();
         assert_eq!(
-            db.get_review(id).await.unwrap().revision.options[0].go_ahead,
-            !explicit
+            db.get_review(id).await.unwrap().revision.options[0].id,
+            if explicit { "seen" } else { "approve" }
         );
         db.mode(id, Mode::NonBlocking).await.unwrap();
         let mut revision = next(id);
         revision.payload = json!("strict");
         let receipt = db.revise("s".into(), None, revision).await.unwrap();
         assert_eq!(receipt.mode, Mode::Blocking);
-        assert_eq!(receipt.revision.options[0].go_ahead, !explicit);
+        assert_eq!(
+            receipt.revision.options[0].id,
+            if explicit { "seen" } else { "approve" }
+        );
     }
 }
 
@@ -1990,7 +2075,7 @@ async fn json_for_each_event_and_stored_document() {
         json!({"type":"review.mode_changed","by":"human","mode":"non_blocking"}),
         json!({"type":"revision.added","by":"agent","session":"s","revision":2,"notes":"fix","carried":[],"moved":[]}),
         json!({"type":"response.set","by":"human","revision":2,"answered_at":0,
-            "option":{"id":"seen","label":"Seen","go_ahead":false},"note":null}),
+            "option":{"id":"seen","label":"Seen"},"note":null}),
         json!({"type":"review.closed","by":"human"}),
         json!({"type":"review.submitted","by":"agent","session":"s","revision":1,"mode":"blocking"}),
         json!({"type":"review.withdrawn","by":"agent","session":"s"}),
@@ -2018,7 +2103,7 @@ async fn json_for_each_event_and_stored_document() {
             "revision":2,"title":"New title","summary":"Expiry","notes":"fix","payload":"second",
             "items":[],
             "changed":[],"rules":{"edition":2},"default_options":true,
-            "options":[{"id":"seen","label":"Seen","go_ahead":false}],"warnings":[]
+            "options":[{"id":"seen","label":"Seen"}],"warnings":[]
         })
     );
     assert_eq!(
@@ -3998,6 +4083,114 @@ async fn answered_review_points_to_submit_revision() {
     assert_eq!(db.get(id).await.unwrap().status, Status::Responded);
     let error = db.amend("s".into(), None, amendment(id)).await.unwrap_err();
     assert!(error.to_string().contains("submit_revision"), "{error}");
+}
+
+#[tokio::test]
+async fn older_choices_keep_their_meaning_and_retry_keys_after_restart() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let mut request = input("first");
+    request.options = Some(Options::Inline(vec![Choice {
+        id: "a".into(),
+        label: "Use A".into(),
+        detail: Some("Send a revision.".into()),
+    }]));
+    let key = |k: &str| Some(k.to_owned());
+    let a = db
+        .submit_with_mode("s".into(), key("a"), request.clone(), true)
+        .await
+        .unwrap()
+        .review;
+    let b = db
+        .submit("s".into(), key("b"), request.clone())
+        .await
+        .unwrap()
+        .review;
+    db.respond(a, 1, "a".into(), Some("First.".into()), Value::Null)
+        .await
+        .unwrap();
+    clock.advance(15000);
+    let before = poll(&db, a, Until::Response).await;
+    let mut update = next(a);
+    update.options = request.options.clone();
+    db.revise("s".into(), key("next"), update.clone())
+        .await
+        .unwrap();
+    db.respond(b, 1, "a".into(), Some("Second.".into()), Value::Null)
+        .await
+        .unwrap();
+    db.shutdown().await;
+
+    // Both shapes of saved submission, a revision, a held response and an
+    // already delivered event, as written by the older build.
+    {
+        let sql = rusqlite::Connection::open(file.path()).unwrap();
+        sql.execute_batch(
+            r#"
+            UPDATE calls SET input=json_set(input,
+                CASE json_type(input) WHEN 'array' THEN '$[0].options[0].go_ahead'
+                    ELSE '$.options[0].go_ahead' END,json('false')),
+                result=json_set(result,'$.options[0].go_ahead',json('false'));
+            UPDATE revisions SET document=json_set(document,
+                '$.options[0].go_ahead',json('false'),
+                '$.rules.differences."options.sets.plan".value.options[0]',
+                 json('{"id":"a","label":"Use A","go_ahead":true}'));
+            UPDATE responses SET answer=json_set(answer,'$.option.go_ahead',json('true'));
+            UPDATE events SET data=json_set(data,'$.option.go_ahead',json('true'))
+                WHERE name='response.set';
+        "#,
+        )
+        .unwrap();
+    }
+    let db = clock.open(file.path()).await;
+    let replay = db
+        .submit_with_mode("s".into(), key("a"), request.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(replay.review, a);
+    assert_eq!(
+        replay.revision.options[0].detail.as_deref(),
+        Some("Send a revision.")
+    );
+    assert_eq!(
+        db.submit("s".into(), key("b"), request.clone())
+            .await
+            .unwrap()
+            .review,
+        b
+    );
+    assert_eq!(
+        db.revise("s".into(), key("next"), update)
+            .await
+            .unwrap()
+            .revision
+            .number,
+        2
+    );
+    let after = poll(&db, a, Until::Response).await;
+    assert_eq!(after.cursor, before.cursor);
+    assert_eq!(json!(after.events), json!(before.events));
+    let view = db.view(b, None).await.unwrap();
+    assert_eq!(
+        view.revision.rules["differences"]["options.sets.plan"]["value"]["options"][0],
+        json!({"id":"a","label":"Use A"})
+    );
+    assert_eq!(
+        view.entry.held.unwrap().response.note.as_deref(),
+        Some("Second.")
+    );
+    clock.advance(15000);
+    let event = poll(&db, b, Until::Response).await.events.remove(0);
+    assert_eq!(event.data["option"], json!(replay.revision.options[0]));
+    assert!(matches_answer(&db, "first", b, 1, "a").await);
+    if let Some(Options::Inline(options)) = &mut request.options {
+        options[0].detail = Some("Publish.".into());
+    }
+    assert!(matches!(
+        db.submit("s".into(), key("b"), request).await,
+        Err(Error::KeyConflict)
+    ));
 }
 
 #[tokio::test]

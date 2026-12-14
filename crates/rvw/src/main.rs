@@ -235,7 +235,7 @@ fn read(path: &str) -> Result<Vec<u8>> {
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
         let data = read(path)?;
-        if op.action == Action::Decide {
+        if matches!(op.action, Action::Decide | Action::Gate) {
             RequestJson::unique(&data)?
         } else {
             serde_json::from_slice(&data)?
@@ -260,6 +260,16 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             );
         }
     }
+    let mut set = |name: &str, value: Value| -> Result<()> {
+        if op.action == Action::Gate {
+            ensure!(
+                fields.get(name).is_none_or(|prior| prior == &value),
+                "Conflicting {name} values for gate"
+            );
+        }
+        fields.insert(name.into(), value);
+        Ok(())
+    };
     for name in op.fields() {
         if m.value_source(name) != Some(clap::parser::ValueSource::CommandLine) {
             continue;
@@ -278,7 +288,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
                 "items" if !s.trim_start().starts_with('[') => serde_json::from_slice(&read(s)?)?,
                 "base" if s == "null" => Value::Null,
-                "revision" if op.action == Action::Decide => {
+                "revision" if matches!(op.action, Action::Decide | Action::Gate) => {
                     let revision: u32 = serde_json::from_str(s)?;
                     ensure!(revision > 0, "Expected a positive revision");
                     json!(revision)
@@ -291,7 +301,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 _ => json!(s),
             }
         };
-        fields.insert(name.into(), value);
+        set(name, value)?;
     }
     if let Ok(Some(values)) = m.try_get_many::<String>("values") {
         let values = values.collect::<Vec<_>>();
@@ -325,7 +335,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 }
             }
         };
-        fields.insert(field.into(), value);
+        set(field, value)?;
     }
     if let Ok(Some(target)) = m.try_get_one::<String>("target") {
         let (name, value) = match op.action {
@@ -334,7 +344,15 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             Action::Gate => ("commit", json!(target)),
             _ => ("review_id", json!(target)),
         };
-        fields.insert(name.into(), value);
+        set(name, value)?;
+    }
+    if op.action == Action::Gate {
+        ensure!(
+            ["review_id", "revision", "option"]
+                .iter()
+                .all(|name| fields.contains_key(*name)),
+            "The gate needs an exact answer. Use rvw gate <commit> --review <id> --revision <number> --option <id>"
+        );
     }
     if op.action == Action::Wait && m.get_flag("response") {
         fields.insert("until".into(), json!("response"));

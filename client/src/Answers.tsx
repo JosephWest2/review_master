@@ -26,7 +26,6 @@ export function AnswerButtons(props: {
         <button
           type="button"
           class="btn answer"
-          classList={{ go: option.go_ahead }}
           title={option.detail ?? option.label}
           onClick={() => props.choose(option)}
         >
@@ -77,7 +76,6 @@ export function Respond(props: {
     props.view.revision.options.find(
       (o) =>
         o.id === choice()?.id &&
-        o.go_ahead === choice()?.go_ahead &&
         o.label === choice()?.label &&
         o.detail === choice()?.detail,
     );
@@ -131,9 +129,7 @@ export function Respond(props: {
           </div>
         </Show>
         <Show when={required(props.view)}>
-          <div class="warning">
-            Read every listed item before giving a go-ahead.
-          </div>
+          <div class="warning">Read every listed item before answering.</div>
         </Show>
         <Show when={props.view.entry.held}>
           <div class="warning">
@@ -167,11 +163,7 @@ export function Respond(props: {
         <button
           type="submit"
           class="btn primary"
-          disabled={
-            busy() ||
-            !selected() ||
-            !!(required(props.view) && selected()?.go_ahead)
-          }
+          disabled={busy() || !selected() || !!required(props.view)}
         >
           Send response
         </button>

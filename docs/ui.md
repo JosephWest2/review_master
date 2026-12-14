@@ -224,9 +224,9 @@ recorded it. The history can show a closed review and its chosen answer together
 
 `r` opens the choices from the keyboard. A number picks an option, and there is a field
 for a note. Each option can include a description of what the agent will do next.
-The reader highlights go-aheads. By default you can answer at any time. With required
-reading, a go-ahead waits for a check on every listed item, including missing ones.
-Other answers remain available. See [review-model.md](review-model.md#responding).
+All choices have equal emphasis. By default you can answer at any time. When required
+reading is on, every choice waits for a check on every listed item, including missing
+ones. You can still close without answering. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 

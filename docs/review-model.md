@@ -78,7 +78,6 @@ erDiagram
         string id
         string label
         string detail "one line, optional"
-        bool go_ahead "this revision may land"
     }
     THREAD {
         int revision "the revision it was made on"
@@ -312,15 +311,15 @@ with each answer.
 | "I built it two ways. Which do you want?" | *Keep the first*, *Keep the second*, *Neither* |
 | "This is the approach, before I go further." | *Go on*, *Rethink* |
 
-An option has an id, a label, an optional description (`detail`) and an optional
-`go_ahead` flag. The reader shows the label as supplied. The description explains
-what happens next. The response keeps the chosen option, including the description,
-so another session can read the same decision.
+Each choice has an `id`, a `label` and an optional `detail`. The reader shows each
+label as supplied, with equal emphasis. The description explains what happens next.
+The saved response includes the whole choice, so a later session can read the same
+instructions even if a named set changes.
 
-For example, *Keep the first* and *Keep the second* can both leave out `go_ahead`.
-Either answer ends the wait on a blocking review. Neither grants permission to land
-the comparison's head. The daemon stores an omitted flag as false. Required reading
-and `rvw gate` use the flag independently of the label.
+For example, *Keep the second* might say “Start from the second branch and send a
+revision with the migration added.” Either choice ends the wait for an answer. The
+agent can then prepare the requested revision. Review Master never infers an action
+from an id, a label or a choice's position.
 
 **You respond by choosing an option**, with a note if you want one. Your comments carry the detail.
 You might leave a comment on one file saying you dislike how it is set up, one on another saying
@@ -337,18 +336,18 @@ holds an answer for undo, the operation returns a conflict.
 
 *(Proposed, the rest of this section.)*
 
-**One thing can be said about an option: that it is a go-ahead.** A go-ahead means that the
-revision you answered may land as it is. That is what `rvw gate` checks, and the daemon gives an
-option no other meaning. An option that lets the agent carry on without saying that anything may
-be merged, such as *Go on*, is not a go-ahead and does not carry the flag. The agent wrote the
-options, so the id of the one you chose tells it what to do next. What *Rethink* leads to is
-between you and the agent.
+**A hook can check for a particular answer.** For example,
+`rvw gate HEAD --review rv_7 --revision 2 --option ship` checks for the delivered
+choice `ship` on revision 2 of that review. The revision must still be current and
+cover the exact tree in the same repository. A pending blocking review of the same
+tree also prevents a match. A hook supplies its own criterion because the same option
+id can mean different things in different reviews. See [D4](decisions.md#d4-enforcing-a-blocking-review).
 
 **Defaults and examples.** The daemon keeps named option sets, and gives them to agents as
 starting points. An agent can use a set by name, change it, or send options of its own. An agent
-that sends nothing gets the default set, so the common cases need no thought: *Approve* (go
-ahead) and *Request changes* for a blocking review, and *Seen* for a non-blocking one. The sets,
-and which is the default, are settings that you or a repository can change
+that sends nothing gets *Approve* and *Request changes* for a blocking review and
+*Seen* for a non-blocking one. You or a repository can change the sets and the
+defaults in the settings
 ([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)).
 
 An option list needs at least one choice. Each has a nonempty label and a nonempty id unique
@@ -356,11 +355,12 @@ within that list. Policy applies before the initial default is chosen. When the 
 uses defaults, switching mode looks up the kind's defaults again for that mode *(proposed)*.
 Named and inline options stay as submitted. A held or delivered answer keeps the choice you made.
 
-**By default you can answer at any time.** A repository can require you to check off every
-item in the reading list before choosing a go-ahead.
+**By default you can answer at any time.** When `review.require_read` is enabled,
+every item on that revision's reading list needs a check before any answer,
+including one recorded through an agent. Closing without answering is still available.
 
 **A response is for one revision.** You respond on the revision you have open, and the response is
-recorded for that revision and no other. A go-ahead covers the exact tree of that revision's head.
+recorded for that revision and no other.
 The review's status comes from its latest revision. When the agent submits another, your earlier
 response still stands as the answer to what you read, and the review is pending again until the
 new revision has one.
@@ -447,9 +447,8 @@ stateDiagram-v2
 for a short time (15 seconds by default), like a draft, and you can take it back. During the window
 the review is still `pending` everywhere an agent can look: `get_review`, a wait result, and
 `rvw gate`. When the window passes the response is delivered: the status becomes `responded` and
-the event is appended. After that it stands. This avoids the case where you undo a go-ahead after
-the agent has already merged on it. If you change your mind later, you comment, and the fix arrives
-as a follow-up review.
+the event is appended. This gives you time to take the answer back before an agent can
+act on it. If you change your mind after delivery, you can comment and ask for a revision.
 
 *(Proposed, after an outside review on 2026-12-11, to the end of the table.)* A held response is
 kept by the daemon, with the revision it is for and the time it is due. So it is the same in every
@@ -482,8 +481,8 @@ waiting, and the review stays in the queue. An agent's `amend_review` names the 
 changes, and is refused with the current state if a later one exists or that revision already
 has a delivered response. While a response is held the agent can still amend the list, title
 and summary *(proposed)*. An amendment must change at least one of these. It keeps the subject
-and options fixed. A requirement to read every item is checked
-when you choose a go-ahead. An amendment drops check-offs for removed or changed targets.
+and options fixed. Required reading is checked when you choose an answer. An amendment
+drops check-offs for removed or changed targets.
 
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
 options, such as *Seen*, and you can also close it without responding.
@@ -492,11 +491,11 @@ options, such as *Seen*, and you can also close it without responding.
 
 **Withdrawn and closed both end a review.** No revision can be added to an ended review, so it
 cannot return to the queue, and an agent waiting on it is told. The difference is what
-happens to an existing go-ahead.
+happens to an existing answer when a hook checks it.
 
 | | Who | What it is for | Your response, if you gave one | Replies |
 | --- | --- | --- | --- | --- |
-| `withdrawn` | The agent | Taking a request back: the work was abandoned or replaced | Kept in the history. A go-ahead in it no longer counts | Neither you nor an agent can reply. |
+| `withdrawn` | The agent | Taking a request back when work was abandoned or replaced | Kept in history and excluded from hook matches | Neither you nor an agent can reply. |
 | `closed` | You or an agent at your request | Finishing the review, with or without an answer | Stands | Neither you nor an agent can reply. |
 
 In the two lists the difference is only the label. It matters to agents, and to `rvw gate`.
@@ -665,8 +664,8 @@ Your work carries forward by content, not by position:
 | You choose *Approve*. | A held response for revision 1, due in 15 seconds. Agents see no change. |
 | Five seconds later the agent submits a new head that addresses `th_9`. | Revision 2 with its own copy of both items. `it_1` covers lines that changed, so it is unread and marked as changed. `it_2` is the same, so its check-off is carried. `th_9` is addressed. |
 | The 15 seconds pass. | The response is delivered for revision 1. Status stays `pending`, because revision 2 has no response. The review stays in the queue, and the header says your answer was to revision 1. |
-| The agent's wait returns. | It receives `response.set` with `revision: 1`, and the review's state with `latest_revision: 2` and no response to it. It keeps waiting. `rvw gate` fails for both trees: revision 1 is not the latest, and revision 2 has no go-ahead. |
-| You read `it_1` in revision 2 and choose *Approve*. | A held response for revision 2, then a delivered one. Status `responded`. The review moves to the history. `rvw gate` passes for revision 2's tree. |
+| The agent's wait returns. | It receives `response.set` with `revision: 1` and the review's state with `latest_revision: 2` and no response to it. It keeps waiting. Neither revision matches the hook. Revision 1 is out of date and revision 2 is unanswered. |
+| You read `it_1` in revision 2 and choose *Approve*. | A held response for revision 2, then a delivered one. Status `responded`. The review moves to the history. A hook checking for `approve` on this review and revision now passes for its tree if no other blocking review of the tree is pending. |
 | A week later you open the entry in the history and switch to revision 1. | Its two items as they were, your check-off on `it_2`, `th_9` at lines 61 to 64 of that head, and your *Approve*. |
 
 ## Events
@@ -738,8 +737,8 @@ This example abbreviates the saved snapshot metadata.
   "items": [{"id": "intro", "section": "Getting started", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"},
              "added_by": {"by": "agent", "session": "s"}}],
   "default_options": true,
-  "options": [{"id": "proceed", "label": "Proceed", "go_ahead": false},
-              {"id": "revise", "label": "Revise", "go_ahead": false}],
+  "options": [{"id": "proceed", "label": "Proceed"},
+              {"id": "revise", "label": "Revise"}],
   "warnings": []
 }
 ```
