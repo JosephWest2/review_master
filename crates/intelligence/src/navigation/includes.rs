@@ -8,23 +8,11 @@ use std::ops::Range;
 #[derive(Debug, PartialEq)]
 pub enum RustModulePath {
     Literal { nested: bool, path: Box<str> },
+    // Try both name.rs and name/mod.rs. Only identifiers, never path
+    // literals, are normalized to NFC when building these names.
+    Conventional { nested: bool, path: Box<str> },
     Unknown,
-}
-
-impl Index {
-    /// A directory link with the name of a declared module can hide mod.rs.
-    pub fn rust_modules(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.files
-            .iter()
-            .filter(|f| f.symbols.rust_exports.modules)
-            .flat_map(|f| {
-                f.symbols
-                    .definitions
-                    .iter()
-                    .filter(|(_, defs)| defs.iter().any(|d| d.kind == Kind::Module))
-                    .map(|(name, _)| (f.path.as_str(), name.strip_prefix("r#").unwrap_or(name)))
-            })
-    }
+    Truncated,
 }
 
 impl RustScope {
@@ -128,6 +116,7 @@ struct Source<'a> {
     path: &'a str,
     root: usize,
     blocks: HashMap<Range<u32>, usize>,
+    uncertain_owner: bool,
 }
 
 /// Transient graph of saved source paths and the blocks containing literal
@@ -155,6 +144,7 @@ impl<'a> RustIncludes<'a> {
                 path,
                 root: self.scopes.len() - 1,
                 blocks: HashMap::new(),
+                uncertain_owner: false,
             }
         })
     }
@@ -234,13 +224,29 @@ impl<'a> RustIncludes<'a> {
         }
     }
 
-    fn uncertain(&self, path: &str) -> bool {
-        !self.unseen.is_empty()
-            && rust_ancestors(path)
-                .filter(|dir| self.packages.contains(dir) || self.unseen.contains_key(dir))
-                .last()
-                .and_then(|dir| self.unseen.get(dir))
-                .is_some_and(|&caller| caller != Some(path))
+    /// An additional crate can select just this source across a package
+    /// boundary. Its prelude is ambient, not an item supplied by the file.
+    pub fn uncertain_owner(&mut self, name: &'a str) {
+        self.source(name).uncertain_owner = true;
+    }
+
+    pub fn uncertain(&self, path: &str) -> bool {
+        if self.unseen.is_empty() {
+            return false;
+        }
+        // Only a package starts a new scope. A missing include in a
+        // subdirectory can't clear uncertainty inherited from its parent.
+        let mut uncertain = false;
+        for dir in rust_ancestors(path) {
+            if self.packages.contains(dir) {
+                uncertain = false;
+            }
+            uncertain |= self
+                .unseen
+                .get(dir)
+                .is_some_and(|&caller| caller != Some(path));
+        }
+        uncertain
     }
 
     fn propagate(&mut self, upward: bool) {
@@ -307,7 +313,7 @@ impl<'a> RustIncludes<'a> {
             if let Some(id) = file {
                 ambient = index.files[id].rust;
             }
-            ambient.prelude_overridden |= self.uncertain(path);
+            ambient.prelude_overridden |= source.uncertain_owner || self.uncertain(path);
             for (i, root) in RUST_LIBRARIES.into_iter().enumerate() {
                 if index.rust_library_overridden(path, root)
                     || index

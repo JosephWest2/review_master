@@ -90,20 +90,33 @@ fn linked_directory(mode: u32) -> bool {
     matches!(mode, 0o120000 | 0o160000)
 }
 
-// A directory link can hide an auto-discovered crate root outside the
-// snapshot. Cargo looks for *.rs and */main.rs in its target directories,
-// and for lib.rs and main.rs directly in src.
-fn linked_cargo_target(snapshot: &Snapshot, path: &str) -> bool {
+// An automatic target can belong to more than one package, e.g.
+// examples/src/main.rs. A link can also stand for a whole target directory.
+fn target_owners<'a>(
+    snapshot: &'a Snapshot,
+    path: &'a str,
+    directory: bool,
+) -> impl Iterator<Item = &'a str> {
     let targets = |dir: &str| matches!(dir, "src/bin" | "examples" | "tests" | "benches");
     std::iter::once(0)
-        .chain(path.match_indices('/').map(|(i, _)| i + 1))
-        .any(|i| {
-            let (prefix, dir) = path.split_at(i);
-            (dir == "src" || targets(dir) || dir.rsplit_once('/').is_some_and(|(p, _)| targets(p)))
-                && snapshot
-                    .files()
-                    .contains_key(&format!("{prefix}Cargo.toml"))
+        .chain(path.rmatch_indices('/').take(4).map(|(i, _)| i + 1))
+        .filter_map(move |i| {
+            let (prefix, relative) = path.split_at(i);
+            let within = |dir: &str| dir.rsplit_once('/').is_some_and(|(p, _)| targets(p));
+            let possible = if directory {
+                relative == "src" || targets(relative) || within(relative)
+            } else {
+                matches!(relative, "src/lib.rs" | "src/main.rs" | "build.rs")
+                    || relative.rsplit_once('/').is_some_and(|(dir, file)| {
+                        targets(dir) && file.ends_with(".rs") || within(dir) && file == "main.rs"
+                    })
+            };
+            possible.then(|| saved_manifest(snapshot, prefix.trim_end_matches('/')))?
         })
+}
+
+fn linked_cargo_target(snapshot: &Snapshot, path: &str) -> bool {
+    target_owners(snapshot, path, true).next().is_some()
 }
 
 fn cargo_targets(manifest: &toml::Table) -> impl Iterator<Item = &toml::Value> {
@@ -255,6 +268,8 @@ struct CargoPackage<'a> {
     workspace: Option<&'a str>,
     inherited: Vec<WorkspaceField>,
     paths: Vec<&'a str>,
+    // Unlike a direct path dependency, a patch doesn't establish membership.
+    patches: Vec<&'a str>,
     nonlocal: bool,
 }
 
@@ -271,9 +286,11 @@ struct CargoManifests<'a> {
     workspaces: HashMap<&'a str, Workspace<'a>>,
     packages: HashMap<&'a str, CargoPackage<'a>>,
     targets: Vec<(&'a str, String)>,
-    roots: HashSet<&'a str>,
     configs: Vec<CargoConfig<'a>>,
     queued: HashSet<CargoConfig<'a>>,
+    overrides: HashMap<&'a str, Vec<&'a str>>,
+    // An unchecked settings file may select a local provider anywhere.
+    unread_configs: HashSet<&'a str>,
     // `paths` and unknown settings can replace even a path dependency.
     redirects: HashSet<&'a str>,
     replacements: HashSet<&'a str>,
@@ -308,14 +325,19 @@ impl<'a> CargoManifests<'a> {
             let dir = directory(path);
             for include in includes.as_array()? {
                 let relative = include.as_str().or_else(|| local_path(include))?;
-                let file = cargo_path(snapshot, dir, relative)?;
-                let (key, entry) = snapshot.files().get_key_value(&file)?;
-                if !matches!(entry.mode, 0o100644 | 0o100755)
-                    || entry.unavailable()
-                    || entry.size > 1 << 20
-                {
-                    return None;
-                }
+                let Some((key, _)) = cargo_path(snapshot, dir, relative)
+                    .and_then(|file| snapshot.files().get_key_value(&file))
+                    .filter(|(_, entry)| {
+                        matches!(entry.mode, 0o100644 | 0o100755)
+                            && !entry.unavailable()
+                            && entry.size <= 1 << 20
+                    })
+                else {
+                    // Even an optional include can be absent. Later siblings
+                    // may still identify packages built with these settings.
+                    self.unread_configs.insert(owner);
+                    continue;
+                };
                 // Override paths are based one directory above the config
                 // file, before normalizing "..". Its saved name can lose
                 // that directory, even for another include beside it.
@@ -357,31 +379,40 @@ impl<'a> CargoManifests<'a> {
             if cancel() {
                 break;
             }
-            if self.redirects.contains(owner) {
-                continue;
-            }
             let size = snapshot.files()[path].size;
             if size > budget {
-                self.redirects.insert(owner);
+                self.unread_configs.insert(owner);
                 continue;
             }
             budget -= size;
             let bytes = reader.contents(snapshot, &[path])?.pop().flatten();
-            let checked = bytes
+            let Some(config) = bytes
                 .as_deref()
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .and_then(|text| text.parse::<toml::Table>().ok())
-                .and_then(|config| {
-                    self.config(snapshot, next, &config)?;
-                    if !["paths", "patch", "replace"]
-                        .iter()
-                        .any(|k| config.contains_key(*k))
-                    {
-                        return Some(());
-                    }
-                    self.record_packages(snapshot, base?, &config, true)
-                });
-            if checked.is_none() {
+            else {
+                self.unread_configs.insert(owner);
+                continue;
+            };
+            // An unknown setting must not hide another provider in the
+            // same file or any of the remaining includes.
+            if self.config(snapshot, next, &config).is_none() {
+                self.unread_configs.insert(owner);
+            }
+            if !["paths", "patch", "replace"]
+                .iter()
+                .any(|k| config.contains_key(*k))
+            {
+                continue;
+            }
+            let Some(base) = base else {
+                self.unread_configs.insert(owner);
+                continue;
+            };
+            if self
+                .record_packages(snapshot, base, &config, Some(owner))
+                .is_none()
+            {
                 self.redirects.insert(owner);
             }
         }
@@ -402,25 +433,64 @@ impl<'a> CargoManifests<'a> {
     // its consumer, including dependencies outside the package directory.
     fn redirected(&self) -> HashSet<&'a str> {
         let mut result = HashSet::new();
-        for (owners, paths) in [(&self.redirects, true), (&self.replacements, false)] {
+        for (owners, paths, mut unchecked) in [
+            (&self.redirects, true, false),
+            (&self.replacements, false, false),
+            (&self.unread_configs, true, true),
+        ] {
             if owners.is_empty() {
                 continue;
             }
             let roots: HashSet<_> = owners.iter().map(|dir| self.package(dir)).collect();
-            let mut missing = roots.clone();
-            let mut pending = Vec::new();
-            for &dir in self.packages.keys() {
-                for root in cargo_ancestors(dir).filter(|d| roots.contains(d)) {
-                    missing.remove(root);
-                    pending.push(dir);
-                }
+            // Overrides are relative to the declaring file but applied to
+            // the build using the outer configuration. Expand each set once,
+            // even if several workspace members can select the same patch.
+            let mut overrides = HashMap::<_, Vec<_>>::new();
+            for (&dir, locals) in &self.overrides {
+                overrides
+                    .entry(self.package(dir))
+                    .or_default()
+                    .extend(locals.iter().copied());
             }
-            // A saved redirect can be the only trace of an ignored package.
-            result.extend(missing);
+            // A descendant's manifest can't account for an ignored parent
+            // package. The saved settings can be the only trace of that build.
+            result.extend(
+                roots
+                    .iter()
+                    .copied()
+                    .filter(|dir| !self.packages.contains_key(dir)),
+            );
+            let mut pending = Vec::from_iter(roots.iter().copied());
+            pending.extend(
+                self.packages
+                    .keys()
+                    .copied()
+                    .filter(|dir| cargo_ancestors(dir).any(|d| roots.contains(d))),
+            );
             let mut seen = HashSet::new();
             while let Some(dir) = pending.pop() {
                 if !seen.insert(dir) {
                     continue;
+                }
+                // Only a build with dependencies can select a provider.
+                // If its settings hid the provider list, check all possible
+                // providers' dependencies once, including inherited ones.
+                if unchecked
+                    && self.packages.get(dir).is_none_or(|p| {
+                        p.nonlocal
+                            || !p.paths.is_empty()
+                            || p.inherited
+                                .iter()
+                                .any(|f| matches!(f, WorkspaceField::Dependency(_)))
+                    })
+                {
+                    unchecked = false;
+                    pending.extend(self.packages.keys().copied());
+                }
+                for scope in cargo_ancestors(dir) {
+                    if let Some(locals) = overrides.remove(scope) {
+                        pending.extend(locals);
+                    }
                 }
                 if let Some(workspace) = self.workspaces.get(dir) {
                     pending.extend(&workspace.members);
@@ -429,6 +499,7 @@ impl<'a> CargoManifests<'a> {
                     if package.nonlocal || paths && !package.paths.is_empty() {
                         result.insert(dir);
                     }
+                    pending.extend(&package.patches);
                     pending.extend(&package.paths);
                     if let Some(root) = self.workspace_root(dir, package)
                         && let Some(workspace) = self.workspaces.get(root)
@@ -508,7 +579,7 @@ impl<'a> CargoManifests<'a> {
         snapshot: &'a Snapshot,
         dir: &'a str,
         manifest: &toml::Table,
-        config: bool,
+        config: Option<&'a str>,
     ) -> Option<()> {
         use WorkspaceField::*;
         let saved =
@@ -519,19 +590,33 @@ impl<'a> CargoManifests<'a> {
             .into_iter()
             .flat_map(toml::Table::values)
             .filter_map(toml::Value::as_table);
+        let mut member = CargoPackage::default();
+        let mut complete = true;
         for path in patches
             .chain(manifest.get("replace").and_then(toml::Value::as_table))
             .flat_map(toml::Table::values)
             .filter_map(local_path)
+            .chain(
+                config
+                    .into_iter()
+                    .flat_map(|_| cargo_paths(manifest, "paths")),
+            )
         {
-            saved(path)?;
-        }
-        if config {
-            for path in cargo_paths(manifest, "paths") {
-                saved(path)?;
+            match saved(path) {
+                Some(path) => member.patches.push(path),
+                None => complete = false,
             }
-            return Some(());
         }
+        if let Some(owner) = config {
+            if !member.patches.is_empty() {
+                self.overrides
+                    .entry(owner)
+                    .or_default()
+                    .extend(member.patches);
+            }
+            return complete.then_some(());
+        }
+        complete.then_some(())?;
         if let Some(workspace) = manifest.get("workspace").and_then(toml::Value::as_table) {
             let mut root = Workspace::default();
             for path in cargo_paths(workspace, "members") {
@@ -567,7 +652,6 @@ impl<'a> CargoManifests<'a> {
         }
         let inherited =
             |v: &toml::Value| v.get("workspace").and_then(toml::Value::as_bool) == Some(true);
-        let mut member = CargoPackage::default();
         if let Some(package) = manifest
             .get("package")
             .or_else(|| manifest.get("project"))
@@ -657,7 +741,7 @@ impl<'a> CargoManifests<'a> {
             dir = directory(dir);
         }
         if self
-            .record_packages(snapshot, dir, &manifest, config)
+            .record_packages(snapshot, dir, &manifest, config.then_some(dir))
             .is_none()
         {
             self.unseen = true;
@@ -670,7 +754,7 @@ impl<'a> CargoManifests<'a> {
                 base: Some(dir),
             };
             if self.config(snapshot, initial, &manifest).is_none() {
-                self.redirects.insert(dir);
+                self.unread_configs.insert(dir);
             }
             return;
         }
@@ -685,9 +769,6 @@ impl<'a> CargoManifests<'a> {
             let saved = cargo_path(snapshot, dir, target)
                 .and_then(|p| snapshot.files().get_key_value(&p))
                 .filter(|(_, e)| matches!(e.mode, 0o100644 | 0o100755));
-            if let Some((path, _)) = saved {
-                self.roots.insert(path);
-            }
             let custom = Grammar::detect(target, "") != Some(Grammar::Rust) || saved.is_none();
             if custom {
                 // The root can hide an alias, but the manifest still tells
@@ -696,8 +777,10 @@ impl<'a> CargoManifests<'a> {
             }
             if custom || target.split('/').any(|part| part == "..") {
                 external = true;
-                self.targets.push((dir, target.to_owned()));
             }
+            // Even a regular target below this manifest can also belong
+            // to a nearer package. Resolve it after seeing both manifests.
+            self.targets.push((dir, target.to_owned()));
         }
 
         if let Some(package) = package {
@@ -869,7 +952,12 @@ impl Blobs {
                     (id.into(), cache_language(path, symbols.grammar())),
                     Arc::downgrade(&symbols),
                 );
-                sources.has_rust |= symbols.grammar() == Grammar::Rust;
+                if symbols.grammar() == Grammar::Rust {
+                    sources.has_rust = true;
+                    sources
+                        .automatic
+                        .extend(target_owners(snapshot, path, false).map(|dir| (dir, path)));
+                }
                 if symbols.has_rust_sources() {
                     sources.callers.push(path);
                 }
@@ -1125,6 +1213,371 @@ mod tests {
 
     const RECEIPT: &str =
         "fn receipt_width(description: &str) -> usize {\n    description.chars().count()\n}";
+
+    #[test]
+    fn rust_string_methods_keep_escaped_include_and_module_edges() {
+        let call = r#"include!("rece\u{0_0_6__9_}pt.rs");"#;
+        let alias = "use support::Ticket as str;";
+        rust_receiver_sides(
+            RECEIPT,
+            &[],
+            "src/main.rs",
+            &[
+                (call, true),
+                (&format!("{alias} {call}"), false),
+                (&format!("mod other {{ {alias} }} {call}"), true),
+            ],
+        );
+        rust_receiver_sides(
+            RECEIPT,
+            &[("src/main.rs", r#"#[path="sourc\u{6_5}.entry"] mod paper;"#)],
+            "src/source.entry",
+            &[(call, true), (&format!("{alias} {call}"), false)],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_use_inner_module_directories_even_with_a_decoy() {
+        let caller = r#"use support::Ticket as str; include!("../receipt.rs");"#;
+        let sub = r#"#[path="source.entry"] pub mod sub;"#;
+        for attr in [
+            r#"#![path="chosen"]"#,
+            r#"#![cfg_attr(all(),path="chosen")]"#,
+            r#"#![cfg_attr(all(),cfg_attr(all(), r#path="chos\u{6_5}n"))]"#,
+        ] {
+            rust_receiver_sides(
+                RECEIPT,
+                &[
+                    ("src/chosen/source.entry", caller),
+                    ("src/plain/source.entry", "// unrelated"),
+                ],
+                "src/main.rs",
+                &[
+                    (&format!("mod plain {{ {sub} }}"), true),
+                    (&format!("mod plain {{ {attr} {sub} }}"), false),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn rust_string_methods_check_all_packages_selecting_a_saved_source() {
+        let package = "[package]\nname='outer'\nedition='2024'";
+        let manifest = |target: &str| {
+            format!("{package}\n[[bin]]\nname='outer'\npath='{target}'\n[dependencies]\nhelper='1'")
+        };
+        let files = [
+            (
+                "src/Cargo.toml",
+                "[package]\nname='inner'\n[[bin]]\nname='inner'\npath='receipt.rs'",
+            ),
+            (
+                ".cargo/config.toml",
+                "[source.crates-io]\nreplace-with='vendor'",
+            ),
+            ("src/other.rs", "fn main() {}"),
+        ];
+        rust_receiver_sides(
+            RECEIPT,
+            &files,
+            "Cargo.toml",
+            &[
+                (&manifest("src/other.rs"), true),
+                (&manifest("src/./receipt.rs"), false),
+                (&manifest("src/other.rs"), true),
+            ],
+        );
+        let mut files = files.to_vec();
+        let root = manifest("main.rs");
+        files.extend([
+            ("Cargo.toml", root.as_str()),
+            ("src/mod.rs", "pub mod receipt;"),
+        ]);
+        rust_receiver_sides(
+            RECEIPT,
+            &files,
+            "main.rs",
+            &[
+                ("mod src { pub mod other; }", true),
+                ("mod src;", false),
+                ("mod src { pub mod receipt; }", false),
+                ("fn main() {}", true),
+            ],
+        );
+        // Cargo also discovers src/main.rs even when the source directory
+        // itself has a manifest for a different target.
+        rust_receiver_sides(
+            RECEIPT,
+            &files,
+            "src/main.rs",
+            &[("mod other;", true), ("mod receipt;", false)],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_check_both_directories_of_a_shared_root_and_module() {
+        for declaration in [r#"#[path="part.rs"] mod part;"#, "mod part;"] {
+            let shared = format!("pub mod outer {{ {declaration} }}");
+            rust_receiver_sides(
+                RECEIPT,
+                &[
+                    (
+                        "Cargo.toml",
+                        "[package]\nname='app'\n[lib]\npath='src/shared.rs'",
+                    ),
+                    ("src/shared.rs", &shared),
+                    (
+                        "src/outer/part.rs",
+                        "// visible when shared.rs is a crate root",
+                    ),
+                ],
+                "src/main.rs",
+                &[
+                    ("fn main() {}", true),
+                    // The same declaration also names shared/outer/part.rs.
+                    ("mod shared;", false),
+                    (r#"#[path="shared.rs"] mod shared;"#, true),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn rust_string_methods_do_not_discard_an_unseen_parent_consumer() {
+        let other = ("other/Cargo.toml", "[package]\nname='other'");
+        let local = format!(r#"{RECEIPT} #[cfg(test)] mod tests {{ include!("missing.in"); }}"#);
+        for (code, files) in [(RECEIPT, &[other][..]), (&local, &[]), (&local, &[other])] {
+            rust_receiver_sides(
+                code,
+                files,
+                ".cargo/config.toml",
+                &[
+                    ("# plain", true),
+                    ("[source.crates-io]\nreplace-with='vendor'", false),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn rust_string_methods_limit_a_missing_include_exception_to_its_caller() {
+        // A missing fragment can include a second copy of a selected
+        // module in its own scope, even across a package boundary.
+        rust_receiver_sides(
+            RECEIPT,
+            &[
+                ("Cargo.toml", "[package]\nname='app'"),
+                ("src/Cargo.toml", "[package]\nname='inner'"),
+                ("src/mod.rs", "pub mod receipt;"),
+            ],
+            "main.rs",
+            &[
+                (r#"include!("missing.in");"#, true),
+                (r#"mod src; include!("missing.in");"#, false),
+                (
+                    r#"#[path="src/receipt.rs"] mod receipt; include!("missing.in");"#,
+                    false,
+                ),
+                (
+                    r#"mod src { pub mod receipt; } mod other { include!("missing.in"); }"#,
+                    false,
+                ),
+                ("mod src;", true),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_bound_conditional_directories_without_losing_navigation() {
+        let root = tempfile::tempdir().unwrap();
+        let option = format!("#[cfg_attr(test, path=\"{}\")]\n", "d".repeat(960));
+        let nested = format!("{}mod part {{\n", option.repeat(9)).repeat(4);
+        let code = format!("{RECEIPT}\n{nested}mod child;\n{}", "}".repeat(4));
+        fs::write(root.path().join("main.rs"), code).unwrap();
+        let index = rust_index(root.path(), &mut Blobs::default());
+        assert!(rust_cards(&index, "main.rs").is_empty());
+        assert!(matches!(
+            index.lookup("main.rs", 2, 5),
+            Answer::Jump {
+                badge: Badge::Scoped,
+                ..
+            }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_check_a_target_even_when_its_alias_is_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname='shop'").unwrap();
+        fs::write(dir.join("receipt.rs"), RECEIPT).unwrap();
+        fs::write(dir.join("src/main.rs"), r#"include!("bridge.in");"#).unwrap();
+        fs::write(dir.join("bridge.in"), "// visible at the link").unwrap();
+        std::os::unix::fs::symlink("src/main.rs", dir.join("alias.rs")).unwrap();
+        let mut blobs = Blobs::default();
+        assert!(rust_cards(&rust_index(dir, &mut blobs), "receipt.rs").is_empty());
+        fs::write(dir.join("src/bridge.in"), "// visible at the target").unwrap();
+        assert!(
+            rust_cards(&rust_index(dir, &mut blobs), "receipt.rs").contains(&"rust.str::chars")
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_allow_for_a_patch_in_unread_settings() {
+        let config = "include=['../extra.toml']\n[source.crates-io]\nreplace-with='vendor'";
+        let consumer = ("app/Cargo.toml", "[dependencies]\nbook='1'");
+        let dependency = (
+            "src/Cargo.toml",
+            "[package]\nname='book'\n[dependencies]\nhelper='1'",
+        );
+        let patch = "[patch.crates-io]\nbook.path='../../src'";
+        rust_receiver_sides(
+            RECEIPT,
+            &[consumer, dependency, ("app/.cargo/config", config)],
+            "app/extra.toml",
+            &[
+                ("[build]\njobs=2", true),
+                (patch, false),
+                (&format!("{patch}\n#{}", "x".repeat(1 << 20)), false),
+                ("[build]\njobs=2", true),
+            ],
+        );
+        let many = (0..129)
+            .map(|i| format!("'{i}.toml'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut files = vec![
+            consumer,
+            dependency,
+            (
+                "app/.cargo/128.toml",
+                "[patch.crates-io]\nbook.path='../src'",
+            ),
+        ];
+        let names = (0..128)
+            .map(|i| format!("app/.cargo/{i}.toml"))
+            .collect::<Vec<_>>();
+        files.extend(names.iter().map(|k| (k.as_str(), "")));
+        rust_receiver_sides(
+            RECEIPT,
+            &files,
+            "app/.cargo/config",
+            &[
+                ("include=['0.toml']", true),
+                (&format!("include=[{many}]"), false),
+            ],
+        );
+        rust_receiver_sides(
+            RECEIPT,
+            &[consumer, ("src/Cargo.toml", "[package]\nname='other'")],
+            "app/.cargo/config",
+            &[("include=['missing.toml']", true)],
+        );
+        rust_receiver_sides(
+            RECEIPT,
+            &[("app/Cargo.toml", "[package]\nname='app'"), dependency],
+            "app/.cargo/config",
+            &[("include=['missing.toml']", true)],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_follow_patched_packages_from_the_config_consumer() {
+        let package = "[package]\nname='app'\n[dependencies]\nbook='1'";
+        let patch = "[patch.crates-io]\nbook.path='../src'";
+        let replace = "[source.crates-io]\nreplace-with='vendor'";
+        let files = [
+            (
+                "src/Cargo.toml",
+                "[package]\nname='book'\n[dependencies]\nhelper='1'",
+            ),
+            ("app/.cargo/config.toml", replace),
+        ];
+        rust_receiver_sides(
+            RECEIPT,
+            &files,
+            "app/Cargo.toml",
+            &[
+                (package, true),
+                (&format!("{package}\n{patch}"), false),
+                (
+                    &format!("{package}\n[replace]\n'book:1.0.0'.path='../src'"),
+                    false,
+                ),
+            ],
+        );
+        rust_receiver_sides(
+            RECEIPT,
+            &[
+                files[0],
+                ("app/Cargo.toml", package),
+                ("settings/sub/paths.toml", "paths=['../src']"),
+                ("settings/sub/patch.toml", patch),
+                (
+                    "app/.cargo/other.toml",
+                    "[patch.crates-io]\nhelper.path='../../missing'",
+                ),
+            ],
+            "app/.cargo/config.toml",
+            &[
+                (replace, true),
+                (&format!("{patch}\n{replace}"), false),
+                (&format!("paths=['../src']\n{replace}"), false),
+                (
+                    &format!("include=['../../settings/sub/paths.toml']\n{replace}"),
+                    false,
+                ),
+                (
+                    "include=['../../settings/sub/patch.toml','other.toml']",
+                    false,
+                ),
+                (
+                    "include=[{path='absent.toml',optional=true},'../../settings/sub/patch.toml','other.toml']",
+                    false,
+                ),
+                (patch, true),
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_check_hidden_modules_of_auxiliary_callers() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::write(dir.join("src/receipt.rs"), RECEIPT).unwrap();
+        fs::write(dir.join("src/other.rs"), "// ordinary").unwrap();
+        std::os::unix::fs::symlink("../../opaque", dir.join("src/K")).unwrap();
+        let mut blobs = Blobs::default();
+        for (target, main) in [
+            ("src/start.entry", ""),
+            ("src/main.rs", r#"#[path="start.entry"] mod shop;"#),
+            ("src/main.rs", r#"include!("start.entry");"#),
+        ] {
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname='app'\n[lib]\npath='{target}'"),
+            )
+            .unwrap();
+            fs::write(dir.join("src/main.rs"), main).unwrap();
+            for (entry, show) in [
+                ("mod other;", true),
+                ("mod K;", false),
+                ("mod K;", false),
+                ("mod ignored;", false),
+            ] {
+                fs::write(dir.join("src/start.entry"), entry).unwrap();
+                let index = rust_index(dir, &mut blobs);
+                assert!(index.symbols("src/start.entry").is_none());
+                let cards = rust_cards(&index, "src/receipt.rs");
+                assert_eq!(cards.contains(&"rust.str::chars"), show, "{target} {entry}");
+                assert_eq!(cards.contains(&"rust.Iterator::count"), show);
+            }
+        }
+    }
 
     #[test]
     fn rust_string_methods_share_an_included_binding_on_each_side() {

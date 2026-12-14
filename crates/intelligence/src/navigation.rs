@@ -274,8 +274,9 @@ impl Symbols {
                     + m.module_paths
                         .iter()
                         .map(|path| match path {
-                            RustModulePath::Literal { path, .. } => path.len(),
-                            RustModulePath::Unknown => 0,
+                            RustModulePath::Literal { path, .. }
+                            | RustModulePath::Conventional { path, .. } => path.len(),
+                            RustModulePath::Unknown | RustModulePath::Truncated => 0,
                         })
                         .sum::<usize>()
                     + m.uncertain.capacity() * 32

@@ -108,7 +108,9 @@ another directory. The reader then treats matching dependencies as
 possible overrides across the snapshot.
 
 For a literal `include!("../receipt.rs")`, the reader checks the saved
-source relative to the caller. An included file can introduce items into
+source relative to the caller. It decodes escapes in ordinary strings,
+including separators in Unicode escapes such as `"rece\u{6_9}pt.rs"`.
+Raw strings keep their spelling. An included file can introduce items into
 the enclosing scope. For example, a file containing only
 `use support::Ticket as str` can hide the primitive type and both methods
 in the caller or a sibling inclusion, in either order. A competing trait
@@ -118,27 +120,49 @@ the caller’s bindings. Imports in a separate function or module stay there.
 If several callers include one file, a conflict in any caller can hide a
 card in that file. Each side uses its own saved names and bindings.
 
+More than one package can build the same file. A nearer `Cargo.toml`
+doesn’t rule out a target of an outer package. The reader checks explicit
+and conventional targets, then the files they select through modules and
+literal includes. A possible replacement prelude follows these paths
+across package boundaries. Other files in an independent nested package
+keep their own scope.
+
+For `mod receipt;` the reader checks both `receipt.rs` and
+`receipt/mod.rs`. When `receipt.rs` is also a crate root, its children
+can be beside the file or under `receipt/`. Finding a file in one place
+doesn’t rule out a missing caller in the other.
+
+The reader normalizes module identifiers to Unicode NFC.
+For example, `mod K;` uses the name `K`. Literal paths keep their exact
+value. Both `#[path]` before an inline module and `#![path]` inside it
+can set the directory for its children. For `cfg_attr` the reader checks
+the alternatives, including the default name.
+
 Literal includes, explicit Cargo targets and literal `#[path]` modules
-can select files with other suffixes. The reader checks them for conflicts
-without adding Rust navigation targets. For a link it reads the saved
-link text and matches relative names in the snapshot. A linked file’s own
-includes use its location at the link. A missing inclusion leaves its
-scope uncertain in the caller. The missing source or an unreadable entry
-point can itself include other files in the caller’s package or in the
-package named by the missing path, so cards there may also be hidden.
-This includes a missing directory behind a link or
-submodule where Cargo looks for targets or Rust looks for a declared
-module. An independent nested package keeps its own scope. If a
-conditional attribute can change an inline module’s directory, finding a
-file under one of the possible names doesn’t establish which caller was
-used. The reader doesn’t expand macros or evaluate computed paths.
+can select files with other suffixes. The reader checks their imports and
+module declarations without adding Rust navigation targets. For a link
+it reads the saved link text and matches relative names in the snapshot.
+A linked file’s own includes use its location at the link. A missing
+inclusion leaves its scope uncertain in the caller. The missing source
+or an unreadable entry point can itself include other files in the
+caller’s package or in the package named by the missing path, so cards
+there may also be hidden.
+This includes a missing module in a selected source and a directory
+behind a link or submodule where Cargo looks for targets or Rust looks
+for a declared module. A known caller can keep cards outside the block
+with the missing include. That exception applies only to the caller and
+only when there’s no other reason for uncertainty. The reader doesn’t
+expand macros or evaluate computed paths.
 
 Each side checks up to 128 extra sources and 4 MiB in total, with at
 most 1 MiB per file. It budgets 1 MiB for saved link text and overhead,
 4 KiB per path and 40 link steps per lookup. It examines up to 16 MiB
 of path and link spellings in all and counts at most 131,072 source
-names, bindings, scopes and include or module paths together. Exhausting
-either total leaves Rust preludes uncertain across the side.
+names, bindings, scopes and include or module paths together. To bound
+combinations of conditional directories, generating module paths has a
+separate limit of 16 MiB per file, counting each prefix and 32 bytes
+of overhead per choice. Exhausting any of these totals leaves Rust
+preludes uncertain across the side. Ordinary navigation stays available.
 
 A symlink or Git submodule can conceal a directory. A module there can
 refer back to a file in another package. When a link could be a module
@@ -175,12 +199,17 @@ name differs from its dependency name. A saved directory listing can’t
 establish which version Cargo selected.
 
 The reader withholds affected cards in packages with dependencies that
-could use these redirects, including workspace members and local packages
-built as dependencies. If there’s no visible package for the settings,
-the reader treats their directory as uncertain. Source replacement alone
-doesn’t redirect a path dependency. An included
-`paths` override can. A package without relevant dependencies and an
-independent sibling can keep their ordinary cards.
+could use these redirects. A build’s settings apply to workspace members
+and local dependencies, including packages reached through `[patch]`,
+`[replace]` or `paths` and their own dependencies. An override alone
+doesn’t establish workspace membership. If there’s no visible package for
+the settings, the reader treats their directory as uncertain. If an
+unread settings file could name a local provider anywhere, the reader
+also checks other packages with dependencies that could be redirected.
+This can hide genuine cards in an unrelated package. Source replacement
+alone doesn’t redirect a path dependency. An included `paths` override
+can. A package without relevant dependencies and an independent sibling
+can keep their ordinary cards.
 
 An unread manifest can name a library used by a sibling, or select a
 binary anywhere in the snapshot. Even if a consumer renames a dependency,

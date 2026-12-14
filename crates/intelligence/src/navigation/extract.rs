@@ -293,6 +293,12 @@ impl Grammar {
 
     /// The tree must be the parse of this exact source and grammar.
     pub fn extract(self, source: &str, tree: &Tree, deadline: Instant) -> Result<Symbols, Limit> {
+        let recovered = if self == Grammar::Rust && tree.root_node().has_error() {
+            rust::recover_paths(source, deadline)?
+        } else {
+            None
+        };
+        let tree = recovered.as_ref().unwrap_or(tree);
         // Macro arguments are opaque token trees. For parenthesized invocations
         // containing closures, try the exact same text as an argument list.
         // Keep this only if the entire alternative parse is clean. Replacing
@@ -365,6 +371,7 @@ impl Grammar {
         let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
         let mut oversized_rust_names = Vec::new();
+        let mut rust_modules = rust::Modules::default();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -387,6 +394,7 @@ impl Grammar {
                         }
                     } else {
                         out.rust_exports.modules = true;
+                        rust_modules.declare(node, &stack, source, &mut out);
                     }
                 }
                 if kind == "macro_invocation"
@@ -539,6 +547,7 @@ impl Grammar {
                         &mut shadows,
                         &mut loop_writes,
                         &mut namespaces,
+                        &mut rust_modules,
                     );
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
@@ -2100,6 +2109,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         shadows: &mut Vec<(std::ops::Range<u32>, Name)>,
         loop_writes: &mut Vec<usize>,
         namespaces: &mut Namespaces,
+        rust_modules: &mut rust::Modules,
     ) {
         use Grammar::*;
         let family = resolve::family(self.grammar);
@@ -2147,13 +2157,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
                 (Rust, "attribute", _) if matches!(&*n.name, "path" | "r#path") => {
                     symbols.rust_module_paths = true;
-                    if let Some(path) = rust::module_path(self.node, self.ancestors, self.source) {
-                        symbols
-                            .rust_methods
-                            .get_or_insert_with(Box::default)
-                            .module_paths
-                            .push(path);
-                    }
+                    rust_modules.attribute(self, i);
                     break;
                 }
                 (Rust, "attribute", _)

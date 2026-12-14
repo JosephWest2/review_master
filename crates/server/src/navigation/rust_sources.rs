@@ -7,6 +7,7 @@ pub(super) struct Sources<'a> {
     pub(super) has_rust: bool,
     pub(super) links: Vec<&'a str>,
     pub(super) callers: Vec<&'a str>,
+    pub(super) automatic: Vec<(&'a str, &'a str)>,
 }
 
 // For a file symlink rustc resolves the next include relative to the
@@ -18,12 +19,10 @@ fn source<'a>(
     path: &mut String,
     literal: &str,
     budget: &mut usize,
+    linked: &mut bool,
 ) -> Option<(&'a str, &'a str)> {
-    if literal.starts_with('/') || literal.len() > 4096 {
-        return None;
-    }
     *budget = budget.saturating_sub(path.len() + literal.len());
-    if *budget == 0 {
+    if *budget == 0 || literal.starts_with('/') || literal.len() > 4096 {
         return None;
     }
     let mut remaining: Vec<_> = literal.split('/').rev().collect();
@@ -49,6 +48,7 @@ fn source<'a>(
                 if remaining.is_empty() {
                     name.get_or_insert(saved.as_str());
                 }
+                *linked |= linked_directory(entry.mode);
                 if entry.mode == 0o120000 {
                     let target = links.get(saved.as_str())?;
                     hops += 1;
@@ -67,6 +67,89 @@ fn source<'a>(
         }
     }
     None
+}
+
+#[derive(Clone, Copy)]
+struct Missing<'a> {
+    owner: &'a str,
+    linked: bool,
+}
+
+// A crate root foo.rs looks beside itself. When selected by `mod foo;`
+// the same source can instead use foo/. A target, an include and a module
+// can all select the same saved name. Decide after seeing all of them.
+#[derive(Clone, Copy, PartialEq)]
+enum Directory {
+    Either,
+    Beside,
+    Below,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Selection {
+    Include,
+    Module {
+        directory: Directory,
+        fallback: bool,
+    },
+}
+
+impl Selection {
+    fn possible(self, known: Option<&Directory>, linked: bool) -> bool {
+        let Self::Module {
+            directory,
+            fallback,
+        } = self
+        else {
+            return true;
+        };
+        let Some(&known) = known else {
+            // A detached source can simply have no module beside it.
+            return fallback || linked;
+        };
+        directory == Directory::Either || known == Directory::Either || directory == known
+    }
+}
+
+struct MissingSite<'a> {
+    name: &'a str,
+    site: (&'a str, usize),
+    target: Missing<'a>,
+    kind: Selection,
+}
+
+// How files are selected on this side is separate from which lexical
+// bindings they share. A module edge carries only the crate's prelude.
+#[derive(Default)]
+struct Ownership<'a> {
+    selected: HashMap<&'a str, Directory>,
+    edges: Vec<(&'a str, &'a str)>,
+    hidden: HashSet<&'a str>,
+    missing: Vec<MissingSite<'a>>,
+    linked_sites: HashSet<(&'a str, usize)>,
+}
+
+// Unlike lexical imports, a package's prelude reaches a source through
+// both mod and include!. Traverse each saved edge once, including on cycles.
+fn reachable<'a>(
+    mut seen: HashSet<&'a str>,
+    edges: impl Iterator<Item = (&'a str, &'a str)>,
+) -> HashSet<&'a str> {
+    if !seen.is_empty() {
+        let mut children = HashMap::<_, Vec<_>>::new();
+        for (from, to) in edges {
+            children.entry(from).or_default().push(to);
+        }
+        let mut pending = Vec::from_iter(seen.iter().copied());
+        while let Some(path) = pending.pop() {
+            for &child in children.get(path).into_iter().flatten() {
+                if seen.insert(child) {
+                    pending.push(child);
+                }
+            }
+        }
+    }
+    seen
 }
 
 fn missing_owner<'a>(
@@ -152,57 +235,52 @@ impl<'a> Sources<'a> {
         let mut path_bytes = 16 << 20;
         let mut resolve = |dir: &'a str, literal: &str| {
             let mut path = dir.to_owned();
+            let mut linked = false;
             source(
                 snapshot,
                 &targets_by_link,
                 &mut path,
                 literal,
                 &mut path_bytes,
+                &mut linked,
             )
-            .ok_or_else(|| missing_owner(snapshot, cargo, dir, &path))
+            .ok_or_else(|| Missing {
+                owner: missing_owner(snapshot, cargo, dir, &path),
+                linked,
+            })
         };
 
-        // An unseen directory can hide the caller itself. Only consider
-        // Cargo's target locations and names of actual module declarations.
-        let mut hidden = HashSet::new();
+        // An unseen target directory can hide the crate root itself.
+        // Module directories are checked below at each declaration, even
+        // in auxiliary files that don't contribute navigation targets.
+        let mut targets = self.automatic;
         for path in self.links {
             let name = path.rsplit('/').next().unwrap();
-            let target = linked_cargo_target(snapshot, path);
-            if !target && name.contains('.') || resolve("", path).is_ok() {
-                continue;
-            }
             let dir = directory(path);
-            let owner = cargo.package(dir);
-            // An unrelated saved file in the directory tells us nothing
-            // about the root. Look for the source at the link's spelling.
-            let mut visible = |file: &str| resolve(dir, &format!("{name}/{file}")).is_ok();
-            if target && !visible("main.rs") && !(name == "src" && visible("lib.rs")) {
-                unseen.insert(owner);
-            } else if !name.contains('.') && !visible("mod.rs") {
-                hidden.insert((owner, name));
-            }
-        }
-        if !hidden.is_empty() {
-            for (path, name) in index.read().unwrap().rust_modules() {
-                let (path, _) = snapshot.files().get_key_value(path).unwrap();
-                let owner = cargo.package(directory(path));
-                if hidden.contains(&(owner, name)) {
+            for owner in target_owners(snapshot, path, true) {
+                if resolve("", path).is_ok() {
+                    continue;
+                }
+                let mut visible = false;
+                for file in std::iter::once("main.rs").chain((name == "src").then_some("lib.rs")) {
+                    if let Ok(target) = resolve(dir, &format!("{name}/{file}")) {
+                        visible = true;
+                        targets.push((owner, target.0));
+                        pending.push(target);
+                    }
+                }
+                if !visible {
                     unseen.insert(owner);
                 }
             }
         }
-        // A target or a path attribute can select a module outside the
-        // package. Only the prelude crosses that boundary, never imports.
-        let mut modules = HashMap::<_, Vec<_>>::new();
-        let mut connect = |owner: &'a str, path: &'a str| {
-            let other = cargo.package(directory(path));
-            if owner != other {
-                modules.entry(owner).or_default().push(other);
-            }
-        };
         for (owner, dir, literal) in linked_rust
             .into_iter()
-            .map(|p| (cargo.package(directory(p)), "", p))
+            .flat_map(|p| {
+                std::iter::once(cargo.package(directory(p)))
+                    .chain(target_owners(snapshot, p, false))
+                    .map(move |owner| (owner, "", p))
+            })
             .chain(
                 cargo
                     .targets
@@ -212,10 +290,10 @@ impl<'a> Sources<'a> {
         {
             match resolve(dir, literal) {
                 Ok(target) => {
-                    connect(owner, target.1);
+                    targets.push((owner, target.0));
                     pending.push(target);
                 }
-                Err(other) => unseen.extend([owner, other]),
+                Err(other) => unseen.extend([owner, other.owner]),
             }
         }
 
@@ -225,8 +303,10 @@ impl<'a> Sources<'a> {
         let mut count = 0;
         let mut work = 1 << 17;
         let mut visited = HashSet::new();
-        let mut missing = Vec::new();
-        let mut linked_sites = HashSet::new();
+        let mut ownership = Ownership::default();
+        for &(_, name) in &targets {
+            ownership.selected.insert(name, Directory::Beside);
+        }
         while let Some((name, path)) = pending.pop() {
             if cancel() {
                 break;
@@ -244,54 +324,114 @@ impl<'a> Sources<'a> {
                     return;
                 }
                 work -= cost;
-                let mut site = 0;
-                let mut check = |absent| {
-                    let key = (path, site);
-                    site += 1;
-                    match (name == path, absent) {
-                        (true, Some(other)) => missing.push((owner, key, other)),
-                        (false, None) => {
-                            linked_sites.insert(key);
-                        }
-                        (false, Some(other)) => unseen.extend([owner, other]),
-                        (true, None) => {}
+                let mut check = |site, absent: &[Missing<'a>], kind| {
+                    let site = (path, site);
+                    if name != path && absent.is_empty() {
+                        ownership.linked_sites.insert(site);
+                    }
+                    for &target in absent {
+                        ownership.missing.push(MissingSite {
+                            name,
+                            site,
+                            target,
+                            kind,
+                        });
                     }
                 };
+                let unknown = Missing {
+                    owner,
+                    linked: false,
+                };
+                let required = Selection::Module {
+                    directory: Directory::Either,
+                    fallback: true,
+                };
+                let mut select = |target: (&'a str, &'a str), directory| {
+                    let known = ownership.selected.entry(target.0).or_insert(directory);
+                    if *known != directory {
+                        *known = Directory::Either;
+                    }
+                    ownership.edges.push((name, target.0));
+                    pending.push(target);
+                };
+                let stem = name.rsplit('/').next().and_then(|f| f.strip_suffix(".rs"));
+                let usual = if matches!(stem, None | Some("main" | "lib" | "mod" | "build"))
+                    || matches!(
+                        dir.rsplit('/').next(),
+                        Some("bin" | "tests" | "benches" | "examples")
+                    ) {
+                    Directory::Beside
+                } else {
+                    Directory::Below
+                };
+                let mut site = 0;
                 for module in symbols.rust_module_paths() {
-                    let RustModulePath::Literal { nested, path: p } = module else {
-                        check(Some(owner));
-                        continue;
+                    site += 1;
+                    let (nested, p) = match module {
+                        RustModulePath::Literal { nested, path }
+                        | RustModulePath::Conventional { nested, path } => (*nested, path),
+                        RustModulePath::Unknown => {
+                            check(site, &[unknown], required);
+                            continue;
+                        }
+                        RustModulePath::Truncated => {
+                            work = 0;
+                            pending.clear();
+                            return;
+                        }
                     };
-                    let stem = name.rsplit('/').next().and_then(|f| f.strip_suffix(".rs"));
-                    let local = resolve(dir, p);
-                    let child = stem
-                        .filter(|_| *nested)
-                        .map_or(Err(owner), |s| resolve(dir, &format!("{s}/{p}")));
-                    // A file in the other location may be unrelated. Check
-                    // the usual location even if both spellings are saved.
-                    let root = cargo.roots.contains(name)
-                        || matches!(stem, None | Some("main" | "lib" | "mod" | "build"))
-                        || matches!(
-                            dir.rsplit('/').next(),
-                            Some("bin" | "tests" | "benches" | "examples")
-                        );
-                    check(if *nested && !root {
-                        child.err()
+                    if p.len() > 4096 {
+                        check(site, &[unknown], required);
+                        continue;
+                    }
+                    let child = stem.filter(|_| nested).map(|s| format!("{s}/{p}"));
+                    let local = if child.is_some() {
+                        Directory::Beside
                     } else {
-                        local.err()
-                    });
-                    for target in local.into_iter().chain(child) {
-                        connect(owner, target.1);
-                        pending.push(target);
+                        Directory::Either
+                    };
+                    for (base, directory) in std::iter::once((&**p, local))
+                        .chain(child.as_deref().map(|s| (s, Directory::Below)))
+                    {
+                        if matches!(module, RustModulePath::Conventional { .. }) {
+                            let kind = Selection::Module {
+                                directory,
+                                fallback: false,
+                            };
+                            let file = resolve(dir, &format!("{base}.rs"));
+                            let folder = resolve(dir, &format!("{base}/mod.rs"));
+                            if let (Err(a), Err(b)) = (file, folder) {
+                                check(site, &[a, b], kind);
+                                continue;
+                            }
+                            check(site, &[], kind);
+                            if let Ok(file) = file {
+                                select(file, Directory::Below);
+                            }
+                            if let Ok(folder) = folder {
+                                select(folder, Directory::Beside);
+                            }
+                        } else {
+                            let target = resolve(dir, base);
+                            let kind = Selection::Module {
+                                directory,
+                                fallback: directory == Directory::Either || directory == usual,
+                            };
+                            check(site, target.err().as_slice(), kind);
+                            if let Ok(target) = target {
+                                select(target, Directory::Beside);
+                            }
+                        }
                     }
                 }
                 includes.record(name, path, symbols, |literal| {
+                    site += 1;
                     let target = resolve(dir, literal);
                     // A missing fragment can itself be the caller of
                     // another saved file, regardless of its suffix.
-                    check(target.err());
+                    check(site, target.err().as_slice(), Selection::Include);
                     let target = target.ok()?;
-                    pending.push(target);
+                    select(target, Directory::Beside);
                     Some(target.0)
                 });
             };
@@ -317,42 +457,92 @@ impl<'a> Sources<'a> {
             }
             includes.unread(name);
             unseen.insert(owner);
+            ownership.hidden.insert(name);
         }
         if path_bytes == 0 || work == 0 {
             includes.unseen_package("", None);
             return Ok(includes);
         }
+        ownership.apply(cargo, targets, unseen, &mut includes);
+        Ok(includes)
+    }
+}
+
+impl<'a> Ownership<'a> {
+    fn apply(
+        mut self,
+        cargo: &CargoManifests<'a>,
+        targets: Vec<(&'a str, &'a str)>,
+        mut unseen: HashSet<&'a str>,
+        includes: &mut RustIncludes<'a>,
+    ) {
         // A linked crate root need not compile at its storage location.
         // Check each literal against its saved spelling at the link.
         let mut callers = HashMap::new();
-        for (owner, key, other) in missing {
-            if linked_sites.contains(&key) {
+        for MissingSite {
+            name,
+            site,
+            target,
+            kind,
+        } in self.missing
+        {
+            let known = self.selected.get(name);
+            if !kind.possible(known, target.linked)
+                || known.is_none() && name == site.0 && self.linked_sites.contains(&site)
+            {
                 continue;
             }
-            if other != owner {
-                unseen.insert(other);
+            let owner = cargo.package(directory(name));
+            self.hidden.insert(name);
+            if target.owner != owner {
+                unseen.insert(target.owner);
             }
-            if callers
-                .insert(owner, key.0)
-                .is_some_and(|other| other != key.0)
+            if kind != Selection::Include
+                || name != site.0
+                || callers
+                    .insert(owner, name)
+                    .is_some_and(|other| other != name)
             {
                 unseen.insert(owner);
             }
         }
-        for (owner, caller) in callers {
-            includes.unseen_package(owner, Some(caller));
-            unseen.extend(modules.get(owner).into_iter().flatten());
-        }
-        let mut pending = Vec::from_iter(unseen.iter().copied());
-        while let Some(dir) = pending.pop() {
-            includes.unseen_package(dir, None);
-            for &child in modules.get(dir).into_iter().flatten() {
-                if unseen.insert(child) {
-                    pending.push(child);
-                }
+        // An unseen caller might itself be shared by several crates.
+        // Check all of its possible parents before applying the exception
+        // for a single missing include with a known lexical scope.
+        let hosts = reachable(self.hidden, self.edges.iter().map(|&(a, b)| (b, a)));
+        for &path in &hosts {
+            let owner = cargo.package(directory(path));
+            if callers.get(owner) != Some(&path) {
+                unseen.insert(owner);
             }
         }
+        for &(owner, path) in &targets {
+            if hosts.contains(path) && callers.get(owner) != Some(&path) {
+                unseen.insert(owner);
+            }
+        }
+        for (&owner, &caller) in &callers {
+            includes.unseen_package(owner, Some(caller));
+        }
+        for &dir in &unseen {
+            includes.unseen_package(dir, None);
+        }
         includes.package_boundaries(cargo.packages.keys().copied());
-        Ok(includes)
+        // Only selected sources inherit a second package's uncertainty.
+        // Do not apply it to every neighbor below the nearer manifest.
+        let mut affected = HashSet::new();
+        for (owner, name) in targets {
+            if unseen.contains(owner) || callers.get(owner).is_some_and(|&p| p != name) {
+                affected.insert(name);
+            }
+        }
+        for &(from, to) in &self.edges {
+            if hosts.contains(from) || includes.uncertain(from) {
+                affected.insert(to);
+            }
+        }
+        for name in reachable(affected, self.edges.into_iter()) {
+            includes.uncertain_owner(name);
+        }
     }
 }

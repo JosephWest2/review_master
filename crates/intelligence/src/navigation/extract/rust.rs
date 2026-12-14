@@ -149,6 +149,39 @@ fn literal(node: Node<'_>, source: &str) -> bool {
         && source[node.byte_range()].starts_with(['"', 'r'])
 }
 
+// Rust permits separators after each hex digit, including the last.
+// The grammar can lose the entire include or attribute on such a string.
+// Retry once with digit placeholders at the same byte offsets. All values,
+// including raw strings and literal_path below, still use the original text.
+pub(super) fn recover_paths(source: &str, deadline: Instant) -> Result<Option<Tree>, Limit> {
+    if !source.contains("include") && !source.contains("path") {
+        return Ok(None);
+    }
+    let mut retry = None;
+    for (start, _) in source.match_indices("\\u{") {
+        let start = start + 3;
+        let rest = &source[start..];
+        let Some(end) = rest.find(|c: char| !c.is_ascii_hexdigit() && c != '_') else {
+            continue;
+        };
+        let hex = &rest[..end];
+        if !rest[end..].starts_with('}')
+            || hex.starts_with('_')
+            || !hex.contains('_')
+            || hex.bytes().filter(u8::is_ascii_hexdigit).count() > 6
+        {
+            continue;
+        }
+        let text = retry.get_or_insert_with(|| source.to_owned());
+        for (i, _) in hex.match_indices('_') {
+            text.replace_range(start + i..start + i + 1, "0");
+        }
+    }
+    retry
+        .map(|text| Grammar::Rust.parse(&text, deadline))
+        .transpose()
+}
+
 pub(super) fn included_file(node: Node<'_>, source: &str) -> Option<Box<str>> {
     let mac = node.child_by_field_name("macro")?;
     let name = field_text(mac, "name", source).unwrap_or(&source[mac.byte_range()]);
@@ -206,77 +239,135 @@ fn literal_path(path: Node<'_>, source: &str) -> Option<Box<str>> {
     Some(result.into())
 }
 
-// A module selected by #[path] can itself contain literal includes even
-// when its suffix would select another grammar or no grammar at all.
-pub(super) fn module_path(
-    node: Node<'_>,
-    stack: &[Edge<'_>],
-    source: &str,
-) -> Option<RustModulePath> {
-    fn next(n: Node<'_>) -> Option<Node<'_>> {
-        std::iter::successors(n.next_sibling(), |s| s.next_sibling()).find(|s| !s.is_extra())
-    }
-    fn value(name: Node<'_>, source: &str) -> Option<Box<str>> {
-        let equals = next(name)?;
-        if !matches!(&source[name.byte_range()], "path" | "r#path") || equals.kind() != "=" {
-            return None;
+// Both #[path] before an inline module and #![path] inside it select a
+// directory for its children. The walk visits both before the first child.
+// Keep the literal alternatives from cfg_attr as well as the default name.
+#[derive(Default)]
+pub(super) struct Modules {
+    attributes: HashMap<usize, Locations>,
+    generated: usize,
+}
+
+#[derive(Default)]
+struct Locations {
+    fixed: bool,
+    literals: Vec<Box<str>>,
+    unknown: bool,
+}
+
+impl Modules {
+    pub(super) fn attribute(&mut self, site: &Site<'_, '_, '_>, i: usize) {
+        fn next(n: Node<'_>) -> Option<Node<'_>> {
+            std::iter::successors(n.next_sibling(), |s| s.next_sibling()).find(|s| !s.is_extra())
         }
-        literal_path(next(equals)?, source)
+        let (stack, node, source) = (site.ancestors, site.node, site.source);
+        let attr = stack[i].node;
+        let Some(name) = attr
+            .named_children(&mut attr.walk())
+            .find(|n| !n.is_extra())
+        else {
+            return;
+        };
+        let fixed = name == node;
+        let conditional = matches!(&source[name.byte_range()], "cfg_attr" | "r#cfg_attr")
+            && std::iter::successors(node.prev_sibling(), |s| s.prev_sibling())
+                .find(|s| !s.is_extra())
+                .is_some_and(|s| s.kind() == ",");
+        if !fixed && !conditional {
+            return;
+        }
+        let item = stack[i - 1].node;
+        let target = match item.kind() {
+            "attribute_item" => {
+                std::iter::successors(item.next_named_sibling(), |s| s.next_named_sibling())
+                    .find(|s| !s.is_extra() && s.kind() != "attribute_item")
+            }
+            "inner_attribute_item" => stack[..i]
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() == "mod_item")
+                .map(|e| e.node),
+            _ => None,
+        };
+        let Some(target) = target.filter(|t| t.kind() == "mod_item") else {
+            return;
+        };
+        let choices = self.attributes.entry(target.id()).or_default();
+        choices.fixed |= fixed;
+        let value = next(node).filter(|n| n.kind() == "=").and_then(next);
+        if let Some(path) = value.and_then(|n| literal_path(n, source)) {
+            choices.literals.push(path);
+        } else {
+            choices.unknown = true;
+        }
     }
-    let attr = stack
-        .iter()
-        .rev()
-        .find(|e| e.node.kind() == "attribute_item")?;
-    let attribute = attr.node.named_child(0)?.named_child(0)?;
-    if attribute != node && !matches!(&source[attribute.byte_range()], "cfg_attr" | "r#cfg_attr") {
-        return None;
-    }
-    let target = std::iter::successors(attr.node.next_named_sibling(), |s| s.next_named_sibling())
-        .find(|s| !s.is_extra() && s.kind() != "attribute_item")?;
-    if target.kind() != "mod_item" || target.child_by_field_name("body").is_some() {
-        return None;
-    }
-    let path = value(node, source)?;
-    let mut prefix = String::new();
-    let mut nested = false;
-    for parent in stack.iter().filter(|e| e.node.kind() == "mod_item") {
-        let mut directory = None;
-        for attr in
-            std::iter::successors(parent.node.prev_named_sibling(), |n| n.prev_named_sibling())
-                .take_while(|n| n.is_extra() || n.kind() == "attribute_item")
-                .filter(|n| !n.is_extra())
+
+    pub(super) fn declare(
+        &mut self,
+        node: Node<'_>,
+        stack: &[Edge<'_>],
+        source: &str,
+        out: &mut Symbols,
+    ) {
+        const MAX_GENERATED: usize = 16 << 20;
+        if self.generated > MAX_GENERATED {
+            return;
+        }
+        let modules = &mut out
+            .rust_methods
+            .get_or_insert_with(Box::default)
+            .module_paths;
+        let mut prefixes = vec![(String::new(), false)];
+        for item in stack
+            .iter()
+            .map(|e| e.node)
+            .filter(|n| n.kind() == "mod_item")
+            .chain([node])
         {
-            let name = attr.named_child(0)?.named_child(0)?;
-            // Either directory can contain a saved file. Finding one is
-            // not proof that this build selected it, even for nested cfg_attr.
-            if matches!(&source[name.byte_range()], "cfg_attr" | "r#cfg_attr")
-                && source[attr.byte_range()].contains("path")
-            {
-                return Some(RustModulePath::Unknown);
+            let choices = self.attributes.get(&item.id());
+            if choices.is_some_and(|c| c.unknown) {
+                modules.push(RustModulePath::Unknown);
             }
-            if let Some(path) = value(name, source) {
-                directory = Some(path);
+            let explicit = choices
+                .into_iter()
+                .flat_map(|c| &c.literals)
+                .map(|s| (&**s, false));
+            let implicit = field_text(item, "name", source)
+                .filter(|_| choices.is_none_or(|c| !c.fixed))
+                .map(|name| {
+                    let name = name.strip_prefix("r#").unwrap_or(name);
+                    if name.is_ascii() {
+                        std::borrow::Cow::Borrowed(name)
+                    } else {
+                        std::borrow::Cow::Owned(name.nfc().collect::<String>())
+                    }
+                });
+            let mut next = Vec::new();
+            for (component, implicit) in explicit.chain(implicit.as_deref().map(|s| (s, true))) {
+                for (prefix, nested) in &prefixes {
+                    // Bound the product of nested conditional choices before
+                    // allocating paths. Keep ordinary navigation on exhaustion.
+                    self.generated += prefix.len() + component.len() + 32;
+                    if self.generated > MAX_GENERATED {
+                        *modules = vec![RustModulePath::Truncated];
+                        return;
+                    }
+                    let nested = if prefix.is_empty() { implicit } else { *nested };
+                    if item != node {
+                        next.push((format!("{prefix}{component}/"), nested));
+                        continue;
+                    }
+                    let path = format!("{prefix}{component}").into();
+                    modules.push(if implicit {
+                        RustModulePath::Conventional { nested, path }
+                    } else {
+                        RustModulePath::Literal { nested, path }
+                    });
+                }
             }
-        }
-        if prefix.is_empty() {
-            nested = directory.is_none();
-        }
-        let name = field_text(parent.node, "name", source)?;
-        prefix.push_str(
-            directory
-                .as_deref()
-                .unwrap_or_else(|| name.strip_prefix("r#").unwrap_or(name)),
-        );
-        prefix.push('/');
-        if prefix.len() > 4096 {
-            break;
+            prefixes = next;
         }
     }
-    prefix.push_str(&path);
-    Some(RustModulePath::Literal {
-        nested,
-        path: prefix.into(),
-    })
 }
 
 pub(super) fn string_binding(p: Node<'_>, name: Node<'_>, source: &str) -> Option<RustString> {
@@ -387,6 +478,8 @@ mod tests {
             std :: include!(/* path */ r#"parts/label.rs"#);
             include!("..\x2fre\u{63}\
                 eipt.rs");
+            include!("rece\u{0_0_0_0_6_9_}pt.rs");
+            include!(r"rece\u{6_9}pt.rs");
             include_str!("text.rs");
             include_bytes!("data.rs");
             include!(concat!("prefix", "suffix.rs"));
@@ -397,7 +490,41 @@ mod tests {
             .unwrap();
         let methods = symbols.rust_methods.unwrap();
         let paths: Vec<_> = methods.includes.iter().map(|(_, path)| &**path).collect();
-        assert_eq!(paths, ["../receipt.rs", "parts/label.rs", "../receipt.rs"]);
+        assert_eq!(
+            paths,
+            [
+                "../receipt.rs",
+                "parts/label.rs",
+                "../receipt.rs",
+                "receipt.rs",
+                r"rece\u{6_9}pt.rs"
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_module_identifiers_use_nfc_but_literal_directories_keep_their_spelling() {
+        // Do not depend on whether the host filesystem can store both names.
+        let source = concat!(
+            "mod r#K { mod cafe\u{301} { mod 각; } }\n",
+            r#"mod K { #![r#path="K"] #[path="cafe\u{301}"] mod part; }"#,
+        );
+        let symbols = Grammar::Rust
+            .symbols(source, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            symbols.rust_module_paths().collect::<Vec<_>>(),
+            [
+                &RustModulePath::Conventional {
+                    nested: true,
+                    path: "K/café/각".into()
+                },
+                &RustModulePath::Literal {
+                    nested: false,
+                    path: "K/cafe\u{301}".into()
+                },
+            ]
+        );
     }
 
     #[test]
@@ -419,10 +546,16 @@ mod tests {
         let caller = parse(source);
         assert_eq!(
             caller.rust_module_paths().collect::<Vec<_>>(),
-            [&RustModulePath::Literal {
-                nested: false,
-                path: "mapped/caller.entry".into()
-            }]
+            [
+                &RustModulePath::Literal {
+                    nested: false,
+                    path: "mapped/caller.entry".into()
+                },
+                &RustModulePath::Conventional {
+                    nested: false,
+                    path: "mapped/source".into()
+                }
+            ]
         );
         let choices = parse(
             r#"#[cfg_attr(any(), path = "mapped")] mod part {
@@ -430,8 +563,17 @@ mod tests {
         }"#,
         );
         assert_eq!(
-            choices.rust_module_paths().next(),
-            Some(&RustModulePath::Unknown)
+            choices.rust_module_paths().collect::<Vec<_>>(),
+            [
+                &RustModulePath::Literal {
+                    nested: false,
+                    path: "mapped/caller.entry".into()
+                },
+                &RustModulePath::Literal {
+                    nested: true,
+                    path: "part/caller.entry".into()
+                }
+            ]
         );
         let methods = caller.rust_methods.unwrap();
         let (scope, path) = &methods.includes[0];
