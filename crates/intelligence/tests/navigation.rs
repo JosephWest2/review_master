@@ -3660,6 +3660,11 @@ fn rust_string_methods_check_external_crate_aliases_on_each_side() {
             for alias in [
                 format!("extern crate foreign as {root};"),
                 format!("pub extern crate self as r#{root};"),
+                format!("use self::foreign as {root};"),
+                format!("pub use self::{{foreign as r#{root}}};"),
+                format!("use foreign::{{nested::{{r#{root}}}}};"),
+                format!("use foreign::{root}::{{self}};"),
+                "use foreign::*;".to_owned(),
             ] {
                 let head = side(&alias);
                 for (method, key) in [
@@ -3680,6 +3685,56 @@ fn rust_string_methods_check_external_crate_aliases_on_each_side() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_recognize_raw_crate_modules() {
+    for declaration in ["mod r#core;", "mod r#core { pub mod fmt {} }"] {
+        let code = "use core::fmt::Write; fn f(s: String) { s.chars().count(); }";
+        let mut index = Index::default();
+        add(&mut index, "src/receipt.rs", code, false);
+        add(
+            &mut index,
+            "src/main.rs",
+            &format!("{declaration} mod receipt;"),
+            false,
+        );
+        for name in ["chars", "count"] {
+            assert_eq!(
+                reference(lookup(&index, "src/receipt.rs", code, name)),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_ignore_unrelated_imports_in_a_parent_file() {
+    for declaration in [
+        "fn f() { use self::foreign as core; }",
+        "fn f() { use foreign::*; }",
+        "mod nested { pub use foreign as core; }",
+        "use core::fmt::Write;",
+        "use foreign::core as other;",
+        "use foreign::core::{Unrelated};",
+        "extern crate core;",
+    ] {
+        let code = "use core::fmt::Write; fn f(s: String) { s.chars().count(); }";
+        let mut index = Index::default();
+        add(
+            &mut index,
+            "src/main.rs",
+            &format!("{declaration} mod receipt;"),
+            false,
+        );
+        add(&mut index, "src/receipt.rs", code, false);
+        for name in ["chars", "count"] {
+            assert!(
+                reference(lookup(&index, "src/receipt.rs", code, name)).is_some(),
+                "{declaration}"
+            );
         }
     }
 }

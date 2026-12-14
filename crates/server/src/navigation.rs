@@ -78,43 +78,100 @@ fn cargo_manifest(path: &str) -> bool {
     path.rsplit('/').next() == Some("Cargo.toml")
 }
 
-// Cargo targets can live outside the directory containing the manifest.
-// In that case there is no safe directory boundary for a dependency.
-fn external_target(manifest: &toml::Table) -> bool {
+fn cargo_targets(manifest: &toml::Table) -> impl Iterator<Item = &toml::Value> {
+    manifest.get("lib").into_iter().chain(
+        ["bin", "test", "example", "bench"]
+            .into_iter()
+            .filter_map(|key| manifest.get(key)?.as_array())
+            .flatten(),
+    )
+}
+
+// Enclosing packages can share source. Only drop 2015 import evidence
+// when every possible package uses the newer path rules.
+fn modern_rust_paths(editions: &HashMap<&str, bool>, dir: &str) -> bool {
+    let mut known = false;
+    for ancestor in std::iter::once("")
+        .chain(dir.match_indices('/').map(|(i, _)| &dir[..i]))
+        .chain([dir])
+    {
+        if let Some(&modern) = editions.get(ancestor) {
+            if !modern {
+                return false;
+            }
+            known = true;
+        }
+    }
+    known
+}
+
+// A package's own binaries and a sibling depending on that package can
+// both see its library by the target name, independent of dependency keys.
+fn cargo_library_name<'a>(
+    library: Option<&'a toml::Value>,
+    package: Option<&'a toml::Value>,
+    snapshot: &Snapshot,
+    path: &str,
+) -> Option<&'a str> {
+    if let Some(name) = library.and_then(|lib| lib.get("name")) {
+        return name.as_str();
+    }
+    let package = package?;
+    if library.is_none() {
+        let prefix = path.strip_suffix("Cargo.toml")?;
+        if package.get("autolib").and_then(toml::Value::as_bool) == Some(false)
+            || !snapshot
+                .files()
+                .contains_key(&format!("{prefix}src/lib.rs"))
+        {
+            return None;
+        }
+    }
+    package.get("name")?.as_str()
+}
+
+fn cargo_dependencies<'a>(
+    index: &RwLock<Index>,
+    snapshot: &Snapshot,
+    editions: &mut HashMap<&'a str, bool>,
+    path: &'a str,
+    bytes: Option<&[u8]>,
+) {
+    let Some(manifest) = bytes
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+    else {
+        // Neither the dependency names nor the target boundary are known.
+        index.write().unwrap().add_rust_dependencies("", |_| true);
+        return;
+    };
+    let package = manifest.get("package").or_else(|| manifest.get("project"));
     let outside = |value: &toml::Value| {
         value
             .as_str()
             .is_some_and(|path| path.starts_with('/') || path.split('/').any(|part| part == ".."))
     };
-    let target = |t: &toml::Value| t.get("path").is_some_and(outside);
-    manifest.get("lib").is_some_and(target)
-        || manifest
-            .get("package")
-            .and_then(|p| p.get("build"))
-            .is_some_and(outside)
-        || ["bin", "test", "example", "bench"].iter().any(|key| {
-            manifest
-                .get(*key)
-                .and_then(toml::Value::as_array)
-                .is_some_and(|targets| targets.iter().any(target))
-        })
-}
+    let external = package.and_then(|p| p.get("build")).is_some_and(outside)
+        || cargo_targets(&manifest).any(|t| t.get("path").is_some_and(outside));
 
-// The dependency key, including a renamed or inherited one, is the crate
-// name visible in source. The package named by its value can be different.
-fn cargo_dependencies(index: &RwLock<Index>, path: &str, bytes: Option<&[u8]>) {
-    let manifest = bytes
-        .and_then(|b| std::str::from_utf8(b).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok());
-    let path = if manifest.as_ref().is_some_and(external_target) {
-        ""
-    } else {
-        path
-    };
-    index.write().unwrap().add_rust_dependencies(path, |name| {
-        let Some(manifest) = &manifest else {
-            return true;
-        };
+    if let Some(package) = package {
+        let modern = |v: &toml::Value| matches!(v.as_str(), Some("2018" | "2021" | "2024"));
+        let modern = package.get("edition").is_some_and(modern)
+            && cargo_targets(&manifest).all(|t| t.get("edition").is_none_or(modern));
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        editions
+            .entry(if external && !modern { "" } else { dir })
+            .and_modify(|known| *known &= modern)
+            .or_insert(modern);
+    }
+
+    let library_name = cargo_library_name(manifest.get("lib"), package, snapshot, path);
+    let mut index = index.write().unwrap();
+    if let Some(library) = library_name {
+        index.add_rust_dependencies("", |name| name == library);
+    }
+    let path = if external { "" } else { path };
+    index.add_rust_dependencies(path, |name| {
         let declares = |table: &toml::Table| {
             [
                 "dependencies",
@@ -131,7 +188,7 @@ fn cargo_dependencies(index: &RwLock<Index>, path: &str, bytes: Option<&[u8]>) {
                     .is_some_and(|t| t.contains_key(name))
             })
         };
-        declares(manifest)
+        declares(&manifest)
             || manifest
                 .get("target")
                 .and_then(toml::Value::as_table)
@@ -176,11 +233,8 @@ impl Blobs {
                 .set_go_module(module.trim_matches('"'));
         }
         let mut stats = Stats::default();
-        let mut entries = snapshot
-            .files()
-            .iter()
-            .filter(|(_, e)| matches!(e.mode, 0o100644 | 0o100755))
-            .peekable();
+        let mut editions = HashMap::new();
+        let mut entries = snapshot.files().iter().peekable();
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
         while entries.peek().is_some() {
             if cancel() {
@@ -191,13 +245,15 @@ impl Blobs {
             let mut batch = vec![];
             let limit = reader.budgets().bytes.min(4 << 20);
             while let Some(&(path, e)) = entries.peek() {
-                if e.unavailable() || e.size > 1 << 20 {
+                let regular = matches!(e.mode, 0o100644 | 0o100755);
+                if !regular || e.unavailable() || e.size > 1 << 20 {
+                    // A symlink can name a manifest. Never follow it.
                     if cargo_manifest(path) {
-                        cargo_dependencies(index, path, None);
+                        cargo_dependencies(index, snapshot, &mut editions, path, None);
                     }
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
-                    if Grammar::detect(path, "").is_some_and(Grammar::navigable) {
+                    if regular && Grammar::detect(path, "").is_some_and(Grammar::navigable) {
                         stats.skipped += 1;
                     }
                     entries.next();
@@ -219,7 +275,7 @@ impl Blobs {
             let data = reader.contents(snapshot, &paths)?;
             for (path, bytes) in paths.iter().zip(&data) {
                 if cargo_manifest(path) {
-                    cargo_dependencies(index, path, bytes.as_deref());
+                    cargo_dependencies(index, snapshot, &mut editions, path, bytes.as_deref());
                 }
             }
             let cache = &self.parsed;
@@ -278,7 +334,9 @@ impl Blobs {
                     .insert(path.into(), symbols, changed.contains(path));
             }
         }
-        index.write().unwrap().incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
+        let mut index = index.write().unwrap();
+        index.finish_rust_imports(|dir| modern_rust_paths(&editions, dir));
+        index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
         Ok(stats)
     }
 }
@@ -289,6 +347,225 @@ mod tests {
     use rvw_git::{Budgets, DirectoryStore};
     use rvw_intelligence::navigation::{Answer, Badge};
     use std::fs;
+
+    fn rust_index(root: &std::path::Path, blobs: &mut Blobs) -> Index {
+        let objects = tempfile::tempdir().unwrap();
+        let reader =
+            Reader::new(root, Arc::new(DirectoryStore::new(objects.path()).unwrap())).unwrap();
+        let shot = reader.snapshot("WORKTREE").unwrap();
+        let index = RwLock::new(Index::default());
+        blobs
+            .build(&reader, &shot, &HashSet::new(), &index, || false)
+            .unwrap();
+        let index = index.into_inner().unwrap();
+        assert!(!index.incomplete);
+        index
+    }
+
+    // Keep the consumer and both indexes alive, just as for a comparison
+    // where only a manifest changed. Check the link batch and direct lookup.
+    fn rust_method_sides(files: &[(&str, &str)], manifest: &str, sides: &[(&str, bool)]) {
+        let root = tempfile::tempdir().unwrap();
+        let write = |path: &str, contents: &str| {
+            let file = root.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, contents).unwrap();
+        };
+        let path = "src/receipt.rs";
+        let code = "use core::fmt::Write;\npub fn width(description: String) -> usize {\n    description.chars().count()\n}";
+        write(path, code);
+        for &(file, source) in files {
+            write(file, source);
+        }
+        let mut blobs = Blobs::default();
+        let mut indexes = vec![];
+        for &(contents, expected) in sides {
+            write(manifest, contents);
+            indexes.push((rust_index(root.path(), &mut blobs), expected));
+        }
+        for (side, (index, expected)) in indexes.iter().enumerate() {
+            assert!(std::ptr::eq(
+                index.symbols(path).unwrap(),
+                indexes[0].0.symbols(path).unwrap()
+            ));
+            for (col, key) in [(17, "rust.str::chars"), (25, "rust.Iterator::count")] {
+                let link = index
+                    .links(path)
+                    .find(|l| l.span.line == 3 && l.span.columns[0] == col)
+                    .unwrap();
+                for answer in [link.answer, index.lookup(path, 3, col)] {
+                    let card = match answer {
+                        Answer::Outside { reference, .. } => reference,
+                        _ => None,
+                    };
+                    assert_eq!(
+                        card,
+                        expected.then_some(key),
+                        "{manifest} side {side} {key}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rust_string_methods_check_the_package_library_name() {
+        rust_method_sides(
+            &[
+                ("src/main.rs", "mod receipt;"),
+                (
+                    "src/lib.rs",
+                    "pub mod fmt { pub use foreign::Extension as Write; }",
+                ),
+            ],
+            "Cargo.toml",
+            &[
+                (
+                    "[package]\nname='shop'\n[package.metadata.lib]\nname='core'",
+                    true,
+                ),
+                ("[package]\nname='shop'\n[lib]\nname='core'", false),
+                ("[package]\nname='core'", false),
+                ("[project]\nname='core'", false),
+                ("[package]\nname='core'\nautolib=false", true),
+                ("[package]\nname='core'\n[lib]\nname='shop'", true),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_check_library_names_of_path_dependencies() {
+        rust_method_sides(
+            &[
+                ("src/main.rs", "mod receipt;"),
+                (
+                    "Cargo.toml",
+                    "[package]\nname='shop'\n[dependencies]\nhelper={path='helper'}",
+                ),
+                (
+                    "helper/src/lib.rs",
+                    "pub mod fmt { pub use foreign::Extension as Write; }",
+                ),
+            ],
+            "helper/Cargo.toml",
+            &[
+                ("[package]\nname='helper'\n[lib]\nname='helper'", true),
+                ("[package]\nname='helper'\n[lib]\nname='core'", false),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_check_the_edition_of_crate_root_imports() {
+        let main = "extern crate foreign; use self::{foreign as core}; mod receipt;";
+        rust_method_sides(
+            &[("src/main.rs", main)],
+            "Cargo.toml",
+            &[
+                ("[package]\nname='shop'\nedition='2018'", true),
+                ("[package]\nname='shop'\nedition='2015'", false),
+                ("[package]\nname='shop'", false),
+                ("[package]\nname='shop'\nedition.workspace=true", false),
+                (
+                    "[package]\nname='shop'\nedition='2021'\n[[bin]]\nname='shop'\nedition='2015'",
+                    false,
+                ),
+                ("[project]\nname='shop'\nedition='2021'", true),
+            ],
+        );
+        // An older target can also compile a newer package's source.
+        rust_method_sides(
+            &[
+                ("src/main.rs", main),
+                ("Cargo.toml", "[package]\nname='shop'\nedition='2021'"),
+            ],
+            "other/Cargo.toml",
+            &[
+                ("[package]\nname='other'\nedition='2015'", true),
+                (
+                    "[package]\nname='other'\nedition='2015'\n[[bin]]\nname='other'\npath='../src/main.rs'",
+                    false,
+                ),
+            ],
+        );
+        // A glob or another root in the same directory must not weaken
+        // an extern alias when discarding evidence specific to 2015.
+        rust_method_sides(
+            &[
+                (
+                    "src/main.rs",
+                    "extern crate foreign as core; use core::utilities::*; mod receipt;",
+                ),
+                ("src/other.rs", "use another::*; mod other;"),
+            ],
+            "Cargo.toml",
+            &[("[package]\nname='shop'\nedition='2024'", false)],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_check_legacy_external_build_scripts() {
+        rust_method_sides(
+            &[("src/build.rs", "mod receipt;")],
+            "shop/Cargo.toml",
+            &[
+                ("[project]\nname='shop'\nbuild='../src/build.rs'", true),
+                (
+                    "[project]\nname='shop'\nbuild='../src/build.rs'\n[build-dependencies]\ncore='1'",
+                    false,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_do_not_assume_unread_manifests_have_local_targets() {
+        let external = "[[bin]]\nname='shop'\npath='../src/main.rs'\n[dependencies]\ncore='1'\n#";
+        let at_limit = format!("{external}{}", "x".repeat((1 << 20) - external.len()));
+        rust_method_sides(
+            &[("src/main.rs", "mod receipt;")],
+            "shop/Cargo.toml",
+            &[
+                (&at_limit.replace("core", "text"), true),
+                (&at_limit, false),
+                (&format!("{at_limit} "), false),
+                ("[broken", false),
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_treat_a_symlink_manifest_as_unread() {
+        let root = tempfile::tempdir().unwrap();
+        let shop = root.path().join("shop");
+        fs::create_dir(&shop).unwrap();
+        // Even a target that looks harmless must not be followed.
+        fs::write(shop.join("manifest"), "[package]\nname='shop'").unwrap();
+        std::os::unix::fs::symlink("manifest", shop.join("Cargo.toml")).unwrap();
+        let code = "fn f(s: String) { s.chars().count(); }";
+        fs::write(root.path().join("plain.rs"), code).unwrap();
+        fs::write(
+            root.path().join("consumer.rs"),
+            format!("use core::fmt::Write; {code}"),
+        )
+        .unwrap();
+        let index = rust_index(root.path(), &mut Blobs::default());
+        let cards = |path| {
+            index
+                .links(path)
+                .filter_map(|l| match l.answer {
+                    Answer::Outside { reference, .. } => reference,
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(cards("consumer.rs").is_empty());
+        assert_eq!(
+            cards("plain.rs"),
+            ["rust.str::chars", "rust.Iterator::count"]
+        );
+    }
 
     #[test]
     fn rust_string_methods_check_dependency_names_for_the_current_snapshot() {

@@ -43,7 +43,32 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(43),
     ].join("\n"),
   );
+  file("lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
+  file(
+    "receipt.rs",
+    `use core::fmt::Write;
+fn width(description: String) -> usize {
+    description.chars().count()
+}
+fn main() { println!("{}", width("ab".into())); }
+`,
+  );
   for (const n of [1, 2]) {
+    file(
+      "Cargo.toml",
+      `[package]
+name = "shop"
+edition = "2024"
+[lib]
+name = "${n === 1 ? "shop" : "core"}"
+path = "lib.rs"
+[[bin]]
+name = "receipt"
+path = "receipt.rs"
+[dependencies]
+foreign = "1"
+`,
+    );
     file(
       "labels.rs",
       [
@@ -114,6 +139,7 @@ export function codeFixture(root, env, rvw) {
       { path: "scroll.ts" },
       { path: "sales.py" },
       { path: "labels.rs" },
+      { path: "receipt.rs" },
     ],
   };
   const review = JSON.parse(
@@ -1022,6 +1048,23 @@ export async function bundledReferences(page, { review, repo }, window) {
     await page.locator(".followMessage").filter({ hasText: "Rust standard library" }).waitFor();
     assert.equal(await dialog.count(), 0);
     await press("Escape");
+
+    // The calls are identical. Only the head imports the package's library.
+    await page.goto(review.items[7].url);
+    await page.locator('.code[aria-label="receipt.rs"] .source').first().waitFor();
+    await press("s");
+    await page.locator(".code.split").waitFor();
+    await point(page, "fn width", "usize");
+    await card.waitFor();
+    for (const method of ["chars", "count"]) {
+      await point(page, "description.chars()", method, "base");
+      await card.locator(".provenance").filter({ hasText: "Rust 1.95" }).waitFor();
+      assert.ok((await card.locator("code").textContent()).includes(`::${method}(`));
+      await moveToName(page, "description.chars()", method, "head");
+      await card.waitFor({ state: "hidden" });
+    }
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
 
     await resize(610, 900);
     await explore("labels.rs");

@@ -3,6 +3,53 @@
 use super::*;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
+// Only declarations directly in a possible crate root can redirect an
+// import in a child file. Read the bound name, not every path component.
+pub(super) fn record_root(out: &mut Symbols, node: Node<'_>, stack: &[Edge<'_>], source: &str) {
+    use RustOverride::*;
+    let (name, kind) = match stack {
+        [_] => match node.kind() {
+            "extern_crate_declaration" => (field_text(node, "alias", source), AllEditions),
+            "mod_item" => (field_text(node, "name", source), Rust2015),
+            _ => return,
+        },
+        [_, item, ..] if item.node.kind() == "use_declaration" => {
+            let parent = stack.last().unwrap().node;
+            if !matches!(parent.kind(), "use_declaration" | "use_list") {
+                return;
+            }
+            let name = match node.kind() {
+                "use_as_clause" => field_text(node, "alias", source),
+                "identifier" => Some(&source[node.byte_range()]),
+                "scoped_identifier" => field_text(node, "name", source),
+                // use foreign::core::{self} binds core.
+                "self" => stack
+                    .iter()
+                    .rev()
+                    .find(|e| e.node.kind() == "scoped_use_list")
+                    .and_then(|e| e.node.child_by_field_name("path"))
+                    .map(|p| field_text(p, "name", source).unwrap_or(&source[p.byte_range()])),
+                "use_wildcard" => {
+                    for root in &mut out.rust_roots {
+                        root.get_or_insert(Rust2015);
+                    }
+                    return;
+                }
+                _ => return,
+            };
+            (name, Rust2015)
+        }
+        _ => return,
+    };
+    if let Some(name) = name
+        && let Some(i) = RUST_LIBRARIES
+            .iter()
+            .position(|&root| root == name.strip_prefix("r#").unwrap_or(name))
+    {
+        out.rust_roots[i] = out.rust_roots[i].max(Some(kind));
+    }
+}
+
 impl RustMethods {
     /// Rust compares identifiers in NFC. Retain original source spans and
     /// withhold method cards only for names with competing spellings.

@@ -102,10 +102,17 @@ struct RustMethods {
     calls: HashMap<u32, RustReceiver>,
     trait_imports: Vec<RustTraitImport>,
     uncertain: HashSet<Name>,
-    crate_aliases: Vec<&'static str>,
 }
 
 const RUST_LIBRARIES: [&str; 3] = ["std", "core", "alloc"];
+
+// Crate-root imports can redirect a child's unqualified use path in
+// Rust 2015. An extern alias or a Cargo library can do so in any edition.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RustOverride {
+    Rust2015,
+    AllEditions,
+}
 
 #[derive(PartialEq)]
 struct RustTraitImport {
@@ -204,6 +211,7 @@ pub struct Symbols {
     uncertain_bindings: bool,
     rust_external_modules: bool,
     rust_module_paths: bool,
+    rust_roots: [Option<RustOverride>; RUST_LIBRARIES.len()],
     uncertain_names: HashSet<Name>,
     rust_methods: Option<Box<RustMethods>>,
     // Binding position and property name, independent of statement order.
@@ -249,7 +257,6 @@ impl Symbols {
                 size_of::<RustMethods>()
                     + m.calls.capacity() * 20
                     + m.trait_imports.capacity() * size_of::<RustTraitImport>()
-                    + m.crate_aliases.capacity() * size_of::<&str>()
                     + m.uncertain.capacity() * 32
             })
             + self.written_members.capacity() * 32
@@ -347,7 +354,7 @@ pub struct Index {
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
     local_statistics: bool,
-    rust_library_overrides: HashMap<&'static str, HashSet<String>>,
+    rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
     rust_module_paths: bool,
     pub incomplete: bool,
 }
@@ -359,24 +366,33 @@ impl Index {
             self.go_module = Some(module.to_owned());
         }
     }
-    /// An explicit dependency can replace a library in Rust's extern prelude.
+    /// A Cargo target or dependency can replace a library in the extern prelude.
     /// Keep this evidence on one snapshot, independently of the shared blobs.
     pub fn add_rust_dependencies(&mut self, path: &str, declares: impl Fn(&str) -> bool) {
         for root in RUST_LIBRARIES.into_iter().filter(|root| declares(root)) {
-            self.rust_library_overrides
-                .entry(root)
-                .or_default()
-                .insert(resolve::directory(path).to_owned());
+            self.rust_library_overrides.entry(root).or_default().insert(
+                resolve::directory(path).to_owned(),
+                RustOverride::AllEditions,
+            );
         }
+    }
+
+    /// Apply saved edition evidence after all batches have arrived. Without
+    /// it a crate root may use 2015 paths, even in a file with no method calls.
+    pub fn finish_rust_imports(&mut self, modern: impl Fn(&str) -> bool) {
+        self.rust_library_overrides.retain(|_, dirs| {
+            dirs.retain(|dir, kind| *kind == RustOverride::AllEditions || !modern(dir));
+            !dirs.is_empty()
+        });
     }
 
     fn rust_library_overridden(&self, path: &str, root: &str) -> bool {
         self.rust_library_overrides.get(root).is_some_and(|dirs| {
             self.rust_module_paths
-                || dirs.contains("")
+                || dirs.contains_key("")
                 || path
                     .match_indices('/')
-                    .any(|(i, _)| dirs.contains(&path[..i]))
+                    .any(|(i, _)| dirs.contains_key(&path[..i]))
         })
     }
 
@@ -393,11 +409,16 @@ impl Index {
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's
         // prelude. A #[path] in any descendant can change its directory.
-        if symbols.rust_external_modules
-            && let Some(methods) = &symbols.rust_methods
-            && !methods.crate_aliases.is_empty()
-        {
-            self.add_rust_dependencies(&path, |root| methods.crate_aliases.contains(&root));
+        if symbols.rust_external_modules {
+            for (root, binding) in RUST_LIBRARIES.into_iter().zip(symbols.rust_roots) {
+                if let Some(binding) = binding {
+                    let entries = self.rust_library_overrides.entry(root).or_default();
+                    let entry = entries
+                        .entry(resolve::directory(&path).into())
+                        .or_insert(binding);
+                    *entry = (*entry).max(binding);
+                }
+            }
         }
         // A.B.C also declares A and A.B, even if neither contains a type.
         for mut ns in symbols.csharp.namespaces() {

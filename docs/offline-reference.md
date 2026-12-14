@@ -72,13 +72,29 @@ method.
 
 The reader checks each snapshot separately, even when the file containing
 the call is identical on both sides. A crate that declares modules can
-introduce a library alias with `extern crate` in another file. The reader
-also checks dependency names in enclosing `Cargo.toml` files, including
-renames, inherited dependencies and target-specific tables. A module
-with `#[path]` or a build target outside the package can use source from
-another directory. In those cases the reader treats a matching dependency
-as a possible override across the snapshot. It reads the saved files
-offline and cannot tell which optional dependencies or targets are active.
+introduce a library alias with `extern crate` in another file. In Rust
+2015, a child’s `use core::fmt::Write` can also refer to an import or
+module at the crate root, including a glob or a raw name like `r#core`.
+The reader allows for that possibility unless the enclosing package and
+its targets specify Rust 2018 or later. An inherited edition or a crate
+root outside the package directory can therefore cost a card.
+
+The reader checks dependency names in enclosing `Cargo.toml` files,
+including renames, inherited dependencies and target-specific tables.
+A package’s binaries and sibling packages can use its library by the
+`[lib]` name, which defaults to the package name. A library target named
+`std`, `core` or `alloc` makes imports through that name uncertain across
+the snapshot. This can hide a card in an unrelated package.
+
+A module with `#[path]` or a target outside the package, including a
+build script under the older `[project]` header, can use source from
+another directory. The reader then treats matching dependencies as
+possible overrides across the snapshot. The reader skips symlinks and
+manifests over 1 MiB. When it skips a manifest or cannot read or parse
+its TOML, all three import roots are uncertain across that side. Calls
+without such imports still qualify. The reader uses only saved files
+and never runs Cargo to select targets or inspect dependencies outside
+the snapshot.
 
 In TypeScript and TSX, exported names can hide a built-in in another
 block of the same namespace in the same file, including dotted and nested

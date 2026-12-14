@@ -330,6 +330,7 @@ impl Grammar {
             uncertain_bindings: tree.root_node().has_error(),
             rust_external_modules: false,
             rust_module_paths: false,
+            rust_roots: [None; RUST_LIBRARIES.len()],
             uncertain_names: HashSet::new(),
             // Both supported methods require a chars call. Avoid collecting
             // extra facts for the rest of a large snapshot.
@@ -373,26 +374,11 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             let field = cursor.field_name().unwrap_or("");
-            if self == Grammar::Rust
-                && kind == "mod_item"
-                && node.child_by_field_name("body").is_none()
-            {
-                out.rust_external_modules = true;
-            }
-            // A crate root can introduce a name used only in another module.
-            // A block-local extern declaration cannot affect a sibling file.
-            if self == Grammar::Rust
-                && kind == "extern_crate_declaration"
-                && stack.len() == 1
-                && let Some(alias) = field_text(node, "alias", source)
-                && let Some(root) = RUST_LIBRARIES
-                    .into_iter()
-                    .find(|&r| r == alias.strip_prefix("r#").unwrap_or(alias))
-            {
-                let methods = out.rust_methods.get_or_insert_with(Box::default);
-                if !methods.crate_aliases.contains(&root) {
-                    methods.crate_aliases.push(root);
+            if self == Grammar::Rust {
+                if kind == "mod_item" && node.child_by_field_name("body").is_none() {
+                    out.rust_external_modules = true;
                 }
+                rust::record_root(&mut out, node, &stack, source);
             }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
