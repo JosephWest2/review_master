@@ -618,11 +618,30 @@ impl Api {
     ) -> Result<Value> {
         if let Some(op) = operations::OPERATIONS
             .iter()
-            .find(|o| o.settings() && o.name == action)
+            .find(|o| (o.settings() || o.action == Action::Amend) && o.name == action)
         {
             validate(op, &v)?;
             if v.get("caller").is_some() {
                 return Err(invalid("The browser session identifies this request"));
+            }
+            if op.action == Action::Amend {
+                if v.as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "review_id" | "revision" | "mode" | "key"))
+                {
+                    return Err(invalid("The reader can amend only the review mode"));
+                }
+                self.store
+                    .mode(
+                        Some(browser),
+                        decode(v["key"].take())?,
+                        review(&v["review_id"])?,
+                        decode(v["revision"].take())?,
+                        decode(v["mode"].take())?,
+                    )
+                    .await?;
+                return Ok(json!({"received":true}));
             }
             return self
                 .settings_operation(op, format!("browser:{}", browser.id()), v)

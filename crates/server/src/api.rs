@@ -449,7 +449,7 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    let input = match parse(&api, &body, false) {
+    let input = match parse(&api, &body, name == "amend_review") {
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };

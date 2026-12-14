@@ -54,8 +54,16 @@ pub struct Policy {
 }
 impl Policy {
     pub(super) fn blocks(&self, head: &Snapshot, base: Option<&Snapshot>) -> bool {
-        if self.require_blocking || self.blocking_paths.is_empty() {
-            return self.require_blocking;
+        self.require_blocking || Self::paths_block(&self.blocking_paths, head, base)
+    }
+
+    pub(super) fn paths_block(
+        paths: &BTreeSet<String>,
+        head: &Snapshot,
+        base: Option<&Snapshot>,
+    ) -> bool {
+        if paths.is_empty() {
+            return false;
         }
         // Omitted paths cannot establish that a stricter policy doesn't apply.
         if head.omitted_count > 0 || base.is_some_and(|b| b.omitted_count > 0) {
@@ -64,7 +72,7 @@ impl Policy {
         let matches = |path: &str| {
             std::iter::once(path)
                 .chain(path.match_indices('/').map(|(i, _)| &path[..i]))
-                .any(|p| self.blocking_paths.contains(p))
+                .any(|p| paths.contains(p))
         };
         head.files.iter().any(|(path, e)| {
             matches(path) && (e.unavailable() || base.and_then(|b| b.files.get(path)) != Some(e))

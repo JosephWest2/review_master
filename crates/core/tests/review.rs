@@ -814,7 +814,7 @@ async fn closing_delivers_with_drafts_but_withdrawing_keeps_them_private() {
                 .await,
             Err(Error::Conflict(Conflict::Ended))
         ));
-        assert!(db.mode(id, Mode::NonBlocking).await.is_err());
+        assert!(db.mode(None, None, id, 1, Mode::NonBlocking).await.is_err());
     }
 }
 
@@ -906,7 +906,7 @@ async fn changing_wait_set_preserves_each_position_and_replays() {
     assert_eq!(empty.cursor, page.cursor);
     db.opened(a).await.unwrap();
     db.opened(a).await.unwrap();
-    db.mode(b, Mode::NonBlocking).await.unwrap();
+    db.mode(None, None, b, 1, Mode::NonBlocking).await.unwrap();
     let page = db
         .wait(
             "s".into(),
@@ -1175,7 +1175,7 @@ async fn gate_requires_the_requested_latest_answer_and_no_pending_blocker() {
         .await
         .unwrap()
         .review;
-    db.mode(d, Mode::NonBlocking).await.unwrap();
+    db.mode(None, None, d, 1, Mode::NonBlocking).await.unwrap();
     assert!(matches_answer(&db, "tree", c, 1, "ship").await);
 }
 
@@ -1648,6 +1648,7 @@ async fn amendments_track_moved_and_removed_items_and_refuse_stale_edits() {
     let edit = Amendment {
         review: id,
         revision: 1,
+        mode: None,
         title: Some("Changed".into()),
         summary: None,
         items: Some(vec![moved]),
@@ -2287,7 +2288,7 @@ async fn deadline_beats_withdrawal_and_gate_checks_scope_and_answer_separately()
 }
 
 #[tokio::test]
-async fn implicit_options_follow_mode_and_explicit_options_stay() {
+async fn switching_mode_preserves_choices_and_a_new_revision_still_applies_policy() {
     let db = Clock::default().memory().await;
     for explicit in [false, true] {
         let mut request = input("mode");
@@ -2296,21 +2297,173 @@ async fn implicit_options_follow_mode_and_explicit_options_stay() {
         let receipt = db.submit("s".into(), None, request).await.unwrap();
         assert_eq!(receipt.revision.options[0].id, "seen");
         let id = receipt.review;
-        db.mode(id, Mode::Blocking).await.unwrap();
+        db.mode(None, None, id, 1, Mode::Blocking).await.unwrap();
         assert_eq!(
-            db.get_review(id).await.unwrap().revision.options[0].id,
-            if explicit { "seen" } else { "approve" }
+            json!(db.get_review(id).await.unwrap().revision),
+            json!(receipt.revision)
         );
-        db.mode(id, Mode::NonBlocking).await.unwrap();
+        db.mode(None, None, id, 1, Mode::NonBlocking).await.unwrap();
         let mut revision = next(id);
         revision.payload = json!("strict");
         let receipt = db.revise("s".into(), None, revision).await.unwrap();
         assert_eq!(receipt.mode, Mode::Blocking);
+        assert!(matches!(
+            db.mode(None, None, id, 2, Mode::NonBlocking).await,
+            Err(Error::Precondition(Precondition::BlockingRequired))
+        ));
         assert_eq!(
             receipt.revision.options[0].id,
             if explicit { "seen" } else { "approve" }
         );
     }
+}
+
+#[tokio::test]
+async fn mode_only_keeps_the_reader_view_and_retries_across_sessions_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store");
+    let clock = Clock::default();
+    let db = clock.open(&path).await;
+    let id = submit(&db, "first").await;
+    db.check(id, 1, "it_1".into(), true).await.unwrap();
+    comment(&db, id).await;
+    db.revise("s".into(), None, next(id)).await.unwrap();
+    db.hold_comments(id, true).await.unwrap();
+    comment(&db, id).await;
+    let before = json!(db.view(id, None).await.unwrap());
+    assert_eq!(before["held_comments"], 1);
+    assert_eq!(before["checks"]["it_1"]["carried"], true);
+    let key = || Some("switch".into());
+    let edit = Amendment {
+        revision: 2,
+        mode: Some(Mode::NonBlocking),
+        ..amendment(id)
+    };
+    let cursor = poll(&db, id, Until::Any).await.cursor;
+    clock.advance(100);
+    let switched = db.amend("human".into(), key(), edit.clone()).await.unwrap();
+    let mut expected = before.clone();
+    expected["entry"]["review"]["mode"] = json!("non_blocking");
+    assert_eq!(json!(db.view(id, None).await.unwrap()), expected);
+    assert_eq!(json!(switched.revision), before["revision"]);
+    assert_eq!(switched.mode, Mode::NonBlocking);
+    assert!(matches!(
+        db.amend(
+            "human".into(),
+            key(),
+            Amendment {
+                mode: Some(Mode::Blocking),
+                ..edit.clone()
+            }
+        )
+        .await,
+        Err(Error::KeyConflict)
+    ));
+    // A human reader and an agent named "human" have distinct keys and events.
+    db.mode(None, key(), id, 2, Mode::Blocking).await.unwrap();
+    drop(db);
+    let db = clock.open(&path).await;
+    assert_eq!(
+        json!(db.amend("human".into(), key(), edit).await.unwrap()),
+        json!(switched)
+    );
+    db.mode(None, key(), id, 2, Mode::Blocking).await.unwrap();
+    assert_eq!(json!(db.view(id, None).await.unwrap()), before);
+    let events = db
+        .wait(
+            "s".into(),
+            Watch::Reviews(vec![id]),
+            cursor,
+            Until::Actionable,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        names(&events),
+        ["review.mode_changed", "review.mode_changed"]
+    );
+    assert_eq!(events.events[0].by, "agent");
+    assert_eq!(events.events[0].session.as_deref(), Some("human"));
+    assert_eq!(events.events[1].by, "human");
+    assert_eq!(events.events[1].session, None);
+    assert!(poll(&db, id, Until::Response).await.timed_out);
+}
+
+#[tokio::test]
+async fn mixed_mode_amendment_rolls_back_on_event_failure_and_retries_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store");
+    let db = Clock::default().open(&path).await;
+    let id = submit(&db, "first").await;
+    db.check(id, 1, "it_1".into(), true).await.unwrap();
+    let before = json!(db.view(id, None).await.unwrap());
+    let edit = Amendment {
+        mode: Some(Mode::NonBlocking),
+        title: Some("For reference".into()),
+        summary: Some("Read later".into()),
+        items: Some(vec![]),
+        ..amendment(id)
+    };
+    let apply = || db.amend("s".into(), Some("edit".into()), edit.clone());
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER fail_mode BEFORE INSERT ON events
+        WHEN NEW.name='review.mode_changed' BEGIN SELECT RAISE(ABORT,'fault'); END;",
+    )
+    .unwrap();
+    assert!(matches!(apply().await, Err(Error::Sql(_))));
+    assert_eq!(json!(db.view(id, None).await.unwrap()), before);
+    assert_eq!(
+        names(&poll(&db, id, Until::Any).await),
+        ["review.submitted"]
+    );
+    sql.execute_batch("DROP TRIGGER fail_mode").unwrap();
+    let (a, b) = tokio::join!(apply(), apply());
+    let saved = a.unwrap();
+    assert_eq!(json!(saved), json!(b.unwrap()));
+    assert_eq!(saved.mode, Mode::NonBlocking);
+    assert_eq!(json!(saved.revision.options), before["revision"]["options"]);
+    let after = db.view(id, None).await.unwrap();
+    assert!(after.checks.is_empty());
+    assert_eq!(after.entry.review.title, "For reference");
+    assert_eq!(after.revision.summary, "Read later");
+    assert!(after.revision.items.is_empty());
+    assert_eq!(json!(after.revision), json!(saved.revision));
+    assert!(matches!(
+        db.amend("s".into(), None, edit.clone()).await,
+        Err(Error::Invalid(_))
+    ));
+    // Keeping the same mode in another edit emits only the changed fields.
+    db.amend(
+        "s".into(),
+        None,
+        Amendment {
+            title: Some("Final".into()),
+            ..edit
+        },
+    )
+    .await
+    .unwrap();
+    let page = poll(&db, id, Until::Any).await;
+    assert_eq!(
+        names(&page),
+        [
+            "review.submitted",
+            "review.amended",
+            "items.amended",
+            "review.mode_changed",
+            "review.amended"
+        ]
+    );
+    assert_eq!(
+        page.events[1].data,
+        json!({"title":"For reference","summary":"Read later","revision":1})
+    );
+    assert_eq!(page.events[2].data["removed"], json!(["it_1"]));
+    assert_eq!(page.events[3].data, json!({"mode":"non_blocking"}));
+    assert_eq!(page.events[4].data, json!({"revision":1,"title":"Final"}));
+    assert!(poll(&db, id, Until::Actionable).await.timed_out);
 }
 
 #[tokio::test]
@@ -2512,6 +2665,7 @@ async fn json_for_each_event_and_stored_document() {
     let mut edit = Amendment {
         review: id,
         revision: 1,
+        mode: None,
         title: Some("New title".into()),
         summary: None,
         items: None,
@@ -2534,11 +2688,9 @@ async fn json_for_each_event_and_stored_document() {
     )
     .await
     .unwrap();
-    db.mode(id, Mode::NonBlocking).await.unwrap();
+    db.mode(None, None, id, 1, Mode::NonBlocking).await.unwrap();
     db.revise("s".into(), None, next(id)).await.unwrap();
-    db.respond(id, 2, "seen".into(), None, Value::Null)
-        .await
-        .unwrap();
+    approve(&db, id, 2).await;
     db.close(id).await.unwrap();
     let second = submit(&db, "other").await;
     db.withdraw("s".into(), None, second).await.unwrap();
@@ -2570,7 +2722,7 @@ async fn json_for_each_event_and_stored_document() {
         json!({"type":"review.mode_changed","by":"human","mode":"non_blocking"}),
         json!({"type":"revision.added","by":"agent","session":"s","revision":2,"notes":"fix","carried":[],"moved":[]}),
         json!({"type":"response.set","by":"human","revision":2,"answered_at":0,
-            "option":{"id":"seen","label":"Seen"},"note":null}),
+            "option":{"id":"approve","label":"Approve"},"note":null}),
         json!({"type":"review.closed","by":"human"}),
         json!({"type":"review.submitted","by":"agent","session":"s","revision":1,"mode":"blocking"}),
         json!({"type":"review.withdrawn","by":"agent","session":"s"}),
@@ -2597,8 +2749,8 @@ async fn json_for_each_event_and_stored_document() {
         json!({
             "revision":2,"title":"New title","summary":"Expiry","notes":"fix","payload":"second",
             "items":[],
-            "changed":[],"rules":{"edition":2},"default_options":true,
-            "options":[{"id":"seen","label":"Seen"}],"warnings":[]
+            "changed":[],"rules":{"edition":2},"blocking_required":false,"default_options":true,
+            "options":[{"id":"approve","label":"Approve"},{"id":"reject","label":"Request changes"}],"warnings":[]
         })
     );
     assert_eq!(
@@ -2692,6 +2844,7 @@ fn amendment(review: Id) -> Amendment {
     Amendment {
         review,
         revision: 1,
+        mode: None,
         title: None,
         summary: None,
         items: None,
@@ -2728,7 +2881,7 @@ async fn stale_on_change(change: &str) {
     let id = submit(&db, "base").await;
     let (release, task) = paused_revision(&db, &kind, id).await;
     match change {
-        "mode" => db.mode(id, Mode::NonBlocking).await.unwrap(),
+        "mode" => db.mode(None, None, id, 1, Mode::NonBlocking).await.unwrap(),
         "comment" => {
             comment(&db, id).await;
         }
@@ -3935,6 +4088,67 @@ async fn addition_rechecks_the_review_revision_at_commit() {
         Err(Error::Conflict(Conflict::Stale(_)))
     ));
     assert_eq!(db.view(id, Some(1)).await.unwrap().revision.items.len(), 1);
+}
+
+#[tokio::test]
+async fn mixed_mode_amendment_rechecks_the_reader_and_revision_after_preparation() {
+    for first in ["hold", "answer", "mode", "revision", "close", "withdraw"] {
+        let (db, kind) = list_store().await;
+        let id = submit(&db, "first").await;
+        db.check(id, 1, "it_1".into(), true).await.unwrap();
+        let worker = db.clone();
+        let (release, task) = pause_items(&kind, async move {
+            let edit = Amendment {
+                mode: Some(Mode::NonBlocking),
+                title: Some("Amended".into()),
+                items: Some(vec![]),
+                ..amendment(id)
+            };
+            worker.amend("s".into(), Some("switch".into()), edit).await
+        })
+        .await;
+        match first {
+            "hold" => approve(&db, id, 1).await,
+            "answer" => {
+                db.record_decision(
+                    "other".into(),
+                    None,
+                    ReviewDecision {
+                        review: id,
+                        revision: 1,
+                        option: Some("approve".into()),
+                        note: None,
+                        close: false,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            "mode" => db.mode(None, None, id, 1, Mode::NonBlocking).await.unwrap(),
+            "revision" => {
+                db.revise("s".into(), None, next(id)).await.unwrap();
+            }
+            "close" => db.close(id).await.unwrap(),
+            "withdraw" => db.withdraw("s".into(), None, id).await.unwrap(),
+            _ => unreachable!(),
+        }
+        let expected = json!(db.view(id, None).await.unwrap());
+        let events = json!(poll(&db, id, Until::Any).await);
+        release.send(()).unwrap();
+        let error = task.await.unwrap().unwrap_err();
+        assert!(
+            matches!(
+                (first, &error),
+                ("hold", Error::Conflict(Conflict::AnswerPending))
+                    | ("answer", Error::Conflict(Conflict::Answered))
+                    | ("mode" | "revision", Error::Conflict(Conflict::Stale(_)))
+                    | ("close" | "withdraw", Error::Conflict(Conflict::Ended))
+            ),
+            "{first}: {error:?}"
+        );
+        assert_eq!(json!(db.view(id, None).await.unwrap()), expected);
+        assert_eq!(json!(poll(&db, id, Until::Any).await), events);
+    }
 }
 
 #[tokio::test]

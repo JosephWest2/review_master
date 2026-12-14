@@ -116,6 +116,7 @@ export interface Revision {
   changed: string[];
   options: Choice[];
   repository_options?: boolean;
+  blocking_required?: boolean;
   rules: {
     policy?: { require_read: boolean };
     rubric?: Rubric;

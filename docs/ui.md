@@ -55,6 +55,11 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
   wrote, or the pull request's description when the review was opened from a pull request
   ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)).
+- **Waiting for an answer.** On the latest pending revision, open *Summary* and choose
+  *Make informational* to let the agent continue, or *Make blocking* to ask it to wait.
+  A policy that requires blocking appears here in place of the button. The control
+  stays hidden while an answer is held. A change from here or from an agent updates
+  the header, summary and launcher filters without moving you or changing the choices.
 - **Note bar.** One line above the code carries the note for the open item, and a control that
   expands it to the whole note and collapses it again. It carries nothing else: no priority and
   no "1 of 5".

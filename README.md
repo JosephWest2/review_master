@@ -96,8 +96,10 @@ the returned `url` in a paired browser.
 - Press `x` to check off the current reading item and advance. The eye hides or shows read items.
 - For Markdown, choose **Source** to comment. Point at a line or select text, press `c`,
   type a comment and post with `Ctrl-Enter`. An agent can reply while you keep reading.
-- Choose an answer from the review. The interface explains which choices let the agent
-  proceed. You have a short time to undo. Expand **Resolved** in the launcher
+- In **Summary**, choose **Make informational** to let the agent continue or **Make
+  blocking** to ask it to wait. You can also ask the agent to change the
+  [mode](docs/mcp-api.md#amend_review). The offered answers stay the same.
+- Choose an answer from the review. You have a short time to undo. Expand **Resolved** in the launcher
   to reopen a review and use **Revision** to read an earlier submission.
 
 Closing the window leaves the local daemon running. Use `rvw stop` to stop it.

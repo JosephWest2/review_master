@@ -2,6 +2,8 @@
 mod actions;
 #[path = "inbox.rs"]
 mod inbox;
+#[path = "mode.rs"]
+mod mode;
 #[path = "saved_revisions.rs"]
 mod saved_revisions;
 #[path = "start_thread.rs"]
@@ -2719,6 +2721,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
         json!({"changes":[
             {"key":"guidance.instructions","value":"New instructions"},
             {"key":"guidance.tools.submit_review","value":"New description"},
+            {"key":"guidance.tools.amend_review","value":"Change whether to wait."},
             {"key":"guidance.tools.record_review_decision","value":"Record my decision."},
             {"key":"guidance.guidelines","value":"New guidelines\nSecond line"},
             {"key":"review.rubric","value":{"high":"H","medium":"M","low":"L"}}
@@ -2738,6 +2741,9 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     }
     assert_eq!(shown["tools"], descriptions);
     assert_eq!(descriptions["submit_review"], "New description");
+    assert_eq!(descriptions["amend_review"], "Change whether to wait.");
+    let amend_help = success(h.agent().args(["amend", "--help"]).output().unwrap());
+    assert!(amend_help.contains("Change whether to wait.") && amend_help.contains("--mode"));
     assert_eq!(
         descriptions["record_review_decision"],
         "Record my decision."

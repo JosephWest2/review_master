@@ -103,6 +103,7 @@ impl Store {
                 default_options,
                 payload: prepared.payload,
                 rules: prepared.rules,
+                blocking_required: Some(prepared.require_blocking),
                 warnings: prepared.settings_warnings,
                 ..Revision::default()
             };
@@ -240,6 +241,7 @@ impl Store {
                 notes: input.notes,
                 payload: prepared.payload,
                 rules: prepared.rules,
+                blocking_required: Some(prepared.require_blocking),
                 warnings: prepared.settings_warnings,
                 options,
                 default_options,
@@ -296,20 +298,49 @@ impl Store {
         input: Amendment,
     ) -> Result<Receipt> {
         let call = Call::new(session, "amend_review", key, &input)?;
+        self.amend_from(call, input, None).await
+    }
+
+    /// The reader can change whether the agent waits on the displayed revision.
+    pub async fn mode(
+        &self,
+        browser: Option<Browser>,
+        key: Option<String>,
+        review: Id,
+        revision: u32,
+        mode: Mode,
+    ) -> Result<()> {
+        let input = Amendment {
+            review,
+            revision,
+            mode: Some(mode),
+            title: None,
+            summary: None,
+            items: None,
+        };
+        let call = Call::with_caller(Caller::Owner, "amend_review", key, &input)?;
+        self.amend_from(call, input, browser).await.map(|_| ())
+    }
+
+    async fn amend_from(
+        &self,
+        call: Call,
+        input: Amendment,
+        browser: Option<Browser>,
+    ) -> Result<Receipt> {
         let id = input.review;
         let n = input.revision;
+        let mode = input.mode;
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
                     return Ok(Break(result));
                 }
                 let base = db.snapshot(id)?;
-                if base.review.response.is_some() && base.review.latest_revision == n {
-                    return Err(Conflict::Answered.into());
-                }
                 if base.review.latest_revision != n {
                     return Err(Conflict::Stale(Box::new(base.review)).into());
                 }
+                db.check_amendment(&base.review, mode)?;
                 if let Some(items) = &input.items {
                     submitted_items(items)?;
                 }
@@ -320,9 +351,23 @@ impl Store {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
-        let (base, prepared) = if let Some(mut items) = input.items {
+        let (base, prepared) = if input.items.is_some() || mode == Some(Mode::NonBlocking) {
             let author = call.author();
             blocking(move || {
+                if mode == Some(Mode::NonBlocking) {
+                    let required = match base.revision.blocking_required {
+                        Some(required) => required,
+                        None => base
+                            .kind
+                            .legacy_requires_blocking(&base.review.scope, &base.revision)?,
+                    };
+                    if required {
+                        return Err(Error::Precondition(Precondition::BlockingRequired));
+                    }
+                }
+                let Some(mut items) = input.items else {
+                    return Ok((base, None));
+                };
                 merge_reader_items(
                     base.kind.as_ref(),
                     &base.review.scope,
@@ -350,9 +395,7 @@ impl Store {
                 return Ok(result);
             }
             let review = base.check(db)?;
-            if review.response.is_some() {
-                return Err(Conflict::Answered.into());
-            }
+            db.check_amendment(&review, mode)?;
             let mut revision = db.revision(id, n)?;
             if prepared.is_some() && revision.items != base.revision.items {
                 return Err(Conflict::Stale(Box::new(review)).into());
@@ -371,10 +414,14 @@ impl Store {
                 .as_ref()
                 .map(|(_, changes)| changes.warnings.clone());
             let prepared = prepared.filter(|(items, _)| *items != revision.items);
-            if fields.get("title").is_some() || fields.get("summary").is_some() {
-                db.event(id, &call.actor(), "review.amended", fields)?;
-            } else if prepared.is_none() {
+            let description = fields.get("title").is_some() || fields.get("summary").is_some();
+            let changed_revision = description || prepared.is_some();
+            let new_mode = mode.filter(|m| *m != review.mode);
+            if !changed_revision && new_mode.is_none() {
                 return Err(Error::Invalid("The amendment changes nothing".into()));
+            }
+            if description {
+                db.event(id, &call.actor(), "review.amended", fields)?;
             }
             if let Some((items, changes)) = prepared {
                 let moved = section_moves(&revision.items, &items);
@@ -404,7 +451,20 @@ impl Store {
                 revision.items = items;
                 revision.changed.extend(changes.changed);
             }
-            db.replace_revision(id, &revision)?;
+            if changed_revision {
+                db.replace_revision(id, &revision)?;
+            }
+            if let Some(mode) = new_mode {
+                db.sql.execute(
+                    "UPDATE reviews SET blocking=? WHERE id=?",
+                    params![mode == Mode::Blocking, id],
+                )?;
+                let mut data = json!({"mode":mode});
+                if let Some(browser) = browser {
+                    data["browser_session"] = json!(browser.id());
+                }
+                db.event(id, &call.actor(), "review.mode_changed", data)?;
+            }
             db.bump_generation(id)?;
             if let Some(advice) = advice {
                 revision.warnings.extend(advice);
@@ -414,7 +474,7 @@ impl Store {
                 Some(id),
                 Receipt {
                     review: id,
-                    mode: review.mode,
+                    mode: mode.unwrap_or(review.mode),
                     revision,
                     carried: vec![],
                 },
@@ -577,13 +637,7 @@ impl Store {
             if review.latest_revision != input.revision {
                 return Err(Conflict::Stale(Box::new(review)).into());
             }
-            if db
-                .sql
-                .prepare_cached("SELECT 1 FROM responses WHERE review=? AND state='held'")?
-                .exists([id])?
-            {
-                return Err(Conflict::AnswerPending.into());
-            }
+            db.ensure_no_hold(id)?;
             let actor = call.actor();
             if let Some(option) = input.option {
                 let mut answer = db.prepare_response(
@@ -624,28 +678,6 @@ impl Store {
             )?;
             db.event(id, &call.actor(), "review.withdrawn", json!({}))?;
             call.save(db, Some(id), ())
-        })
-        .await
-    }
-
-    pub async fn mode(&self, id: Id, mode: Mode) -> Result<()> {
-        self.run(move |db| {
-            let review = db.active(id)?;
-            if review.mode != mode {
-                let mut revision = db.revision(id, review.latest_revision)?;
-                if revision.default_options {
-                    let sets = db.kind(&review.kind)?.options(&review.scope);
-                    revision.options = sets.resolve(mode, None)?;
-                    revision.repository_options = sets.repository_options(mode, None);
-                    db.replace_revision(id, &revision)?;
-                }
-                db.sql.execute(
-                    "UPDATE reviews SET blocking=?,generation=generation+1 WHERE id=?",
-                    params![mode == Mode::Blocking, id],
-                )?;
-                db.event(id, "human", "review.mode_changed", json!({"mode":mode}))?;
-            }
-            Ok(())
         })
         .await
     }
@@ -796,12 +828,20 @@ impl Store {
 
     /// Human view. None selects the latest revision.
     pub async fn view(&self, id: Id, number: Option<u32>) -> Result<View> {
-        self.run(move |db| {
+        let (mut view, legacy) = self.run(move |db| {
             let entry = db.entry(id)?;
             let n = number.unwrap_or(entry.review.latest_revision);
             let (mut revision, pin_pending) = db.revision_status(id, n)?;
             retain_resource_warnings(&mut revision);
-            Ok(View {
+            let legacy = if revision.blocking_required.is_none()
+                && n == entry.review.latest_revision
+                && entry.review.status == Status::Pending
+            {
+                db.kind(&entry.review.kind).ok()
+            } else {
+                None
+            };
+            let view = View {
                 held_comments: db.sql.query_row(
                     "SELECT count(*) FROM comments c JOIN threads t ON c.thread=t.id WHERE t.review=? AND c.draft",
                     [id], |r| r.get(0),
@@ -812,7 +852,20 @@ impl Store {
                 checks: db.checks(id, n)?,
                 response: db.answer(id, n)?,
                 threads: db.review_threads(id, n, true)?,
-            })
+            };
+            Ok((view, legacy))
+        })
+        .await?;
+        let Some(kind) = legacy else {
+            return Ok(view);
+        };
+        blocking(move || {
+            // Keep the discussion readable even when a saved manifest is unavailable.
+            // Only the returned view is enriched. The amendment checks for itself.
+            view.revision.blocking_required = kind
+                .legacy_requires_blocking(&view.entry.review.scope, &view.revision)
+                .ok();
+            Ok(view)
         })
         .await
     }
@@ -1323,6 +1376,28 @@ impl Db {
             "UPDATE responses SET state='unsent',due=NULL WHERE review=? AND state='held'",
             [id],
         )?;
+        Ok(())
+    }
+
+    fn check_amendment(&self, review: &Summary, mode: Option<Mode>) -> Result<()> {
+        if review.response.is_some() {
+            return Err(Conflict::Answered.into());
+        }
+        // Holds are private and do not change the revision or its generation.
+        if mode.is_some() {
+            self.ensure_no_hold(review.id)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_no_hold(&self, id: Id) -> Result<()> {
+        if self
+            .sql
+            .prepare_cached("SELECT 1 FROM responses WHERE review=? AND state='held'")?
+            .exists([id])?
+        {
+            return Err(Conflict::AnswerPending.into());
+        }
         Ok(())
     }
 

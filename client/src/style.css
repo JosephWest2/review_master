@@ -754,6 +754,10 @@ dialog .cap,
 .contents h3 {
   margin: 1rem 0 0.5rem;
 }
+.reviewMode {
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
 .markdown {
   overflow-wrap: anywhere;
 }

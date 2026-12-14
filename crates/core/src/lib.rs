@@ -105,6 +105,8 @@ pub enum Missing {
 pub enum Precondition {
     #[error("Read all listed items before answering")]
     ReadAllItems,
+    #[error("The policy saved for this revision requires a blocking review")]
+    BlockingRequired,
 }
 
 #[derive(Debug, thiserror::Error)]
