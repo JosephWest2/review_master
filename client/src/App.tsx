@@ -736,7 +736,7 @@ export function App() {
         // The first arrival banner takes height from the code viewport.
         // Scroll against the space the destination will actually have.
         setArrival(next);
-        v.jump(row, side, column, lastColumn);
+        locations.jump(v, row, side, column, lastColumn);
         remember(state(here));
         return;
       }
@@ -766,7 +766,6 @@ export function App() {
     snapshot,
     path,
     viewer,
-    () => arrival()?.position,
     compared,
     locations,
     () => {
@@ -1529,7 +1528,7 @@ export function App() {
                           closePanel();
                           if (i === undefined)
                             notify("Line hidden by Changes only.");
-                          else v.jump(i, side);
+                          else locations.jump(v, i, side);
                         })
                         .catch((error) => {
                           if (dialog.isConnected) {

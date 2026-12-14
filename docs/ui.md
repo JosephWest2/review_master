@@ -561,8 +561,9 @@ The list opens over the code, towards the bottom right when you're reading near 
 towards the top right when you're near the bottom. On a narrow screen it can span most of
 the width. It scrolls independently. Opening it, loading more results or closing it leaves
 the code at the same size and position, with the same selection. Use the close button or
-press `Escape` to dismiss definition or use results. When you jump to a result, the list
-moves above or below the new line to keep it visible, even within the same file.
+press `Escape` to dismiss definition or use results. When you follow a result, step through
+matches or use Go to Line, the list moves above or below the destination. On a wrapped
+line it leaves the matched text visible.
 
 Definitions, Where used, search in all files and agent lists share this panel. A list stays
 until it is replaced or closed. *Earlier lists* recalls up to eight previous lists in this window. The command

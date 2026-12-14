@@ -48,6 +48,13 @@ export function codeFixture(root, env, rvw) {
   );
   for (const n of [1, 2]) {
     file(
+      "counts.ts",
+      [
+        `function countCalls(i:number){return i+${n};}`,
+        ...Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`),
+      ].join("\n"),
+    );
+    file(
       "wrapped.ts",
       [
         "let obj: any;",
@@ -913,7 +920,51 @@ async function visibleDestinations(page, review) {
       `hidden source or result at line ${line}`,
     );
   }
+  async function visibleMatch(line) {
+    const active = file.locator(`.row.active[data-row="${line - 1}"]`);
+    await active.waitFor();
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    const name = await nameBox(active, "countCalls", "countCalls", "head");
+    assert.ok(
+      await file.evaluate(
+        (code, { x, top, bottom }) =>
+          [top + 1, bottom - 1].every(
+            (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
+          ),
+        name,
+      ),
+      `the list hid the match on line ${line}`,
+    );
+    assert.ok(await results.isVisible());
+  }
   try {
+    // The name wraps below the start of the first line. Its columns
+    // have to survive the trip from repository search to the viewer.
+    await openFile(520, 385, true, "counts.ts");
+    await press("Control+Shift+f");
+    await page.getByLabel("Search in all files", { exact: true }).fill("countCalls");
+    await results.locator("button").first().waitFor();
+    await press("Enter");
+    await results.locator(".chosen").waitFor();
+    await visibleMatch(1);
+
+    // Neither of these moves the Where used cursor.
+    await openFile(520, 385, false, "counts.ts");
+    await press("Control+f");
+    await page.getByLabel("Search in the file", { exact: true }).fill("countCalls(4)");
+    await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+    await page.mouse.click(...(await point(page, "function countCalls", "countCalls")));
+    await press("w");
+    await results.locator("button").first().waitFor();
+    await press("Enter");
+    await visibleMatch(5);
+    await press("Control+g");
+    await page.getByLabel("Line number").fill("1");
+    await press("Enter");
+    await visibleMatch(1);
+
     await open(1280, 840, false);
     await press("Shift+F8");
     await visible(51);

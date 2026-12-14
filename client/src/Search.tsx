@@ -12,14 +12,12 @@ import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
 import type { LocationList, Locations } from "./locations";
 import { Markdown } from "./Markdown";
-import type { Position } from "./navigation";
 import { type Hit, search } from "./searchStream";
 import type { Viewer } from "./viewer/target";
 
 function LocationPanel(props: {
   locations: Locations;
   viewer: () => Viewer | undefined;
-  arrival: () => Position | undefined;
   close: () => void;
 }) {
   const { locations: l } = props;
@@ -28,14 +26,14 @@ function LocationPanel(props: {
   const source = createMemo(() => l.list()?.origin ?? l.list()?.snapshot);
   // Pick the other half of the code area on opening and after a jump.
   // Paging or moving the pointer over the list must not move its controls.
-  function place() {
+  function place(opening: boolean) {
     if (!panel.isConnected) return;
     const viewer = props.viewer();
     const target = viewer?.target();
     const area = panel.parentElement?.getBoundingClientRect();
     // The point lookup can finish before the file's links. Use its full
     // source range on opening, then the visited destination when stepping.
-    const from = l.index() < 0 ? l.list()?.source : undefined;
+    const from = opening && l.index() < 0 ? l.list()?.source : undefined;
     const columns =
       from &&
       target &&
@@ -53,12 +51,15 @@ function LocationPanel(props: {
     if (line && area)
       panel.style.setProperty("--room", `${Math.max(above, below)}px`);
     else panel.style.removeProperty("--room");
-    reveal(l.index());
+    if (opening || l.index() >= 0) reveal(l.index());
   }
   // The banner resizes the code before a same-file jump. Measure once
   // the jump has painted its target and the list has its final height.
   createEffect(
-    on([props.viewer, source, props.arrival], () => queueMicrotask(place)),
+    on([props.viewer, source, l.jumped], ([, origin], previous) => {
+      const opening = !previous || previous[1] !== origin;
+      queueMicrotask(() => place(opening));
+    }),
   );
   const [offset, setOffset] = createSignal(0);
   const first = () => Math.max(0, offset() - 4);
@@ -254,7 +255,6 @@ export function searchTools(
   snapshot: () => Comparison,
   path: () => string | undefined,
   viewer: () => Viewer | undefined,
-  arrival: () => Position | undefined,
   compared: () => boolean,
   locations: Locations,
   source: () => void,
@@ -319,7 +319,7 @@ export function searchTools(
     const row = await v.rows.locate(hit.side, hit.line);
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
-    v.jump(row, hit.side, hit.start + 1);
+    locations.jump(v, row, hit.side, hit.start + 1, hit.end);
     if (keep) field?.focus();
   }
   createEffect(() => {
@@ -390,6 +390,8 @@ export function searchTools(
                 path: hit.path,
                 lines: [[hit.line, hit.line] as Interval],
               },
+              column: hit.start + 1,
+              lastColumn: hit.end,
               preview: hit.preview,
             }));
             update({ ...list, locations: list.locations.concat(entries) });
@@ -598,12 +600,7 @@ export function searchTools(
   );
   const Panel = () => (
     <Show when={locations.list()}>
-      <LocationPanel
-        locations={locations}
-        viewer={viewer}
-        arrival={arrival}
-        close={dismiss}
-      />
+      <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
     </Show>
   );
   return { commands, start, Bar, Panel, key, stop: () => setMode() };
