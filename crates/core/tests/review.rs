@@ -1112,8 +1112,8 @@ async fn standalone_claims_lapse_after_inactivity_and_replies_are_atomic() {
     let mut reply = Reply {
         thread,
         body: Some("Done".into()),
-        state: Some(State::Resolved),
-        claim: false,
+        state: Some(State::Open),
+        ..Default::default()
     };
     assert!(
         db.reply("two".into(), Some("answer".into()), reply.clone())
@@ -1147,6 +1147,269 @@ async fn standalone_claims_lapse_after_inactivity_and_replies_are_atomic() {
         ]
     );
     assert!(log.events[1].data["claimed_by"].is_null());
+}
+
+#[tokio::test]
+async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    let mut revision = next(id);
+    revision.addresses.push(thread);
+    db.revise("s".into(), None, revision).await.unwrap();
+    db.check(id, 2, "it_1".into(), true).await.unwrap();
+    approve(&db, id, 2).await;
+    clock.advance(15000);
+    db.hold_comments(id, true).await.unwrap();
+    db.human_reply(thread, "Private".into(), false)
+        .await
+        .unwrap();
+    let hidden = comment(&db, id).await;
+    let change = |thread, state| Reply {
+        thread,
+        state: Some(state),
+        ..Default::default()
+    };
+    assert!(matches!(
+        db.reply("s".into(), None, change(hidden, State::Resolved))
+            .await,
+        Err(Error::Missing(Missing::Thread))
+    ));
+    let cursor = poll(&db, id, Until::Any).await.cursor;
+    let resolve = change(thread, State::Resolved);
+    let resolved = db
+        .reply("s".into(), Some("done".into()), resolve.clone())
+        .await
+        .unwrap();
+    assert_eq!(resolved.state, State::Resolved);
+    assert_eq!(resolved.addressed_in, Some(2));
+    assert_eq!(resolved.state_session.as_deref(), Some("s"));
+    assert_eq!(resolved.comments.len(), 1);
+    assert!(db.inbox().await.unwrap().1[0].new_activity);
+    db.shutdown().await;
+
+    let db = clock.open(file.path()).await;
+    assert_eq!(json!(db.threads(id).await.unwrap()), json!([resolved]));
+    let view = db.view(id, None).await.unwrap();
+    assert!(view.checks.contains_key("it_1"));
+    assert_eq!(view.held_comments, 2);
+    assert_eq!(view.entry.review.status, Status::Responded);
+    db.opened(id).await.unwrap();
+    let reopened = db
+        .reply("other".into(), None, change(thread, State::Open))
+        .await
+        .unwrap();
+    assert_eq!(reopened.state, State::Open);
+    assert_eq!(reopened.addressed_in, None);
+    assert_eq!(reopened.state_session.as_deref(), Some("other"));
+    assert_eq!(db.get(id).await.unwrap().open_threads, 1);
+    assert!(db.inbox().await.unwrap().1[0].new_activity);
+    db.opened(id).await.unwrap();
+    let replay = db
+        .reply("s".into(), Some("done".into()), resolve)
+        .await
+        .unwrap();
+    assert_eq!(json!(replay), json!(resolved));
+    assert!(matches!(
+        db.reply("s".into(), Some("done".into()), change(thread, State::Open))
+            .await,
+        Err(Error::KeyConflict)
+    ));
+    assert!(!db.inbox().await.unwrap().1[0].new_activity);
+    assert_eq!(json!(db.threads(id).await.unwrap()), json!([reopened]));
+    let page = db
+        .wait(
+            "s".into(),
+            Watch::Reviews(vec![id]),
+            cursor,
+            Until::Actionable,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert_eq!(names(&page), ["thread.state_changed"]);
+    assert_eq!(page.events[0].session.as_deref(), Some("other"));
+    assert_eq!(page.events[0].data["state"], "open");
+    db.resolve(thread, true).await.unwrap();
+    assert!(db.threads(id).await.unwrap()[0].state_session.is_none());
+}
+
+#[tokio::test]
+async fn agent_release_returns_open_work_to_waiters_without_replaying_changes() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "claim").await;
+    let thread = comment(&db, id).await;
+    approve(&db, id, 1).await;
+    clock.advance(15000);
+    let take = Reply {
+        thread,
+        claim: true,
+        ..Default::default()
+    };
+    let release = Reply {
+        thread,
+        release: true,
+        ..Default::default()
+    };
+    db.reply("s".into(), None, take.clone()).await.unwrap();
+    let cursor = poll(&db, id, Until::Any).await.cursor;
+    let waiter = db.wait(
+        "other".into(),
+        Watch::Reviews(vec![id]),
+        cursor.clone(),
+        Until::Actionable,
+        Duration::from_secs(3),
+    );
+    let handoff = async {
+        tokio::task::yield_now().await;
+        db.reply("s".into(), Some("release".into()), release.clone())
+            .await
+            .unwrap()
+    };
+    let (page, result) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(waiter, handoff)
+    })
+    .await
+    .expect("release wakes the other session before the wait deadline");
+    assert!(result.claimed_by.is_none());
+    assert!(!db.inbox().await.unwrap().1[0].new_activity);
+    let page = page.unwrap();
+    assert_eq!(names(&page), ["thread.claimed"]);
+    assert_eq!(page.events[0].by, "agent");
+    assert_eq!(page.events[0].session.as_deref(), Some("s"));
+    assert_eq!(
+        page.events[0].data,
+        json!({"thread":thread_id::format(thread),"claimed_by":null})
+    );
+    assert!(
+        db.wait(
+            "s".into(),
+            Watch::Reviews(vec![id]),
+            cursor,
+            Until::Actionable,
+            Duration::ZERO
+        )
+        .await
+        .unwrap()
+        .timed_out
+    );
+    assert_eq!(
+        db.open_threads("example".into(), "other".into())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    db.reply("other".into(), None, take).await.unwrap();
+    let replay = db
+        .reply("s".into(), Some("release".into()), release.clone())
+        .await
+        .unwrap();
+    assert!(replay.claimed_by.is_none());
+    assert_eq!(
+        db.threads(id).await.unwrap()[0].claimed_by.as_deref(),
+        Some("other")
+    );
+    assert!(
+        matches!(db.reply("s".into(), None, release.clone()).await, Err(Error::Claimed(owner)) if owner == "other")
+    );
+    clock.advance(1800000);
+    assert!(matches!(
+        db.reply("other".into(), None, release).await,
+        Err(Error::Conflict(_))
+    ));
+    let page = db
+        .wait(
+            "other".into(),
+            Watch::Reviews(vec![id]),
+            page.cursor,
+            Until::Any,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert_eq!(names(&page), ["thread.claimed", "thread.claimed"]);
+    assert_eq!(page.events[1].by, "system");
+}
+
+#[tokio::test]
+async fn thread_action_conflicts_leave_the_claim_comments_events_and_key_alone() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    approve(&db, id, 1).await;
+    clock.advance(15000);
+    let take = Reply {
+        thread,
+        claim: true,
+        ..Default::default()
+    };
+    let claimed = db.reply("s".into(), None, take).await.unwrap();
+    let cursor = poll(&db, id, Until::Any).await.cursor;
+    let owner = db.owner_events(None, None, Duration::ZERO).await.unwrap();
+    let send = |mut action: Value| {
+        action["thread_id"] = json!(thread_id::format(thread));
+        db.reply(
+            "s".into(),
+            Some("key".into()),
+            serde_json::from_value(action).unwrap(),
+        )
+    };
+    for args in [
+        json!({"release":true,"claim":true,"body":"Both"}),
+        json!({"release":true,"state":"resolved","body":"Not a handoff"}),
+        json!({"claim":true,"state":"resolved","body":"Both"}),
+        json!({"claim":true,"state":"open","body":"Both"}),
+        json!({"state":"open","body":"Already open"}),
+        json!({"release":true,"body":" "}),
+    ] {
+        assert!(send(args.clone()).await.is_err(), "{args}");
+    }
+    // A failed event write rolls back an otherwise valid compound action.
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER fail_thread BEFORE INSERT ON events
+         WHEN NEW.name IN ('thread.claimed','thread.state_changed')
+         BEGIN SELECT RAISE(ABORT,'fault'); END;",
+    )
+    .unwrap();
+    let resolve = json!({"state":"resolved","body":"Done"});
+    assert!(matches!(send(resolve.clone()).await, Err(Error::Sql(_))));
+    assert!(matches!(
+        send(json!({"release":true,"body":"Handoff"})).await,
+        Err(Error::Sql(_))
+    ));
+    sql.execute_batch("DROP TRIGGER fail_thread").unwrap();
+    assert_eq!(json!(db.threads(id).await.unwrap()), json!([claimed]));
+    assert_eq!(poll(&db, id, Until::Any).await.cursor, cursor);
+    assert_eq!(
+        db.owner_events(None, None, Duration::ZERO).await.unwrap(),
+        owner
+    );
+    assert!(!db.inbox().await.unwrap().1[0].new_activity);
+    let done = send(resolve).await.unwrap();
+    assert_eq!(done.state, State::Resolved);
+    assert_eq!(done.comments.len(), 2);
+    assert!(done.claimed_by.is_none());
+    assert!(db.inbox().await.unwrap().1[0].new_activity);
+    for state in [State::Declined, State::Addressed, State::Resolved] {
+        let invalid = Reply {
+            thread,
+            state: Some(state),
+            body: Some("Again".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            db.reply("s".into(), None, invalid).await,
+            Err(Error::Conflict(_))
+        ));
+    }
+    assert_eq!(json!(db.threads(id).await.unwrap()), json!([done]));
 }
 
 #[tokio::test]
@@ -1458,7 +1721,9 @@ async fn surviving_anchors_move_and_only_changed_addressed_threads_auto_resolve(
         .unwrap();
     let threads = db.threads(id).await.unwrap();
     assert_eq!(threads[0].state, State::Resolved);
+    assert!(threads[0].state_session.is_none());
     assert_eq!(threads[1].state, State::Addressed);
+    assert_eq!(threads[1].state_session.as_deref(), Some("s"));
     assert_eq!(threads[1].original.summary, "survives");
     assert_eq!(threads[1].anchor.summary, "moved to 2");
     assert_eq!(
@@ -1672,7 +1937,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     assert_eq!(
         sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
     for version in [27, 0] {
         sql.pragma_update(None, "user_version", version).unwrap();
@@ -1680,7 +1945,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
         let Err(error) = Store::open(&path, vec![], Settings::default()).await else {
             panic!("accepted schema {version}")
         };
-        assert!(matches!(error, Error::Schema { found, supported:3 } if found == version));
+        assert!(matches!(error, Error::Schema { found, supported:4 } if found == version));
         assert!(error.to_string().contains(&format!("version {version}")));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(
@@ -1879,13 +2144,25 @@ async fn both_authors_get_a_conflict_after_either_end() {
         } else {
             db.withdraw("s".into(), None, id).await.unwrap();
         }
-        let reply = Reply {
+        for state in [None, Some(State::Resolved), Some(State::Open)] {
+            let reply = Reply {
+                thread,
+                body: Some("after".into()),
+                state,
+                ..Default::default()
+            };
+            assert!(matches!(
+                db.reply("s".into(), None, reply).await,
+                Err(Error::Conflict(Conflict::Ended))
+            ));
+        }
+        let release = Reply {
             thread,
-            body: Some("after".into()),
+            release: true,
             ..Default::default()
         };
         assert!(matches!(
-            db.reply("s".into(), None, reply).await,
+            db.reply("s".into(), None, release).await,
             Err(Error::Conflict(Conflict::Ended))
         ));
         assert!(matches!(
@@ -2035,6 +2312,7 @@ async fn json_for_each_event_and_stored_document() {
             claim: true,
             body: Some("fixed".into()),
             state: Some(State::Addressed),
+            ..Default::default()
         },
     )
     .await
@@ -3289,6 +3567,7 @@ async fn version_one_upgrade_keeps_curated_items_checks_and_keyed_receipts() {
         r#"
         PRAGMA journal_mode=DELETE;
         DROP TABLE reading_lists;
+        ALTER TABLE threads DROP COLUMN state_session;
         ALTER TABLE threads RENAME COLUMN legacy_intent TO intent;
         PRAGMA user_version=1;
         UPDATE revisions SET document=json_insert(json_remove(document,'$.items[0].added_by','$.items[0].section'),'$.items[0].priority','high',
@@ -4316,6 +4595,51 @@ async fn legacy_sections_in_documents_and_every_keyed_list_call_survive_restart(
 }
 
 #[tokio::test]
+async fn version_three_upgrade_recovers_only_the_current_agent_and_keeps_old_reply_keys() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let id = submit(&db, "before").await;
+    let first = comment(&db, id).await;
+    let second = comment(&db, id).await;
+    let decline = |thread| Reply {
+        thread,
+        state: Some(State::Declined),
+        ..Default::default()
+    };
+    db.reply("old".into(), None, decline(first)).await.unwrap();
+    db.resolve(first, false).await.unwrap();
+    db.reply("author".into(), Some("answer".into()), decline(first))
+        .await
+        .unwrap();
+    db.reply("old".into(), None, decline(second)).await.unwrap();
+    db.resolve(second, true).await.unwrap();
+    let before = poll(&db, id, Until::Any).await;
+    db.shutdown().await;
+    // Version 3 stored neither the release flag nor the current state's session.
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch(
+        "ALTER TABLE threads DROP COLUMN state_session;
+         UPDATE calls SET input=json_remove(input,'$.release'), result=json_remove(result,'$.state_session')
+         WHERE tool='reply_to_thread';
+         PRAGMA user_version=3;"
+    ).unwrap();
+    drop(sql);
+
+    let db = clock.open(file.path()).await;
+    let threads = db.threads(id).await.unwrap();
+    assert_eq!(threads[0].state_session.as_deref(), Some("author"));
+    assert_eq!(threads[1].state_session, None);
+    let replay = db
+        .reply("author".into(), Some("answer".into()), decline(first))
+        .await
+        .unwrap();
+    assert_eq!(replay.state, State::Declined);
+    assert!(replay.state_session.is_none());
+    assert_eq!(json!(poll(&db, id, Until::Any).await), json!(before));
+}
+
+#[tokio::test]
 async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let clock = Clock::default();
@@ -4327,7 +4651,7 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
         thread,
         claim: true,
         body: Some("Looking".into()),
-        state: None,
+        ..Default::default()
     };
     db.reply("s".into(), Some("take".into()), reply.clone())
         .await
@@ -4339,6 +4663,7 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
         r#"
+        ALTER TABLE threads DROP COLUMN state_session;
         ALTER TABLE threads DROP COLUMN legacy_intent;
         ALTER TABLE threads ADD COLUMN intent TEXT NOT NULL DEFAULT '"question"';
         UPDATE calls SET result=json_set(result,'$.intent','question') WHERE tool='reply_to_thread';

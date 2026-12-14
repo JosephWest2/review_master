@@ -46,6 +46,19 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
     assert.match(t.original.data.content_id, /^[0-9a-f]{40,64}$/);
     assert.equal(t.original.quote.startsWith(side === "base" ? "old column" : "new value"), true);
   }
+  // A later reply has its own author. The state still names the session that set it.
+  const thread_id = threads.find((t) => t.original.data.side === "head").id;
+  await page.locator('.code .marker[aria-label*="Explore head"]').click();
+  run("reply", thread_id, "--state", "resolved", "--session", "fixer");
+  const state = page.locator(".threadState");
+  await state.getByText("resolved", { exact: true }).waitFor();
+  agent("reply", { thread_id, body: "Thanks for checking" });
+  await page.locator(".reply").filter({ hasText: "Thanks for checking" }).waitFor();
+  assert.match(await state.textContent(), /by agent fixer/);
+  await button("Reopen").click();
+  await state.getByText("open", { exact: true }).waitFor();
+  assert.doesNotMatch(await state.textContent(), /by agent/);
+  await press("Escape");
   await press("d");
   await source("old column").waitFor({ state: "hidden" });
   await press("d");

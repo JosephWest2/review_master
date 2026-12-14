@@ -123,6 +123,8 @@ pub enum Conflict {
     Answered,
     #[error("Thread is not open")]
     ThreadNotOpen,
+    #[error("Thread has no claim to release")]
+    Unclaimed,
     #[error("Thread already in that state")]
     Unchanged,
     #[error("Only history entries can be removed")]
@@ -189,7 +191,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn open_database(path: &Path) -> Result<Connection> {
@@ -309,6 +311,18 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
              UPDATE threads SET legacy_intent=intent;
              ALTER TABLE threads DROP COLUMN intent;
              PRAGMA user_version=3;",
+        )?;
+    }
+    if found < 4 {
+        // A later reader or automatic transition supersedes any earlier agent.
+        tx.execute_batch(
+            "ALTER TABLE threads ADD COLUMN state_session TEXT;
+             UPDATE threads SET state_session=substr(e.actor,7)
+             FROM events e WHERE e.seq IN (
+                 SELECT max(seq) FROM events WHERE name='thread.state_changed'
+                 GROUP BY data->>'thread'
+             ) AND e.actor GLOB 'agent:*' AND threads.id=substr(e.data->>'thread',4);
+             PRAGMA user_version=4;",
         )?;
     }
     tx.execute_batch(

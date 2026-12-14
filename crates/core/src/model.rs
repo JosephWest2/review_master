@@ -422,6 +422,9 @@ pub struct Thread {
     #[serde(rename = "intent", default, skip_serializing_if = "Option::is_none")]
     pub legacy_intent: Option<String>,
     pub state: State,
+    /// Present when an agent set the current state, independently of later replies or claims.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_session: Option<String>,
     pub addressed_in: Option<u32>,
     pub claimed_by: Option<String>,
     pub original: Anchor,
@@ -436,6 +439,9 @@ pub struct Reply {
     pub thread: Id,
     #[serde(default)]
     pub claim: bool,
+    // Keep the original serialized input for saved calls made before release existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release: bool,
     pub body: Option<String>,
     pub state: Option<State>,
 }

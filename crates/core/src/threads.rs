@@ -192,48 +192,52 @@ impl Store {
                 db.active(review)?;
             }
             t.available(session)?;
-            if input.claim && t.claimed_by.is_none() {
+            if input.release && (input.claim || input.state.is_some()) {
+                return Err(Error::Invalid(
+                    "Release a claim without claiming or changing the thread state".into(),
+                ));
+            }
+            if input.claim && matches!(input.state, Some(State::Resolved | State::Open)) {
+                return Err(Error::Invalid(
+                    "Resolve or reopen without requesting a claim".into(),
+                ));
+            }
+            if input.release || (input.claim && t.claimed_by.is_none()) {
                 if t.state != State::Open {
                     return Err(Conflict::ThreadNotOpen.into());
                 }
+                if input.release && t.claimed_by.is_none() {
+                    return Err(Conflict::Unclaimed.into());
+                }
+                let owner = input.claim.then_some(session);
+                let expires = owner.map(|_| db.now + i64::from(db.settings.claim_ms));
                 db.sql.execute(
                     "UPDATE threads SET claimed_by=?,expires=? WHERE id=?",
-                    params![session, db.now + i64::from(db.settings.claim_ms), id],
+                    params![owner, expires, id],
                 )?;
                 db.thread_event(
                     id,
                     &call.actor(),
                     "thread.claimed",
-                    json!({"thread":thread_id::format(id),"claimed_by":session}),
+                    json!({"thread":thread_id::format(id),"claimed_by":owner}),
                 )?;
             }
+            let response = input.body.is_some() || input.state.is_some();
             if let Some(body) = input.body {
-                db.add_comment(
-                    id,
-                    Author::Agent {
-                        session: session.into(),
-                    },
-                    body,
-                    false,
-                )?;
-                if let Some(review) = t.review {
-                    db.sql.execute(
-                        "UPDATE reviews SET new_activity=1 WHERE id=? AND EXISTS(
-                            SELECT 1 FROM responses WHERE review=? AND revision=reviews.latest)",
-                        params![review, review],
-                    )?;
-                }
+                db.add_comment(id, call.author(), body, false)?;
             }
             if let Some(state) = input.state {
-                if !matches!(state, State::Addressed | State::Declined) {
-                    return Err(Error::Invalid(
-                        "Agents can address or decline an open thread".into(),
-                    ));
-                }
-                if t.state != State::Open {
+                if matches!(state, State::Addressed | State::Declined) && t.state != State::Open {
                     return Err(Conflict::ThreadNotOpen.into());
                 }
                 db.transition(&t, state, None, &call.actor(), None)?;
+            }
+            if response && let Some(review) = t.review {
+                db.sql.execute(
+                    "UPDATE reviews SET new_activity=1 WHERE id=? AND EXISTS(
+                        SELECT 1 FROM responses WHERE review=? AND revision=reviews.latest)",
+                    params![review, review],
+                )?;
             }
             call.save(db, t.review, db.thread(id, None, false)?)
         })
@@ -296,14 +300,14 @@ impl Db {
     }
 
     fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
-        let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind) = self
+        let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind, state_session) = self
             .sql
             .query_row(
-                "SELECT t.scope,t.review,t.revision,t.legacy_intent,t.state,t.addressed_in,t.claimed_by,t.original,a.mapped,t.kind
+                "SELECT t.scope,t.review,t.revision,t.legacy_intent,t.state,t.addressed_in,t.claimed_by,t.original,a.mapped,t.kind,t.state_session
              FROM threads t LEFT JOIN reviews r ON r.id=t.review
              LEFT JOIN anchors a ON a.thread=t.id AND a.revision=coalesce(?,r.latest) WHERE t.id=?",
                 params![n, id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<Value>>(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get::<_, Option<Value>>(8)?, r.get(9)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<Value>>(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get::<_, Option<Value>>(8)?, r.get(9)?, r.get(10)?)),
             )
             .optional()?
             .ok_or(Error::Missing(Missing::Thread))?;
@@ -335,6 +339,7 @@ impl Db {
             revision,
             legacy_intent: legacy_intent.map(from_value).transpose()?,
             state: from_value(state)?,
+            state_session,
             addressed_in,
             claimed_by,
             original,
@@ -451,8 +456,8 @@ impl Db {
             revision
         };
         self.sql.execute(
-            "UPDATE threads SET state=?,addressed_in=?,claimed_by=NULL,expires=NULL WHERE id=?",
-            params![json!(state), addressed_in, t.id],
+            "UPDATE threads SET state=?,state_session=?,addressed_in=?,claimed_by=NULL,expires=NULL WHERE id=?",
+            params![json!(state), by.strip_prefix("agent:"), addressed_in, t.id],
         )?;
         let mut data = json!({"thread":thread_id::format(t.id),"state":state,"revision":revision});
         if let Some(session) = cause {
