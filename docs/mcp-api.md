@@ -402,7 +402,8 @@ To read delivered answers and discussions, open one review with `get_review`.
 Both views support `status` and `open_threads`. With `--open-threads` the list includes
 a review only if it has an open, published thread available to the calling session.
 Ended reviews and threads claimed by other sessions do not qualify. The count
-includes all open, published threads on each returned review. After delivery,
+includes all open, published threads on each returned review. The summaries and
+available threads reflect the same point in time. After delivery,
 `new_activity` shows the reader’s activity marker. An answer held for undo or left
 unsent stays private, so a pending review always reports `false`. Listing leaves
 the marker alone. Opening the review in the reader clears it.

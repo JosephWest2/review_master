@@ -490,13 +490,10 @@ impl Api {
                 json!({"reviews":reviews,"threads":[]})
             }
             List => {
-                let mut reviews = db.list(scope.clone()).await?;
-                let threads = if v["open_threads"] == true {
-                    let threads = db.open_threads(scope, session).await?;
-                    reviews.retain(|r| threads.iter().any(|t| t.review == Some(r.id)));
-                    threads
+                let (mut reviews, threads) = if v["open_threads"] == true {
+                    db.list_open(scope, session).await?
                 } else {
-                    vec![]
+                    (db.list(scope).await?, vec![])
                 };
                 if let Some(status) = v.get("status") {
                     reviews.retain(|r| json!(r.status) == *status);

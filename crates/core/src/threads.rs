@@ -334,15 +334,29 @@ impl Store {
             .await
     }
 
-    /// Discover work in the scope, including threads with no review.
-    pub async fn open_threads(&self, scope: String, session: String) -> Result<Vec<Thread>> {
+    /// Read the available discussions and their review summaries together. A
+    /// reopen between separate reads could return a thread with a stale count.
+    pub async fn list_open(
+        &self,
+        scope: String,
+        session: String,
+    ) -> Result<(Vec<Summary>, Vec<Thread>)> {
         self.run(move |db| {
-            db.available_threads(Some(&scope), &session)?
+            let threads = db.open_threads(&scope, &session)?;
+            let ids: BTreeSet<_> = threads.iter().filter_map(|t| t.review).collect();
+            let mut reviews = ids
                 .into_iter()
-                .map(|(id, _)| db.thread(id, None, false))
-                .collect()
+                .map(|id| db.summary(id))
+                .collect::<Result<Vec<_>>>()?;
+            reviews.sort_unstable_by_key(|r| std::cmp::Reverse((r.updated, r.id)));
+            Ok((reviews, threads))
         })
         .await
+    }
+
+    /// Discover work in the scope, including threads with no review.
+    pub async fn open_threads(&self, scope: String, session: String) -> Result<Vec<Thread>> {
+        self.run(move |db| db.open_threads(&scope, &session)).await
     }
 }
 
@@ -365,6 +379,13 @@ impl Db {
             params![review, review],
         )?;
         Ok(())
+    }
+
+    fn open_threads(&self, scope: &str, session: &str) -> Result<Vec<Thread>> {
+        self.available_threads(Some(scope), session)?
+            .into_iter()
+            .map(|(id, _)| self.thread(id, None, false))
+            .collect()
     }
 
     /// Standalone threads belong only to the single-repository view.
