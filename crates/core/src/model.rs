@@ -326,8 +326,11 @@ pub struct Summary {
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentReview {
     pub pin_pending: bool,
+    /// Current summary, including the latest revision's answer.
     pub review: Summary,
     pub revision: Revision,
+    /// Delivered answer to the selected revision.
+    pub response: Option<Response>,
     pub threads: Vec<Thread>,
 }
 

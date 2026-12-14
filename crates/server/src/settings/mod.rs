@@ -2,6 +2,7 @@
 mod layers;
 mod registry;
 use crate::operations::{self, Action, Operation};
+pub(crate) use layers::agent_rules;
 use layers::{Project, User, View};
 use registry::*;
 use rvw_core::{Error, Result, Settings, Store};

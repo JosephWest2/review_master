@@ -156,8 +156,8 @@ operations! {
         &["review_id","revision"], &["title","summary","items","key"], RECEIPT;
     Revise, "submit_revision", "revise", "Send fixes on a new head while keeping threads and applicable check-offs.",
         &["review_id","head"], &["base","compare","notes","items","options","addresses","key"], RECEIPT;
-    Status, "get_review", "status", "Read the current revision, progress, threads and answer.",
-        &["review_id"], &[], &["review","revision","threads","pin_pending","url"];
+    Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. Omit revision for the latest.",
+        &["review_id"], &["revision"], &["review","revision","threads","thread_state","pin_pending","url"];
     Wait, "wait_for_feedback", "wait", "Watch exactly one of reviews, session or repo. Reuse the cursor to pick up where you left off.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
     StartThread, "start_thread", "thread start", "Publish one comment as your session. Give review_id and revision, or exploration_id and an anchor. For a viewer note use annotate.",
@@ -257,6 +257,14 @@ fn field(name: &str) -> Value {
 }
 
 impl Operation {
+    /// Repeated JSON fields can silently select a different review or answer.
+    pub fn requires_unique_fields(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Decide | Action::Gate | Action::Reply | Action::StartThread | Action::Status
+        )
+    }
+
     pub fn viewer(&self) -> bool {
         matches!(
             self.action,
@@ -362,7 +370,24 @@ impl Operation {
             schema["properties"][key] = json!({"type":ty});
         }
         let properties = if self.action == Action::Status {
-            schema["properties"]["revision"]["properties"] = json!({});
+            schema["properties"]["review"] = json!({
+                "type":"object","description":"Current summary, including progress and the latest revision's response.",
+                "required":["latest_revision"],"properties":{"latest_revision":field("revision")}
+            });
+            schema["properties"]["thread_state"]["const"] = json!("current");
+            schema["properties"]["threads"]["description"] = json!(
+                "Locations on the inspected revision, with current states, claims and published comments."
+            );
+            schema["properties"]["revision"] = json!({
+                "type":"object","description":"The inspected revision and its delivered response, if any.",
+                "required":["revision","title","summary","notes","items","options","rules","warnings","response"],
+                "properties":{
+                    "revision":field("revision"),"title":field("title"),"summary":field("summary"),"notes":field("notes"),
+                    "options":{"type":"array","description":"Repository choices appear in repository.options."},
+                    "repository":{"type":"object"},"rules":{"type":["object","null"]},
+                    "warnings":{"type":"array"},"response":{"type":["object","null"]}
+                }
+            });
             &mut schema["properties"]["revision"]["properties"]
         } else {
             &mut schema["properties"]

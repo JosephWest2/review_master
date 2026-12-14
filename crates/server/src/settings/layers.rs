@@ -408,6 +408,85 @@ impl Project {
     }
 }
 
+/// Give agents the recorded review rules, without looking up current settings.
+/// Project text stays in a marked section, as it does in guidelines.
+pub(crate) fn agent_rules(saved: &Value) -> Value {
+    let policy = &saved["policy"];
+    if !policy.is_object() {
+        return Value::Null;
+    }
+    let fields = |record: &Value, names: &[&str]| {
+        let mut result = json!({});
+        for &name in names {
+            result[name] = record[name].clone();
+        }
+        result
+    };
+    let origin = &["branch", "commit", "config", "override", "requested"];
+    let mut repository = fields(&saved["repository"], origin);
+    repository["source"] = json!("repository");
+    repository["original"] = fields(&saved["original_repository"], origin);
+    repository["rubric"] = saved["repository_rubric"].clone();
+    let mut rules = json!({
+        "policy":{"default_mode":policy["default_mode"],"require_blocking":policy["require_blocking"],
+                  "require_read":policy["require_read"],"blocking_paths":policy["blocking_paths"],
+                  "default_options":{}},
+        "rubric":saved["rubric"],"differences":{}
+    });
+    let differences = &saved["differences"];
+    let from_project = |key: &str| {
+        matches!(
+            differences[key]["source"].as_str(),
+            Some("repository" | "combined")
+        )
+    };
+    if from_project(RUBRIC) {
+        rules["rubric"] = Value::Null;
+    }
+    if from_project(PATHS) {
+        // A combined list was saved as a union. Keep it together.
+        repository["blocking_paths"] = rules["policy"]["blocking_paths"].take();
+    }
+    for mode in ["blocking", "non_blocking"] {
+        let name = &policy["default_options"][mode];
+        if from_project(&format!("options.default.{mode}"))
+            || name.as_str().is_some_and(|s| s.starts_with("repository:"))
+        {
+            repository["default_options"][mode] = name.clone();
+            rules["policy"]["default_options"][mode] = Value::Null;
+        } else {
+            rules["policy"]["default_options"][mode] = name.clone();
+        }
+    }
+    // The saved differences can also include definitions of option sets
+    // that were never offered. Only return comparisons for these rules.
+    if let Some(changes) = differences.as_object() {
+        for (key, change) in changes {
+            let target = match key.as_str() {
+                BRANCH
+                | "review.default_mode"
+                | "review.require_blocking"
+                | "review.require_read" => &mut rules,
+                PATHS | RUBRIC | "options.default.blocking" | "options.default.non_blocking" => {
+                    // A local override can still be compared with repository text.
+                    if from_project(key) || change["repository"] != change["default"] {
+                        &mut repository
+                    } else {
+                        &mut rules
+                    }
+                }
+                _ => continue,
+            };
+            target["differences"][key] = fields(
+                change,
+                &["value", "source", "default", "repository", "change_id"],
+            );
+        }
+    }
+    rules["repository"] = repository;
+    rules
+}
+
 pub struct View<'a> {
     user: &'a User,
     scope: &'a str,

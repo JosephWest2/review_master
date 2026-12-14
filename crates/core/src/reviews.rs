@@ -703,16 +703,27 @@ impl Store {
     }
 
     pub async fn get_review(&self, id: Id) -> Result<AgentReview> {
+        self.get_review_at(id, None).await
+    }
+
+    /// Keep the current summary and the selected revision in one read transaction.
+    pub async fn get_review_at(&self, id: Id, number: Option<u32>) -> Result<AgentReview> {
         self.run(move |db| {
             let review = db.summary(id)?;
-            let (mut revision, pin_pending) = db.revision_status(id, review.latest_revision)?;
+            let n = number.unwrap_or(review.latest_revision);
+            let (mut revision, pin_pending) = db.revision_status(id, n)?;
             retain_resource_warnings(&mut revision);
-            let threads = db.review_threads(id, revision.number, false)?;
+            let response = if n == review.latest_revision {
+                review.response.clone()
+            } else {
+                db.answer(id, n)?
+            };
             Ok(AgentReview {
                 pin_pending,
                 review,
                 revision,
-                threads,
+                response,
+                threads: db.review_threads(id, n, false)?,
             })
         })
         .await

@@ -149,7 +149,7 @@ fn items(values: &[core::Item], url: Option<&str>) -> Value {
 fn list(value: core::ReadingList) -> Value {
     json!({"repo":value.scope,"title":value.title,"items":items(&value.items,None)})
 }
-fn revision(r: &core::Revision, url: &str) -> Value {
+fn revision(r: &core::Revision, url: Option<&str>) -> Value {
     let mut result = r.payload.clone();
     for name in ["head", "base"] {
         if let Some(side) = result[name].as_object_mut() {
@@ -157,7 +157,7 @@ fn revision(r: &core::Revision, url: &str) -> Value {
         }
     }
     result["revision"] = json!(r.number);
-    result["items"] = items(&r.items, Some(url));
+    result["items"] = items(&r.items, url);
     if r.repository_options {
         result["options"] = json!([]);
         result["repository"] = json!({"source":"repository", "options":r.options});
@@ -194,7 +194,7 @@ impl Api {
     }
     fn receipt(&self, receipt: core::Receipt) -> Value {
         let url = self.url(receipt.review);
-        let mut result = revision(&receipt.revision, &url);
+        let mut result = revision(&receipt.revision, Some(&url));
         if let Some(warnings) = result["warnings"].as_array_mut() {
             let settings = self.settings.snapshot();
             warnings.retain_mut(|warning| {
@@ -328,7 +328,7 @@ impl Api {
             Some(path) => self.scope(path, op.action).await?,
             None => String::new(),
         };
-        if matches!(op.action, List | GetList | Status) {
+        if matches!(op.action, List | GetList) {
             db.heartbeat(session.clone()).await?;
         }
         let kind = "code".to_owned();
@@ -462,14 +462,21 @@ impl Api {
             Reply => json!({"thread":db.reply(session,key,decode(v)?).await?}),
             Status => {
                 let id = review(&v["review_id"])?;
-                let state = db.get_review(id).await?;
+                let state = db.get_review_at(id, decode(v["revision"].take())?).await?;
                 let url = self.url(id);
-                let mut rev = revision(&state.revision, &url);
+                // Item links always open the latest list, where an id can mean something else.
+                let latest = state.revision.number == state.review.latest_revision;
+                let mut rev = revision(&state.revision, latest.then_some(&url));
+                rev["title"] = json!(state.revision.title);
                 rev["notes"] = json!(state.revision.notes);
                 rev["summary"] = json!(state.revision.summary);
+                rev["rules"] = crate::settings::agent_rules(&state.revision.rules);
+                rev["response"] = json!(state.response);
+                attribute_answer(&mut rev["response"]);
                 let mut summary = json!(state.review);
                 attribute_answer(&mut summary["response"]);
-                json!({"review":summary,"revision":rev,"url":url,"threads":state.threads,"pin_pending":state.pin_pending})
+                json!({"review":summary,"revision":rev,"url":url,"threads":state.threads,
+                       "thread_state":"current","pin_pending":state.pin_pending})
             }
             List => {
                 let mut reviews = db.list(scope.clone()).await?;
