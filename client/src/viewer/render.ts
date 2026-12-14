@@ -113,30 +113,30 @@ export function renderCode(
     // A selected name wins even if the pointer has moved to a different
     // visual line of this row. Use the same choice as the lookup.
     const point = selection && target();
-    const chosen = point && rows.links.name(point).selected;
-    if (chosen)
-      return sourceRange(
-        line,
-        side,
-        cell.text,
-        chosen[0],
-        chosen[1] + 1,
-      )?.getBoundingClientRect();
+    let span = point && rows.links.name(point).selected;
     if (
+      !span &&
       pinned &&
       destination?.lastColumn !== undefined &&
       destination.side === side &&
       destination.row === active &&
       destination.column === column
     )
-      return sourceRange(
-        line,
-        side,
-        cell.text,
-        column,
-        destination.lastColumn + 1,
-      )?.getBoundingClientRect();
-    return hint.bounds();
+      span = [column, destination.lastColumn];
+    // Unresolved names still have a span. Before links arrive, measure
+    // the word under the pointer or keyboard cursor directly.
+    span ??= rows.links.at(side, cell.line, column)?.columns;
+    if (!span) {
+      const { anchor, focus } = word({ row: active, side, column }, cell.text);
+      span = [anchor.column, focus.column - 1];
+    }
+    return sourceRange(
+      line,
+      side,
+      cell.text,
+      span[0],
+      span[1] + 1,
+    )?.getBoundingClientRect();
   }
   function rect(row: number) {
     // A followed name can be several visual lines into a wrapped row.

@@ -47,6 +47,16 @@ export function codeFixture(root, env, rvw) {
     ].join("\n"),
   );
   for (const n of [1, 2]) {
+    file(
+      "unresolved.ts",
+      [
+        "function runTask(api: any) {",
+        ...Array(15).fill("api.loadData();"),
+        `const ${n === 1 ? "opts" : "args"} = { name: '${"q ".repeat(65)}', fn: api.loadData() };`,
+        ...Array(44).fill("api.loadData();"),
+        "}",
+      ].join("\n"),
+    );
     file("reader.ts", `export function readTitle() { return ${n}; }`);
     file(
       "calls.ts",
@@ -133,9 +143,9 @@ export function codeFixture(root, env, rvw) {
   return { repo, review, withdraw };
 }
 
-export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
+async function nameBox(scope, line, name, side) {
   const source = scope.locator(`[data-side=${side}] .source`).filter({ hasText: line }).first();
-  const [x, y] = await source.evaluate((node, name) => {
+  return source.evaluate((node, name) => {
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       const i = text.data.indexOf(name);
@@ -144,10 +154,15 @@ export async function point(page, line, name, side = "head", scope = page.locato
       range.setStart(text, i);
       range.setEnd(text, i + name.length);
       const box = range.getBoundingClientRect();
-      return [box.left + box.width / 2, box.top + box.height / 2];
+      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom };
     }
     throw Error("No such name in source");
   }, name);
+}
+
+export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
+  const { x, top, bottom } = await nameBox(scope, line, name, side);
+  const y = (top + bottom) / 2;
   await page.mouse.move(x, y);
   await page.waitForFunction(
     ({ name, side }) => {
@@ -839,7 +854,7 @@ async function visibleDestinations(page, review) {
   const press = (key) => page.keyboard.press(key);
   const file = page.locator(".code");
   const results = page.locator(".locations .results");
-  const open = async (width, height, wrap, path = "locations.ts") => {
+  const openFile = async (width, height, wrap, path) => {
     await page.setViewportSize({ width, height });
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
@@ -856,6 +871,9 @@ async function visibleDestinations(page, review) {
       e.scrollTop = 0;
     });
     await page.mouse.move(10, 10);
+  };
+  const open = async (width, height, wrap, path = "locations.ts") => {
+    await openFile(width, height, wrap, path);
     if (path === "reader.ts") await point(page, "function readTitle", "readTitle");
     else await point(page, "tally(2)", "tally");
     await press("w");
@@ -915,19 +933,38 @@ async function visibleDestinations(page, review) {
       .filter({ has: page.locator("small").filter({ hasText: /^17$/ }) })
       .click();
     await visible(17);
-    // A different file can be painted before it has any link highlights.
-    await open(1280, 840, true, "reader.ts");
+    // Keyboard movement can highlight a name with no hover information.
+    await openFile(1280, 840, true, "unresolved.ts");
+    await press("Home");
+    for (let i = 0; i < 16; i++) await press("ArrowDown");
+    for (let i = 0; i < 5; i++) await press("ArrowRight");
+    await press("w");
+    await page.locator(".locationHeader").filter({ hasText: "Where used · loadData" }).waitFor();
+    assert.ok(
+      await file.evaluate((code) => {
+        const name = CSS.highlights.get("selection")?.values().next().value;
+        if (name?.toString() !== "loadData") return false;
+        const box = name.getBoundingClientRect();
+        return [box.top + 1, box.bottom - 1].every(
+          (y) =>
+            document.elementFromPoint((box.left + box.right) / 2, y)?.closest(".code") === code,
+        );
+      }),
+      "the list covered the unresolved keyboard target",
+    );
+    // Either the source or the destination can be painted before its links.
+    let heldPath = "locations.ts";
     const release = Promise.withResolvers();
     const wait = async (route) => {
       const input = route.request().postDataJSON();
-      if (input.path !== "calls.ts" || input.side !== "head" || input.action !== "links")
+      if (input.path !== heldPath || input.side !== "head" || input.action !== "links")
         return route.continue();
       await release.promise;
       await route.continue();
     };
     const pending = async (route) => {
       const input = route.request().postDataJSON();
-      if (input.path !== "calls.ts" || !input.navigation) return route.continue();
+      if (input.path !== heldPath || !input.navigation) return route.continue();
       const response = await route.fetch();
       const [rows, tail] = (await response.text()).trim().split("\n");
       const links = JSON.parse(tail);
@@ -937,6 +974,24 @@ async function visibleDestinations(page, review) {
     await page.route("**/owner/file_rows", pending);
     await page.route("**/owner/navigation", wait);
     try {
+      await openFile(520, 385, true, heldPath);
+      const box = await nameBox(file, "tally(5)", "tally", "head");
+      await page.mouse.move(box.x, box.bottom - 1);
+      await press("w");
+      await results.locator("button").first().waitFor();
+      assert.ok(
+        await file.evaluate(
+          (code, { x, top, bottom }) =>
+            !CSS.highlights.has("follow") &&
+            [top + 1, bottom - 1].every(
+              (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
+            ),
+          box,
+        ),
+        "the list clipped the pointed name before links arrived",
+      );
+      heldPath = "calls.ts";
+      await open(1280, 840, true, "reader.ts");
       await press("F8");
       await page.locator('.code[aria-label="calls.ts"] .row.active[data-row="16"]').waitFor();
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));

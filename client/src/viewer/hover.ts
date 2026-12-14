@@ -126,7 +126,6 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         side: Side;
         rest: boolean;
         link: Link;
-        range?: Range;
       }
     | undefined;
   function hide() {
@@ -178,7 +177,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       "follow",
     );
     const range = layer?.values().next().value as Range | undefined;
-    last = { node, side, link, rest, range };
+    last = { node, side, link, rest };
     const answer = link.answer;
     if (!rest) return;
     const card =
@@ -225,6 +224,5 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
     hide,
     setDelay,
     layoutChanged,
-    bounds: () => last?.range?.getBoundingClientRect(),
   };
 }
