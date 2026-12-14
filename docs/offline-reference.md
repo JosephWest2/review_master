@@ -89,12 +89,16 @@ the snapshot. This can hide a card in an unrelated package.
 A module with `#[path]` or a target outside the package, including a
 build script under the older `[project]` header, can use source from
 another directory. The reader then treats matching dependencies as
-possible overrides across the snapshot. The reader skips symlinks and
-manifests over 1 MiB. When it skips a manifest or cannot read or parse
-its TOML, all three import roots are uncertain across that side. Calls
-without such imports still qualify. The reader uses only saved files
-and never runs Cargo to select targets or inspect dependencies outside
-the snapshot.
+possible overrides across the snapshot.
+
+The reader skips symlinks and manifests over 1 MiB. A linked Rust file
+can put a crate root or a consumer in a different directory. Cargo can
+also select a source such as `src/main.entry` that the reader does not
+index as Rust. A Rust symlink, an explicit target outside the saved Rust
+sources, or a skipped or unreadable manifest makes all three import
+roots uncertain on that side. Calls without such imports still qualify.
+The reader uses only saved files. It never runs Cargo or follows a link
+to inspect a target.
 
 In TypeScript and TSX, exported names can hide a built-in in another
 block of the same namespace in the same file, including dotted and nested

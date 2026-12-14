@@ -130,6 +130,29 @@ fn cargo_library_name<'a>(
     package.get("name")?.as_str()
 }
 
+// Cargo accepts arbitrary filenames for explicitly selected Rust sources.
+// Resolve their names only against the saved tree. An unindexed root can
+// introduce an alias in a consumer even through a module with #[path].
+fn rust_target_in_snapshot(snapshot: &Snapshot, manifest: &str, target: &str) -> bool {
+    if Grammar::detect(target, "") != Some(Grammar::Rust) || target.starts_with('/') {
+        return false;
+    }
+    let mut parts: Vec<_> = manifest.split('/').collect();
+    parts.pop();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return false;
+                }
+            }
+            name => parts.push(name),
+        }
+    }
+    snapshot.files().contains_key(&parts.join("/"))
+}
+
 fn cargo_dependencies<'a>(
     index: &RwLock<Index>,
     snapshot: &Snapshot,
@@ -146,13 +169,19 @@ fn cargo_dependencies<'a>(
         return;
     };
     let package = manifest.get("package").or_else(|| manifest.get("project"));
-    let outside = |value: &toml::Value| {
-        value
-            .as_str()
-            .is_some_and(|path| path.starts_with('/') || path.split('/').any(|part| part == ".."))
-    };
-    let external = package.and_then(|p| p.get("build")).is_some_and(outside)
-        || cargo_targets(&manifest).any(|t| t.get("path").is_some_and(outside));
+    let mut external = false;
+    for target in package
+        .and_then(|p| p.get("build"))
+        .into_iter()
+        .chain(cargo_targets(&manifest).filter_map(|t| t.get("path")))
+        .filter_map(toml::Value::as_str)
+    {
+        if !rust_target_in_snapshot(snapshot, path, target) {
+            index.write().unwrap().add_rust_dependencies("", |_| true);
+            return;
+        }
+        external |= target.split('/').any(|part| part == "..");
+    }
 
     if let Some(package) = package {
         let modern = |v: &toml::Value| matches!(v.as_str(), Some("2018" | "2021" | "2024"));
@@ -250,6 +279,10 @@ impl Blobs {
                     // A symlink can name a manifest. Never follow it.
                     if cargo_manifest(path) {
                         cargo_dependencies(index, snapshot, &mut editions, path, None);
+                    } else if !regular && Grammar::detect(path, "") == Some(Grammar::Rust) {
+                        // A linked crate root or consumer breaks the association
+                        // between the module path and its source directory.
+                        index.write().unwrap().add_rust_dependencies("", |_| true);
                     }
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
@@ -534,6 +567,106 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rust_string_methods_check_explicit_targets_without_a_rust_suffix() {
+        let files = [
+            ("src/main.rs", "mod receipt;"),
+            (
+                "src/custom.entry",
+                "extern crate foreign as core; mod receipt;",
+            ),
+        ];
+        for target in ["[lib]", "[[bin]]", "[[example]]", "[[test]]", "[[bench]]"] {
+            let manifest = format!("[package]\nname='shop'\nedition='2024'\n{target}\nname='shop'");
+            let regular = format!("{manifest}\npath='src/main.rs'");
+            let custom = format!("{manifest}\npath='src/custom.entry'");
+            rust_method_sides(
+                &files,
+                "Cargo.toml",
+                &[(&regular, true), (&custom, false), (&regular, true)],
+            );
+        }
+        rust_method_sides(
+            &files,
+            "Cargo.toml",
+            &[
+                ("[package]\nname='shop'\nbuild=false", true),
+                ("[package]\nname='shop'\nbuild='src/custom.entry'", false),
+                ("[project]\nname='shop'\nbuild='src/custom.entry'", false),
+                (
+                    "[package]\nname='shop'\n[package.metadata]\npath='src/custom.entry'",
+                    true,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_match_explicit_targets_to_saved_sources() {
+        rust_method_sides(
+            &[("src/main.rs", "mod receipt;")],
+            "shop/Cargo.toml",
+            &[
+                ("[lib]\npath='../src/./main.rs'", true),
+                ("[lib]\npath='../missing.rs'", false),
+                ("[lib]\npath='../../src/main.rs'", false),
+                ("[lib]\npath='/src/main.rs'", false),
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_check_symlinked_crate_roots_and_consumers() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::create_dir(dir.join("shared")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='shop'\nedition='2024'",
+        )
+        .unwrap();
+        let source = "fn f(s: String) { s.chars().count(); }";
+        let consumer = format!("use core::fmt::Write; {source}");
+        let main = "extern crate foreign as core; mod receipt;";
+        fs::write(dir.join("shared/main.rs"), main).unwrap();
+        fs::write(dir.join("src/main.rs"), "mod receipt;").unwrap();
+        fs::write(dir.join("src/receipt.rs"), &consumer).unwrap();
+        fs::write(dir.join("src/plain.rs"), source).unwrap();
+        std::os::unix::fs::symlink("../notes", dir.join("src/notes.txt")).unwrap();
+        let mut blobs = Blobs::default();
+        let regular = rust_index(dir, &mut blobs);
+        fs::remove_file(dir.join("src/main.rs")).unwrap();
+        std::os::unix::fs::symlink("../shared/main.rs", dir.join("src/main.rs")).unwrap();
+        let linked_root = rust_index(dir, &mut blobs);
+        fs::remove_file(dir.join("src/main.rs")).unwrap();
+        fs::write(dir.join("src/main.rs"), main).unwrap();
+        fs::rename(dir.join("src/receipt.rs"), dir.join("shared/receipt.rs")).unwrap();
+        std::os::unix::fs::symlink("../shared/receipt.rs", dir.join("src/receipt.rs")).unwrap();
+        fs::remove_file(dir.join("shared/main.rs")).unwrap();
+        let linked_consumer = rust_index(dir, &mut blobs);
+        assert!(linked_root.symbols("src/main.rs").is_none());
+        assert!(linked_consumer.symbols("src/receipt.rs").is_none());
+        let keys = ["rust.str::chars", "rust.Iterator::count"];
+        assert_eq!(rust_cards(&regular, "src/receipt.rs"), keys);
+        assert!(rust_cards(&linked_root, "src/receipt.rs").is_empty());
+        assert!(rust_cards(&linked_consumer, "shared/receipt.rs").is_empty());
+        assert_eq!(rust_cards(&linked_root, "src/plain.rs"), keys);
+        assert_eq!(rust_cards(&linked_consumer, "src/plain.rs"), keys);
+    }
+
+    #[cfg(unix)]
+    fn rust_cards(index: &Index, path: &str) -> Vec<&'static str> {
+        index
+            .links(path)
+            .filter_map(|l| match l.answer {
+                Answer::Outside { reference, .. } => reference,
+                _ => None,
+            })
+            .collect()
+    }
+
     #[cfg(unix)]
     #[test]
     fn rust_string_methods_treat_a_symlink_manifest_as_unread() {
@@ -551,18 +684,9 @@ mod tests {
         )
         .unwrap();
         let index = rust_index(root.path(), &mut Blobs::default());
-        let cards = |path| {
-            index
-                .links(path)
-                .filter_map(|l| match l.answer {
-                    Answer::Outside { reference, .. } => reference,
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert!(cards("consumer.rs").is_empty());
+        assert!(rust_cards(&index, "consumer.rs").is_empty());
         assert_eq!(
-            cards("plain.rs"),
+            rust_cards(&index, "plain.rs"),
             ["rust.str::chars", "rust.Iterator::count"]
         );
     }
