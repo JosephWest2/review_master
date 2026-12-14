@@ -471,6 +471,25 @@ export async function followNames(page) {
     await press("Escape");
     await closeList.waitFor({ state: "hidden" });
     assert.deepEqual(await readingPosition(page), end);
+    // These destinations are already loaded. The viewer stays mounted when
+    // the jump takes the reader from the bottom of the file to the top.
+    await press("w");
+    await more.waitFor();
+    await results.locator("button").nth(1).click();
+    for (const line of [1, 2]) {
+      if (line === 2) await press("F8");
+      await active("uses.ts", "head", line);
+      await marked("compute");
+      assert.ok(
+        await page.locator(".locations").evaluate((panel) => {
+          const box = panel.getBoundingClientRect();
+          const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+          return name.bottom <= box.top || name.top >= box.bottom;
+        }),
+        "the results cover the highlighted destination",
+      );
+    }
+    await closeList.click();
     const code = page.locator(".code");
     await code.evaluate(async (el) => {
       el.scrollTop = 0;
@@ -487,6 +506,22 @@ export async function followNames(page) {
     });
     await card.waitFor({ state: "hidden" });
     await press("b");
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    // Return to the same query after a use list displaced its results.
+    await press("Control+Shift+f");
+    const field = page.getByLabel("Search in all files", { exact: true });
+    await field.fill("export function only");
+    await results.locator("button").first().waitFor();
+    await code.focus();
+    await point(page, "math.compute", "compute");
+    await press("w");
+    await more.waitFor();
+    await closeList.click();
+    await press("Control+Shift+f");
+    await field.press("Enter");
+    await active("extra.ts", "head", 2);
+    await closeList.click();
+    await page.goBack();
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   } finally {
     page.off("request", listen);

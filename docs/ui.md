@@ -561,11 +561,14 @@ The list opens over the code, towards the bottom right when you're reading near 
 towards the top right when you're near the bottom. On a narrow screen it can span most of
 the width. It scrolls independently. Opening it, loading more results or closing it leaves
 the code at the same size and position, with the same selection. Use the close button or
-press `Escape` to dismiss definition or use results.
+press `Escape` to dismiss definition or use results. When you jump to a result, the list
+moves above or below the new line to keep it visible, even within the same file.
 
 Definitions, Where used, search in all files and agent lists share this panel. A list stays
 until it is replaced or closed. *Earlier lists* recalls up to eight previous lists in this window. The command
 palette can also reopen the last one. Each entry opens the snapshot it came from.
+If another list replaced the results of a repository search, returning to the search
+field runs the same query again.
 
 ### Why a custom viewer
 

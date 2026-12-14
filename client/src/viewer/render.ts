@@ -573,9 +573,10 @@ export function renderCode(
     hintTop = top;
     hintLeft = left;
   }
-  function dismiss() {
+  function dismiss(keepMark = false) {
     dismissed = true;
-    hint.clear();
+    if (keepMark) hint.hide();
+    else hint.clear();
   }
   // A redraw or a late link must not reopen a dismissed card.
   document.addEventListener(
@@ -613,7 +614,9 @@ export function renderCode(
     () => {
       if (!drag && !document.querySelector("dialog[open]")) {
         pointer = undefined;
-        dismiss();
+        // A floating panel can move under a stationary pointer during F8.
+        // The keyboard destination is still the active name.
+        dismiss(!!pinned);
         options.moved();
       }
     },

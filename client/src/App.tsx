@@ -733,8 +733,8 @@ export function App() {
       if (row !== undefined) {
         navigation++;
         save(from);
-        setArrival(next);
         v.jump(row, side, column);
+        setArrival(next);
         remember(state(here));
         return;
       }
@@ -764,6 +764,7 @@ export function App() {
     snapshot,
     path,
     viewer,
+    () => arrival()?.position,
     compared,
     locations,
     () => {

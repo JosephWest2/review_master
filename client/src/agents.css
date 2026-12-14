@@ -37,6 +37,9 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
+.narration {
+  flex: none;
+}
 .agentBanner span,
 .narration b {
   color: var(--blue);

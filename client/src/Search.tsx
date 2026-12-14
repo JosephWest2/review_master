@@ -12,12 +12,14 @@ import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
 import type { LocationList, Locations } from "./locations";
 import { Markdown } from "./Markdown";
+import type { Position } from "./navigation";
 import { type Hit, search } from "./searchStream";
 import type { Viewer } from "./viewer/target";
 
 function LocationPanel(props: {
   locations: Locations;
   viewer: () => Viewer | undefined;
+  arrival: () => Position | undefined;
   close: () => void;
 }) {
   const { locations: l } = props;
@@ -27,16 +29,18 @@ function LocationPanel(props: {
   // Pick the other half of the code area on opening and after a jump.
   // Paging or moving the pointer over the list must not move its controls.
   createEffect(
-    on([props.viewer, source], ([viewer]) => {
+    on([props.viewer, source, props.arrival], ([viewer]) => {
       const target = viewer?.target();
       const area = panel.parentElement?.getBoundingClientRect();
-      panel.classList.toggle(
-        "above",
-        !!viewer &&
-          !!target &&
-          !!area &&
-          viewer.rect(target.row).top > area.top + area.height / 2,
-      );
+      const line = viewer && target && viewer.rect(target.row);
+      const above = line && area ? line.top - area.top : 0;
+      const below = line && area ? area.bottom - line.bottom : 0;
+      panel.classList.toggle("above", above > below);
+      // Leave the whole line clear even when a short window or zoom
+      // makes the normal panel taller than half the reading area.
+      if (line && area)
+        panel.style.setProperty("--room", `${Math.max(above, below)}px`);
+      else panel.style.removeProperty("--room");
     }),
   );
   const [offset, setOffset] = createSignal(0);
@@ -222,12 +226,14 @@ export function searchTools(
   snapshot: () => Comparison,
   path: () => string | undefined,
   viewer: () => Viewer | undefined,
+  arrival: () => Position | undefined,
   compared: () => boolean,
   locations: Locations,
   source: () => void,
   fail: (e: unknown) => void,
 ) {
   const [mode, setMode] = createSignal<Mode>();
+  const [refresh, setRefresh] = createSignal(0);
   const [text, setText] = createSignal("");
   const [directory, setDirectory] = createSignal("");
   const [changed, setChanged] = createSignal(false);
@@ -241,6 +247,12 @@ export function searchTools(
   let version = 0;
   let results: LocationList | undefined;
   let pendingStep = 0;
+  // A definition or use list may have displaced even a partially streamed
+  // search. Keep the query in the bar and run it again on returning to it.
+  function resume() {
+    if (mode() === "all" && results && locations.list() !== results)
+      setRefresh((n) => n + 1);
+  }
   function start(next: Mode) {
     if (next === "file") source();
     setMode(next);
@@ -266,6 +278,7 @@ export function searchTools(
   }
   async function step(delta: number) {
     if (mode() === "all") {
+      resume();
       if (results && results === locations.list()) stepLocation(delta);
       return;
     }
@@ -296,6 +309,7 @@ export function searchTools(
     results = undefined;
     if (!kind || !value) return;
     const local = kind === "file";
+    if (!local) refresh();
     const at = snapshot();
     const input = {
       ...at,
@@ -475,6 +489,7 @@ export function searchTools(
           }
           placeholder="Find…"
           value={text()}
+          onFocus={resume}
           onInput={(e) => setText(e.currentTarget.value)}
         />
         <button
@@ -555,7 +570,12 @@ export function searchTools(
   );
   const Panel = () => (
     <Show when={locations.list()}>
-      <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
+      <LocationPanel
+        locations={locations}
+        viewer={viewer}
+        arrival={arrival}
+        close={dismiss}
+      />
     </Show>
   );
   return { commands, start, Bar, Panel, key, stop: () => setMode() };

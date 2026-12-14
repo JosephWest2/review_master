@@ -105,7 +105,12 @@
   right: min(2rem, 3%);
   bottom: 0.7rem;
   width: min(94%, 62rem);
-  max-height: min(32rem, max(46%, 13rem), 100% - 1.4rem);
+  max-height: min(
+    32rem,
+    max(46%, 13rem),
+    min(100%, var(--room, 100%)) -
+    1.4rem
+  );
   overflow: auto;
   overscroll-behavior: contain;
   background: var(--panel);
