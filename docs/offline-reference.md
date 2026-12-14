@@ -82,7 +82,10 @@ root outside the package directory can therefore cost a card.
 The reader checks dependency names in enclosing `Cargo.toml` files,
 including renames, inherited dependencies and target-specific tables.
 A package’s binaries and sibling packages can use its library by the
-`[lib]` name, which defaults to the package name. A library target named
+`[lib]` name, which defaults to the package name. Cargo can discover an
+ignored `src/lib.rs`, so the reader allows for that default even when
+the source is missing. Setting `autolib = false` disables discovery.
+An explicit `[lib]` still counts. A library target named
 `std`, `core` or `alloc` makes imports through that name uncertain across
 the snapshot. This can hide a card in an unrelated package.
 
@@ -104,6 +107,15 @@ build script under the older `[project]` header, can use source from
 another directory. The reader then treats matching dependencies as
 possible overrides across the snapshot.
 
+For a literal `include!("../receipt.rs")`, the reader checks the saved
+Rust file at that path relative to the caller. An alias such as
+`use support::Ticket as str` in the caller can hide the primitive type
+and both methods in the included file. A competing trait can hide
+`count` while leaving the inherent `chars` on `&str` available. Imports
+in a separate function or test module don’t apply to the inclusion. If several
+files include the same source, a conflict in any caller can hide a card.
+The reader doesn’t expand macros or evaluate computed paths.
+
 A symlink or Git submodule can conceal a directory. A module there can
 refer back to a file in another package. When a link could be a module
 directory, the reader considers library overrides from anywhere on that
@@ -122,20 +134,28 @@ The reader also checks that it can see the manifest of each local package
 named in a saved `Cargo.toml`. This includes workspace roots and members,
 path dependencies (including inherited, renamed, target, build and
 development dependencies) and local `[patch]` and `[replace]` entries.
-Paths are relative to the manifest that declares them. An unrelated
-directory link or a path that appears only in workspace exclusions or
-project metadata doesn’t name a package.
+Paths are relative to the manifest that declares them. The reader also
+checks local `[patch]` entries and `paths` overrides in saved
+`.cargo/config.toml` and `.cargo/config` files, relative to the directory
+containing `.cargo`. An unrelated directory link or a path that appears
+only in workspace exclusions or project metadata doesn’t name a package.
 
 An unread manifest can name a library used by a sibling, or select a
 binary anywhere in the snapshot. Even if a consumer renames a dependency,
 that dependency’s own binary can use its library as `std` or `core`. The
 reader therefore treats both the prelude and all three import roots as
-uncertain across that side if a manifest is missing, linked, over 1 MiB
-or otherwise unreadable as TOML. This also applies when a package path is
-absolute, crosses a link or leads outside the snapshot. Inherited
-dependencies, package fields and lint settings can reveal a workspace
-outside the saved tree. Its manifest can select the same source as a
-target, so the same rule applies.
+uncertain across that side if a required manifest is missing, a manifest
+or saved Cargo configuration is linked, over 1 MiB or unreadable as TOML,
+or a package path is absolute, crosses a link or leads outside the snapshot.
+A link in place of the `.cargo` directory can hide either configuration file.
+
+Inherited dependencies, package fields and lint settings can reveal a
+missing workspace. The reader checks that the nearest saved workspace
+or the one named by `package.workspace` includes the package and supplies
+each inherited entry. It checks listed members, their local path
+dependencies and exclusions. An unrelated ancestor workspace can’t
+account for missing entries, even if it declares a dependency of the
+same name. Unresolved inheritance has the same effect as a missing manifest.
 
 For workspace patterns such as `crates/*`, the reader checks the matching
 directories in the saved tree. It handles one `*` in the last component

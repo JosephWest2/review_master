@@ -1,6 +1,78 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
 use super::*;
 impl Index {
+    // An include! can put an otherwise unchanged file in several scopes.
+    // Merge only evidence against a built-in. No import or jump is invented.
+    pub(in crate::navigation) fn finish_rust_includes(&mut self) {
+        let includes = |f: &File| {
+            f.symbols
+                .rust_methods
+                .as_ref()
+                .is_some_and(|m| !m.includes.is_empty())
+        };
+        let mut pending: Vec<_> = (0..self.files.len())
+            .filter(|&id| includes(&self.files[id]))
+            .collect();
+        while let Some(id) = pending.pop() {
+            let caller = &self.files[id];
+            let symbols = caller.symbols.clone();
+            let methods = symbols.rust_methods.as_ref().unwrap();
+            let mut outer = caller.rust;
+            for (i, root) in RUST_LIBRARIES.into_iter().enumerate() {
+                outer.roots[i] |= symbols.rust_roots[i].is_some()
+                    || self.rust_library_overridden(&caller.path, root)
+                    || methods.uncertain.contains(root)
+                    || self
+                        .definitions
+                        .get(&Grammar::Rust)
+                        .is_some_and(|defs| defs.contains_key(root));
+            }
+            for (at, path) in &methods.includes {
+                let Some(path) = relative(directory(&self.files[id].path), path) else {
+                    continue;
+                };
+                let Some(&target) = self.paths.get(&path) else {
+                    continue;
+                };
+                let file = &mut self.files[target];
+                if file.symbols.grammar != Grammar::Rust {
+                    continue;
+                }
+                let before = file.rust;
+                let imported = |name: &str| {
+                    methods
+                        .type_imports
+                        .iter()
+                        .any(|(scope, ty)| *ty == name && scope.contains(at))
+                };
+                let shadowed = |name: &str, raw: &str| {
+                    imported(name)
+                        || [name, raw].into_iter().any(|key| {
+                            symbols
+                                .definitions
+                                .get(key)
+                                .is_some_and(|defs| defs.iter().any(|d| d.scope.contains(at)))
+                        })
+                };
+                file.rust.prelude_overridden |= outer.prelude_overridden || imported("*");
+                file.rust.slice_shadowed |= outer.slice_shadowed || shadowed("str", "r#str");
+                file.rust.owned_shadowed |= outer.owned_shadowed || shadowed("String", "r#String");
+                file.rust.extension |= outer.extension
+                    || methods.trait_imports.iter().any(|import| {
+                        import.scope.contains(at)
+                            && import.library_root.is_none_or(|i| outer.roots[i])
+                    });
+                for (root, overridden) in file.rust.roots.iter_mut().zip(outer.roots) {
+                    *root |= overridden;
+                }
+                // Each flag can change only once, even for cyclic inclusions.
+                if file.rust != before && includes(file) {
+                    pending.push(target);
+                }
+            }
+        }
+    }
+
     fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
         if let Some(root) = &self.go_module {
             if module == root {

@@ -101,6 +101,8 @@ enum RustReceiver {
 struct RustMethods {
     calls: HashMap<u32, RustReceiver>,
     trait_imports: Vec<RustTraitImport>,
+    type_imports: Vec<(std::ops::Range<u32>, &'static str)>,
+    includes: Vec<(u32, Box<str>)>,
     uncertain: HashSet<Name>,
 }
 
@@ -119,7 +121,7 @@ enum RustOverride {
 #[derive(PartialEq)]
 struct RustTraitImport {
     scope: std::ops::Range<u32>,
-    library_root: Option<&'static str>,
+    library_root: Option<usize>,
 }
 
 struct Definition {
@@ -260,6 +262,9 @@ impl Symbols {
                 size_of::<RustMethods>()
                     + m.calls.capacity() * 20
                     + m.trait_imports.capacity() * size_of::<RustTraitImport>()
+                    + m.type_imports.capacity() * size_of::<(std::ops::Range<u32>, &str)>()
+                    + m.includes.capacity() * size_of::<(u32, Box<str>)>()
+                    + m.includes.iter().map(|(_, path)| path.len()).sum::<usize>()
                     + m.uncertain.capacity() * 32
             })
             + self.written_members.capacity() * 32
@@ -340,7 +345,18 @@ struct File {
     path: String,
     symbols: Arc<Symbols>,
     changed: bool,
-    rust_prelude_overridden: bool,
+    rust: RustScope,
+}
+
+// These bindings depend on the file's place in a snapshot. A literal
+// include! uses the caller's scope, even across package directories.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct RustScope {
+    prelude_overridden: bool,
+    slice_shadowed: bool,
+    owned_shadowed: bool,
+    extension: bool,
+    roots: [bool; RUST_LIBRARIES.len()],
 }
 
 fn rust_ancestors(path: &str) -> impl Iterator<Item = &str> {
@@ -400,13 +416,13 @@ impl Index {
         // rules out an override in a different part of this snapshot.
         self.rust_module_paths |= linked_paths;
         self.finish_rust_preludes();
-        if linked_paths {
-            return;
+        if !linked_paths {
+            self.rust_library_overrides.retain(|_, dirs| {
+                dirs.retain(|dir, kind| *kind != RustOverride::Rust2015 || !modern(dir));
+                !dirs.is_empty()
+            });
         }
-        self.rust_library_overrides.retain(|_, dirs| {
-            dirs.retain(|dir, kind| *kind != RustOverride::Rust2015 || !modern(dir));
-            !dirs.is_empty()
-        });
+        self.finish_rust_includes();
     }
 
     // Compute this once per file, after seeing both the manifests and
@@ -444,7 +460,7 @@ impl Index {
                     && (self.rust_module_paths
                         || rust_ancestors(&file.path).any(|dir| dirs.contains(dir)))
             };
-            file.rust_prelude_overridden = visible(&std)
+            file.rust.prelude_overridden = visible(&std)
                 || visible(&core)
                     && (file.symbols.rust_no_std || self.rust_unseen_root || visible(&no_std));
         }
@@ -538,7 +554,7 @@ impl Index {
             path,
             symbols,
             changed,
-            rust_prelude_overridden: false,
+            rust: RustScope::default(),
         });
     }
     pub fn symbols(&self, path: &str) -> Option<&Symbols> {

@@ -333,9 +333,10 @@ impl Grammar {
             rust_no_std: false,
             rust_roots: [None; RUST_LIBRARIES.len()],
             uncertain_names: HashSet::new(),
-            // Both supported methods require a chars call. Avoid collecting
-            // extra facts for the rest of a large snapshot.
-            rust_methods: (self == Grammar::Rust && source.contains("chars")).then(Box::default),
+            // A caller can supply the imports for an included method call.
+            rust_methods: (self == Grammar::Rust
+                && (source.contains("chars") || source.contains("include")))
+            .then(Box::default),
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
@@ -347,6 +348,13 @@ impl Grammar {
             return Ok(out);
         }
         let js_receivers = out.read_imports(source, tree, deadline)?;
+        if out.uncertain_bindings
+            && let Some(methods) = &mut out.rust_methods
+        {
+            // A parse error or truncated import list can hide any binding.
+            // Actual globs below have a known scope at each include! site.
+            methods.type_imports.push((0..u32::MAX, "*"));
+        }
         // A cursor retains the ancestry and field edges in one pass. In
         // particular, don't search from the root for each identifier's parent.
         let mut cursor = tree.walk();
@@ -378,6 +386,12 @@ impl Grammar {
             if self == Grammar::Rust {
                 if kind == "mod_item" && node.child_by_field_name("body").is_none() {
                     out.rust_external_modules = true;
+                }
+                if kind == "macro_invocation"
+                    && let Some(methods) = &mut out.rust_methods
+                    && let Some(path) = rust::included_file(node, source)
+                {
+                    methods.includes.push((node.start_byte() as u32, path));
                 }
                 rust::record_root(&mut out, node, &stack, source);
             }

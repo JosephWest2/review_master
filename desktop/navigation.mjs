@@ -45,6 +45,10 @@ export function codeFixture(root, env, rvw) {
   );
   file("lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
   file(
+    "included.rs",
+    "fn width_of_text(description: &str) -> usize {\n    description.chars().count()\n}\n",
+  );
+  file(
     "receipt.rs",
     `use core::fmt::Write;
 fn width(description: String) -> usize {
@@ -54,6 +58,7 @@ fn main() { println!("{}", width("ab".into())); }
 `,
   );
   for (const n of [1, 2]) {
+    file("main.rs", `${n === 1 ? "" : "use foreign::Ticket as str;\n"}include!("included.rs");\n`);
     file(
       "Cargo.toml",
       `[package]
@@ -140,6 +145,7 @@ foreign = "1"
       { path: "sales.py" },
       { path: "labels.rs" },
       { path: "receipt.rs" },
+      { path: "included.rs" },
     ],
   };
   const review = JSON.parse(
@@ -1049,19 +1055,22 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.equal(await dialog.count(), 0);
     await press("Escape");
 
-    // The calls are identical. Only the head imports the package's library.
-    await page.goto(review.items[7].url);
-    await page.locator('.code[aria-label="receipt.rs"] .source').first().waitFor();
-    await press("s");
-    await page.locator(".code.split").waitFor();
-    await point(page, "fn width", "usize");
-    await card.waitFor();
-    for (const method of ["chars", "count"]) {
-      await point(page, "description.chars()", method, "base");
-      await card.locator(".provenance").filter({ hasText: "Rust 1.95" }).waitFor();
-      assert.ok((await card.locator("code").textContent()).includes(`::${method}(`));
-      await moveToName(page, "description.chars()", method, "head");
-      await card.waitFor({ state: "hidden" });
+    // Both files are unchanged. On the head, the package library changes
+    // and the caller of include! imports a competing str.
+    for (const item of [review.items[7], review.items[8]]) {
+      await page.goto(item.url);
+      await page.locator(`.code[aria-label="${item.path}"] .source`).first().waitFor();
+      if (!(await page.locator(".code.split").count())) await press("s");
+      await page.locator(".code.split").waitFor();
+      await point(page, "fn width", "usize");
+      await card.waitFor();
+      for (const method of ["chars", "count"]) {
+        await point(page, "description.chars()", method, "base");
+        await card.locator(".provenance").filter({ hasText: "Rust 1.95" }).waitFor();
+        assert.ok((await card.locator("code").textContent()).includes(`::${method}(`));
+        await moveToName(page, "description.chars()", method, "head");
+        await card.waitFor({ state: "hidden" });
+      }
     }
     await press("s");
     await page.locator(".code:not(.split)").waitFor();

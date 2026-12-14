@@ -3595,6 +3595,41 @@ fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
 }
 
 #[test]
+fn rust_string_methods_combine_only_the_callers_of_an_included_file() {
+    let code = "fn width(s: &str) -> usize { s.chars().count() }";
+    let mut index = Index::default();
+    add(&mut index, "receipt.rs", code, false);
+    add(&mut index, "other/receipt.rs", code, false);
+    add(
+        &mut index,
+        "main.rs",
+        r#"use shop::Tally; include!("middle.rs");"#,
+        false,
+    );
+    add(&mut index, "middle.rs", r#"include!("receipt.rs");"#, false);
+    add(&mut index, "lib.rs", r#"include!("receipt.rs");"#, false);
+    index.finish_rust_imports(false, |_| true);
+    // An extension can compete with count but not the inherent method on &str.
+    for (path, count) in [("receipt.rs", false), ("other/receipt.rs", true)] {
+        assert_eq!(
+            reference(lookup(&index, path, code, "chars")),
+            Some("rust.str::chars")
+        );
+        assert_eq!(
+            reference(lookup(&index, path, code, "count")).is_some(),
+            count
+        );
+        assert!(matches!(
+            lookup(&index, path, code, "s.chars"),
+            Answer::Jump {
+                badge: Badge::Scoped,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
 fn rust_string_methods_check_the_library_import_root() {
     for root in ["core", "std", "alloc"] {
         for declaration in [

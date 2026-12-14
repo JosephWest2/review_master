@@ -74,8 +74,13 @@ fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
     (!path.ends_with(".h")).then_some(grammar)
 }
 
-fn cargo_manifest(path: &str) -> bool {
-    path.rsplit('/').next() == Some("Cargo.toml")
+fn cargo_file(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    match parts.next() {
+        Some("Cargo.toml") => true,
+        Some("config" | "config.toml") => parts.next() == Some(".cargo"),
+        _ => false,
+    }
 }
 
 // Either a symlink or a submodule can stand for a whole directory.
@@ -129,19 +134,6 @@ fn dependency_tables(manifest: &toml::Table) -> impl Iterator<Item = &toml::Tabl
     })
 }
 
-fn inherits_workspace(manifest: &toml::Table, package: Option<&toml::Value>) -> bool {
-    let inherited =
-        |value: &toml::Value| value.get("workspace").and_then(toml::Value::as_bool) == Some(true);
-    manifest.get("lints").is_some_and(inherited)
-        || package.and_then(toml::Value::as_table).is_some_and(|p| {
-            p.iter()
-                .any(|(key, value)| key != "metadata" && inherited(value))
-        })
-        || dependency_tables(manifest)
-            .flat_map(toml::Table::values)
-            .any(inherited)
-}
-
 fn cargo_ancestors(dir: &str) -> impl Iterator<Item = &str> {
     std::iter::once("")
         .chain(dir.match_indices('/').map(|(i, _)| &dir[..i]))
@@ -168,24 +160,14 @@ fn modern_rust_paths(editions: &HashMap<&str, bool>, dir: &str) -> bool {
 fn cargo_library_name<'a>(
     library: Option<&'a toml::Value>,
     package: Option<&'a toml::Value>,
-    snapshot: &Snapshot,
-    path: &str,
 ) -> Option<&'a str> {
     if let Some(name) = library.and_then(|lib| lib.get("name")) {
         return name.as_str();
     }
     let package = package?;
-    if library.is_none() {
-        let prefix = path.strip_suffix("Cargo.toml")?;
-        let files = snapshot.files();
-        let possible_library = files.contains_key(&format!("{prefix}src/lib.rs"))
-            || files
-                .get(&format!("{prefix}src"))
-                .is_some_and(|e| linked_directory(e.mode));
-        if package.get("autolib").and_then(toml::Value::as_bool) == Some(false) || !possible_library
-        {
-            return None;
-        }
+    // An ignored src/lib.rs can still supply the default library target.
+    if library.is_none() && package.get("autolib").and_then(toml::Value::as_bool) == Some(false) {
+        return None;
     }
     package.get("name")?.as_str()
 }
@@ -225,19 +207,56 @@ fn cargo_path(snapshot: &Snapshot, dir: &str, relative: &str) -> Option<String> 
 // Every saved Cargo.toml is checked separately by the batch loader, including
 // linked, oversized and malformed files. A path through a directory link or
 // gitlink has no child entry in this snapshot. Never load a second copy.
-fn saved_manifest(snapshot: &Snapshot, dir: &str) -> bool {
-    if dir.is_empty() {
-        snapshot.files().contains_key("Cargo.toml")
+fn saved_manifest<'a>(snapshot: &'a Snapshot, dir: &str) -> Option<&'a str> {
+    let path = if dir.is_empty() {
+        "Cargo.toml".into()
     } else {
-        snapshot.files().contains_key(&format!("{dir}/Cargo.toml"))
-    }
+        format!("{dir}/Cargo.toml")
+    };
+    let (name, _) = snapshot.files().get_key_value(&path)?;
+    Some(&name[..dir.len()])
+}
+
+fn local_path(value: &toml::Value) -> Option<&str> {
+    value.get("path")?.as_str()
+}
+
+fn cargo_paths<'a>(table: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a str> {
+    table
+        .get(key)
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum WorkspaceField {
+    Package(String),
+    Dependency(String),
+    Lints,
+}
+
+#[derive(Default)]
+struct Workspace<'a> {
+    members: Vec<&'a str>,
+    excluded: HashSet<String>,
+    // Only a dependency can also name a local package.
+    fields: HashMap<WorkspaceField, Option<&'a str>>,
+}
+
+#[derive(Default)]
+struct CargoPackage<'a> {
+    workspace: Option<&'a str>,
+    inherited: Vec<WorkspaceField>,
+    paths: Vec<&'a str>,
 }
 
 #[derive(Default)]
 struct CargoManifests<'a> {
     editions: HashMap<&'a str, bool>,
-    workspaces: HashSet<&'a str>,
-    inherited: Vec<&'a str>,
+    workspaces: HashMap<&'a str, Workspace<'a>>,
+    packages: HashMap<&'a str, CargoPackage<'a>>,
     glob_budget: usize,
     unseen: bool,
 }
@@ -246,29 +265,28 @@ impl<'a> CargoManifests<'a> {
     // Check simple member patterns such as crates/* against direct children
     // in the saved tree. More complex globs or exhausting the shared scan
     // budget leave the possible packages unknown.
-    fn member_visible(&mut self, snapshot: &Snapshot, dir: &str, member: &str) -> bool {
-        let Some(path) = cargo_path(snapshot, dir, member) else {
-            return false;
-        };
+    fn collect_member(
+        &mut self,
+        snapshot: &'a Snapshot,
+        dir: &str,
+        member: &str,
+        members: &mut Vec<&'a str>,
+    ) -> Option<()> {
+        let path = cargo_path(snapshot, dir, member)?;
         if !member.contains(['*', '?', '[']) {
-            return saved_manifest(snapshot, &path);
+            members.push(saved_manifest(snapshot, &path)?);
+            return Some(());
         }
-        let Some((prefix, suffix)) = path.rsplit_once('*') else {
-            return false;
-        };
+        let (prefix, suffix) = path.rsplit_once('*')?;
         if member.contains(['?', '[']) || member.matches('*').count() != 1 || suffix.contains('/') {
-            return false;
+            return None;
         }
-        let mut found = false;
-        let mut previous = "";
+        let start = members.len();
         for (name, entry) in snapshot.files().range(prefix.to_owned()..) {
             let Some(rest) = name.strip_prefix(prefix) else {
                 break;
             };
-            if self.glob_budget == 0 {
-                return false;
-            }
-            self.glob_budget -= 1;
+            self.glob_budget = self.glob_budget.checked_sub(1)?;
             let child = match rest.split_once('/') {
                 Some((child, _)) => child,
                 None if linked_directory(entry.mode) => rest,
@@ -276,76 +294,151 @@ impl<'a> CargoManifests<'a> {
             };
             if child.ends_with(suffix) {
                 let package = &name[..prefix.len() + child.len()];
-                if package != previous && !saved_manifest(snapshot, package) {
-                    return false;
+                if members.len() == start || members.last() != Some(&package) {
+                    members.push(saved_manifest(snapshot, package)?);
                 }
-                previous = package;
-                found = true;
             }
         }
-        found
+        (members.len() > start).then_some(())
     }
 
-    fn packages_visible(
+    fn record_packages(
         &mut self,
-        snapshot: &Snapshot,
+        snapshot: &'a Snapshot,
         dir: &'a str,
         manifest: &toml::Table,
-        package: Option<&toml::Value>,
-    ) -> bool {
-        let visible = |relative: &str| {
-            cargo_path(snapshot, dir, relative).is_some_and(|path| saved_manifest(snapshot, &path))
-        };
-        let workspace = manifest.get("workspace");
-        if let Some(workspace) = workspace {
-            self.workspaces.insert(dir);
-            for member in ["members", "default-members"]
-                .into_iter()
-                .filter_map(|key| workspace.get(key)?.as_array())
-                .flatten()
-                .filter_map(toml::Value::as_str)
-            {
-                if !self.member_visible(snapshot, dir, member) {
-                    return false;
-                }
-            }
-        }
-        if let Some(root) = package.and_then(|p| p.get("workspace")?.as_str()) {
-            if !visible(root) {
-                return false;
-            }
-        } else if inherits_workspace(manifest, package) {
-            self.inherited.push(dir);
-        }
+        config: bool,
+    ) -> Option<()> {
+        use WorkspaceField::*;
+        let saved =
+            |relative: &str| saved_manifest(snapshot, &cargo_path(snapshot, dir, relative)?);
         let patches = manifest
             .get("patch")
             .and_then(toml::Value::as_table)
             .into_iter()
             .flat_map(toml::Table::values)
             .filter_map(toml::Value::as_table);
-        dependency_tables(manifest)
-            .chain(workspace.and_then(|w| w.get("dependencies")?.as_table()))
-            .chain(patches)
+        for path in patches
             .chain(manifest.get("replace").and_then(toml::Value::as_table))
             .flat_map(toml::Table::values)
-            .filter_map(|dependency| dependency.get("path")?.as_str())
-            .all(visible)
+            .filter_map(local_path)
+        {
+            saved(path)?;
+        }
+        if config {
+            for path in cargo_paths(manifest, "paths") {
+                saved(path)?;
+            }
+            return Some(());
+        }
+        if let Some(workspace) = manifest.get("workspace").and_then(toml::Value::as_table) {
+            let mut root = Workspace::default();
+            for path in cargo_paths(workspace, "members") {
+                self.collect_member(snapshot, dir, path, &mut root.members)?;
+            }
+            // Default members must be visible but cannot establish membership.
+            for path in cargo_paths(workspace, "default-members") {
+                self.collect_member(snapshot, dir, path, &mut Vec::new())?;
+            }
+            root.excluded = cargo_paths(workspace, "exclude")
+                .filter_map(|path| cargo_path(snapshot, dir, path))
+                .collect();
+            if let Some(fields) = workspace.get("package").and_then(toml::Value::as_table) {
+                root.fields
+                    .extend(fields.keys().map(|k| (Package(k.clone()), None)));
+            }
+            if let Some(deps) = workspace
+                .get("dependencies")
+                .and_then(toml::Value::as_table)
+            {
+                for (key, dep) in deps {
+                    let path = match local_path(dep) {
+                        Some(path) => Some(saved(path)?),
+                        None => None,
+                    };
+                    root.fields.insert(Dependency(key.clone()), path);
+                }
+            }
+            if workspace.get("lints").is_some_and(toml::Value::is_table) {
+                root.fields.insert(Lints, None);
+            }
+            self.workspaces.insert(dir, root);
+        }
+        let inherited =
+            |v: &toml::Value| v.get("workspace").and_then(toml::Value::as_bool) == Some(true);
+        let mut member = CargoPackage::default();
+        if let Some(package) = manifest
+            .get("package")
+            .or_else(|| manifest.get("project"))
+            .and_then(toml::Value::as_table)
+        {
+            if let Some(root) = package.get("workspace").and_then(toml::Value::as_str) {
+                member.workspace = Some(saved(root)?);
+            }
+            for (key, value) in package {
+                if key != "metadata" && inherited(value) {
+                    member.inherited.push(Package(key.clone()));
+                }
+            }
+        }
+        if manifest.get("lints").is_some_and(inherited) {
+            member.inherited.push(Lints);
+        }
+        for (key, dep) in dependency_tables(manifest).flatten() {
+            if inherited(dep) {
+                member.inherited.push(Dependency(key.clone()));
+            }
+            if let Some(path) = local_path(dep) {
+                member.paths.push(saved(path)?);
+            }
+        }
+        self.packages.insert(dir, member);
+        Some(())
     }
 
     fn has_unseen_package(&self) -> bool {
-        // An inherited value can come from an unseen parent workspace.
-        // Wait for all batches: the child may sort before its workspace.
-        self.unseen
-            || self
-                .inherited
-                .iter()
-                .any(|dir| !cargo_ancestors(dir).any(|ancestor| self.workspaces.contains(ancestor)))
+        if self.unseen {
+            return true;
+        }
+        // A member can sort before the root. Start with each workspace's
+        // listed packages, then include their local path dependencies.
+        let mut seen = HashSet::new();
+        for (&root, workspace) in &self.workspaces {
+            let mut pending = vec![root];
+            pending.extend(&workspace.members);
+            while let Some(dir) = pending.pop() {
+                let Some(package) = self.packages.get(dir) else {
+                    continue;
+                };
+                let owner = package.workspace.or_else(|| {
+                    cargo_ancestors(dir)
+                        .filter(|d| self.workspaces.contains_key(d))
+                        .last()
+                });
+                if owner != Some(root)
+                    || cargo_ancestors(dir).any(|d| workspace.excluded.contains(d))
+                    || !seen.insert(dir)
+                {
+                    continue;
+                }
+                pending.extend(&package.paths);
+                for field in &package.inherited {
+                    let Some(path) = workspace.fields.get(field) else {
+                        return true;
+                    };
+                    pending.extend(*path);
+                }
+            }
+        }
+        self.packages
+            .iter()
+            .any(|(dir, p)| !p.inherited.is_empty() && !seen.contains(dir))
     }
 
     fn record(
         &mut self,
         index: &RwLock<Index>,
-        snapshot: &Snapshot,
+        snapshot: &'a Snapshot,
         path: &'a str,
         bytes: Option<&[u8]>,
     ) {
@@ -359,12 +452,23 @@ impl<'a> CargoManifests<'a> {
             self.unseen = true;
             return;
         };
-        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        let package = manifest.get("package").or_else(|| manifest.get("project"));
-        if !self.packages_visible(snapshot, dir, &manifest, package) {
+        let config = !path.ends_with("Cargo.toml");
+        let mut dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        if config {
+            // Cargo resolves .cargo/config[.toml] paths from the parent of .cargo.
+            dir = dir.rsplit_once('/').map_or("", |(dir, _)| dir);
+        }
+        if self
+            .record_packages(snapshot, dir, &manifest, config)
+            .is_none()
+        {
             self.unseen = true;
             return;
         }
+        if config {
+            return;
+        }
+        let package = manifest.get("package").or_else(|| manifest.get("project"));
         let mut external = false;
         for target in package
             .and_then(|p| p.get("build"))
@@ -395,7 +499,7 @@ impl<'a> CargoManifests<'a> {
                 .or_insert(modern);
         }
 
-        let library_name = cargo_library_name(manifest.get("lib"), package, snapshot, path);
+        let library_name = cargo_library_name(manifest.get("lib"), package);
         let mut index = index.write().unwrap();
         if let Some(library) = library_name {
             index.add_rust_dependencies("", |name| name == library);
@@ -460,9 +564,10 @@ impl Blobs {
                 let regular = matches!(e.mode, 0o100644 | 0o100755);
                 if !regular || e.unavailable() || e.size > 1 << 20 {
                     let linked = linked_directory(e.mode);
+                    let name = path.rsplit('/').next().unwrap();
                     // A module directory is named by a Rust identifier.
-                    linked_paths |= linked && !path.rsplit('/').next().unwrap().contains('.');
-                    if cargo_manifest(path) {
+                    linked_paths |= linked && !name.contains('.');
+                    if cargo_file(path) || linked && name == ".cargo" {
                         cargo.record(index, snapshot, path, None);
                     } else if !regular && Grammar::detect(path, "") == Some(Grammar::Rust)
                         || linked && linked_cargo_target(snapshot, path)
@@ -495,7 +600,7 @@ impl Blobs {
             let paths = batch.iter().map(|(path, _)| *path).collect::<Vec<_>>();
             let data = reader.contents(snapshot, &paths)?;
             for (path, bytes) in paths.iter().zip(&data) {
-                if cargo_manifest(path) {
+                if cargo_file(path) {
                     cargo.record(index, snapshot, path, bytes.as_deref());
                 }
             }
@@ -706,6 +811,89 @@ mod tests {
     }
 
     #[test]
+    fn rust_string_methods_use_the_scope_of_a_literal_include_on_each_side() {
+        let receipt = "fn width(description: &str) -> usize {\n    description.chars().count()\n}";
+        let plain = r#"mod support; include!("../src/receipt.rs");"#;
+        let support = r#"pub struct Ticket; impl Ticket {
+            pub fn r#chars(&self) -> Self { Ticket }
+            pub fn r#count(self) -> usize { 93 }
+        }"#;
+        let files = [("bin/support.rs", support)];
+        rust_receiver_sides(
+            receipt,
+            &files,
+            "bin/main.rs",
+            &[
+                (plain, true),
+                (&format!("use support::Ticket as str; {plain}"), false),
+                (&format!("use support::{{Ticket as str}}; {plain}"), false),
+                (&format!("type r#str = support::Ticket; {plain}"), false),
+                (&format!("use support::*; {plain}"), false),
+                (&format!("mod tests {{ use super::*; }} {plain}"), true),
+                (&format!("fn other(str: &str) {{}} {plain}"), true),
+                (
+                    &format!("fn other() {{ type str = support::Ticket; }} {plain}"),
+                    true,
+                ),
+                (&format!("{plain} fn unfinished("), false),
+                (
+                    &format!(
+                        "use std::str::FromStr; fn other() {{ use support::Ticket as str; }} {plain}"
+                    ),
+                    true,
+                ),
+                (
+                    r##"use support::Ticket as r#str; include!(r#"../src/./receipt.rs"#);"##,
+                    false,
+                ),
+                (
+                    r#"use support::Ticket as str; include!("../other/receipt.rs");"#,
+                    true,
+                ),
+                (plain, true),
+            ],
+        );
+        rust_receiver_sides(
+            &receipt.replace("&str", "String"),
+            &files,
+            "bin/main.rs",
+            &[
+                (&format!("use std::fmt::Write; {plain}"), true),
+                (&format!("use support::fmt::Write; {plain}"), false),
+                (&format!("use support::Measure as _; {plain}"), false),
+                (
+                    &format!("mod other {{ use super::support::Measure; }} {plain}"),
+                    true,
+                ),
+                (
+                    &format!("fn other() {{ use support::Measure; }} {plain}"),
+                    true,
+                ),
+                (plain, true),
+            ],
+        );
+        let include = r#"include!("../src/receipt.rs");"#;
+        rust_method_sides(
+            &[],
+            "bin/main.rs",
+            &[
+                (include, true),
+                (&format!("extern crate helper as core; {include}"), false),
+                (&format!("extern crate helper as alloc; {include}"), true),
+            ],
+        );
+        rust_method_sides(
+            &[("bin/main.rs", include)],
+            "bin/Cargo.toml",
+            &[
+                ("[dependencies]\nalloc='1'", true),
+                ("[dependencies]\ncore='1'", false),
+                ("[dependencies]\nstd='1'", false),
+            ],
+        );
+    }
+
+    #[test]
     fn rust_string_methods_check_the_prelude_of_the_declaring_crate() {
         let code = "fn width(description: &str) -> usize {\n    description.chars().count()\n}";
         rust_receiver_sides(
@@ -778,6 +966,63 @@ mod tests {
                 ("[package]\nname='core'\n[lib]\nname='shop'", true),
             ],
         );
+    }
+
+    #[test]
+    fn rust_string_methods_allow_for_an_unsaved_implicit_library() {
+        let receipt = "fn width(description: &str) -> usize {\n    description.chars().count()\n}";
+        for (name, code) in [
+            ("std", receipt.to_owned()),
+            (
+                "core",
+                format!(
+                    "use core::fmt::Write;\n{}",
+                    receipt.replace("&str", "String")
+                ),
+            ),
+        ] {
+            let manifest = format!("[package]\nname='{name}'\nedition='2024'");
+            rust_receiver_sides(
+                &code,
+                &[(".gitignore", "/src/lib.rs\n")],
+                "Cargo.toml",
+                &[
+                    (&format!("{manifest}\nautolib=false"), true),
+                    (&format!("{manifest}\nautolib=true"), false),
+                    (&manifest, false),
+                    (&format!("{manifest}\n[lib]\nname='helper'"), true),
+                    (&format!("{manifest}\nautolib=false\n[lib]"), false),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn rust_string_methods_check_local_cargo_config_overrides() {
+        let receipt = "fn width(description: &str) -> usize {\n    description.chars().count()\n}";
+        for config in [".cargo/config", ".cargo/config.toml"] {
+            rust_receiver_sides(
+                receipt,
+                &[
+                    (
+                        "Cargo.toml",
+                        "[package]\nname='shop'\n[dependencies]\nhelper='1'",
+                    ),
+                    ("kit/Cargo.toml", "[package]\nname='helper'"),
+                ],
+                &format!("src/{config}"),
+                &[
+                    ("[build]\njobs=2", true),
+                    ("[patch.crates-io]\nhelper.path='../kit'", true),
+                    ("[patch.crates-io]\nhelper.path='kit'", false),
+                    ("[patch.crates-io]\nhelper.path='../../kit'", false),
+                    ("paths=['../kit']", true),
+                    ("paths=['../kit', 'missing']", false),
+                    ("[broken", false),
+                    ("[build]\njobs=1", true),
+                ],
+            );
+        }
     }
 
     #[test]
@@ -1012,6 +1257,7 @@ mod tests {
         // Cargo can inherit a path dependency from a workspace above the
         // saved tree. A member may also sort before its workspace manifest.
         let member = "[package]\nname='shop'\n[dependencies]\nhelper.workspace=true";
+        let root = "[workspace]\nmembers=['0shop']\n[workspace.dependencies]\nhelper='1'";
         rust_method_sides(
             &[
                 ("0shop/Cargo.toml", member),
@@ -1019,10 +1265,85 @@ mod tests {
             ],
             "Cargo.toml",
             &[
-                ("[workspace.dependencies]\nhelper='1'", true),
-                ("[workspace.dependencies]\nhelper.path='missing'", false),
+                (root, true),
+                (&root.replace("0shop", "0*"), true),
+                (&root.replace("helper='1'", "helper.path='missing'"), false),
+                (&root.replace("helper", "unrelated"), false),
+                (&root.replace("0shop", "other"), false),
+                ("[workspace.dependencies]\nhelper='1'", false),
                 ("[package]\nname='other'", false),
-                ("[workspace.dependencies]\nhelper='1'", true),
+                (root, true),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_need_a_workspace_that_can_supply_all_inherited_values() {
+        let member = "[package]\nname='shop'\nversion.workspace=true\n[lints]\nworkspace=true\n[target.'cfg(unix)'.build-dependencies]\nhelper.workspace=true";
+        let root = "[workspace]\nmembers=['nested/*']\n[workspace.package]\nversion='1.0.0'\n[workspace.lints.rust]\nunused='warn'\n[workspace.dependencies]\nhelper='1'";
+        rust_receiver_sides(
+            "fn width(description: &str) -> usize {\n    description.chars().count()\n}",
+            &[("nested/app/Cargo.toml", member)],
+            "Cargo.toml",
+            &[
+                (root, true),
+                ("[workspace]\nexclude=['nested']", false),
+                (
+                    &root.replace("members=", "exclude=['nested']\nmembers="),
+                    false,
+                ),
+                (
+                    &root.replace("members=", "exclude=['other']\nmembers="),
+                    true,
+                ),
+                (&root.replace("version=", "edition="), false),
+                (&root.replace("lints", "metadata"), false),
+                (&root.replace("helper", "other"), false),
+                (&root.replace("members=['nested/*']", ""), false),
+                (root, true),
+            ],
+        );
+        let package = "[package]\nname='shop'\nversion.workspace=true";
+        rust_method_sides(
+            &[
+                ("Cargo.toml", root),
+                ("nested/Cargo.toml", "[workspace]\nmembers=['app']"),
+            ],
+            "nested/app/Cargo.toml",
+            &[
+                (package, false),
+                (&format!("{package}\nworkspace='../..'"), true),
+                (&format!("{package}\nworkspace='..'"), false),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_string_methods_keep_implicit_workspace_path_members() {
+        let root = "[workspace]\nmembers=['app']\n[workspace.package]\nversion='1.0.0'\n[workspace.dependencies]\nkit.path='kit'";
+        rust_method_sides(
+            &[
+                (
+                    "app/Cargo.toml",
+                    "[package]\nname='app'\n[dependencies]\nkit.workspace=true",
+                ),
+                (
+                    "kit/Cargo.toml",
+                    "[package]\nname='kit'\n[dependencies]\nextra.path='../extra'",
+                ),
+                (
+                    "extra/Cargo.toml",
+                    "[package]\nname='extra'\nversion.workspace=true",
+                ),
+            ],
+            "Cargo.toml",
+            &[
+                (root, true),
+                (&root.replace("kit.path='kit'", "kit='1'"), false),
+                (
+                    &root.replace("members=", "exclude=['kit']\nmembers="),
+                    false,
+                ),
             ],
         );
     }
@@ -1047,7 +1368,11 @@ mod tests {
             &[("app/Cargo.toml", "[package]\nversion.workspace=true")],
             "Cargo.toml",
             &[
-                ("[workspace.package]\nversion='1.0.0'", true),
+                (
+                    "[workspace]\nmembers=['app']\n[workspace.package]\nversion='1.0.0'",
+                    true,
+                ),
+                ("[workspace.package]\nversion='1.0.0'", false),
                 ("[package]\nname='other'", false),
             ],
         );
@@ -1410,6 +1735,31 @@ mod tests {
                 reference
             })
             .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_string_methods_treat_a_linked_cargo_config_as_unread() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("receipt.rs"),
+            "fn width(s: String) { s.chars().count(); }",
+        )
+        .unwrap();
+        let mut blobs = Blobs::default();
+        for name in [".other", ".cargo", ".cargo/config", ".cargo/config.toml"] {
+            let path = root.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("../outside", &path).unwrap();
+            let index = rust_index(root.path(), &mut blobs);
+            let cards = rust_cards(&index, "receipt.rs");
+            if name == ".other" {
+                assert_eq!(cards, ["rust.str::chars", "rust.Iterator::count"]);
+            } else {
+                assert!(cards.is_empty(), "{name}");
+            }
+            fs::remove_file(path).unwrap();
+        }
     }
 
     #[cfg(unix)]

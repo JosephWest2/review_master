@@ -213,10 +213,16 @@ impl Symbols {
                         // declared later can shadow the standard library.
                         let root = path.trim_start_matches("::").split("::").next();
                         let import = RustTraitImport {
-                            scope: scope.clone(),
+                            scope: node
+                                .parent()
+                                .filter(|p| p.kind() == "declaration_list")
+                                .map_or_else(
+                                    || scope.clone(),
+                                    |module| extract::scope_range(Rust, module),
+                                ),
                             library_root: RUST_LIBRARIES
                                 .into_iter()
-                                .find(|&name| Some(name) == root),
+                                .position(|name| Some(name) == root),
                         };
                         if methods.trait_imports.last() != Some(&import) {
                             methods.trait_imports.push(import);

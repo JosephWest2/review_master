@@ -34,7 +34,8 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     let key = BUILTINS.get(&family(symbols.grammar))?.get(&*n.name)?;
     // Some imports have no target to return (a module, relative import,
     // glob or ambiguous binding). They still preclude a built-in.
-    if f.rust_prelude_overridden
+    if f.rust.prelude_overridden
+        || f.rust.slice_shadowed && &*n.name == "str"
         || symbols.uncertain_bindings
         || symbols.uncertain_names.contains(&n.name)
         || symbols.imports.iter().any(|i| {
@@ -74,12 +75,16 @@ impl Index {
         }
         // A use path itself contributes its root to uncertain_names. Look
         // for independent declarations, including in other files on this side.
-        let extension = methods.trait_imports.iter().any(|import| {
-            import.scope.contains(&n.byte)
-                && import.library_root.is_none_or(|root| {
-                    self.rust_library_overridden(&f.path, root) || declared(root, n)
-                })
-        });
+        let extension = f.rust.extension
+            || methods.trait_imports.iter().any(|import| {
+                import.scope.contains(&n.byte)
+                    && import.library_root.is_none_or(|i| {
+                        let root = RUST_LIBRARIES[i];
+                        f.rust.roots[i]
+                            || self.rust_library_overridden(&f.path, root)
+                            || declared(root, n)
+                    })
+            });
         match *receiver {
             RustReceiver::Literal => {}
             RustReceiver::Name { pos, item } => {
@@ -105,23 +110,27 @@ impl Index {
                 match binding.rust_string? {
                     // A replacement prelude can export its own str or
                     // String. A literal has a known type regardless.
-                    RustString::Slice { .. } | RustString::Owned if f.rust_prelude_overridden => {
+                    RustString::Slice { .. } | RustString::Owned if f.rust.prelude_overridden => {
                         return None;
                     }
                     // A trait on String or &mut str can win before the
                     // receiver is dereferenced or reborrowed as &str.
                     RustString::Slice { mutable }
-                        if shadowed("str", at) || mutable && extension =>
+                        if f.rust.slice_shadowed || shadowed("str", at) || mutable && extension =>
                     {
                         return None;
                     }
-                    RustString::Owned if shadowed("String", at) || extension => return None,
+                    RustString::Owned
+                        if f.rust.owned_shadowed || shadowed("String", at) || extension =>
+                    {
+                        return None;
+                    }
                     _ => {}
                 }
             }
             RustReceiver::Chars(pos) => {
                 let chars = &symbols.names[pos as usize];
-                return (!f.rust_prelude_overridden
+                return (!f.rust.prelude_overridden
                     && !extension
                     && !shadowed("Iterator", n)
                     && matches!(
