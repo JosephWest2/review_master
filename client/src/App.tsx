@@ -1130,12 +1130,7 @@ export function App() {
                       fallback={
                         <Show when={!entry()?.held}>
                           <span class="response cut">
-                            <Show
-                              when={data().response}
-                              fallback={review()?.status}
-                            >
-                              {(answer) => answer().option.label}
-                            </Show>{" "}
+                            {data().response?.option.label ?? review()?.status}{" "}
                             · r{num()}
                           </span>
                         </Show>

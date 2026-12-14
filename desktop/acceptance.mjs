@@ -348,6 +348,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await item("offset").locator(".itemLink").click();
   await source(line.trim()).waitFor();
   await progress(3);
+  assert.equal(await find(".top .response").textContent(), "Request changes · r1");
   await find(".code .marker.comment").click();
   await find(".blurb").getByText(question).waitFor();
   await page.keyboard.press("Escape");
