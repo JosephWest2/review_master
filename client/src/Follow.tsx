@@ -3,6 +3,7 @@ import { type Comparison, type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
 import type { Location, LocationList, Locations } from "./locations";
 import type { Place } from "./navigation";
+import { openReference, reference } from "./reference";
 import {
   type Badge,
   badges,
@@ -214,6 +215,11 @@ export function followCode(
         task = undefined;
         lists.show(list);
       } else if (answer.kind === "outside") {
+        const card = reference(answer.reference);
+        if (!uses && !result.incomplete && !result.pending && card?.source) {
+          await openReference(card.source, card, action === "peek", signal);
+          return;
+        }
         setMessage(
           [
             "Defined outside this repository",

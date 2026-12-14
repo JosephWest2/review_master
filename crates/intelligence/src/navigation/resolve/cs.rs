@@ -84,7 +84,7 @@ impl Index {
             file: f,
             byte: n.byte,
             in_using: f.symbols.csharp.in_using(n.byte),
-            definition: n.definition,
+            definition: n.kind == OccurrenceKind::Definition,
         };
         let count = f.symbols.csharp.arity(n.byte);
         let mut lookup = Lookup {
@@ -120,6 +120,7 @@ impl Index {
                     path: Some(&origin.path),
                     line: Some(i.line),
                     statement: &i.statement,
+                    reference: None,
                 })
             }
             _ => None,

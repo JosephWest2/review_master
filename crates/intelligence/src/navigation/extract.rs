@@ -326,6 +326,8 @@ impl Grammar {
             definitions: HashMap::new(),
             containers: vec![],
             imports: vec![],
+            uncertain_bindings: tree.root_node().has_error(),
+            uncertain_names: HashSet::new(),
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
@@ -347,6 +349,9 @@ impl Grammar {
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
         let mut binding_scopes = HashMap::new();
+        let mut shadows = Vec::new();
+        let mut namespaces = Namespaces::default();
+        let mut loop_writes = Vec::new();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -366,6 +371,12 @@ impl Grammar {
                 if kind == "query_expression" {
                     out.csharp.query(node, &mut binding_scopes);
                 }
+            }
+            if self == Grammar::Python && kind == "wildcard_import"
+                || self == Grammar::Rust && kind == "use_wildcard"
+                || self == Grammar::Go && kind == "dot"
+            {
+                out.uncertain_bindings = true;
             }
             if kind == "for_statement"
                 && let Some(&name) = conditions.loops.get(&node.start_byte())
@@ -441,6 +452,7 @@ impl Grammar {
                     && node.parent().is_some_and(|p| csharp::generic_block(p, source)))
                 && (write_key
                     || is_name(kind)
+                    || (self == Grammar::Go && kind == "iota")
                     || (self == Grammar::CSharp && kind == "implicit_parameter")
                     || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
                 && node.end_byte() > node.start_byte()
@@ -478,10 +490,17 @@ impl Grammar {
                         python_closure: 0,
                         role: Role::Read,
                         receiver: None,
-                        definition: false,
+                        kind: OccurrenceKind::Reference,
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    site.reference_context(
+                        &mut n,
+                        &mut out,
+                        &mut shadows,
+                        &mut loop_writes,
+                        &mut namespaces,
+                    );
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
                         && js_receivers.contains(token)
@@ -505,6 +524,7 @@ impl Grammar {
                         &mut out,
                         write_key,
                         binding_scopes.remove(&n.byte),
+                        &mut namespaces,
                     ) {
                         if def.js_member && site.field == "key" {
                             // The literal declares the property at this position.
@@ -515,7 +535,7 @@ impl Grammar {
                         }
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);
-                        n.definition = true;
+                        n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
                         && n.role != Role::Type
@@ -535,6 +555,20 @@ impl Grammar {
                     if !js_receivers.is_empty() {
                         out.check_javascript_writes(writes, source, deadline)?;
                     }
+                    // A loop may assign through a local declared later in the
+                    // file. Only an unbound target can replace a global.
+                    for pos in loop_writes {
+                        let n = &out.names[pos];
+                        if !out
+                            .definitions
+                            .get(&n.name)
+                            .is_some_and(|defs| defs.iter().any(|d| d.visible_at(n)))
+                        {
+                            out.uncertain_names.insert(n.name.clone());
+                        }
+                    }
+                    namespaces.suppress(&mut out.names, deadline)?;
+                    suppress_shadowed_references(&mut out.names, shadows);
                     return Ok(out);
                 }
                 stack.pop();
@@ -547,6 +581,133 @@ type Pool<'s> = HashMap<&'s str, Name>;
 fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
     pool.entry(s).or_insert_with(|| s.into()).clone()
 }
+
+// Reopened TypeScript namespaces share exported bindings, but private
+// children belong to a single block. Intern each path one segment at a
+// time so A.B and A { export namespace B ... } share the same identity.
+#[derive(Default)]
+struct Namespaces {
+    ids: HashMap<(usize, usize, Name), usize>,
+    owner: HashMap<usize, usize>,
+    implicit: HashSet<usize>,
+    bodies: Vec<(std::ops::Range<u32>, usize)>,
+    exports: HashMap<usize, HashSet<Name>>,
+}
+
+impl Namespaces {
+    fn segment(
+        &mut self,
+        scope: usize,
+        body: Node<'_>,
+        first: bool,
+        outer: &[Edge<'_>],
+        name: &Name,
+    ) {
+        // A dotted continuation uses the previous segment's body as its scope.
+        let exported = !first
+            || self.implicit.contains(&scope)
+            || outer
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() != "ambient_declaration")
+                .is_some_and(|e| e.node.kind() == "export_statement");
+        let parent = if exported {
+            self.owner.get(&scope).copied()
+        } else {
+            None
+        };
+        let (parent, private) = parent.map_or((0, scope), |id| (id, 0));
+        if parent != 0 {
+            self.exports.entry(parent).or_default().insert(name.clone());
+        }
+        let next = self.ids.len() + 1;
+        let id = *self
+            .ids
+            .entry((parent, private, name.clone()))
+            .or_insert(next);
+        // A declare namespace and its nested namespaces export members
+        // implicitly unless this block has its own export list. An export
+        // modifier on a declaration leaves that default in place.
+        if first
+            && outer.iter().any(|e| e.node.kind() == "ambient_declaration")
+            && !body.named_children(&mut body.walk()).any(|child| {
+                child.kind() == "export_statement"
+                    && child.child_by_field_name("declaration").is_none()
+            })
+        {
+            self.implicit.insert(body.start_byte());
+        }
+        self.owner.insert(body.start_byte(), id);
+        self.bodies.push((range(body), id));
+    }
+
+    fn export(&mut self, mut outer: &[Edge<'_>], name: &Name) {
+        while let [rest @ .., edge] = outer
+            && matches!(
+                edge.node.kind(),
+                "lexical_declaration" | "variable_declaration" | "ambient_declaration"
+            )
+        {
+            outer = rest;
+        }
+        let block = match outer {
+            [.., block, export] if export.node.kind() == "export_statement" => block,
+            [.., block] if self.implicit.contains(&block.node.start_byte()) => block,
+            _ => return,
+        };
+        if let Some(&id) = self.owner.get(&block.node.start_byte()) {
+            self.exports.entry(id).or_default().insert(name.clone());
+        }
+    }
+
+    fn suppress(self, names: &mut [Occurrence], deadline: Instant) -> Result<(), Limit> {
+        // Visit only the names in each body, bounded by the parser depth
+        // limit. Never copy every export into every reopening.
+        for (body, id) in self.bodies {
+            let Some(exports) = self.exports.get(&id) else {
+                continue;
+            };
+            if Instant::now() >= deadline {
+                return Err(Limit::Timeout);
+            }
+            let start = names.partition_point(|n| n.byte < body.start);
+            for n in names[start..].iter_mut().take_while(|n| n.byte < body.end) {
+                if n.kind == OccurrenceKind::Reference && exports.contains(&n.name) {
+                    n.kind = OccurrenceKind::Other;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// These bindings rule out a catalog answer without establishing a jump.
+// Sweep in source order so nested scopes cost no extra space per occurrence.
+fn suppress_shadowed_references(
+    names: &mut [Occurrence],
+    mut shadows: Vec<(std::ops::Range<u32>, Name)>,
+) {
+    if shadows.is_empty() {
+        return;
+    }
+    shadows.sort_unstable_by_key(|(scope, _)| scope.start);
+    let mut pending = shadows.into_iter().peekable();
+    let mut ends = HashMap::<Name, u32>::new();
+    for n in names {
+        while let Some((scope, name)) = pending.next_if(|(scope, _)| scope.start <= n.byte) {
+            let end = ends.entry(name).or_default();
+            *end = (*end).max(scope.end);
+        }
+        if n.kind == OccurrenceKind::Reference
+            && ends
+                .get(n.receiver.as_ref().unwrap_or(&n.name))
+                .is_some_and(|end| n.byte < *end)
+        {
+            n.kind = OccurrenceKind::Other;
+        }
+    }
+}
+
 fn range(node: Node<'_>) -> std::ops::Range<u32> {
     node.start_byte() as u32..node.end_byte() as u32
 }
@@ -1863,6 +2024,224 @@ impl<'t, 's> Site<'_, 't, 's> {
                 _ => {}
             }
             field = edge.field;
+        }
+    }
+
+    // A type parameter starts at its name or the stars of *Ts or **P.
+    // The bound in [T: int] remains an ordinary reference.
+    fn python_parameter_start(&self) -> usize {
+        self.ancestors
+            .last()
+            .filter(|e| e.node.kind() == "splat_type")
+            .map_or(self.node.start_byte(), |e| e.node.start_byte())
+    }
+
+    fn python_binding_scope(&self) -> std::ops::Range<u32> {
+        self.ancestors
+            .iter()
+            .rev()
+            .find(|e| matches!(e.node.kind(), "function_definition" | "class_definition"))
+            .map_or(0..u32::MAX, |e| scope_range(self.grammar, e.node))
+    }
+
+    // Preserve normal navigation for unsupported binding forms. An
+    // unresolved use of one of these names is not evidence of a built-in.
+    fn reference_context(
+        &self,
+        n: &mut Occurrence,
+        symbols: &mut Symbols,
+        shadows: &mut Vec<(std::ops::Range<u32>, Name)>,
+        loop_writes: &mut Vec<usize>,
+        namespaces: &mut Namespaces,
+    ) {
+        use Grammar::*;
+        let family = resolve::family(self.grammar);
+        if !matches!(family, Python | Typescript | Rust | Go) {
+            return;
+        }
+        if matches!(
+            self.node.kind(),
+            "property_identifier" | "field_identifier" | "package_identifier"
+        ) {
+            n.kind = OccurrenceKind::Other;
+        }
+        let mut field = self.field;
+        for (i, edge) in self.ancestors.iter().enumerate().rev() {
+            match (family, edge.node.kind(), field) {
+                // The import extractor deliberately understands only a subset
+                // of nested use lists, comments and multiline import clauses.
+                (Typescript, "import_statement" | "import_alias", _)
+                | (Rust, "use_declaration", _)
+                | (
+                    Typescript,
+                    "assignment_expression" | "augmented_assignment_expression",
+                    "left",
+                )
+                | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
+                    symbols.uncertain_names.insert(n.name.clone());
+                    n.kind = OccurrenceKind::Other;
+                    break;
+                }
+                (Typescript, "for_in_statement", "left")
+                    if matches!(
+                        self.node.kind(),
+                        "identifier" | "shorthand_property_identifier_pattern"
+                    ) && matches!(self.javascript_write(), Some(JavascriptWrite::Binding)) =>
+                {
+                    loop_writes.push(symbols.names.len());
+                    break;
+                }
+                (Typescript, "abstract_class_declaration", "name") => {
+                    namespaces.export(&self.ancestors[..i], &n.name);
+                    break;
+                }
+                (Typescript, "export_specifier", "alias" | "name")
+                    if (field == "alias" || edge.node.child_by_field_name("alias").is_none())
+                        && let [outer @ .., clause] = &self.ancestors[..i]
+                        && clause.node.kind() == "export_clause" =>
+                {
+                    namespaces.export(outer, &n.name);
+                    // Continue to the export clause. The alias publishes a
+                    // name without reading a global of the same spelling.
+                }
+                // In a declaration file, `export as namespace X` names the
+                // module. The similarly shaped `export = X` reads X.
+                (Typescript, "export_statement", "")
+                    if i + 1 == self.ancestors.len()
+                        && edge
+                            .node
+                            .children(&mut edge.node.walk())
+                            .any(|child| child.kind() == "namespace") =>
+                {
+                    n.kind = OccurrenceKind::Other;
+                    break;
+                }
+                (Typescript, "internal_module" | "module", "name") => {
+                    // In A.B only A is bound in the surrounding scope.
+                    let name = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
+                    let first = self.node.start_byte() == name.start_byte();
+                    let body = edge.node.child_by_field_name("body");
+                    let scope = if first {
+                        self.ancestors[..i]
+                            .iter()
+                            .rev()
+                            .find(|e| matches!(e.node.kind(), "statement_block" | "program"))
+                            .map(|e| range(e.node))
+                    } else {
+                        body.map(range)
+                    };
+                    if let Some(scope) = scope {
+                        if let Some(body) = body {
+                            namespaces.segment(
+                                scope.start as usize,
+                                body,
+                                first,
+                                &self.ancestors[..i],
+                                &n.name,
+                            );
+                        }
+                        shadows.push((scope, n.name.clone()));
+                    }
+                    n.kind = OccurrenceKind::Other;
+                    break;
+                }
+                // Each type case has its own implicit variable. The case
+                // types and the guard expression still use the outer scope.
+                (Go, "type_switch_statement", "alias") => {
+                    n.kind = OccurrenceKind::Other;
+                    for case in edge.node.named_children(&mut edge.node.walk()) {
+                        if matches!(case.kind(), "type_case" | "default_case")
+                            && let Some(body) = case
+                                .named_children(&mut case.walk())
+                                .find(|child| child.kind() == "statement_list")
+                        {
+                            shadows.push((range(body), n.name.clone()));
+                        }
+                    }
+                    break;
+                }
+                (Go, "receive_statement", "left")
+                    if edge
+                        .node
+                        .children(&mut edge.node.walk())
+                        .any(|child| child.kind() == ":=") =>
+                {
+                    n.kind = OccurrenceKind::Other;
+                    if let Some(case) = self.ancestors[..i].last() {
+                        shadows.push((range(edge.node).end..range(case.node).end, n.name.clone()));
+                    }
+                    break;
+                }
+                (Python, "augmented_assignment", "left")
+                    if self.ancestors[i + 1..].iter().all(|e| {
+                        matches!(e.node.kind(), "tuple_pattern" | "parenthesized_expression")
+                    }) =>
+                {
+                    // The update reads the existing binding and can replace it.
+                    shadows.push((self.python_binding_scope(), n.name.clone()));
+                    break;
+                }
+                (Python, "type_alias_statement", "left")
+                | (Python, "function_definition" | "class_definition", "type_parameters") => {
+                    let inner = &self.ancestors[i + 1..];
+                    if field == "left"
+                        && inner
+                            .first()
+                            .is_some_and(|e| e.node.start_byte() == self.node.start_byte())
+                    {
+                        shadows.push((self.python_binding_scope(), n.name.clone()));
+                    } else if let Some(list) =
+                        inner.iter().position(|e| e.node.kind() == "type_parameter")
+                        && let Some(param) = inner.get(list + 1)
+                        && param.node.start_byte() == self.python_parameter_start()
+                    {
+                        shadows.push((range(edge.node), n.name.clone()));
+                    }
+                    break;
+                }
+                (Go, "function_declaration" | "type_spec" | "type_alias", "type_parameters")
+                    if self.field == "name"
+                        && self
+                            .ancestors
+                            .last()
+                            .is_some_and(|e| e.node.kind() == "type_parameter_declaration") =>
+                {
+                    shadows.push((range(edge.node), n.name.clone()));
+                    break;
+                }
+                // Receiver type arguments declare the method's own parameters.
+                (Go, "method_declaration", "receiver")
+                    if self.ancestors[i + 1..]
+                        .iter()
+                        .any(|e| e.node.kind() == "type_arguments") =>
+                {
+                    shadows.push((range(edge.node), n.name.clone()));
+                    break;
+                }
+                // Another alias can write to the same module object.
+                (
+                    Python,
+                    "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause",
+                    "left",
+                )
+                | (Python, "as_pattern", "alias")
+                    if self.field == "attribute" && matches!(&*n.name, "mean" | "median") =>
+                {
+                    symbols.uncertain_names.insert(n.name.clone());
+                    break;
+                }
+                (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
+                | (Go, "import_spec", _)
+                | (
+                    Typescript,
+                    "nested_type_identifier" | "export_clause" | "namespace_export",
+                    _,
+                ) => {
+                    n.kind = OccurrenceKind::Other;
+                    break;
+                }
+                _ => field = edge.field,
+            }
         }
     }
 

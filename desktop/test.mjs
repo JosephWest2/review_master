@@ -19,6 +19,7 @@ import { browserComments, desktopComment, fixture } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
+  bundledReferences,
   codeFixture,
   followExploration,
   followNames,
@@ -404,6 +405,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
   await followNames(page);
+  phase("installed reference");
+  await bundledReferences(page, code, window);
   const submission = fixture(root, env, rvw);
   cli("open");
   await page.waitForURL(`${origin}/`);
@@ -436,6 +439,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await tab.goto(code.review.items[0].url);
   await followNames(tab);
   await followExploration(tab, code);
+  phase("browser reference");
+  await bundledReferences(tab, code);
   await startupDocumentation(tab, code.review);
   await lateAnswers(tab, code.review);
   code.withdraw();

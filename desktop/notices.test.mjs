@@ -54,6 +54,8 @@ test("the installed command uses the app's binary and notices", (t) => {
   const notices = read(join(resources, "THIRD-PARTY-NOTICES.txt"));
   assert.ok(notices === read("THIRD-PARTY-NOTICES.txt"));
   const required = [
+    "=== CPython 3.14.10",
+    read("scripts/licenses/cpython").trim(),
     "Copyright notices for The Rust Standard Library",
     "compiler-builtins is derived from LLVM's compiler-rt",
     "sqlite3/sqlite3.h",

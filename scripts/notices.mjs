@@ -164,3 +164,13 @@ const chromium =
 console.log(
   `\nChromium and Node.js notices in the desktop bundle, relative to this file: ${chromium}`,
 );
+
+console.log(`
+=== CPython 3.14.10 (Python Software Foundation License Version 2) ===
+Copyright (c) 2001 Python Software Foundation; All Rights Reserved
+https://github.com/python/cpython/tree/v3.14.10
+Python/bltinmodule.c and Lib/statistics.py are reproduced as read-only
+reference text, split into lines and annotated for syntax highlighting.
+The bundled summaries are original to Review Master.
+`);
+console.log(read("scripts/licenses/cpython"));

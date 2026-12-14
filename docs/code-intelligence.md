@@ -392,6 +392,11 @@ Pointer movement and signature display use the loaded spans. Following a ready
 jump needs no resolution request. Reading a destination outside the row cache
 can still require a file request.
 
+For a known built-in or an unambiguous supported Python import the resolver
+can attach an [offline reference](offline-reference.md) to an outside answer.
+The viewer uses the key for that side to show a versioned card without a
+request. A reference never supplies a snapshot location.
+
 A resolved link can show text from the declaration in that side’s snapshot.
 The parser takes the nearest group of leading line comments or one leading
 block comment, including JSDoc. It follows exports and templates and looks

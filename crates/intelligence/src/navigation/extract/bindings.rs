@@ -397,7 +397,28 @@ impl<'t, 's> Site<'_, 't, 's> {
             {
                 Field
             }
-            ("assignment", "left") if g == Grammar::Python => Variable,
+            ("assignment", "left") | ("named_expression", "name") if g == Grammar::Python => {
+                Variable
+            }
+            ("splat_pattern" | "as_pattern", "")
+                if g == Grammar::Python
+                    && self.ancestors[..i]
+                        .iter()
+                        .any(|e| e.node.kind() == "case_pattern") =>
+            {
+                Variable
+            }
+            // A single name in a case pattern captures the matched value.
+            ("dotted_name", _)
+                if g == Grammar::Python
+                    && p.named_child_count() == 1
+                    && self.ancestors[..i].last().is_some_and(|e| {
+                        matches!(e.node.kind(), "case_pattern" | "keyword_pattern")
+                    })
+                    && &*n.name != "_" =>
+            {
+                Variable
+            }
             ("delete_statement", _) if g == Grammar::Python => Variable,
             ("assignment_expression", "left") if g == Grammar::Php => Variable,
             ("declaration", "declarator") => {
@@ -458,6 +479,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         out: &mut Symbols,
         write_key: bool,
         binding_scope: Option<std::ops::Range<u32>>,
+        namespaces: &mut Namespaces,
     ) -> Option<Definition> {
         use Kind::*;
         let (i, mut kind) = binding_scope
@@ -483,6 +505,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         };
         let js = resolve::family(g) == Grammar::Typescript;
         let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");
+        if !namespaces.owner.is_empty() {
+            namespaces.export(outer, &n.name);
+        }
         let private_name =
             js && matches!(k, "function_expression" | "generator_function" | "class");
         let mut owner = outer

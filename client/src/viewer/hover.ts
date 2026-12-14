@@ -1,4 +1,5 @@
 import type { Side } from "../api";
+import { reference } from "../reference";
 import { badges, type Link } from "./links";
 import { element } from "./paint";
 import type { Rows } from "./rows";
@@ -81,6 +82,8 @@ function sameHover(a: Link, b: Link) {
     a.columns[1] !== b.columns[1]
   )
     return false;
+  if (a.answer.kind === "outside" && b.answer.kind === "outside")
+    return a.answer.reference === b.answer.reference;
   if (a.answer.kind !== "jump" || b.answer.kind !== "jump")
     return a.answer.kind === b.answer.kind;
   const x = a.answer.target;
@@ -170,7 +173,19 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       "follow",
     );
     const answer = link.answer;
-    if (!rest || answer.kind !== "jump" || !answer.target.signature) return;
+    if (!rest) return;
+    const card =
+      answer.kind === "outside"
+        ? reference(answer.reference)
+        : answer.kind === "jump" && answer.target.signature
+          ? {
+              form: answer.target.signature,
+              tag: badges[answer.badge],
+              origin: `${answer.target.path} · ${answer.target.line}`,
+              help: link.documentation,
+            }
+          : undefined;
+    if (!card) return;
     const display = () => {
       pending = undefined;
       const range = layer?.values().next().value;
@@ -185,16 +200,11 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       const hint = element("div", "signature");
       hint.role = "tooltip";
       hint.append(
-        element("code", "", answer.target.signature),
-        element("span", "provenance", badges[answer.badge]),
-        element(
-          "span",
-          "cut definitionPath",
-          `${answer.target.path} · ${answer.target.line}`,
-        ),
+        element("code", "", card.form),
+        element("span", "provenance", card.tag),
+        element("span", "cut definitionPath", card.origin),
       );
-      if (link.documentation)
-        hint.append(element("p", "documentation", link.documentation));
+      if (card.help) hint.append(element("p", "documentation", card.help));
       document.body.append(hint);
       visible = { hint, range: range as Range, dirty: false };
       place(hint, visible.range, lines);

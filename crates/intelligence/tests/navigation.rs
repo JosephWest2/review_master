@@ -3440,3 +3440,596 @@ fn documentation_across_constrained_template_headers() {
         }
     }
 }
+
+fn reference(answer: Answer<'_>) -> Option<&'static str> {
+    match answer {
+        Answer::Outside { reference, .. } => reference,
+        _ => None,
+    }
+}
+
+#[test]
+fn bundled_references_keep_the_existing_index_capacity() {
+    // One more word per occurrence pushes the 49,315-file Rust fixture
+    // over the 1 GiB index limit. Check the same accounting on a small file.
+    let mut index = Index::default();
+    add(&mut index, "calls.py", &"sum([])\n".repeat(4096), false);
+    let symbols = index.symbols("calls.py").unwrap();
+    assert_eq!(symbols.len(), 4096);
+    let bytes = symbols.estimated_bytes();
+    assert!(bytes <= 512 + 4096 * 104, "{bytes} bytes");
+}
+
+#[test]
+fn bundled_catalog_is_reachable_through_both_navigation_paths() {
+    // Keep this inventory independent of the catalog. Losing an entry
+    // must fail even if the resolver and viewer agree on the smaller set.
+    for (family, extensions, names) in [
+        (
+            "python",
+            "py",
+            "abs aiter all anext any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile complex delattr dict dir divmod enumerate eval exec filter float format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass iter len list locals map max memoryview min next object oct open ord pow print property range repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip __import__ AttributeError BaseException BaseExceptionGroup Exception KeyError TypeError ValueError",
+        ),
+        (
+            "rust",
+            "rs",
+            "u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize str bool char f32 f64",
+        ),
+        (
+            "go",
+            "go",
+            "any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr append cap clear close complex copy delete imag len make max min new panic print println real recover nil iota",
+        ),
+        (
+            "js",
+            "js jsx ts tsx",
+            "Array ArrayBuffer BigInt Boolean Date Error Function JSON Map Math Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set String Symbol SyntaxError TypeError WeakMap WeakSet",
+        ),
+    ] {
+        for extension in extensions.split_whitespace() {
+            let path = format!("sample.{extension}");
+            for name in names.split_whitespace() {
+                let code = match family {
+                    "go" if name == "iota" => "package example\nconst (\n A = iota\n B\n)\n".into(),
+                    "go" => format!("package example\nvar _ = {name}\n"),
+                    "rust" => format!("type T = &'static {name};"),
+                    "js" => format!("const value = {name};"),
+                    _ => format!("value = {name}"),
+                };
+                let mut index = Index::default();
+                add(&mut index, &path, &code, false);
+                let key = format!("{family}.{name}");
+                assert_eq!(
+                    reference(lookup(&index, &path, &code, name)),
+                    Some(key.as_str()),
+                    "{code}"
+                );
+                let keys = index
+                    .links(&path)
+                    .filter_map(|l| reference(l.answer))
+                    .collect::<Vec<_>>();
+                assert_eq!(keys, [key], "{code}");
+            }
+        }
+    }
+}
+
+#[test]
+fn references_follow_bindings_and_snapshot_completeness() {
+    let code = "import statistics as s\nfrom statistics import (mean as avg, median as mid)\nprint(s.mean(xs), s.median(xs), avg(xs), mid(xs), sum(xs))";
+    let mut index = Index::default();
+    add(&mut index, "sample.py", code, false);
+    let keys = |index: &Index| {
+        index
+            .links("sample.py")
+            .filter_map(|l| reference(l.answer))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys(&index),
+        [
+            "python.print",
+            "statistics.mean",
+            "statistics.median",
+            "statistics.mean",
+            "statistics.median",
+            "python.sum"
+        ]
+    );
+    let alias = "from statistics import median as mean\nmean(xs)";
+    add(&mut index, "alias.py", alias, false);
+    assert_eq!(
+        reference(lookup(&index, "alias.py", alias, "mean")),
+        Some("statistics.median")
+    );
+    index.incomplete = true;
+    assert!(keys(&index).is_empty());
+    index.incomplete = false;
+    add(
+        &mut index,
+        "src/statistics/__init__.py",
+        "from .other import mean, median",
+        false,
+    );
+    assert_eq!(keys(&index), ["python.print", "python.sum"]);
+
+    for (path, code, name) in [
+        (
+            "x.py",
+            "import statistics as s\ndef f(s): return s.mean(xs)",
+            "mean",
+        ),
+        (
+            "x.py",
+            "from statistics import mean as avg\nfrom vendor import avg\navg(xs)",
+            "avg",
+        ),
+        (
+            "x.py",
+            "from vendor import avg\nfrom statistics import mean as avg\navg(xs)",
+            "avg",
+        ),
+        (
+            "x.py",
+            "if cond:\n import statistics as s\ns.mean(xs)",
+            "mean",
+        ),
+        (
+            "x.py",
+            "from .statistics import median\nmedian(xs)",
+            "median",
+        ),
+        (
+            "x.py",
+            "import statistics\nstatistics.mean = custom\nstatistics.mean(xs)",
+            "mean",
+        ),
+        (
+            "x.py",
+            "from statistics import mean\nmean = custom\nmean(xs)",
+            "mean",
+        ),
+        ("x.py", "from other import *\nsum(xs)", "sum"),
+        ("x.py", "import item as sum\nsum(xs)", "sum"),
+        ("x.py", "from .item import total as sum\nsum(xs)", "sum"),
+        ("x.py", "from other import sum\nsum(xs)", "sum"),
+        ("x.py", "def run(sum): return sum(xs)", "sum"),
+        (
+            "x.py",
+            "def run(x):\n match x:\n  case {'action': sum}: return sum(xs)",
+            "sum",
+        ),
+        ("x.py", "if (sum := factory()): sum(xs)", "sum"),
+        (
+            "x.py",
+            "def f(v):\n match v:\n  case [*sum]: return sum([])",
+            "sum",
+        ),
+        (
+            "x.py",
+            "def f(v):\n match v:\n  case [] as sum: return sum([])",
+            "sum",
+        ),
+        ("x.py", "import statistics as s\ndel s\ns.mean([])", "mean"),
+        ("x.ts", "type X = Other.Map<number>", "Map"),
+        (
+            "x.js",
+            "import {X as /* local */ Map} from './lib'; new Map()",
+            "Map",
+        ),
+        ("x.js", "Map = other; new Map()", "Map"),
+        (
+            "x.rs",
+            "use crate::{custom::{Item as u32}}; type X = u32;",
+            "u32",
+        ),
+        (
+            "x.py",
+            "def f(v):\n match v:\n  case Callback(function=sum): return sum([])",
+            "sum",
+        ),
+        ("x.py", "call(sum=5)", "sum"),
+        ("x.py", "table.sum(xs)", "sum"),
+        ("x.py", "obj.statistics.mean(xs)", "mean"),
+        ("x.py", "def f(:\n sum(xs)", "sum"),
+        (
+            "x.ts",
+            "import {Widget as Map} from './lib'; new Map();",
+            "Map",
+        ),
+        ("x.js", "function f(JSON) { return JSON.parse(x) }", "JSON"),
+        ("x.tsx", "table.Map()", "Map"),
+        (
+            "x.go",
+            "package example\nfunc f(len func()) { len() }",
+            "len",
+        ),
+        (
+            "x.rs",
+            "use custom::Number as u32; type Count = u32;",
+            "u32",
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, code, false);
+        assert_eq!(reference(lookup(&index, path, code, name)), None, "{code}");
+    }
+}
+
+#[test]
+fn reference_dotted_import_binds_only_the_package_without_an_alias() {
+    let mut index = Index::default();
+    for path in ["pkg/__init__.py", "pkg/sub.py"] {
+        add(&mut index, path, "def total(): return 1", false);
+    }
+    let code = "import pkg.sub\npkg.total()";
+    add(&mut index, "main.py", code, false);
+    assert!(
+        matches!(lookup(&index, "main.py", code, "total"), Answer::Matches { targets, .. } if targets.len() == 2)
+    );
+    let nested = "import pkg.sub\npkg.sub.total()";
+    add(&mut index, "nested.py", nested, false);
+    assert!(
+        matches!(lookup(&index, "nested.py", nested, "total"), Answer::Jump { target, .. } if target.path == "pkg/sub.py")
+    );
+    let code = "import pkg.sub as pkg\npkg.total()";
+    add(&mut index, "alias.py", code, false);
+    assert!(
+        matches!(lookup(&index, "alias.py", code, "total"), Answer::Jump { target, .. } if target.path == "pkg/sub.py")
+    );
+    for (code, name) in [
+        ("import sum.sub\nsum(xs)", "sum"),
+        ("import statistics.mean\nstatistics.mean(xs)", "mean"),
+        (
+            "import statistics.mean as m\nimport statistics\nstatistics.mean(xs)",
+            "mean",
+        ),
+        (
+            "import statistics\nimport statistics.mean\nstatistics.mean(xs)",
+            "mean",
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "x.py", code, false);
+        assert_eq!(
+            reference(lookup(&index, "x.py", code, name)),
+            None,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn reference_augmented_assignment_reads_the_existing_binding() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "x.py",
+        "def count(total):\n total += 1\n return total",
+        false,
+    );
+    for (line, column) in [(2, 2), (3, 9)] {
+        assert!(
+            matches!(index.lookup("x.py", line, column), Answer::Jump { target, .. } if target.span.line == 1)
+        );
+    }
+    let Answer::Matches { targets, .. } = index.references("x.py", 1, 11, 0) else {
+        panic!()
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    for code in [
+        "def f():\n (sum) += 1\n return sum",
+        "def f():\n sum += 1\n return sum",
+        "from statistics import mean as sum\nsum += 1\nsum(xs)",
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "x.py", code, false);
+        assert!(
+            index.links("x.py").all(|l| reference(l.answer).is_none()),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn reference_type_bindings_shadow_only_their_own_scope() {
+    for (path, code, expected) in [
+        (
+            "x.py",
+            "def f():\n type format = str\n x: format = 'abc'\nformat(x)",
+            vec!["python.str", "python.format"],
+        ),
+        (
+            "x.py",
+            "def reduce[sum](items: list[sum]) -> sum: return items[0]\nsum(xs)",
+            vec!["python.list", "python.sum"],
+        ),
+        (
+            "x.py",
+            "class C[sum: int]:\n x: sum\nsum(xs)",
+            vec!["python.int", "python.sum"],
+        ),
+        (
+            "x.py",
+            "type A[sum] = list[sum]\nsum(xs)",
+            vec!["python.list", "python.sum"],
+        ),
+        (
+            "x.py",
+            "def f[* sum](args: tuple[*sum]): pass\nsum(xs)",
+            vec!["python.tuple", "python.sum"],
+        ),
+        (
+            "x.py",
+            "from statistics import mean as avg\ndef f[avg](v: avg) -> avg: return v\navg(xs)",
+            vec!["statistics.mean"],
+        ),
+        (
+            "x.go",
+            "package p\ntype Box[T any] struct { x T }\nfunc (b Box[bool]) Get() bool { return b.x }\nvar x bool\n",
+            vec!["go.any", "go.bool"],
+        ),
+        (
+            "x.go",
+            "package p\nfunc show[any interface{ String() string }](x any) string {return x.String()}\nvar x any\n",
+            vec!["go.string", "go.string", "go.any"],
+        ),
+        (
+            "x.go",
+            "package p\ntype Pair[len, cap any] struct { a len; b cap }\nvar n = len(xs)\n",
+            vec!["go.any", "go.len"],
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, code, false);
+        assert_eq!(
+            index
+                .links(path)
+                .filter_map(|l| reference(l.answer))
+                .collect::<Vec<_>>(),
+            expected,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn reference_statistics_member_writes_include_with_and_unpacking() {
+    for write in [
+        "with thing() as st.mean: pass",
+        "with thing() as (x, [st.mean, y]): pass",
+        "st.mean += other",
+        "[x for st.mean in xs]",
+    ] {
+        let code = format!(
+            "import statistics as st\nimport statistics as other\n{write}\nother.mean(xs)\nst.median(xs)"
+        );
+        let mut index = Index::default();
+        add(&mut index, "x.py", &code, false);
+        assert_eq!(
+            index
+                .links("x.py")
+                .filter_map(|l| reference(l.answer))
+                .collect::<Vec<_>>(),
+            ["statistics.median"],
+            "{code}"
+        );
+    }
+}
+
+// A tilde marks a local or uncertain name, an at sign a known catalog entry.
+fn check_reference_sites(path: &str, marked: &str) {
+    let mut index = Index::default();
+    add(&mut index, path, &marked.replace(['~', '@'], ""), false);
+    for (row, line) in marked.lines().enumerate() {
+        let mut column = 1;
+        for part in line.split_inclusive(['~', '@']) {
+            if let Some(prefix) = part.strip_suffix(['~', '@']) {
+                column += prefix.chars().count() as u32;
+                let answer = index.lookup(path, row as u32 + 1, column);
+                assert_eq!(
+                    reference(answer).is_some(),
+                    part.ends_with('@'),
+                    "{path}: {line} at {column}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn reference_go_case_bindings() {
+    check_reference_sites(
+        "x.go",
+        r#"package p
+func f(x any, ch chan int, channels []chan int) {
+ switch ~len := x.(type) {
+ case int: println(~len)
+ default: func(){ println(~len) }()
+ }
+ switch ~error := x.(type) {
+ case @error, string: println(~error)
+ default: println(~error)
+ }
+ select {
+ case ~len := <-channels[@len(ch)]: println(~len)
+ case ~error, ~cap := <-ch: println(~error, ~cap, @len(ch))
+ default: println(@cap(ch))
+ }
+ println(@len(ch))
+ var _ @error
+}
+"#,
+    );
+}
+
+#[test]
+fn reference_js_loop_assignments() {
+    for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {
+        scoped_uses(
+            path,
+            "function f(Map) { for (§Map of items) new §Map(); }",
+            &[(1, 12), (1, 12)],
+        );
+        for code in [
+            "async function f(xs) { for await ([~Map] of xs) use(~Map, @Set); }",
+            "for (~Map of [class Local {}]) { new ~Map(); } new ~Map(); new @Set();",
+            "for (~Map in items) { use(~Map, @Math); }",
+            "for ({Set: [~Map], [@Math.max(1,2)]: x, y = @Array} of items) { use(~Map, @Set); }",
+            "for ({~Map, ...~Set} of items) { use(~Map, ~Set, @Math); }",
+            "for (obj[@Map.name] of items) { new @Map(); }",
+            "for (const Map of items) { new ~Map(); } new @Map();",
+            "function f(Map) { for (Map of items) new ~Map(); } new @Map();",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_typescript_namespaces() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export namespace ~Math { export function twice(x:number){return 2*x} } export const value = ~Math.twice(7); new @Map();",
+            "namespace ~Map { export const x = 1 } use(~Map.x, @Math);",
+            "declare namespace ~Set { const x: number } use(~Set.x, @Math);",
+            "namespace Outer { export namespace ~Map {} use(~Map); } new @Map();",
+            "namespace Outer.Map { export const item = ~Map; } new @Map();",
+            "export namespace ~Map.Inner {} use(~Map.Inner, @Set);",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_reopened_typescript_namespaces() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export namespace Toolkit { export namespace Math { export const twice = (n:number) => 2*n } }
+             export namespace Toolkit { export const total = ~Math.twice(21) }
+             export const max = @Math.max(1,2);",
+            "namespace A { export const read = () => ~Math(1) }
+             namespace A { export function Math(n:number) { return n } } use(@Math);",
+            "namespace A.B { export class Map {} export enum Set { first } }
+             namespace A { export namespace B { use(new ~Map(), ~Set.first) } }
+             namespace C.B { use(new @Map(), new @Set()) }",
+            "namespace A { export namespace B { export type Math = number; export interface Set {} } }
+             namespace A.B { type Pair = [~Math, ~Set] } use(@Math, @Set);",
+            "namespace A.Map { export const x = 1 }
+             namespace A { use(~Map.x); export const Math = 2 }
+             namespace A.B { use(~Math) } use(@Map, @Math);",
+            "namespace A { export abstract class Map {} export const { value: Math } = source; }
+             namespace A { type Key = ~Map; use(~Math) } use(@Map, @Math);",
+            "namespace A { export function f(Math: number) { return Math } export const obj = { Map: 1 } }
+             namespace A { use(@Math, @Map) }",
+            "namespace A { namespace Math {} const Map = 1; }
+             namespace A { use(@Math, @Map) }",
+            "namespace A { namespace B { export const Math = 1 } }
+             namespace A { namespace B { use(@Math) } }",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_ambient_namespace_exports() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export declare namespace Toolkit { const Math: { twice(n: number): number } }
+             export namespace Toolkit { export const run = () => ~Math.twice(1) }
+             export const y = @Math.max(1, 2);",
+            "export declare namespace Toolkit { function Math(n: number): number }
+             export namespace Toolkit { export const run = ~Math(1) }
+             export const y = @Math.max(1, 2);",
+            "export declare namespace Toolkit { class Math { static twice(n: number): number } }
+             export namespace Toolkit { export const run = ~Math.twice(1) }
+             export const y = @Math.max(1, 2);",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_nested_ambient_namespace_exports() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export declare namespace Toolkit { namespace Math { function twice(n: number): number } }
+             export namespace Toolkit { export const run = ~Math.twice(1) }
+             export const y = @Math.max(1, 2);",
+            "export declare namespace A { namespace B { const Math: { n: number } } }
+             export namespace A.B { export const x = ~Math.n }
+             export namespace A.C { export const y = @Math.max(1, 2) }",
+            "export declare namespace A.B { namespace C { const Math: { n: number } } }
+             export namespace A { export namespace B.C { export const x = ~Math.n } }
+             export const y = @Math.max(1, 2);",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_explicit_ambient_namespace_exports() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export declare namespace A { const Math: number; export { Math } }
+             export namespace A { export const x = ~Math }
+             export const y = @Math.max(1, 2);",
+            "export declare namespace A { const Math: number; export { Math as Set } }
+             export namespace A { export const x = ~Set + @Math.max(1, 2) }",
+            "export declare namespace A { namespace Math { const n: number } export {} }
+             export namespace A { export const x = @Math.max(1, 2) }",
+            "export declare namespace A { const Math: number; export const n: number }
+             export namespace A { export const x = ~Math }",
+            "export namespace A { declare const Math: number }
+             export namespace A { export const x = @Math.max(1, 2) }",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_export_aliases_leave_globals_in_scope() {
+    for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {
+        check_reference_sites(
+            path,
+            "const own = { twice: n => n + n };
+             export { own as ~Math };
+             export const y = @Math.max(1, 2);",
+        );
+        check_reference_sites(
+            path,
+            "export { own as ~Map, ~Set } from './tools';
+             export default [new @Map(), new @Set()];",
+        );
+    }
+}
+
+#[test]
+fn reference_namespace_reexports_leave_globals_in_scope() {
+    for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {
+        check_reference_sites(
+            path,
+            "export * as ~Math from './tools';
+             export const y = @Math.max(1, 2);",
+        );
+    }
+}
+
+#[test]
+fn reference_typescript_global_namespace_alias() {
+    check_reference_sites(
+        "tools.d.ts",
+        "export as namespace /* public name */ ~Math;
+         export function twice(n: number): number;
+         export const max: typeof @Math;",
+    );
+    check_reference_sites("tools.ts", "export = @Math;");
+}

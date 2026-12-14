@@ -38,6 +38,7 @@ export type Answer =
       path: string | null;
       line: number | null;
       statement: string;
+      reference?: string;
     }
   | { kind: "none" | "name_only" };
 export interface Lookup {
@@ -59,7 +60,11 @@ interface Batch {
 }
 // Indices are local to this page. Resolve them before merging pages.
 function attach(batch: Batch | null) {
-  if (!batch?.docs?.length) return;
+  if (!batch) return;
+  if (batch.pending || batch.incomplete)
+    for (const { answer } of batch.links)
+      if (answer.kind === "outside") answer.reference = undefined;
+  if (!batch.docs?.length) return;
   for (const link of batch.links)
     if (link.doc !== undefined) link.documentation = batch.docs[link.doc];
 }
