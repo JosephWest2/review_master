@@ -42,11 +42,30 @@ export function Selectors(props: {
       ? "Saved working tree"
       : label(requested);
   };
+  const selected = createMemo(() => {
+    const requested =
+      picker() === "at" ? props.payload.head.requested : props.base;
+    if (!requested) return null;
+    if (requested === "WORKTREE") {
+      return picker() === "at" && !props.payload.head.live
+        ? undefined
+        : requested;
+    }
+    if (refs().includes(requested)) return requested;
+    const branch = `refs/heads/${requested}`;
+    return refs().includes(branch) ? branch : `refs/tags/${requested}`;
+  });
   const choices = createMemo(() => {
     const query = text().trim().toLowerCase();
+    const active = selected();
     const names = refs().filter(
-      (name) => !name.startsWith("refs/tags/") || query,
+      (name) => !name.startsWith("refs/tags/") || query || name === active,
     );
+    // Keep the current ref beside the fixed choices, even past the result limit.
+    if (!query && active) {
+      const current = names.indexOf(active);
+      if (current > 0) names.unshift(...names.splice(current, 1));
+    }
     return [...(picker() === "compare" ? [null] : []), "WORKTREE", ...names]
       .filter((name) =>
         label(name ?? undefined)
@@ -173,12 +192,7 @@ export function Selectors(props: {
                   title={name ?? "None"}
                   onClick={() => choose(name)}
                 >
-                  <span>
-                    {label(name ?? undefined) ===
-                    (picker() === "at" ? head() : label(props.base))
-                      ? "●"
-                      : "○"}
-                  </span>
+                  <span>{name === selected() ? "●" : "○"}</span>
                   {label(name ?? undefined)}
                 </button>
               )}

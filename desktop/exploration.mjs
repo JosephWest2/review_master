@@ -39,6 +39,24 @@ async function branchMenus(page, repo, env) {
     await page.keyboard.press("Escape");
     await list.waitFor({ state: "hidden" });
   }
+  // The last alphabetical branch normally falls below the fold.
+  const compare = page.getByRole("button", { name: "Compare with", exact: true });
+  const last = list.getByTitle(`refs/heads/${prefix}9`, { exact: true });
+  await compare.click();
+  await last.click();
+  await compare.filter({ hasText: `${prefix}9` }).waitFor();
+  await compare.click();
+  await last.waitFor();
+  assert.match(await last.textContent(), /●/);
+  assert.ok(
+    await last.evaluate((el) => {
+      const row = el.getBoundingClientRect();
+      const bounds = el.parentElement.getBoundingClientRect();
+      return row.top >= bounds.top && row.bottom <= bounds.bottom;
+    }),
+  );
+  await list.getByTitle("None", { exact: true }).click();
+  await compare.filter({ hasText: "None" }).waitFor();
 }
 
 export async function exploration(page, root, env, rvw, pair, { agent, path }) {
