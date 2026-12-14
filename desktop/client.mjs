@@ -675,6 +675,37 @@ Count all three.`,
   assert.equal(await finished.locator(".resolve").count(), 0);
   await finished.getByRole("button").click();
   await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  // Revisions submitted before settings existed have no saved rules.
+  const legacy = agent("submit", {
+    repo,
+    head: revision,
+    title: "Earlier review",
+    options: [{ id: "left", label: "Keep left" }],
+  });
+  const reviewRoute = "**/owner/get_review";
+  const beforeSettings = async (route) => {
+    if (route.request().postDataJSON().review_id !== legacy.review_id) return route.continue();
+    const response = await route.fetch();
+    const view = await response.json();
+    view.revision.rules = null;
+    await route.fulfill({ response, json: view });
+  };
+  await page.route(reviewRoute, beforeSettings);
+  try {
+    await page.goto(legacy.url);
+    await button("Keep left").waitFor();
+    await button("Rubric and policy").click();
+    await find("dialog").getByText("No rules were saved with this revision.").waitFor();
+    await press("Escape");
+    await button("Keep left").click();
+    await button("Send response").click();
+    await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
+    await find(".top .hold button").click();
+    await button("Keep left").waitFor();
+    assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");
+  } finally {
+    await page.unroute(reviewRoute, beforeSettings);
+  }
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });

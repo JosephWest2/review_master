@@ -209,6 +209,8 @@ count. Explain the change and leave the next action to the reader. This also app
 `x`, which advances only after a successful check.
 
 The book beside the list shows the rubric, the saved rules, policy changes and warnings.
+If an older revision has no saved rules, the book says so. You can still answer with
+one of the choices offered on that revision.
 The plus button adds a path and optional line ranges, section and note. You can remove
 your additions. A missing target stays on the list with its original path and ranges.
 Choose an earlier revision to inspect it. The missing item has its own checkbox and

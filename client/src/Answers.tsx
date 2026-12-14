@@ -12,7 +12,7 @@ import { Overlay } from "./Overlay";
 
 export function required(view: View) {
   return (
-    view.revision.rules.policy?.require_read &&
+    view.revision.rules?.policy?.require_read &&
     view.revision.items.some((item) => !checked(view.checks, item))
   );
 }
@@ -261,7 +261,7 @@ function Advice(props: { title: string; rubric?: Rubric | null }) {
 
 export function Policy(props: { view: View; close: () => void }) {
   const rev = () => props.view.revision;
-  const rules = () => rev().rules;
+  const rules = () => rev().rules ?? {};
   return (
     <Overlay title="Rubric and policy" close={props.close}>
       <Show when={rev().payload.policy_notice}>
@@ -282,10 +282,13 @@ export function Policy(props: { view: View; close: () => void }) {
       </Show>
       <Advice title="Repository rubric" rubric={rules().repository_rubric} />
       <h3>Rules at submission · Revision {rev().revision}</h3>
+      <Show when={!rev().rules}>
+        <p>No rules were saved with this revision.</p>
+      </Show>
       <pre>
         {JSON.stringify(
           {
-            ...rev().rules,
+            ...rules(),
             rubric: undefined,
             repository_rubric: undefined,
             warnings: rev().warnings,

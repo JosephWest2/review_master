@@ -121,7 +121,7 @@ export interface Revision {
     rubric?: Rubric;
     repository_rubric?: Rubric | null;
     [key: string]: unknown;
-  };
+  } | null;
   warnings: unknown[];
   payload: {
     head: Snapshot;
