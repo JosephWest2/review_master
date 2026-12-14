@@ -168,8 +168,8 @@ operations! {
         &["review_id"], &["key"], &["withdrawn"];
     Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
         &["review_id","revision"], &["option","note","close","key"], &["review"];
-    List, "list_reviews", "list", "Find reviews and outstanding feedback, including standalone threads.",
-        &["repo"], &["open_threads","status"], &["reviews","threads"];
+    List, "list_reviews", "list", "Find reviews and available discussions in repo. Use all_repositories instead for summaries across projects.",
+        &[], &["repo","all_repositories","open_threads","status"], &["reviews","threads"];
     Add, "add_items", "add-items", "Append reading suggestions. Give either review_id and revision together, or repo alone.",
         &["items"], &["review_id","revision","repo","key"], &["items"];
     SetList, "set_reading_list", "reading-list set", "Write the repository's reading list while preserving the reader's additions.",
@@ -229,6 +229,9 @@ fn field(name: &str) -> Value {
         }
         "thread_id" => json!({"type":"string","pattern":"^th_[0-9]+$"}),
         "claim" | "open_threads" => json!({"type":"boolean"}),
+        "all_repositories" => {
+            json!({"type":"boolean","description":"Set true instead of repo to list summaries across all repositories, without answers or discussion text."})
+        }
         "revision" => json!({"type":"integer","minimum":1}),
         "option" => {
             json!({"type":"string","description":"ID of an answer offered on this revision."})
@@ -261,7 +264,12 @@ impl Operation {
     pub fn requires_unique_fields(&self) -> bool {
         matches!(
             self.action,
-            Action::Decide | Action::Gate | Action::Reply | Action::StartThread | Action::Status
+            Action::Decide
+                | Action::Gate
+                | Action::Reply
+                | Action::StartThread
+                | Action::Status
+                | Action::List
         )
     }
 

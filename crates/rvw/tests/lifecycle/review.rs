@@ -1,5 +1,7 @@
 #[path = "actions.rs"]
 mod actions;
+#[path = "inbox.rs"]
+mod inbox;
 #[path = "saved_revisions.rs"]
 mod saved_revisions;
 #[path = "start_thread.rs"]

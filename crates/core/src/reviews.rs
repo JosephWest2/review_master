@@ -742,6 +742,46 @@ impl Store {
         .await
     }
 
+    /// Read the inbox without opening an entry or loading any discussion bodies.
+    pub async fn inbox_summaries(&self, open_for: Option<String>) -> Result<Vec<InboxSummary>> {
+        self.run(move |db| {
+            let available = open_for
+                .map(|session| -> Result<_> {
+                    Ok(db
+                        .available_threads(None, &session)?
+                        .into_iter()
+                        .filter_map(|(_, review)| review)
+                        .collect::<BTreeSet<_>>())
+                })
+                .transpose()?;
+            let mut stmt = db
+                .sql
+                .prepare("SELECT id FROM reviews ORDER BY updated DESC,id DESC")?;
+            let mut rows = Vec::new();
+            for id in stmt.query_map([], |r| r.get(0))? {
+                let id = id?;
+                if available.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+                    continue;
+                }
+                let r = db.summary(id)?;
+                rows.push(InboxSummary {
+                    id,
+                    scope: r.scope,
+                    title: r.title,
+                    mode: r.mode,
+                    status: r.status,
+                    latest_revision: r.latest_revision,
+                    items: r.items,
+                    open_threads: r.open_threads,
+                    new_activity: r.new_activity,
+                    updated: r.updated,
+                });
+            }
+            Ok(rows)
+        })
+        .await
+    }
+
     /// Load a saved subject without fetching threads, answers or check-offs.
     pub async fn subject(&self, id: Id, number: u32) -> Result<(String, Revision)> {
         self.run(move |db| {
@@ -1307,10 +1347,10 @@ impl Db {
     }
 
     pub(super) fn summary(&self, id: Id) -> Result<Summary> {
-        let (scope, kind, agent, session, follows, blocking, n, ended, updated) = self
+        let (scope, kind, agent, session, follows, blocking, n, ended, updated, new_activity) = self
             .sql
-            .query_row("SELECT scope,kind,agent,session,follows,blocking,latest,ended,updated FROM reviews WHERE id=?", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, bool>(5)?, r.get(6)?, r.get::<_, Option<String>>(7)?, r.get(8)?))
+            .query_row("SELECT scope,kind,agent,session,follows,blocking,latest,ended,updated,new_activity FROM reviews WHERE id=?", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, bool>(5)?, r.get(6)?, r.get::<_, Option<String>>(7)?, r.get(8)?, r.get(9)?))
             })
             .optional()?
             .ok_or(Error::Missing(Missing::Review))?;
@@ -1344,6 +1384,9 @@ impl Db {
             },
             status,
             latest_revision: n,
+            // A discussion during the reader’s undo period can set the owner marker.
+            // Summary is also returned to agents, who still see that review as pending.
+            new_activity: response.is_some() && new_activity,
             response,
             items: Progress {
                 read: checks.len(),

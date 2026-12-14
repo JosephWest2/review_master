@@ -163,7 +163,7 @@ filesystem root and the home directory itself are refused.
 | `reply_to_thread` | Replies to a discussion, changes its state, claims it or releases the caller's claim |
 | `withdraw_review` | Takes a review back |
 | `record_review_decision` | Records the reader's choice, closes the review, or does both together |
-| `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
+| `list_reviews` | Lists a repository’s reviews and available threads, or review summaries across all repositories |
 
 The settings tools are `find_settings` and `change_settings`. See
 [configuration.md](configuration.md#the-mcp-tools).
@@ -383,9 +383,29 @@ individual check-offs and answers held for undo or left unsent stay private.
 already has an answer needs a new submission through `submit_revision` for further changes.
 `withdraw_review` takes `review_id` and returns `withdrawn: true`. Both accept a `key`.
 
-`list_reviews` takes `repo` and optionally `status` and `open_threads`. With `open_threads: true`
-it includes threads available to this caller, even ones outside a review. The status filter
-applies to review summaries. Other sessions' claims keep their threads out of the results.
+### list_reviews
+
+Use `rvw list` in a repository, `rvw list --repo PATH` elsewhere, or give
+`list_reviews` a `repo`. With `open_threads: true` this includes available threads
+in that repository, even ones outside a review. The status filter applies to reviews.
+
+Use `rvw list --all` or `list_reviews` with `{"all_repositories":true}` for the inbox
+across projects. Choose one scope. Giving both a repository and `--all` is an error.
+The tool needs an explicit scope. The command defaults to the current repository.
+When using `--input`, keep its scope consistent with the command-line flags.
+
+The inbox lists reviews by most recent update first. Each summary gives the review
+id, repository (`scope`), title, mode, status, latest revision, reading counts,
+open thread count, `new_activity` and update time. The `threads` array is empty.
+To read delivered answers and discussions, open one review with `get_review`.
+
+Both views support `status` and `open_threads`. With `--open-threads` the list includes
+a review only if it has an open, published thread available to the calling session.
+Ended reviews and threads claimed by other sessions do not qualify. The count
+includes all open, published threads on each returned review. After delivery,
+`new_activity` shows the reader’s activity marker. An answer held for undo or left
+unsent stays private, so a pending review always reports `false`. Listing leaves
+the marker alone. Opening the review in the reader clears it.
 
 ### record_review_decision
 

@@ -337,15 +337,9 @@ impl Store {
     /// Discover work in the scope, including threads with no review.
     pub async fn open_threads(&self, scope: String, session: String) -> Result<Vec<Thread>> {
         self.run(move |db| {
-            let mut stmt = db.sql.prepare(
-                "SELECT id FROM threads t WHERE scope=? AND state=?
-                AND (claimed_by IS NULL OR claimed_by=?)
-                AND NOT EXISTS(SELECT 1 FROM reviews WHERE id=t.review AND ended IS NOT NULL)
-                AND EXISTS(SELECT 1 FROM comments WHERE thread=t.id AND NOT draft)
-                ORDER BY id",
-            )?;
-            stmt.query_map(params![scope, json!(State::Open), session], |r| r.get(0))?
-                .map(|id| db.thread(id?, None, false))
+            db.available_threads(Some(&scope), &session)?
+                .into_iter()
+                .map(|(id, _)| db.thread(id, None, false))
                 .collect()
         })
         .await
@@ -371,6 +365,27 @@ impl Db {
             params![review, review],
         )?;
         Ok(())
+    }
+
+    /// Standalone threads belong only to the single-repository view.
+    pub(super) fn available_threads(
+        &self,
+        scope: Option<&str>,
+        session: &str,
+    ) -> Result<Vec<(Id, Option<Id>)>> {
+        let mut stmt = self.sql.prepare(
+            "SELECT id, review FROM threads t
+             WHERE (scope=?1 OR (?1 IS NULL AND review IS NOT NULL)) AND state=?2
+             AND (claimed_by IS NULL OR claimed_by=?3)
+             AND NOT EXISTS(SELECT 1 FROM reviews WHERE id=t.review AND ended IS NOT NULL)
+             AND EXISTS(SELECT 1 FROM comments WHERE thread=t.id AND NOT draft)
+             ORDER BY id",
+        )?;
+        Ok(stmt
+            .query_map(params![scope, json!(State::Open), session], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     fn holding(&self, id: Option<Id>) -> Result<bool> {
