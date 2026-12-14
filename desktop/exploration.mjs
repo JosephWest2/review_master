@@ -4,6 +4,130 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 
+async function confirmSelection(page, side, expected) {
+  await page.getByRole("button", { name: side, exact: true }).click();
+  await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  const selected = page.locator(".picker .chosen");
+  assert.equal(await selected.getAttribute("title"), expected);
+  assert.match(await selected.textContent(), /●/);
+  await page.keyboard.press("Enter");
+  await page.locator(".picker").waitFor({ state: "hidden" });
+  assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
+}
+
+async function branchMenus(page, repo, env) {
+  const prefix = "topic/" + "long-name-".repeat(7);
+  const refs = Array.from({ length: 16 }, (_, i) => `create refs/heads/${prefix}${i} HEAD\n`);
+  execFileSync("git", ["update-ref", "--stdin"], { cwd: repo, env, input: refs.join("") });
+  const field = page.getByLabel("Search branches, tags or commits");
+  const list = page.locator(".picker .choices");
+  for (const name of ["At", "Compare with"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await list.getByTitle(`refs/heads/${prefix}0`).waitFor();
+    const fits = () => list.evaluate((el) => el.scrollWidth === el.clientWidth);
+    assert.ok(await fits());
+    assert.ok(
+      await list.evaluate((el) => {
+        const rows = Array.from(el.querySelectorAll("button"), (b) => b.getBoundingClientRect());
+        return rows.every((row, i) => !i || row.top >= rows[i - 1].bottom);
+      }),
+    );
+    for (let i = 0; i < 14; i++) await field.press("ArrowDown");
+    assert.ok(await list.evaluate((el) => el.scrollTop > 0));
+    await field.fill("topic/");
+    assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+    // Wheel scrolling is independent of the keyboard cursor. At the
+    // boundary an arrow must expose the row Enter will select.
+    const chosen = list.locator(".chosen");
+    const visible = () =>
+      chosen.evaluate((row) => {
+        const box = row.getBoundingClientRect();
+        const view = row.parentElement.getBoundingClientRect();
+        return box.top >= view.top - 1 && box.bottom <= view.bottom + 1;
+      });
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    assert.equal(await visible(), false);
+    await field.press("ArrowUp");
+    assert.equal(await chosen.getAttribute("title"), `refs/heads/${prefix}0`);
+    assert.ok(await visible());
+    for (let i = 1; i < refs.length; i++) await field.press("ArrowDown");
+    await list.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    assert.equal(await visible(), false);
+    await field.press("ArrowDown");
+    assert.equal(await chosen.getAttribute("title"), `refs/heads/${prefix}9`);
+    assert.ok(await visible());
+    await field.fill("other/" + "x".repeat(90));
+    assert.ok(await fits());
+    await field.fill("topic/");
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const other = name === "At" ? "Compare with" : "At";
+    await page.getByRole("button", { name: other, exact: true }).click();
+    await list.getByTitle(`refs/heads/${prefix}0`).waitFor();
+    assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+    assert.ok(await field.evaluate((el) => document.activeElement === el));
+    await page.keyboard.press("Escape");
+    await list.waitFor({ state: "hidden" });
+  }
+  // The last alphabetical branch normally falls below the fold.
+  const compare = page.getByRole("button", { name: "Compare with", exact: true });
+  const last = list.getByTitle(`refs/heads/${prefix}9`, { exact: true });
+  await compare.click();
+  await last.click();
+  await compare.filter({ hasText: `${prefix}9` }).waitFor();
+  await compare.click();
+  await last.waitFor();
+  assert.match(await last.textContent(), /●/);
+  assert.ok(
+    await list.getByTitle("None", { exact: true }).evaluate((el) => el.matches(":first-child")),
+  );
+  for (const query of ["", "topic/"]) {
+    await field.fill(query);
+    assert.ok(await last.evaluate((el) => el.matches(".chosen")));
+    assert.ok(
+      await last.evaluate((el) => {
+        const row = el.getBoundingClientRect();
+        const bounds = el.parentElement.getBoundingClientRect();
+        return row.top >= bounds.top && row.bottom <= bounds.bottom;
+      }),
+    );
+  }
+  // None reappears above the checked branch. The branch fits, but the
+  // two rows together are taller than this list.
+  await last.evaluate((el) => {
+    el.parentElement.style.maxHeight = `${el.offsetHeight + 5}px`;
+  });
+  await field.fill("");
+  assert.ok(
+    await last.evaluate((el) => {
+      const box = el.parentElement.getBoundingClientRect();
+      const row = el.getBoundingClientRect();
+      return row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+    }),
+  );
+  await list.getByTitle("None", { exact: true }).click();
+  await compare.filter({ hasText: "None" }).waitFor();
+  const viewport = page.viewportSize();
+  if (viewport) {
+    await page.setViewportSize({ width: 640, height: 260 });
+    await compare.click();
+    await last.waitFor();
+    for (let i = 0; i < 4; i++) await field.press("ArrowDown");
+    assert.ok(
+      await list
+        .locator(".chosen")
+        .evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight),
+    );
+    await field.press("Escape");
+    await page.setViewportSize(viewport);
+  }
+}
+
 export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
@@ -22,11 +146,13 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await source("new value").waitFor();
   assert.equal(await button("Summary").count(), 0);
   assert.equal(await button("Respond").count(), 0);
+  await branchMenus(page, repo, env);
   await button("Compare with").click();
   const picker = page.getByLabel("Search branches, tags or commits");
   await picker.fill("HEAD~1");
   await picker.press("Enter");
   await source("old column").waitFor();
+  await confirmSelection(page, "Compare with", "HEAD~1");
   const post = async (text, body) => {
     await source(text).hover();
     await press("c");
@@ -266,6 +392,128 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await picker.press("Enter");
   await source("new value").waitFor({ state: "hidden" });
   await source("old column").waitFor();
+  await confirmSelection(page, "At", "HEAD~1");
   await reviewComparison(page, repo, agent, path);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+  const base = git("rev-parse", "HEAD~1");
+  git("branch", "shared");
+  const original = agent("submit", {
+    repo,
+    head: "shared",
+    base,
+    title: "Read branch before tag",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  execFileSync("git", ["update-ref", "--stdin"], {
+    cwd: repo,
+    env,
+    input: `create refs/tags/shared HEAD~1\ncreate refs/tags/${base} HEAD\n`,
+  });
+  await page.goto(original.url);
+  await source("new value").waitFor();
+  await confirmSelection(page, "At", "refs/heads/shared");
+  await confirmSelection(page, "Compare with", base);
+  assert.equal(await button("Submitted").count(), 0);
+  agent("withdraw", { review_id: original.review_id });
+
+  // A new submission now resolves the same shorthand to the tag.
+  const tagged = agent("submit", {
+    repo,
+    head: "shared",
+    title: "Read tagged version",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  await page.goto(tagged.url);
+  await source("old column").waitFor();
+  await confirmSelection(page, "At", "refs/tags/shared");
+  await button("At").click();
+  await page.locator('.picker [title="refs/heads/shared"]').click();
+  await source("new value").waitFor();
+  await confirmSelection(page, "At", "refs/heads/shared");
+  // Pressing Enter on plain text uses Git's resolution even when another
+  // ref with the same label has already arrived.
+  for (const [input, expected] of [
+    ["shared", "refs/tags/shared"],
+    [base, base],
+  ]) {
+    await button("Compare with").click();
+    await page.locator('.picker [title="refs/heads/main"]').waitFor();
+    await picker.fill(input);
+    await picker.press("Enter");
+    await button("Compare with")
+      .filter({ hasText: input.slice(0, 8) })
+      .waitFor();
+    await confirmSelection(page, "Compare with", expected);
+    await source("old column").waitFor();
+  }
+  agent("withdraw", { review_id: tagged.review_id });
+
+  // The checked tag matches the filter. Git resolves the typed spelling
+  // to a different commit on the branch.
+  git("tag", "release", "HEAD~1");
+  git("branch", "Release", "HEAD");
+  // Keep exact spelling on case-insensitive filesystems as well.
+  git("pack-refs", "--all");
+  git("branch", "a-switch-new", "HEAD");
+  const changing = agent("submit", {
+    repo,
+    head: "release",
+    title: "Release branches",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  await page.goto(changing.url);
+  await source("old column").waitFor();
+  await button("At").click();
+  await picker.fill("Release");
+  await page.locator('.picker [title="refs/heads/Release"]').waitFor();
+  await picker.press("Enter");
+  await source("new value").waitFor();
+  await confirmSelection(page, "At", "refs/heads/Release");
+
+  // Deliver the first menu's refs after choosing a newly created branch
+  // in the second menu. The older list has only the partial match.
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  await page.route(
+    "**/owner/refs",
+    async (route) => {
+      try {
+        const response = await route.fetch();
+        captured.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      } finally {
+        finished.resolve();
+      }
+    },
+    { times: 1 },
+  );
+  try {
+    await button("At").click();
+    await captured.promise;
+    git("branch", "switch-new", "HEAD~1");
+    await button("Compare with").click();
+    await picker.fill("switch-new");
+    await page.locator('.picker [title="refs/heads/switch-new"]').waitFor();
+    await picker.press("ArrowDown");
+    assert.equal(
+      await page.locator(".picker .chosen").getAttribute("title"),
+      "refs/heads/switch-new",
+    );
+  } finally {
+    release.resolve();
+  }
+  await finished.promise;
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  await picker.press("Enter");
+  await source("old column").waitFor();
+  await confirmSelection(page, "Compare with", "refs/heads/switch-new");
+  agent("withdraw", { review_id: changing.review_id });
   assert.deepEqual(errors, []);
 }

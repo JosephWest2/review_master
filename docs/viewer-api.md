@@ -25,7 +25,9 @@ opened or traversed. Reads use daemon-owned manifests and never capture a new sn
   use the review selector with `base_revision` as `restore`. Keep that number alongside
   the returned `exploration_id` in the review selector while the base matches. Comments
   on that side target the earlier revision's head directly, without `exploration_id`.
-  `refs` takes a selector and returns branch and tag names.
+  `refs` takes a selector and returns current branch and tag names. The saved selection on
+  each side is `requested_ref` when present, otherwise `requested`. This also works for
+  expressions, deleted refs and snapshots saved before `requested_ref` was recorded.
 - With `refresh: true`, only live working-tree sides are recaptured. The response has
   `unchanged: true` or a new id and `changed` indicating whether the file named by
   `watching` changed on either side. Submitted working trees stay frozen.

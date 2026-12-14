@@ -29,6 +29,10 @@
 }
 .picker {
   position: fixed;
+  top: var(--picker-top);
+  max-height: calc(100vh - var(--picker-top) - 6px);
+  display: flex;
+  flex-direction: column;
   z-index: 8;
   width: min(260px, 96vw);
   background: var(--raised);
@@ -37,6 +41,10 @@
   box-shadow: 0 10px 30px #0007;
   color: #d5d9e2;
   padding-bottom: 0.45rem;
+}
+.picker .cap,
+.picker input {
+  flex: none;
 }
 .picker input {
   margin: 0 0.9rem 0.5rem;
@@ -48,10 +56,15 @@
   overflow: auto;
 }
 .choices button {
+  display: flex;
   width: 100%;
+  align-items: baseline;
   justify-content: flex-start;
   padding: 0.5rem 1rem;
   gap: 1rem;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .choices :where(button) span {
   color: var(--blue);

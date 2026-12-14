@@ -53,7 +53,7 @@ fn header(line: &str, id: &str, kind: &str) -> Result<usize> {
 }
 
 impl Operation<'_> {
-    pub(super) fn resolve(&mut self, name: &str) -> Result<String> {
+    pub(super) fn resolve(&mut self, name: &str) -> Result<(String, Option<String>)> {
         ensure!(
             self.text(&["rev-parse", "--is-shallow-repository"])? == "false",
             "shallow repository: local history is incomplete"
@@ -61,7 +61,8 @@ impl Operation<'_> {
         self.resolve_local(name)
     }
 
-    pub(super) fn resolve_local(&mut self, name: &str) -> Result<String> {
+    /// The peeled commit id and, for branch or tag shorthand, the full ref.
+    pub(super) fn resolve_local(&mut self, name: &str) -> Result<(String, Option<String>)> {
         ensure!(
             !name.is_empty()
                 && name.len() <= 1024
@@ -70,16 +71,50 @@ impl Operation<'_> {
                 && !name.contains([':', '\\', '{', '}', '\0', '\n', ' ']),
             "invalid revision name"
         );
+        let reference = self.shorthand_ref(name);
+        let source = reference.as_deref().unwrap_or(name);
         let id = self
             .text(&[
                 "rev-parse",
                 "--verify",
                 "--end-of-options",
-                &format!("{name}^{{commit}}"),
+                &format!("{source}^{{commit}}"),
             ])
             .with_context(|| format!("missing local commit {}", diagnostic(name)))?;
         check_id(&id)?;
-        Ok(id)
+        Ok((id, reference))
+    }
+
+    // Resolve shorthand before reading the commit so a later tag cannot
+    // change the meaning of a saved branch name. Keep expressions literal.
+    fn shorthand_ref(&mut self, name: &str) -> Option<String> {
+        if matches!(name, "HEAD" | "@") || name.contains(['^', '~']) || name.starts_with("refs/") {
+            return None;
+        }
+        // With ambiguity warnings off Git prints its preferred ref even
+        // when both a branch and a tag exist. A full object id takes
+        // precedence over either, including for annotated tag objects.
+        let resolved = self
+            .text(&[
+                "-c",
+                "core.warnAmbiguousRefs=false",
+                "rev-parse",
+                "--show-object-format",
+                "--symbolic-full-name",
+                "--verify",
+                "--end-of-options",
+                name,
+            ])
+            .ok()?;
+        let (format, reference) = resolved.split_once('\n')?;
+        if matches!((format, name.len()), ("sha1", 40) | ("sha256", 64)) && check_id(name).is_ok() {
+            return None;
+        }
+        let short = reference
+            .strip_prefix("refs/heads/")
+            .or_else(|| reference.strip_prefix("refs/tags/"))?;
+        (short == name || reference.strip_prefix("refs/") == Some(name))
+            .then(|| reference.to_owned())
     }
 
     pub(super) fn merge_base(&mut self, base: &str, head: &str) -> Result<String> {

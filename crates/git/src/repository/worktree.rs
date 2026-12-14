@@ -298,7 +298,7 @@ impl Operation<'_> {
             && root.join("HEAD").is_file()
             && root.join("objects").is_dir()
         {
-            let id = self.resolve("HEAD")?;
+            let (id, _) = self.resolve("HEAD")?;
             return self.commit_paths(&id, Some(paths));
         }
         self.capture(Some(paths), self.reader.budgets.bytes)

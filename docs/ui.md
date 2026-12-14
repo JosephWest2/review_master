@@ -142,8 +142,19 @@ COMPARE WITH
 - *Working tree* and the local branch names. In a review, *Compare with* also offers earlier
   revisions.
 
-Type to find a tag or enter a commit id or expression such as `HEAD~1`. An agent can set
-either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
+The menu scrolls vertically, with one choice per row. Long names wrap within the row.
+When you reopen a menu, the current choice is highlighted at the top, just after *None*
+if that option is present. The arrow keys move through the list, including earlier revisions.
+The highlight stays on the same choice as branches load. Typing narrows the list and keeps
+the current choice in view if it still matches. You can also find a tag or enter a commit id
+or expression such as `HEAD~1`. An agent can set either picker to any commit
+([mcp-api.md](mcp-api.md#show-and-annotate)).
+
+Git resolves a name you type. When a branch and tag share a name, you can pick a specific
+row by clicking it or using the arrow keys and Enter. Confirming the checked row keeps the
+snapshot you are reading, even if the branch has moved or a tag with the same name has
+appeared. The menu remembers which branch or tag Git chose. For an expression or an older
+snapshot without that information, it keeps the original name.
 
 Changing either one changes what the diff layer shows and nothing else. The file stays open at the
 same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
