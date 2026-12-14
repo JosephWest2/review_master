@@ -102,8 +102,8 @@ export async function exerciseClient(page, rvw, root, env) {
 Count all three.`,
     items,
     options: [
-      { id: "yes", label: "Request changes", go_ahead: true },
-      { id: "no", label: "Publish", go_ahead: false },
+      { id: "yes", label: "Request changes", detail: "Revise the inventory." },
+      { id: "no", label: "Publish", detail: "Publish this inventory." },
     ],
   };
   const receipt = agent("submit", submission);
@@ -171,19 +171,29 @@ Count all three.`,
   }
   const after = await find(".summary").getByText("Count all three.").boundingBox();
   assert.ok(after.y >= bounds.at(-1).bottom);
-  // The labels come from the submission, even when the flags are unexpected.
+  // A label, id or position cannot give one choice a different meaning or emphasis.
   const labels = submission.options.map((option) => option.label);
-  assert.deepEqual(await find(".summary .option").allTextContents(), labels);
-  assert.deepEqual(await find(".answers button").allTextContents(), labels);
+  const details = submission.options.map((option) => option.detail);
+  await find(".summary .option .markdown").last().waitFor();
+  assert.deepEqual(await find(".summary .option bdi").allTextContents(), labels);
+  assert.deepEqual(await find(".summary .option .markdown").allTextContents(), details);
+  const choices = find(".answers button");
+  assert.deepEqual(await choices.allTextContents(), labels);
+  assert.deepEqual(await choices.evaluateAll((buttons) => buttons.map((b) => b.title)), details);
+  await page.mouse.move(0, 0);
+  const colors = await choices.evaluateAll((buttons) =>
+    buttons.map((button) => getComputedStyle(button).backgroundColor),
+  );
+  assert.equal(new Set(colors).size, 1);
   await press("Escape");
   await find(".answers button").first().click();
   assert.equal(await button("Send response").isDisabled(), true);
-  assert.deepEqual(
-    await find("dialog .option").allTextContents(),
-    labels.map((label, index) => `${index + 1}${label}`),
-  );
+  await find("dialog .option .markdown").last().waitFor();
+  assert.deepEqual(await find("dialog .option bdi").allTextContents(), labels);
+  assert.deepEqual(await find("dialog .option .markdown").allTextContents(), details);
+  assert.deepEqual(await find("dialog .option kbd").allTextContents(), ["1", "2"]);
   await find("dialog .option").last().click();
-  assert.equal(await button("Send response").isEnabled(), true);
+  assert.equal(await button("Send response").isDisabled(), true);
   await press("Escape");
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
@@ -435,7 +445,7 @@ Count all three.`,
   await button("Send response").click();
   assert.equal(await find(".top .response").textContent(), "Request changes · r1");
   assert.equal(read().response.note, "Ready.");
-  assert.equal(read().response.option.go_ahead, true);
+  assert.deepEqual(read().response.option, submission.options[0]);
   await button("Summary").click();
   const response = find(".summary h3").filter({ hasText: "Your response" });
   assert.equal(await response.textContent(), "Your response · Request changes");
@@ -642,7 +652,7 @@ Count all three.`,
     repo,
     head: revision,
     title: "Final inventory",
-    options: [{ id: "ship", label: "Approve", go_ahead: true }],
+    options: [{ id: "ship", label: "Approve" }],
   });
   await page.goto(delegated.url);
   await find(".top .answer").filter({ hasText: "Approve" }).waitFor();
@@ -665,6 +675,37 @@ Count all three.`,
   assert.equal(await finished.locator(".resolve").count(), 0);
   await finished.getByRole("button").click();
   await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  // Revisions submitted before settings existed have no saved rules.
+  const legacy = agent("submit", {
+    repo,
+    head: revision,
+    title: "Earlier review",
+    options: [{ id: "left", label: "Keep left" }],
+  });
+  const reviewRoute = "**/owner/get_review";
+  const beforeSettings = async (route) => {
+    if (route.request().postDataJSON().review_id !== legacy.review_id) return route.continue();
+    const response = await route.fetch();
+    const view = await response.json();
+    view.revision.rules = null;
+    await route.fulfill({ response, json: view });
+  };
+  await page.route(reviewRoute, beforeSettings);
+  try {
+    await page.goto(legacy.url);
+    await button("Keep left").waitFor();
+    await button("Rubric and policy").click();
+    await find("dialog").getByText("No rules were saved with this revision.").waitFor();
+    await press("Escape");
+    await button("Keep left").click();
+    await button("Send response").click();
+    await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
+    await find(".top .hold button").click();
+    await button("Keep left").waitFor();
+    assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");
+  } finally {
+    await page.unroute(reviewRoute, beforeSettings);
+  }
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });

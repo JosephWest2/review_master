@@ -278,7 +278,7 @@ or sends options of its own. They are examples and defaults, not a closed list.
 ```toml
 [options.sets.approve_or_reject]
 options = [
-  { id = "approve", label = "Approve", go_ahead = true },
+  { id = "approve", label = "Approve" },
   { id = "reject", label = "Request changes" },
 ]
 
@@ -288,8 +288,8 @@ options = [{ id = "seen", label = "Seen" }]
 [options.sets.ship_behind_flag]
 description = "For risky changes: offer shipping dark as a middle path."
 options = [
-  { id = "ship", label = "Ship", go_ahead = true },
-  { id = "flag", label = "Ship behind a flag", go_ahead = true },
+  { id = "ship", label = "Ship", detail = "Release this version to everyone." },
+  { id = "flag", label = "Ship behind a flag", detail = "Leave the feature off by default." },
   { id = "hold", label = "Hold" },
 ]
 
@@ -300,6 +300,17 @@ non_blocking = "seen"
 
 The first two sets and the defaults are built in. The third is one a person added. Adding a set,
 changing a label or changing which set is the default is an ordinary settings change.
+
+Each id is local to its option set. A hook can check for a
+[specific delivered answer](decisions.md#d4-enforcing-a-blocking-review).
+Older saved sets can still contain `go_ahead`. Review Master ignores that field
+when it reads the sets, including in settings history and undo. Loading a set
+leaves the file untouched. Omit the field when defining new choices.
+
+`review.require_read` defaults to false. When enabled, all listed items must be
+checked before **any** choice can be recorded, including *Request changes* and
+*Seen*. This also applies to existing revisions with the rule enabled. Answers
+already held or delivered keep their original choice.
 
 **The guidance.** Everything Review Master says to an agent is text held in the registry, with a
 built-in default:

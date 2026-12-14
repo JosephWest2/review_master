@@ -169,10 +169,12 @@ fn revision(r: &core::Revision, url: &str) -> Value {
 
 // Keep the same attribution on a delivered answer, including in wait events.
 fn attribute_answer(answer: &mut Value) {
-    if answer["repository_options"] == true {
-        let option = answer["option"].take();
+    if answer["repository_options"] == true
+        && let Some(option) = answer
+            .as_object_mut()
+            .and_then(|fields| fields.remove("option"))
+    {
         answer["repository"] = json!({"source":"repository","option":option});
-        answer["option"] = json!({"go_ahead":option["go_ahead"]});
     }
 }
 
@@ -483,6 +485,12 @@ impl Api {
             }
             Gate => {
                 let commit: String = decode(v["commit"].take())?;
+                let id = review(&v["review_id"])?;
+                let revision: std::num::NonZeroU32 = decode(v["revision"].take())?;
+                let option: String = decode(v["option"].take())?;
+                if option.trim().is_empty() {
+                    return Err(invalid("Give an option id to match"));
+                }
                 if commit == "WORKTREE" {
                     return Err(invalid("Give a commit to check"));
                 }
@@ -502,7 +510,7 @@ impl Api {
                         invalid("Cannot resolve that commit locally")
                     }
                 })?;
-                json!({"allowed":!tree.is_empty() && db.gate(scope,tree.clone()).await?,"tree":tree})
+                json!({"allowed":!tree.is_empty() && db.gate(scope,tree.clone(),id,revision.get(),option).await?,"tree":tree})
             }
         })
     }

@@ -209,6 +209,8 @@ count. Explain the change and leave the next action to the reader. This also app
 `x`, which advances only after a successful check.
 
 The book beside the list shows the rubric, the saved rules, policy changes and warnings.
+If an older revision has no saved rules, the book says so. You can still answer with
+one of the choices offered on that revision.
 The plus button adds a path and optional line ranges, section and note. You can remove
 your additions. A missing target stays on the list with its original path and ranges.
 Choose an earlier revision to inspect it. The missing item has its own checkbox and
@@ -224,9 +226,9 @@ recorded it. The history can show a closed review and its chosen answer together
 
 `r` opens the choices from the keyboard. A number picks an option, and there is a field
 for a note. Each option can include a description of what the agent will do next.
-The reader highlights go-aheads. By default you can answer at any time. With required
-reading, a go-ahead waits for a check on every listed item, including missing ones.
-Other answers remain available. See [review-model.md](review-model.md#responding).
+All choices have equal emphasis. By default you can answer at any time. When required
+reading is on, every choice waits for a check on every listed item, including missing
+ones. You can still close without answering. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 

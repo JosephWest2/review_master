@@ -396,11 +396,10 @@ impl Kind for Code {
 
 impl Code {
     pub fn default_options() -> OptionSets {
-        let choice = |id: &str, label: &str, go_ahead| Choice {
+        let choice = |id: &str, label: &str| Choice {
             id: id.into(),
             label: label.into(),
             detail: None,
-            go_ahead,
         };
         OptionSets {
             blocking: "approve_or_reject".into(),
@@ -409,11 +408,11 @@ impl Code {
                 (
                     "approve_or_reject".into(),
                     vec![
-                        choice("approve", "Approve", true),
-                        choice("reject", "Request changes", false),
+                        choice("approve", "Approve"),
+                        choice("reject", "Request changes"),
                     ],
                 ),
-                ("seen".into(), vec![choice("seen", "Seen", false)]),
+                ("seen".into(), vec![choice("seen", "Seen")]),
             ]),
         }
     }

@@ -173,13 +173,11 @@ kbd {
   border-radius: 0.45rem;
   flex: none;
 }
-.btn.primary,
-.btn.go {
+.btn.primary {
   background: #2c6943;
   border-color: #43845a;
   color: #f3fff6;
 }
-.btn.go:hover,
 .btn.primary:hover {
   background: #347b4f;
 }

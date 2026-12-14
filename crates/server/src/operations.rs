@@ -84,7 +84,7 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
     }
 }
 
-pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. The reader sees your answer labels, so make clear which choices let this exact revision land (go_ahead). Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
+pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
 pub fn rubric() -> Value {
     json!({"guidance":"Choose the places and reading order that help the reader understand the work. Notes can explain why each place matters."})
@@ -182,8 +182,8 @@ operations! {
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
     Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
         &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];
-    Gate, "gate", "gate", "Check whether a go-ahead covers this commit's tree and no blocking review is pending.",
-        &["repo","commit"], &[], &["allowed","tree"];
+    Gate, "gate", "gate", "Check that this exact tree has the requested answer on the specified latest review revision and no pending blocking review.",
+        &["repo","commit","review_id","revision","option"], &[], &["allowed","tree"];
 }
 
 fn field(name: &str) -> Value {
@@ -219,7 +219,7 @@ fn field(name: &str) -> Value {
         }
         "options" => {
             json!({"oneOf":[{"type":"string"},{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","label"],"properties":{
-            "id":{"type":"string"},"label":{"type":"string"},"detail":{"type":"string"},"go_ahead":{"type":"boolean"}}}}]})
+            "id":{"type":"string"},"label":{"type":"string"},"detail":{"type":"string"}}}}]})
         }
         "items" => {
             let range = json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}});

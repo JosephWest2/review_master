@@ -51,6 +51,7 @@ fn flatten(prefix: &str, raw: Values, values: &mut Values, dir: &Path, scoped: b
                 }
                 v = json!(read(&dir.join(file))?);
             }
+            rvw_core::normalize_saved_option_set(&key, &mut v);
             d.check(&v)?;
             if values.insert(key, v).is_some() {
                 return Err(invalid("Duplicate setting"));
@@ -301,12 +302,13 @@ impl Project {
     }
 
     fn entries(&mut self, prefix: &str, raw: impl IntoIterator<Item = (String, Value)>) {
-        for (name, value) in raw {
+        for (name, mut value) in raw {
             let key = if prefix.is_empty() {
                 name
             } else {
                 format!("{prefix}.{name}")
             };
+            rvw_core::normalize_saved_option_set(&key, &mut value);
             match declaration(&key) {
                 Ok(d) if !d.repository_file => {
                     self.warn(&key, "not allowed in repository settings")

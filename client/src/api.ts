@@ -67,7 +67,6 @@ export interface Choice {
   id: string;
   label: string;
   detail?: string;
-  go_ahead: boolean;
 }
 export interface Answer {
   revision: number;
@@ -122,7 +121,7 @@ export interface Revision {
     rubric?: Rubric;
     repository_rubric?: Rubric | null;
     [key: string]: unknown;
-  };
+  } | null;
   warnings: unknown[];
   payload: {
     head: Snapshot;

@@ -166,10 +166,9 @@ attached index for a language that misses the bar.
 
 ## D4: Enforcing a blocking review
 
-**Question.** A blocking review means the agent should not merge until you choose a go-ahead: an
-option that says the revision may land as it is
-([D18](#d18-the-submission-sets-the-response-options)). What makes that true? Below, "approval"
-means such a response, whatever its option is called.
+**Question.** The agent waits for the reader's answer on a blocking review.
+How can a local hook check for the answer its workflow expects when the
+[submission sets the choices](#d18-the-submission-sets-the-response-options)?
 
 | Option | For | Against |
 | --- | --- | --- |
@@ -181,31 +180,29 @@ means such a response, whatever its option is called.
 repositories that want a hard stop a way to have one. Leave the hosting integration until there is a
 need for it.
 
-**What the gate checks.** An approval covers one exact tree: the head of the revision you approved.
-`rvw gate <commit>` looks at every code review in that repository that was not withdrawn
-([D21](#d21-a-queue-and-a-history-and-status-that-does-not-follow-git)) and whose latest revision
-has the same head tree as the commit. It exits 0 only if both of these hold *(proposed, after
-an outside review on 2026-12-11)*:
+**What the gate checks.** The caller names the review, revision and expected
+option. For example, a release script can run
+`rvw gate HEAD --review rv_7 --revision 2 --option ship`. Exit 0 requires both
+conditions below.
 
-- at least one of them has a go-ahead as the response to its latest revision;
-- no blocking one among them is still pending.
+- The named review belongs to this repository. Revision 2 is still latest,
+  its eligible head tree matches the commit, the delivered answer is `ship`
+  and the review has not been withdrawn. Closure preserves an answer.
+- No blocking review whose latest revision covers that same tree is pending.
 
-So a commit that is in no review fails, and so does a tree with one approved review and a second
-blocking review still waiting. A review that offered no go-ahead cannot stand in for an approval,
-and once it is answered it does not stop one: a review that only asked whether to carry on is an
-example. An answer to an earlier revision does not count.
+A response in its undo window counts as pending. A new revision makes the old
+answer ineligible even if its tree is identical. The tree comparison allows a
+rebase or squash that preserves the files. A commit made after reviewing a
+working copy must contain the exact snapshot. If a snapshot was incomplete,
+commit the work and submit the commit as a new revision. A pre-push hook checks
+the pushed tip.
 
-The gate reads the saved `go_ahead` flag. The reader uses the same flag to highlight those
-choices and to apply required reading. The submitting agent decides how to label each option.
-An answer you give to a coding agent counts in the same way as one you enter in the reader.
-The stored response records which session acted.
-
-Anything added, amended or rebased after approval fails too, unless the result has the same tree. Comparing trees and
-not commit ids means a rebase or squash that changes nothing passes. A response still inside its
-undo window does not count. A review of uncommitted work approves the snapshot's tree, so the commit
-made afterwards passes only if it contains the same files. If the snapshot left out files over its
-size limit, the agent commits first and submits that as a revision. In a hook, the commit to check is the tip of the branch being pushed or
-merged in, not the merge commit that results.
+**Why the caller names the choice.** A choice between two implementations can
+mean “start from this one and send me a revision.” Each review defines its own
+options. Even `ship` can mean different things on two reviews. A caller supplies
+the answer it expects instead of asking the reader to group every choice into
+one of two verdicts. The gate compares ids and never interprets labels. An agent
+can record a reader's answer. The response records which session acted.
 
 **Where it runs.** The gate asks the local daemon, so it works in a local git hook. `pre-push` is
 the dependable place: it sees every commit that leaves the machine. A `pre-merge-commit` hook
@@ -775,17 +772,18 @@ where you have something to say and then answer the whole, not to put a yes or n
 - **No verdict on each item.** Items are checked off as read. A check-off is a reading aid and not
   a judgement.
 
-**Why it belongs in the core.** The answer belongs to the revision you read. The viewer,
-the agent and the gate all need to agree on the offered options and the meaning of the option
-you chose. The agent decides what to offer, as in [D17](#d17-agent-facing-guidance-assumes-capable-agents).
+**Why it belongs in the core.** The viewer and agent need the same record of the
+choice, including its description, on the revision the reader saw. The agent
+decides what to offer, as in [D17](#d17-agent-facing-guidance-assumes-capable-agents).
+[D4](#d4-enforcing-a-blocking-review) lets a hook name an exact answer separately.
 
 **What was added in writing it down (proposed).**
 
 | Addition | Why |
 | --- | --- |
 | **Defaults.** No options sent means *Approve* and *Request changes* for a blocking review, and *Seen* for a non-blocking one. | Nothing to think about in the common cases, and no required field. |
-| **A go-ahead flag on an option.** It means that the revision answered may land as it is. An option that only lets the agent carry on does not carry it. | `rvw gate` needs to know which answer allows a merge, and "may proceed" was too loose: an answer of *Go on* to an approach would have let a merge through. It is the only meaning the daemon gives an option. |
-| **By default every answer is available from the start.** Progress appears in the reading list. A repository can require every listed item to be read before a go-ahead. | You can answer a review without marking each file. The explorer shows all changes. |
+| **A choice carries its id, label and optional description.** Every option gets equal emphasis. | A branch comparison can offer *Keep A* and *Keep B*. Neither choice needs an extra verdict. |
+| **By default every answer is available from the start.** A repository can require every listed item to be checked before answering. | The same reading rule applies to all choices, however they are worded. |
 | **Check-offs are not events.** The agent sees how far you have read as counts, and is not woken by them. | A check-off is not something an agent acts on. |
 | **`r` opens the options**, and a number picks one. | The key that marked an item "needs changes" is free. |
 
@@ -934,9 +932,9 @@ policy and leaves private drafts and the reader's undo window alone.
 
 | Addition | Why |
 | --- | --- |
-| **The four statuses stay as stored.** `pending` is the queue. `responded`, `withdrawn` and `closed` are the history, shown as a label. | The owner saw no harm in keeping withdrawn and closed apart, and no need for the two to look different. The difference is real for an agent: a withdrawn review's go-ahead stops counting, and a closed one's stands. |
+| **The four statuses stay as stored.** `pending` is the queue. `responded`, `withdrawn` and `closed` are history. | An answer can lead to another revision. Closing or withdrawing ends the review. |
 | **No status changes because of git.** Closing a review when its head is found merged is removed. | It worked for some reviews and not others: a squash or rebase changes commit ids, a question has no commits, and uncommitted work is on no branch. With a history, it also changed nothing you see. |
-| **Withdrawn and closed both end a review.** No revision can be added to either. A withdrawn review's go-ahead stops counting, for an agent and for `rvw gate`. | An ended review that could be revised would come back to the queue after you or the agent said it was over. A go-ahead on a request the agent took back should not let anything proceed. |
+| **Withdrawn and closed both end a review.** Neither can take a revision. | Withdrawal cancels the request and excludes it from hook checks. Closure preserves a delivered answer. Both keep the history. |
 | **A revision brings a review back to the queue.** A reply on a thread does not. It marks the history entry. | The queue is for what needs an answer. |
 | **A history entry keeps its pinned commits**, and nothing is removed by default. | A history you can go back to has to be able to open the code. This replaces archiving after a retention period. |
 
@@ -1012,7 +1010,7 @@ checked against the documents before anything was changed, and all seven of the 
 
 | Finding | Change |
 | --- | --- |
-| A go-ahead did not say what it allowed. *Go on* could have let a merge through, and an old review of a tree could pass the gate while a new blocking one waited. | A go-ahead means the revision answered may land. The gate looks at every code review of the tree: one has to have a go-ahead, and none may be blocking and still pending. [D4](#d4-enforcing-a-blocking-review), [review-model.md](review-model.md#responding) |
+| *Go on* could have let a merge through, and an old review of a tree could pass the gate while a new blocking one waited. | A hook names the review, revision and expected answer. A pending blocking review of that tree still stops it. [D4](#d4-enforcing-a-blocking-review), [review-model.md](review-model.md#responding) |
 | A revision arriving inside the undo window had no defined outcome. | A response is for one named revision, a held response is stored, and each case has one outcome. [review-model.md](review-model.md#status) |
 | Items hung off the review, so an earlier revision could not be reopened as it was. Threads with no review could not be stored. | Each revision keeps its own list, check-offs, options and rules. Threads and events can belong to a repository. [review-model.md](review-model.md#vocabulary) |
 | A waiting agent could miss the end of a review, and one position across several reviews could lose events. | The default wait wakes on anything that changes whether to wait. The cursor is opaque and holds a position per review. [mcp-api.md](mcp-api.md#wait_for_feedback) |

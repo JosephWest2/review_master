@@ -201,8 +201,8 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     key: "offset",
     title: "Update the total",
     options: [
-      { id: "adjust", label: "Request changes", go_ahead: false },
-      { id: "ready", label: "Approve", go_ahead: true },
+      { id: "adjust", label: "Request changes" },
+      { id: "ready", label: "Approve" },
     ],
   };
   const receipt = agent("submit", submission);
@@ -283,8 +283,22 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await page.keyboard.press("Escape");
 
   // 6. A held response can be withdrawn without the author ever seeing it.
-  const gate = (commit, allowed) => {
-    const result = spawnSync(command, ["gate", commit, "--json"], options);
+  const gate = (commit, revision, allowed) => {
+    const result = spawnSync(
+      command,
+      [
+        "gate",
+        commit,
+        "--review",
+        review_id,
+        "--revision",
+        String(revision),
+        "--option",
+        "ready",
+        "--json",
+      ],
+      options,
+    );
     assert.equal(result.status, allowed ? 0 : 1, result.stderr);
     assert.equal(JSON.parse(result.stdout).allowed, allowed);
   };
@@ -313,7 +327,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   cli("config", "set", "review.undo_ms=1500");
   await respond("Request changes", "Fix the offset.");
   const cursor = delivered(feedback.cursor, 1, "adjust", "Fix the offset.");
-  gate(head, false);
+  gate(head, 1, false);
   await find(".top .response").filter({ hasText: "Request changes" }).waitFor();
 
   const revisedHead = commit(3);
@@ -331,12 +345,13 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await progress(2);
   assert.equal(await item("offset").getByRole("checkbox").isChecked(), false);
   for (const id of revised.carried) assert.ok(await item(id).getByRole("checkbox").isChecked());
-  gate(revisedHead, false);
+  gate(revisedHead, 2, false);
   await check("offset");
   await progress(3);
   await respond("Approve", "Ready.");
   delivered(cursor, 2, "ready", "Ready.");
-  gate(revisedHead, true);
+  gate(revisedHead, 2, true);
+  gate(revisedHead, 1, false);
   await find(".top .response").filter({ hasText: "Approve" }).waitFor();
 
   // 7. Reopen the resolved entry and inspect the earlier code and check-offs.

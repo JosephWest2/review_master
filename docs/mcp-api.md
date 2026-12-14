@@ -198,7 +198,7 @@ top-level name null. `warnings` reports skipped entries and files, with the key 
 under `repository.key`. Search withholds repository text and names of repository-only sets.
 When a review uses project answers, its receipt and status carry them in
 `repository.options` and leave `options` empty. In summaries and feedback the complete
-choice is in `repository.option` and `option.go_ahead` remains available.
+choice is in `repository.option` and the top-level `option` is absent.
 
 ```json
 {
@@ -208,7 +208,7 @@ choice is in `repository.option` and `option.go_ahead` remains available.
   "compare": "merge_base",
   "mode": "blocking",
   "options": [
-    { "id": "approve", "label": "Approve", "detail": "I will merge this to main.", "go_ahead": true },
+    { "id": "approve", "label": "Approve", "detail": "I will merge this to main." },
     { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." }
   ],
   "title": "Move sessions from memory to the database",
@@ -248,7 +248,7 @@ choice is in `repository.option` and `option.go_ahead` remains available.
 | `base`, `head` | A branch, tag, commit id or ancestry expression such as `HEAD~2`, resolved on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
-| `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says that choosing it means the revision may land as it is. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
+| `options` | Optional. Use the name of an option set (`"approve_or_reject"`, `"seen"` or a configured set) or a list of choices. Each choice has an `id` unique in the list, a `label` and an optional `detail` describing what follows. Omitting `options` uses the defaults. See [Responding](review-model.md#responding). |
 | `items[].section` | Optional section title, one level deep. |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
 | `items[].symbol` | Proposed alternative to `lines`. The MVP accepts the field in the schema but cannot resolve it for a submission. Supply line ranges. |
@@ -266,7 +266,7 @@ The response:
   "base": { "requested": "main", "commit": "9c1e…", "compare": "merge_base" },
   "head": { "requested": "HEAD", "commit": "4b77…", "tree": "e02a…" },
   "options": [
-    { "id": "approve", "label": "Approve", "detail": "I will merge this to main.", "go_ahead": true },
+    { "id": "approve", "label": "Approve", "detail": "I will merge this to main." },
     { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." }
   ],
   "policy_notice": null,
@@ -369,15 +369,16 @@ repeated fields, invalid ids and conflicting targets leave every review unchange
 
 For “Use B and send a revision”, give the id for *Use B* and omit `close`.
 The review becomes `responded` and can take another revision. The daemon uses the
-saved choice, including its description and gate flag. Closing alone preserves an
-existing response and grants no new go-ahead. With both fields the decision and
+saved id, label and description. Closing alone preserves an existing response
+and leaves an unanswered review unanswered. With both fields the decision and
 closure commit together. The events are `response.set` followed by `review.closed`.
 
 The submitting agent or another session can act. Its name is in `response.agent_session`
 and in the events as `session` with `by: "agent"`. The decision takes effect immediately.
 Private drafts stay private. A held answer, a newer revision or an ended review prevents
-the change. An existing answer cannot be replaced. Required reading applies to go-aheads
-just as it does in the reader.
+the change. An existing answer cannot be replaced. When `review.require_read`
+is enabled for the revision, every listed item must be checked before any answer.
+This still allows closure without a response.
 
 ### add_items
 
@@ -575,7 +576,7 @@ When the response arrives, the event carries all of it.
   "type": "response.set",
   "review": "rv_7f3a",
   "revision": 1,
-  "option": { "id": "rework", "label": "Request changes", "go_ahead": false, "detail": "I will fix what you comment on and send a revision." },
+  "option": { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." },
   "note": "Fix the expired rows, then I'm happy."
 }
 ```
@@ -919,9 +920,8 @@ See [Written for capable agents](#written-for-capable-agents).
 - The agent sets the options the review offers, because it knows what it is asking and what it
   will do with each answer. Leaving them out gives the defaults.
 - A blocking review means the owner wants to see the work before it goes further, so merging or
-  building on it waits for their response. The option they chose says what to do next. Only a
-  go-ahead says the revision may land, and it covers the revision it was given on, because that is
-  what the owner read.
+  building on it waits for their response. The chosen label, detail and note explain
+  what to do next. A choice such as *Use B* can start a new revision.
 - Feedback may arrive before the response. Starting on it at once is fine. A revision is the way to
   send fixes, as soon as there is something worth re-reading.
 - A revision keeps the owner's check-offs and threads. A withdrawn review goes to the owner's
@@ -959,7 +959,8 @@ rvw status rv_1
 rvw wait rv_1 --response
 rvw reply th_1 --body "Fixed in the next revision"
 rvw revise rv_1 --head HEAD --addresses th_1
-rvw gate HEAD
+rvw wait rv_1 --response
+rvw gate HEAD --review rv_1 --revision 2 --option approve
 ```
 
 `--input -` reads one JSON object from standard input. Flags override individual fields.
@@ -969,9 +970,19 @@ Use dashes for underscores, `--review` for `review_id`, `--thread` for `thread_i
 default to the current directory on the command line. For `add-items` and `wait`, give
 the repository explicitly when it is the target. `--base null` drops a comparison
 on a revision. To name a branch literally called `null`, use JSON input.
-A plain Git hook can run `rvw gate HEAD` without setting a session. The CLI supplies
-the internal request name `gate` if needed. The check neither registers a scope nor
-renews claims.
+A local Git hook can run the last command without setting a session. Supply the
+review id, revision number and expected option id from the workflow you want to
+check. Option ids are local to a revision. A hook that wants `approve` must know
+which review offered it and what it meant there. The CLI supplies the request
+name `gate` if needed. Checking leaves registration and claims unchanged.
+
+**Upgrading a hook.** An old `rvw gate HEAD` call exits 2 with usage guidance.
+Add all three selectors. Missing or conflicting selectors fail the call. Values
+given twice through JSON, flags or a positional commit must agree, and each JSON
+field can appear only once. A valid check exits 1 when the expected answer is
+absent, held for undo, on an older revision or on a withdrawn review. A pending
+blocking review of the same tree still prevents a match. Closing a review
+preserves a delivered answer. The JSON result contains `allowed` and `tree`.
 
 Bare `rvw` starts the daemon and prints help. Use `rvw open --browser` for the browser.
 Opening a path captures the selected snapshot. A paired browser opens
@@ -1015,7 +1026,7 @@ also put `--session NAME` before the command.
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
 | `rvw guidance show` | Prints everything an agent is told |
 | `rvw assistant connect --from-env <NAME>` | **Planned.** Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
-| `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review that has a go-ahead, and no blocking review of that tree is still pending. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
+| `rvw gate <commit> --review <id> --revision <number> --option <id>` | Exits 0 if this exact answer was delivered on the latest revision of this review, its eligible head tree matches the commit in this repository, the review was never withdrawn and no blocking review of the tree is pending. See [D4](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `schema`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | **Planned.** Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 
@@ -1117,7 +1128,7 @@ count. The agent sees only published comments.
 `/owner/respond` takes `review_id`, `revision`, the
 `option` id and an optional `note`. The client also sends the complete option it showed
 in `displayed`. When supplied, the store checks it against the offered choice in the
-same transaction, including its go-ahead flag. A receipt acknowledges the held answer. Delivery
+same transaction, including its id, label and description. A receipt acknowledges the held answer. Delivery
 waits for the undo window and publishes held comments.
 
 When a window is connected, a browser visiting a review or item link gets a public

@@ -12,7 +12,7 @@ import { Overlay } from "./Overlay";
 
 export function required(view: View) {
   return (
-    view.revision.rules.policy?.require_read &&
+    view.revision.rules?.policy?.require_read &&
     view.revision.items.some((item) => !checked(view.checks, item))
   );
 }
@@ -26,7 +26,6 @@ export function AnswerButtons(props: {
         <button
           type="button"
           class="btn answer"
-          classList={{ go: option.go_ahead }}
           title={option.detail ?? option.label}
           onClick={() => props.choose(option)}
         >
@@ -77,7 +76,6 @@ export function Respond(props: {
     props.view.revision.options.find(
       (o) =>
         o.id === choice()?.id &&
-        o.go_ahead === choice()?.go_ahead &&
         o.label === choice()?.label &&
         o.detail === choice()?.detail,
     );
@@ -131,9 +129,7 @@ export function Respond(props: {
           </div>
         </Show>
         <Show when={required(props.view)}>
-          <div class="warning">
-            Read every listed item before giving a go-ahead.
-          </div>
+          <div class="warning">Read every listed item before answering.</div>
         </Show>
         <Show when={props.view.entry.held}>
           <div class="warning">
@@ -167,11 +163,7 @@ export function Respond(props: {
         <button
           type="submit"
           class="btn primary"
-          disabled={
-            busy() ||
-            !selected() ||
-            !!(required(props.view) && selected()?.go_ahead)
-          }
+          disabled={busy() || !selected() || !!required(props.view)}
         >
           Send response
         </button>
@@ -269,7 +261,7 @@ function Advice(props: { title: string; rubric?: Rubric | null }) {
 
 export function Policy(props: { view: View; close: () => void }) {
   const rev = () => props.view.revision;
-  const rules = () => rev().rules;
+  const rules = () => rev().rules ?? {};
   return (
     <Overlay title="Rubric and policy" close={props.close}>
       <Show when={rev().payload.policy_notice}>
@@ -290,10 +282,13 @@ export function Policy(props: { view: View; close: () => void }) {
       </Show>
       <Advice title="Repository rubric" rubric={rules().repository_rubric} />
       <h3>Rules at submission · Revision {rev().revision}</h3>
+      <Show when={!rev().rules}>
+        <p>No rules were saved with this revision.</p>
+      </Show>
       <pre>
         {JSON.stringify(
           {
-            ...rev().rules,
+            ...rules(),
             rubric: undefined,
             repository_rubric: undefined,
             warnings: rev().warnings,

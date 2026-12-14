@@ -318,7 +318,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         (
             "review.require_read",
             false,
-            "Require reading all items before a go-ahead.",
+            "Require reading all listed items before answering.",
             BOTH,
             true,
         ),
@@ -624,9 +624,8 @@ impl Declaration {
                         && v["options"].as_array().is_some_and(|a| {
                             a.iter().all(|c| {
                                 c.as_object().is_some_and(|c| {
-                                    c.keys().all(|k| {
-                                        matches!(k.as_str(), "id" | "label" | "go_ahead" | "detail")
-                                    })
+                                    c.keys()
+                                        .all(|k| matches!(k.as_str(), "id" | "label" | "detail"))
                                 })
                             })
                         })
