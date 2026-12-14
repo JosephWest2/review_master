@@ -778,6 +778,38 @@ bodies can use that name. Parameters and local declarations can shadow it.
 The constructor in `new Model()` uses the value binding of `Model`, which can
 also be a parameter or local variable.
 
+In JavaScript, JSX, TypeScript and TSX, a call such as `searcher.next(text)`
+can show the signature and documentation of `Searcher.next` as soon as the
+file’s navigation answers arrive. Navigation follows an ordinary `const` or
+`let` initialized with `new Searcher(...)`, an inline `new Searcher().next(...)`
+or a required TypeScript parameter such as `searcher: Searcher`. It resolves
+the class at the initializer or annotation, then checks the receiver at
+the call. An inner binding named `Searcher` does not change the class of
+an existing instance. A local initializer must precede the call, and any
+annotation on it must name the same class.
+
+A **Scoped** jump needs one directly declared instance method on that
+exact class in the file. An annotated parameter can also name a single
+interface declaration in a TypeScript module. A **Resolved** jump can
+follow a relative named import, including a renamed one, to a direct named
+export in a single source file. This needs a complete index for that side
+of the comparison. Default exports, re-exports, directory entry points
+and project aliases supply no instance evidence here. A type-only import
+cannot supply a constructor. These jumps identify the source declaration.
+The runtime implementation can differ, particularly for an interface.
+
+Navigation keeps the existing matches when that evidence is missing.
+Examples include `var` initializers, untyped parameters, type aliases and
+unions, field chains, factory results, dynamic keys, overloads, a base class,
+a competing field or accessor, and a constructor that can return a replacement.
+Reassigning the binding, replacing a method on the instance or prototype,
+or copying the receiver to a possible alias can also prevent a jump.
+Files with parse errors, dynamic scope or indirect prototype access can
+keep their previous navigation throughout the file. The checks use the
+source in the caller and the declaring file. They
+cannot track arbitrary aliases or changes made by other modules. A lone
+candidate with the right spelling still needs receiver evidence.
+
 Following a method or field name at its declaration selects that declaration.
 A bare name in the body still uses lexical scope. In a class declaration,
 `this.get()` looks for a member of that class, distinguishing instance and
@@ -860,8 +892,8 @@ An unknown source or computed key can affect every public property on that recei
 Navigation checks the whole file without trying to predict execution order or
 track aliases of the object.
 
-Syntactic hints such as a type annotation or `self` inside a type can narrow the list in
-step 5. We have yet to measure how much each hint adds.
+When the declaration is uncertain, a type annotation or `self` inside a type can
+narrow the list in step 5. We have yet to measure how much each hint adds.
 
 Each snapshot indexes its parsed blobs by language family and name. References point back
 to occurrences in those same blobs. Indexing another snapshot reuses the extracted facts

@@ -3,6 +3,7 @@ mod cs;
 mod modules;
 use super::*;
 use builtins::builtin;
+pub(super) use modules::relative;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;
@@ -143,6 +144,15 @@ impl Index {
                     .csharp_definitions(f, n)
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
             }
+            if family(g) == Typescript
+                && n.role == Role::Call
+                && let Some((owner, d, badge)) = self.js_method(f, n)
+            {
+                return Answer::Jump {
+                    badge,
+                    target: owner.location(d),
+                };
+            }
             if family(g) == Typescript && receiver == "this" {
                 if let Some(identity) = f.symbols.js_this.get(&n.byte)
                     && let Some(class) = identity.class
@@ -211,7 +221,8 @@ impl Index {
                 };
                 let class = f.class_lookup(n, binding);
                 let bound = f
-                    .named(binding)
+                    .symbols
+                    .bindings_at(binding, n.byte)
                     .filter(|d| {
                         d.visible_at(n)
                             && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
@@ -271,7 +282,7 @@ impl Index {
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
-        for d in f.named(name) {
+        for d in f.symbols.bindings_at(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
             if d.js_member {

@@ -1,0 +1,537 @@
+//! Associate an instance call with the declaration of its receiver. Resolve
+//! local methods once, while the syntax tree is available. A named import
+//! has no destination until its file has a path in a particular snapshot.
+mod modules;
+mod scopes;
+use super::*;
+use modules::{Export, Modules};
+use scopes::Scopes;
+
+#[derive(Default)]
+pub(in crate::navigation) struct Facts {
+    // Source byte, then a slot in definitions[method name] or in imports.
+    calls: Box<[(u32, Target)]>,
+    exports: Box<[Export]>,
+    scopes: Box<[Scopes]>,
+}
+
+enum Target {
+    Local(u32),
+    Import { slot: u16, constructor: bool },
+}
+
+impl Facts {
+    pub(in crate::navigation) fn estimated_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(&*self.calls)
+            + size_of_val(&*self.exports)
+            + self
+                .scopes
+                .iter()
+                .map(Scopes::estimated_bytes)
+                .sum::<usize>()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Collector<'s> {
+    bindings: HashMap<u32, Binding>,
+    calls: Vec<(usize, Receiver)>,
+    members: HashMap<(u32, &'s str), Option<u32>>,
+    invalid_classes: HashSet<u32>,
+    interfaces: HashSet<u32>,
+    modules: Modules<'s>,
+    writes: Vec<(usize, Option<&'s str>)>,
+    unsupported: HashSet<&'s str>,
+    uncertain: bool,
+}
+
+struct Binding {
+    owner: Owner,
+    ready: std::ops::Range<u32>,
+}
+
+#[derive(Clone, Copy)]
+enum Receiver {
+    Variable(u32),
+    New(Owner),
+}
+
+// Resolve at the annotation or initializer, even if a later call is in
+// a different scope. A function can construct an outer class declared later.
+#[derive(Clone, Copy)]
+struct Owner {
+    byte: u32,
+    // A type annotation has no initializer. For new, the nearest enclosing
+    // function starts one byte before this value (zero at script level).
+    function: Option<u32>,
+}
+
+fn byte(node: Node<'_>) -> u32 {
+    node.start_byte() as u32
+}
+
+fn ungroup(mut node: Node<'_>) -> Option<Node<'_>> {
+    while node.kind() == "parenthesized_expression" {
+        node = node
+            .named_children(&mut node.walk())
+            .find(|n| !n.is_extra())?;
+    }
+    Some(node)
+}
+
+fn has(node: Node<'_>, kind: &str) -> bool {
+    node.children(&mut node.walk()).any(|c| c.kind() == kind)
+}
+
+fn enclosing_class(site: &Site<'_, '_, '_>) -> Option<u32> {
+    let owner = site.ancestors.iter().rev().find(|e| {
+        matches!(
+            e.node.kind(),
+            "class_declaration" | "class" | "abstract_class_declaration"
+        )
+    })?;
+    Some(byte(owner.node.child_by_field_name("name")?))
+}
+
+fn constructor<'t>(node: Node<'t>, site: &Site<'_, '_, '_>) -> Option<(Owner, Node<'t>)> {
+    let node = ungroup(node)?;
+    if node.kind() != "new_expression" {
+        return None;
+    }
+    let name = ungroup(node.child_by_field_name("constructor")?)?;
+    (name.kind() == "identifier").then(|| {
+        (
+            Owner {
+                byte: byte(name),
+                function: Some(
+                    site.ancestors
+                        .iter()
+                        .rev()
+                        .find(|e| function(e.node.kind()))
+                        .map_or(0, |e| byte(e.node) + 1),
+                ),
+            },
+            name,
+        )
+    })
+}
+
+fn binding(site: &Site<'_, '_, '_>, def: &Definition) -> Option<Binding> {
+    let [.., outer, parent] = site.ancestors else {
+        return None;
+    };
+    let decl = parent.node;
+    let annotation = || {
+        let ty = decl.child_by_field_name("type")?;
+        let name = ty.named_children(&mut ty.walk()).find(|n| !n.is_extra())?;
+        (name.kind() == "type_identifier").then_some(name)
+    };
+    match (def.kind, decl.kind(), outer.node.kind(), site.field) {
+        (Kind::Variable, "variable_declarator", "lexical_declaration", "name") => {
+            let (owner, name) = constructor(decl.child_by_field_name("value")?, site)?;
+            if decl.child_by_field_name("type").is_some()
+                && site.source[annotation()?.byte_range()] != site.source[name.byte_range()]
+            {
+                return None;
+            }
+            let end = site
+                .ancestors
+                .iter()
+                .rev()
+                .nth(2)
+                .filter(|e| matches!(e.node.kind(), "switch_case" | "switch_default"))
+                .map_or(def.scope.end, |e| e.node.end_byte() as u32);
+            Some(Binding {
+                owner,
+                ready: decl.end_byte() as u32..end,
+            })
+        }
+        (Kind::Parameter, "required_parameter", "formal_parameters", "pattern") => {
+            let function_node = site.ancestors.iter().rev().nth(2)?.node;
+            if !function(function_node.kind()) || decl.child_by_field_name("value").is_some() {
+                return None;
+            }
+            Some(Binding {
+                owner: Owner {
+                    byte: byte(annotation()?),
+                    function: None,
+                },
+                ready: range(function_node.child_by_field_name("body")?),
+            })
+        }
+        _ => None,
+    }
+}
+
+impl<'s> Collector<'s> {
+    pub(super) fn definition(&mut self, site: &Site<'_, '_, 's>, def: &Definition, slot: usize) {
+        if site.node.kind() == "identifier"
+            && let Some(b) = binding(site, def)
+        {
+            self.bindings.insert(byte(site.node), b);
+        }
+        let [.., class, body, member] = site.ancestors else {
+            return;
+        };
+        let interface =
+            class.node.kind() == "interface_declaration" && body.node.kind() == "interface_body";
+        if !(interface
+            || class.node.kind() == "class_declaration" && body.node.kind() == "class_body")
+            || site.node.kind() != "property_identifier"
+            || has(member.node, "static")
+        {
+            return;
+        }
+        let Some(class) = class.node.child_by_field_name("name") else {
+            return;
+        };
+        let name = &site.source[site.node.byte_range()];
+        let method = def.kind == Kind::Method
+            && (member.node.kind() == "method_definition"
+                || interface && member.node.kind() == "method_signature")
+            && name != "constructor"
+            && !has(member.node, "?")
+            && !has(member.node, "get")
+            && !has(member.node, "set");
+        // Fields, accessors, overload signatures and duplicate methods all
+        // prevent a single destination, regardless of declaration order.
+        self.members
+            .entry((byte(class), name))
+            .and_modify(|slot| *slot = None)
+            .or_insert(method.then_some(slot as u32));
+    }
+
+    pub(super) fn call(&mut self, site: &Site<'_, '_, '_>, pos: usize) {
+        let [.., call, member] = site.ancestors else {
+            return;
+        };
+        if call.node.kind() != "call_expression"
+            || member.node.kind() != "member_expression"
+            || member.field != "function"
+            || site.field != "property"
+        {
+            return;
+        }
+        let Some(object) = member.node.child_by_field_name("object").and_then(ungroup) else {
+            return;
+        };
+        let receiver = if object.kind() == "identifier" {
+            Receiver::Variable(byte(object))
+        } else if let Some((owner, _)) = constructor(object, site) {
+            Receiver::New(owner)
+        } else {
+            return;
+        };
+        self.calls.push((pos, receiver));
+    }
+
+    pub(super) fn write(&mut self, pos: usize, write: &JavascriptWrite<'_>, source: &'s str) {
+        // Many targets can share one large source in Object.assign. Stop
+        // inferring before expanding that product into unbounded storage.
+        let count = match write {
+            JavascriptWrite::Members {
+                prototype: false,
+                keys,
+            } => keys.len(),
+            _ => 1,
+        };
+        if self.uncertain
+            || self.writes.len() + self.modules.prototype_writes.len() + count > 100_000
+        {
+            self.uncertain = true;
+            return;
+        }
+        match write {
+            JavascriptWrite::Binding | JavascriptWrite::Alias => self.writes.push((pos, None)),
+            JavascriptWrite::Members {
+                prototype: false,
+                keys,
+            } => {
+                self.writes.extend(
+                    keys.iter()
+                        .map(|k| (pos, k.map(|n| &source[n.byte_range()]))),
+                );
+            }
+            JavascriptWrite::Members {
+                prototype: true, ..
+            } => self.modules.prototype_writes.push(pos),
+        }
+    }
+
+    pub(super) fn alias_this(&mut self, receiver: JsThis) {
+        if let Some(id) = receiver.class {
+            self.invalid_classes.insert(id);
+        }
+    }
+
+    pub(super) fn observe<'t>(&mut self, site: &Site<'_, 't, 's>, pending: &mut CallWrites<'t>) {
+        let node = site.node;
+        match node.kind() {
+            // These can change lexical lookup or expose and replace the
+            // prototype of another instance without writing a named member.
+            "with_statement" | "import_alias" | "internal_module" | "module" => {
+                self.uncertain = true
+            }
+            "call_expression" if field_text(node, "function", site.source) == Some("eval") => {
+                self.uncertain = true
+            }
+            "member_expression" | "subscript_expression"
+                if javascript_property(node, site.source).is_some_and(|k| {
+                    match &site.source[k.byte_range()] {
+                        "__proto__" | "getPrototypeOf" | "setPrototypeOf" => true,
+                        // A prototype reached indirectly, for example via
+                        // item.constructor, has no lexical class identity.
+                        "prototype" => node.child_by_field_name("object").is_some_and(|object| {
+                            !matches!(javascript_value(object).kind(), "identifier" | "this")
+                        }),
+                        _ => false,
+                    }
+                }) =>
+            {
+                self.uncertain = true
+            }
+            "method_signature" | "property_signature" | "index_signature"
+                if node
+                    .child_by_field_name("name")
+                    .is_none_or(|n| n.kind() != "property_identifier") =>
+            {
+                if let [.., owner, body] = site.ancestors
+                    && matches!(body.node.kind(), "class_body" | "interface_body")
+                    && let Some(name) = owner.node.child_by_field_name("name")
+                {
+                    self.invalid_classes.insert(byte(name));
+                }
+            }
+            // TypeScript's implements clause adds no base properties.
+            "class_heritage"
+                if !node
+                    .named_children(&mut node.walk())
+                    .all(|n| n.is_extra() || n.kind() == "implements_clause") =>
+            {
+                if let Some(id) = enclosing_class(site) {
+                    self.invalid_classes.insert(id);
+                }
+            }
+            "abstract_class_declaration" | "enum_declaration" => {
+                if let Some(name) = field_text(node, "name", site.source) {
+                    self.unsupported.insert(name);
+                }
+            }
+            "identifier" | "type_identifier" | "property_identifier"
+                if site.source[node.byte_range()].contains('\\') =>
+            {
+                self.uncertain = true
+            }
+            "import_specifier" => self.modules.import(site),
+            "export_statement" | "import_statement" => self.modules.is_module = true,
+            "interface_declaration" | "class_declaration" => {
+                let Some(name) = node.child_by_field_name("name") else {
+                    return;
+                };
+                self.modules.export(site, byte(name));
+                if node.kind() == "interface_declaration" {
+                    self.interfaces.insert(byte(name));
+                    if has(node, "extends_type_clause") {
+                        self.invalid_classes.insert(byte(name));
+                    }
+                }
+                if has(node, "decorator")
+                    || site.ancestors.last().is_some_and(|e| {
+                        e.node.kind() == "export_statement" && has(e.node, "decorator")
+                    })
+                {
+                    self.invalid_classes.insert(byte(name));
+                }
+            }
+            // A constructor parameter property creates an own field.
+            "required_parameter" | "optional_parameter"
+                if has(node, "accessibility_modifier")
+                    || has(node, "readonly")
+                    || has(node, "override_modifier") =>
+            {
+                if let Some(id) = enclosing_class(site) {
+                    if let Some(pattern) = node
+                        .child_by_field_name("pattern")
+                        .filter(|p| p.kind() == "identifier")
+                    {
+                        self.members
+                            .insert((id, &site.source[pattern.byte_range()]), None);
+                    } else {
+                        self.invalid_classes.insert(id);
+                    }
+                }
+            }
+            "decorator" | "return_statement" => {
+                if node.kind() == "return_statement" {
+                    let Some(method) = site
+                        .ancestors
+                        .iter()
+                        .rev()
+                        .find(|e| function(e.node.kind()))
+                    else {
+                        return;
+                    };
+                    if method.node.kind() != "method_definition"
+                        || method
+                            .node
+                            .child_by_field_name("name")
+                            .and_then(|key| javascript_key(key, site.source))
+                            .is_none_or(|name| &site.source[name.byte_range()] != "constructor")
+                        || node
+                            .named_children(&mut node.walk())
+                            .all(|n| n.is_extra() || n.kind() == "this")
+                    {
+                        return;
+                    }
+                }
+                if let Some(id) = enclosing_class(site) {
+                    self.invalid_classes.insert(id);
+                }
+            }
+            "variable_declarator" | "assignment_expression" | "augmented_assignment_expression" => {
+                let field = if node.kind() == "variable_declarator" {
+                    "value"
+                } else {
+                    "right"
+                };
+                if let Some(value) = node.child_by_field_name(field) {
+                    self.alias(value, site.source, pending);
+                }
+            }
+            // An unknown key can be "prototype" in C[key].method = fn.
+            "subscript_expression"
+                if javascript_property(node, site.source).is_none()
+                    && site.javascript_write().is_some() =>
+            {
+                if let Some(object) = node.child_by_field_name("object") {
+                    self.alias(object, site.source, pending);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // A copy can mutate the same object even through a conditional or an
+    // identity call. Use the write walker rather than tracking later uses.
+    fn alias<'t>(&mut self, value: Node<'t>, source: &str, pending: &mut CallWrites<'t>) {
+        if self.uncertain {
+            return;
+        }
+        let Ok(targets) = javascript_write_targets(value, source, &mut 256) else {
+            self.uncertain = true;
+            return;
+        };
+        for (target, _) in targets {
+            let writes = pending.entry(target.id()).or_default();
+            if !matches!(writes.last(), Some(JavascriptWrite::Alias)) {
+                writes.push(JavascriptWrite::Alias);
+            }
+        }
+    }
+
+    pub(super) fn finish(self, symbols: &mut Symbols, deadline: Instant) -> Result<(), Limit> {
+        let scopes = Scopes::collect(symbols);
+        if !scopes.is_empty() {
+            symbols.js_methods.get_or_insert_default().scopes = scopes;
+        }
+        if self.uncertain || self.members.is_empty() && self.modules.specifiers.is_empty() {
+            return Ok(());
+        }
+        let mut imports = self.modules.imports(symbols);
+        let mut writes = HashSet::new();
+        for (pos, key) in self.writes {
+            imports.remove(symbols.names[pos].name.as_ref());
+            if let Some(binding) = symbols.js_binding(&symbols.names[pos], true) {
+                let key = if key == Some("__proto__") { None } else { key };
+                writes.insert((symbols.names[binding.pos as usize].byte, key));
+            }
+        }
+        let valid = |id: u32, name: &Name| {
+            let instance = JsThis {
+                class: Some(id),
+                is_static: false,
+            };
+            !writes.contains(&(id, None))
+                && !writes.contains(&(id, Some("prototype")))
+                && !self.invalid_classes.contains(&id)
+                && (!self.interfaces.contains(&id) || self.modules.is_module)
+                && !symbols.js_dynamic_methods.contains(&instance)
+                && !symbols.js_writes.contains(&(instance, None))
+                && !symbols.js_writes.contains(&(instance, Some(name.clone())))
+        };
+        let exports = self.modules.exports(
+            symbols,
+            &self.members,
+            &self.interfaces,
+            &self.unsupported,
+            valid,
+        );
+        let mut methods = vec![];
+        for (i, (pos, receiver)) in self.calls.into_iter().enumerate() {
+            if i % 128 == 0 && Instant::now() >= deadline {
+                return Err(Limit::Timeout);
+            }
+            let n = &symbols.names[pos];
+            let key = Some(n.name.as_ref());
+            let owner = match receiver {
+                Receiver::New(owner) => owner,
+                Receiver::Variable(at) => {
+                    let Some(receiver) = symbols.js_name(at) else {
+                        continue;
+                    };
+                    if self.unsupported.contains(receiver.name.as_ref()) {
+                        continue;
+                    }
+                    let Some(def) = symbols.js_binding(receiver, false) else {
+                        continue;
+                    };
+                    let id = symbols.names[def.pos as usize].byte;
+                    let Some(binding) = self.bindings.get(&id) else {
+                        continue;
+                    };
+                    if !binding.ready.contains(&at)
+                        || writes.contains(&(id, None))
+                        || writes.contains(&(id, key))
+                    {
+                        continue;
+                    }
+                    binding.owner
+                }
+            };
+            let Some(name) = symbols.js_name(owner.byte) else {
+                continue;
+            };
+            if self.unsupported.contains(name.name.as_ref()) {
+                continue;
+            }
+            if let Some(&(slot, type_only)) = imports.get(name.name.as_ref()) {
+                let constructor = owner.function.is_some();
+                if !(symbols.has_js_binding(name) || type_only && constructor) {
+                    methods.push((n.byte, Target::Import { slot, constructor }));
+                }
+                continue;
+            }
+            let Some(def) = symbols.js_binding(name, false) else {
+                continue;
+            };
+            let class = symbols.names[def.pos as usize].byte;
+            if owner.function.is_some_and(|start| {
+                self.interfaces.contains(&class) || class > owner.byte && def.scope.start >= start
+            }) {
+                continue;
+            }
+            if let Some(&Some(slot)) = self.members.get(&(class, &n.name))
+                && valid(class, &n.name)
+            {
+                methods.push((n.byte, Target::Local(slot)));
+            }
+        }
+        if !methods.is_empty() || !exports.is_empty() {
+            let facts = symbols.js_methods.get_or_insert_default();
+            facts.calls = methods.into();
+            facts.exports = exports;
+        }
+        Ok(())
+    }
+}

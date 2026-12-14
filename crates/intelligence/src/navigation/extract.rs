@@ -1,6 +1,7 @@
 mod bindings;
 mod conditions;
 mod documentation;
+pub(super) mod methods;
 use super::*;
 use crate::{
     Limit,
@@ -330,6 +331,7 @@ impl Grammar {
             uncertain_names: HashSet::new(),
             written_members: HashSet::new(),
             js_this: HashMap::new(),
+            js_methods: None,
             js_derived: HashSet::new(),
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
@@ -344,6 +346,7 @@ impl Grammar {
         let mut cursor = tree.walk();
         let mut stack = Vec::new();
         let js = resolve::family(self) == Grammar::Typescript;
+        let mut methods = methods::Collector::default();
         let mut write_keys = HashSet::new();
         let mut call_writes = HashMap::new();
         let mut writes = Vec::new();
@@ -395,6 +398,7 @@ impl Grammar {
                 typedefs: &conditions.typedefs,
             };
             if js {
+                methods.observe(&site, &mut call_writes);
                 if kind == "class_heritage"
                     && let Some(class) = stack.last()
                     && let Some(name) = class.node.child_by_field_name("name")
@@ -433,6 +437,9 @@ impl Grammar {
                     && let Some(receiver) = site.javascript_this()
                 {
                     for write in site.javascript_writes(&mut call_writes) {
+                        if matches!(write, JavascriptWrite::Alias) {
+                            methods.alias_this(receiver);
+                        }
                         if let JavascriptWrite::Members { prototype, keys } = write
                             && (!prototype || receiver.is_static)
                         {
@@ -501,15 +508,17 @@ impl Grammar {
                         &mut loop_writes,
                         &mut namespaces,
                     );
-                    if js
-                        && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
-                        && js_receivers.contains(token)
+                    if js && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
                     {
+                        let tracked = js_receivers.contains(token);
                         for write in site.javascript_writes(&mut call_writes) {
-                            if let JavascriptWrite::Members { keys, .. } = &write {
-                                mark_write_keys(&mut write_keys, keys);
+                            methods.write(out.names.len(), &write, source);
+                            if tracked && !matches!(write, JavascriptWrite::Alias) {
+                                if let JavascriptWrite::Members { keys, .. } = &write {
+                                    mark_write_keys(&mut write_keys, keys);
+                                }
+                                writes.push((out.names.len(), write));
                             }
-                            writes.push((out.names.len(), write));
                         }
                     }
                     if js
@@ -534,7 +543,11 @@ impl Grammar {
                             def.uncertain_from = n.byte;
                         }
                         def.pos = out.names.len() as u32;
-                        out.definitions.entry(n.name.clone()).or_default().push(def);
+                        let defs = out.definitions.entry(n.name.clone()).or_default();
+                        if js {
+                            methods.definition(&site, &def, defs.len());
+                        }
+                        defs.push(def);
                         n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
@@ -542,6 +555,9 @@ impl Grammar {
                         && site.implicit_accessor(&n.name, token)
                     {
                         out.csharp.implicit_accessors.push(n.byte);
+                    }
+                    if js && n.role == Role::Call && n.receiver.is_some() {
+                        methods.call(&site, out.names.len());
                     }
                     out.names.push(n);
                 }
@@ -569,6 +585,9 @@ impl Grammar {
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
+                    if js && !tree.root_node().has_error() {
+                        methods.finish(&mut out, deadline)?;
+                    }
                     return Ok(out);
                 }
                 stack.pop();
@@ -748,6 +767,9 @@ fn javascript_scope<'t>(
 #[derive(Clone)]
 enum JavascriptWrite<'t> {
     Binding,
+    // Only the instance-method collector treats escaping to an alias as
+    // a possible write. Forward it through calls returning their target.
+    Alias,
     Members {
         prototype: bool,
         keys: Arc<[Option<Node<'t>>]>,
@@ -1462,6 +1484,10 @@ fn javascript_call_writes<'t>(
             return Err(Limit::Captures);
         }
         if !choices.advance() {
+            // An opaque call has no known target to forward to.
+            if returned.is_none() {
+                writes.remove(&site.node.id());
+            }
             return Ok(());
         }
     }
@@ -1543,6 +1569,7 @@ fn javascript_record_call<'t>(
                 };
             if prototype {
                 pending.retain_mut(|write| match write {
+                    JavascriptWrite::Alias => true,
                     JavascriptWrite::Members { prototype, .. } if !*prototype => {
                         *prototype = true;
                         true

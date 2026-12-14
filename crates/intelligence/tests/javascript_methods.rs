@@ -1,0 +1,746 @@
+//! A method card needs a receiver binding and a declaration on that exact owner.
+use rvw_intelligence::{
+    Grammar,
+    navigation::{Answer, Badge, Index, Kind},
+};
+use std::time::{Duration, Instant};
+
+const PATHS: [&str; 4] = ["main.js", "main.jsx", "main.ts", "main.tsx"];
+
+fn add(index: &mut Index, path: &str, source: &str) {
+    let symbols = Grammar::detect(path, "")
+        .unwrap()
+        .symbols(source, Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    index.insert(path.into(), symbols.into(), false);
+}
+
+// Check both the answer sent with the file and the full single-position lookup.
+fn check(path: &str, marked: &str, lines: &[u32]) {
+    let mut index = Index::default();
+    add(&mut index, path, &marked.replace('§', ""));
+    add(&mut index, "other.js", "class Printer { printLabel() {} }");
+    let mut expected = lines.iter();
+    for (i, row) in marked.lines().enumerate() {
+        let mut column = 1;
+        for ch in row.chars() {
+            if ch != '§' {
+                column += 1;
+                continue;
+            }
+            let line = i as u32 + 1;
+            let dest = *expected.next().unwrap();
+            let link = index
+                .links(path)
+                .find(|l| l.span.line == line && l.span.columns[0] == column)
+                .unwrap();
+            let full = index.lookup(path, line, column);
+            if dest == 0 {
+                assert!(
+                    matches!(link.answer, Answer::NameOnly),
+                    "{path} {marked} {row}: {:?}",
+                    link.answer
+                );
+                assert!(
+                    matches!(&full, Answer::Matches {badge: Badge::BestMatches, targets, ..} if !targets.is_empty()),
+                    "{path} {marked} {row}: {full:?}"
+                );
+            } else {
+                for answer in [link.answer, full] {
+                    assert!(
+                        matches!(&answer, Answer::Jump {badge: Badge::Scoped, target}
+                        if target.path == path && target.span.line == dest && target.kind == Some(Kind::Method)
+                            && target.signature == Some(marked.lines().nth(dest as usize - 1).unwrap().trim())),
+                        "{path} {marked} {row}: {answer:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(expected.len(), 0);
+}
+
+#[test]
+fn lexical_and_inline_constructors_preload_the_declared_instance_method() {
+    for path in PATHS {
+        check(
+            path,
+            "class Printer {
+    static printLabel() {}
+    printLabel() {}
+}
+class WindowPane { printLabel() {} }
+const printer = new Printer();
+printer.§printLabel();
+new Printer().§printLabel();
+(new Printer()).§printLabel();
+let pane = new WindowPane();
+pane.§printLabel();
+function run(Printer) { printer.§printLabel(); new Printer().§printLabel(); }
+function shadow(printer) { printer.§printLabel(); }",
+            &[3, 3, 3, 5, 3, 0, 0],
+        );
+    }
+}
+
+#[test]
+fn simple_parameter_and_matching_annotation_support_forward_class_declarations() {
+    for path in ["main.ts", "main.tsx"] {
+        check(
+            path,
+            "function scan(searcher: Searcher, text: string) {
+    searcher.§reset(0);
+    while (searcher.§next(text)) {}
+    const local: Searcher = new Searcher();
+    local.§reset(0);
+    const read = () => local.§next(text);
+}
+class Searcher {
+    reset(offset: number) {}
+    next(text: string) {}
+}
+class Other { next() {} }",
+            &[9, 10, 9, 10],
+        );
+    }
+}
+
+#[test]
+fn documentation_survives_a_partial_snapshot_and_where_used_stays_syntactic() {
+    for path in PATHS {
+        let mut index = Index::default();
+        add(
+            &mut index,
+            path,
+            "class Printer {
+    /** Prints a label. */
+    printLabel() {}
+}
+const item = new Printer();
+item.printLabel();
+unknown.printLabel();",
+        );
+        index.incomplete = true;
+        let link = index
+            .links(path)
+            .find(|l| l.span.line == 6 && l.span.columns[0] == 6)
+            .unwrap();
+        assert!(
+            matches!(&link.answer, Answer::Jump { badge: Badge::Scoped, target }
+            if target.documentation == Some("Prints a label.") && target.container == Some("Printer")
+                && target.signature == Some("printLabel() {}")),
+            "{path}: {:?}",
+            link.answer
+        );
+        assert!(
+            matches!(index.lookup(path, 7, 9), Answer::Matches { badge: Badge::BestMatches, targets, .. } if targets.len() == 1)
+        );
+        assert!(
+            matches!(index.references(path, 6, 6, 0), Answer::Matches {badge: Badge::Syntactic, targets, ..} if targets.iter().map(|t| t.span.line).eq([6, 7]))
+        );
+    }
+}
+
+#[test]
+fn receiver_and_constructor_shadowing_follow_their_own_lexical_sites() {
+    for path in PATHS {
+        check(path,
+            "class Printer {
+    printLabel() {}
+}
+const item = new Printer();
+function nested(Printer) {
+    item.§printLabel();
+    const other = new Printer();
+    other.§printLabel();
+}
+{
+    class Printer {
+        printLabel() {}
+    }
+    const local = new Printer();
+    local.§printLabel();
+    item.§printLabel();
+}
+function run(item) { item.§printLabel(); }
+function destructure({item}) { item.§printLabel(); }
+function catching() { try {} catch (item) { item.§printLabel(); } }
+function late() { item.§printLabel(); const item = new Printer(); }
+function before() { const local = new Printer(); class Printer { printLabel() {} } local.§printLabel(); }
+item.§printLabel();",
+            &[2,0,12,2,0,0,0,0,0,2]);
+    }
+}
+
+#[test]
+fn instance_writes_are_specific_to_the_binding_and_property() {
+    for path in PATHS {
+        check(
+            path,
+            "class Printer {
+    printLabel() {}
+    open() {}
+}
+const first = new Printer(), second = new Printer();
+first.open = () => true;
+first.§open();
+first.§printLabel();
+second.§open();
+function patch(first) { first.printLabel = other; }
+function shadow() { const second = new Printer(); second.open = other; second.§open(); }
+second.§open();",
+            &[0, 2, 3, 0, 3],
+        );
+        for write in [
+            "item = other;",
+            "[item] = others;",
+            "for (item of items) {}",
+            "({item} = others);",
+            "item.printLabel = other;",
+            "item.printLabel++;",
+            "delete item.printLabel;",
+            "item[key] = other;",
+            "item['printLabel'] = other;",
+            "({label: item.printLabel} = other);",
+            "Object.assign(item, { printLabel: other });",
+            "Object.defineProperty(item, 'printLabel', descriptor);",
+            "Reflect.set(item, key, other);",
+            "Reflect.set(other, 'printLabel', f, item);",
+            "Object.defineProperties(item, descriptors);",
+            "Object.assign.call(null, item, patch);",
+            "const alias = item; alias.printLabel = other;",
+            "const alias = Object.assign(item, {}); alias.printLabel = other;",
+            "const alias = Object.seal(Object(item)); alias.printLabel = other;",
+            "const alias = new Object(item); alias.printLabel = other;",
+            "Object.setPrototypeOf(item, other);",
+            "item.__proto__ = other;",
+            "Reflect.setPrototypeOf(item, other);",
+            "Object.getPrototypeOf(item).printLabel = other;",
+            "item.constructor.prototype.printLabel = other;",
+        ] {
+            let source = format!(
+                "class Printer {{ printLabel() {{}} }}\nfunction change() {{ {write} }}\nlet item = new Printer();\nitem.§printLabel();"
+            );
+            check(path, &source, &[0]);
+        }
+    }
+}
+
+#[test]
+fn class_and_prototype_replacements_cannot_prove_a_method() {
+    for path in PATHS {
+        for patch in [
+            "Printer = Other;",
+            "function change() { Printer = Other; }",
+            "[Printer] = classes;",
+            "Printer.prototype.printLabel = other;",
+            "Printer.prototype[k] = other;",
+            "Object.assign(Printer.prototype, patch);",
+            "delete Printer.prototype.printLabel;",
+            "const alias = Printer; alias.prototype.printLabel = other;",
+            "const p = Printer.prototype; p.printLabel = other;",
+            "const p = Object.assign(Printer.prototype, {}); p.printLabel = other;",
+            "const key = 'prototype'; Printer[key].printLabel = other;",
+        ] {
+            let source = format!(
+                "class Printer {{ printLabel() {{}} }}\n{patch}\nconst item = new Printer();\nitem.§printLabel();\nnew Printer().§printLabel();"
+            );
+            check(path, &source, &[0, 0]);
+        }
+        check(
+            path,
+            "class Printer {
+    static printLabel() {}
+    printLabel() {}
+}
+Printer.printLabel = other;
+Printer.prototype.unrelated = other;
+new Printer().§printLabel();",
+            &[3],
+        );
+    }
+}
+
+#[test]
+fn a_single_method_spelling_does_not_establish_an_instance() {
+    for path in PATHS {
+        for member in [
+            "static printLabel() {}",
+            "get printLabel() { return fn; }",
+            "printLabel() {} printLabel() {}",
+            "printLabel() {} [key]() {}",
+            "printLabel() {} ['printLabel']() {}",
+            "printLabel() {} [key] = fn;",
+            "printLabel() {} printLabel = fn;",
+            "printLabel() {} constructor() { this.printLabel = fn; }",
+            "printLabel() {} constructor() { Object.assign(this, overrides); }",
+            "printLabel() {} constructor() { if (maybe) return other; }",
+            "printLabel() {} constructor() { const alias = this; alias.printLabel = fn; }",
+            "printLabel() {} constructor() { const alias = Object(this); alias.printLabel = fn; }",
+        ] {
+            let source = format!(
+                "class Printer {{ {member} }}\nconst item = new Printer();\nitem.§printLabel();\nnew Printer().§printLabel();"
+            );
+            check(path, &source, &[0, 0]);
+        }
+        check(
+            path,
+            "class Printer {
+    printLabel() {}
+}
+class Child extends Printer {}
+class Derived extends Base { printLabel() {} }
+new Child().§printLabel();
+new Derived().§printLabel();
+const factory = () => new Printer();
+factory().§printLabel();
+const ambiguous = flag ? new Printer() : new Other();
+ambiguous.§printLabel();
+const Alias = class Printer { printLabel() {} };
+new Alias().§printLabel();
+new unknown.Printer().§printLabel();
+function external(item) { item.§printLabel(); }
+const box = { value: new Printer() };
+box.value.§printLabel();
+var legacy = new Printer();
+legacy.§printLabel();
+const item = new Printer();
+item.§printLabel;",
+            &[0; 10],
+        );
+    }
+}
+
+#[test]
+fn typescript_uncertain_annotations_and_overloads_remain_lists() {
+    for path in ["main.ts", "main.tsx"] {
+        check(path, "import { Sender } from 'elsewhere';
+class Printer {
+    printLabel() {}
+}
+class Other { printLabel() {} }
+class Multi {
+    printLabel(n: number): string;
+    printLabel(n: string): string;
+    printLabel(n: any) { return String(n); }
+}
+type Alias = Printer;
+function apply(a: Printer | Other, b: Printer & Other, c: Alias, d: ns.Printer, e: any, f: Sender, g: Multi) {
+    a.§printLabel(); b.§printLabel(); c.§printLabel(); d.§printLabel();
+    e.§printLabel(); f.§printLabel(); g.§printLabel(3);
+}
+function generic<Printer>(x: Printer) { x.§printLabel(); }
+function change(p: Printer) { p = other; p.§printLabel(); }
+function replace(p: Printer) { p.printLabel = other; p.§printLabel(); }
+const mixed: Other = new Printer();
+mixed.§printLabel();
+const cast = getObject() as Printer;
+cast.§printLabel();
+const p = new Printer();
+(p as Other).§printLabel();", &[0;13]);
+    }
+}
+
+#[test]
+fn typed_parameters_can_identify_an_interface_declaration_in_a_module() {
+    for path in ["main.ts", "main.tsx"] {
+        check(
+            path,
+            "export interface Transport {
+    transmit(): void;
+}
+class MockTransport { transmit() {} }
+function run(wire: Transport) { wire.§transmit(); }
+new Transport().§transmit();",
+            &[2, 0],
+        );
+        check(
+            path,
+            "export interface Transport { transmit(): void; }
+export interface Transport { transmit(x: number): void; }
+function run(wire: Transport) { wire.§transmit(); }",
+            &[0],
+        );
+    }
+}
+
+#[test]
+fn a_named_import_needs_a_unique_module_and_a_direct_export_on_this_side() {
+    for path in PATHS {
+        let mut index = Index::default();
+        let source = "import { Sender as Mail } from './remote';
+const sender = new Mail();
+sender.sendLabel();
+new Mail().sendLabel();
+function shadow(Mail) { new Mail().sendLabel(); }";
+        add(&mut index, path, source);
+        add(
+            &mut index,
+            "other.js",
+            "export class Sender { sendLabel() {} }",
+        );
+        let listed = |index: &Index| {
+            assert!(matches!(
+                index.lookup(path, 3, 8),
+                Answer::Matches {
+                    badge: Badge::BestMatches,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                index
+                    .links(path)
+                    .find(|l| l.span.line == 3 && l.span.columns[0] == 8)
+                    .unwrap()
+                    .answer,
+                Answer::NameOnly
+            ));
+        };
+        listed(&index);
+        add(
+            &mut index,
+            "remote.js",
+            "export class Sender {
+    /** Sends a label. */
+    sendLabel() {}
+}",
+        );
+        for (line, col) in [(3, 8), (4, 12)] {
+            let link = index
+                .links(path)
+                .find(|l| l.span.line == line && l.span.columns[0] == col)
+                .unwrap();
+            for answer in [link.answer, index.lookup(path, line, col)] {
+                assert!(
+                    matches!(&answer, Answer::Jump {badge: Badge::Resolved,target}
+                    if target.path == "remote.js" && target.span.line == 3 && target.documentation == Some("Sends a label.")),
+                    "{path} {answer:?}"
+                );
+            }
+        }
+        assert!(matches!(index.lookup(path, 5, 36), Answer::Matches { .. }));
+        index.incomplete = true;
+        listed(&index);
+        index.incomplete = false;
+        add(
+            &mut index,
+            "remote.ts",
+            "export class Sender { sendLabel() {} }",
+        );
+        listed(&index);
+    }
+}
+
+#[test]
+fn imported_types_follow_the_callers_path_and_snapshot_even_when_the_blob_is_shared() {
+    let caller = "import type { Transport } from './remote';
+class MockTransport { transmit() {} }
+function send(wire: Transport) { wire.transmit(); }
+new Transport().transmit();";
+    let symbols: std::sync::Arc<_> = Grammar::Typescript
+        .symbols(caller, Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .into();
+    for (owner, expected) in [
+        ("interface", "transmit(): void;"),
+        ("class", "transmit() {}"),
+    ] {
+        let mut index = Index::default();
+        for folder in ["a", "b"] {
+            index.insert(format!("{folder}/main.ts"), symbols.clone(), false);
+            let declared = format!(
+                "export {owner} Transport {{\n    /** Send {folder}. */\n    {expected}\n}}"
+            );
+            add(&mut index, &format!("{folder}/remote.ts"), &declared);
+        }
+        for folder in ["b", "a"] {
+            let path = format!("{folder}/main.ts");
+            let target = format!("{folder}/remote.ts");
+            let doc = format!("Send {folder}.");
+            let get = |line| {
+                index
+                    .links(&path)
+                    .find(|l| {
+                        l.span.line == line
+                            && &caller.lines().nth(line as usize - 1).unwrap()
+                                [l.span.columns[0] as usize - 1..l.span.columns[1] as usize]
+                                == "transmit"
+                    })
+                    .unwrap()
+            };
+            let link = get(3);
+            for answer in [index.lookup(&path, 3, link.span.columns[0]), link.answer] {
+                assert!(
+                    matches!(&answer, Answer::Jump {badge: Badge::Resolved,target: hit}
+                    if hit.path == target && hit.signature == Some(expected) && hit.documentation == Some(doc.as_str())),
+                    "{path}: {answer:?}"
+                );
+            }
+            assert!(matches!(get(4).answer, Answer::NameOnly));
+        }
+    }
+}
+
+#[test]
+fn imported_class_replacements_re_exports_and_unresolved_modules_cannot_supply_a_card() {
+    for (import, patch, remote) in [
+        (
+            "{ Sender }",
+            "Sender.prototype.send = other;",
+            "export class Sender { send() {} }",
+        ),
+        (
+            "{ Sender }",
+            "Object.assign(Sender.prototype, patch);",
+            "export class Sender { send() {} }",
+        ),
+        (
+            "{ Sender }",
+            "const alias = Sender; alias.prototype.send = other;",
+            "export class Sender { send() {} }",
+        ),
+        (
+            "{ Sender }",
+            "wire.send = other;",
+            "export class Sender { send() {} }",
+        ),
+        (
+            "{ Sender }",
+            "",
+            "export class Sender { send() {} } Sender.prototype.send = other;",
+        ),
+        (
+            "{ Sender }",
+            "",
+            "export default class Sender { send() {} }",
+        ),
+        (
+            "{ Sender }",
+            "",
+            "class Sender { send() {} } export { Sender } from './lib';",
+        ),
+        (
+            "{ Sender }",
+            "",
+            "export class Sender extends Other { send() {} }",
+        ),
+        ("{ Sender }", "", "export class Sender { static send() {} }"),
+        (
+            "{ Sender }",
+            "",
+            "export class Sender {send(n: number): string; send(n: any) { return n; }}",
+        ),
+        (
+            "{ Sender }",
+            "",
+            "export interface Sender { send(): void; }",
+        ),
+        ("{ type Sender }", "", "export class Sender { send() {} }"),
+        ("Sender", "", "export class Sender { send() {} }"),
+    ] {
+        let mut index = Index::default();
+        let source = format!(
+            "import {import} from './remote';\nconst wire = new Sender();\n{patch}\nwire.send();"
+        );
+        add(&mut index, "main.ts", &source);
+        add(&mut index, "remote.ts", remote);
+        add(&mut index, "lib.ts", "export class Sender { send() {} }");
+        let link = index
+            .links("main.ts")
+            .find(|l| l.span.line == 4 && l.span.columns[0] == 6)
+            .unwrap();
+        assert!(
+            matches!(link.answer, Answer::NameOnly),
+            "{source} {remote}: {:?}",
+            link.answer
+        );
+        assert!(matches!(
+            index.lookup("main.ts", 4, 6),
+            Answer::Matches {
+                badge: Badge::BestMatches,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn aliases_and_replaced_prototypes_rule_out_the_original_method() {
+    for path in PATHS {
+        for replacement in [
+            "const copy = cond ? item : other; copy.printLabel = other;",
+            "const copy = item || other; copy.printLabel = other;",
+            "const target = cond ? Printer.prototype : other; target.printLabel = other;",
+            "Printer.prototype = other;",
+            "Object.assign(Printer, {prototype: other});",
+            "Object.defineProperty(Printer, 'prototype', descriptor);",
+            "Object.assign(item, {['__proto__']: other});",
+        ] {
+            let source = format!(
+                "class Printer {{ printLabel() {{}} }}\nconst item = new Printer();\n{replacement}\nitem.§printLabel();"
+            );
+            check(path, &source, &[0]);
+        }
+    }
+}
+
+#[test]
+fn typescript_signatures_must_declare_a_single_concrete_name() {
+    for member in [
+        "interface Printer { printLabel?(): void; }",
+        "interface Printer { printLabel(): void; [key](): void; }",
+        "interface Printer { printLabel(): void; ['printLabel'](): void; }",
+        "interface Printer extends Base { printLabel(): void; }",
+        "interface Printer { printLabel(): void; printLabel(n: number): void; }",
+        "class Printer { ['printLabel'](x: number): void; printLabel() {} }",
+        "class Printer { constructor(private printLabel: any) {} printLabel() {} }",
+    ] {
+        let source =
+            format!("export {member}\nfunction run(item: Printer) {{ item.§printLabel(); }}");
+        check("main.ts", &source, &[0]);
+    }
+}
+
+#[test]
+fn repeated_parameter_names_keep_their_own_scope_and_target() {
+    let mut src =
+        String::from("class Early { go() {} }\nclass Late { go() {} }\nconst x = new Early();\n");
+    for i in 0..1000 {
+        src.push_str(&format!(
+            "function f{i}(x: Late) {{ x.go(); {{ const x = new Early(); x.go(); }} x.go(); }}\n"
+        ));
+    }
+    src.push_str("x.go();\n");
+    let mut index = Index::default();
+    add(&mut index, "main.ts", &src);
+    let mut calls = Vec::new();
+    for link in index.links("main.ts").filter(|l| l.span.line > 3) {
+        if let Answer::Jump { target, .. } = link.answer {
+            if target.kind == Some(Kind::Method) {
+                calls.push(target.span.line);
+            } else if target.kind == Some(Kind::Parameter) {
+                assert_eq!(target.span.line, link.span.line);
+            }
+        }
+    }
+    assert_eq!(calls.len(), 3001);
+    assert!(
+        calls[..3000]
+            .chunks_exact(3)
+            .all(|group| group == [2, 1, 2])
+    );
+    assert_eq!(calls[3000], 1);
+}
+
+#[test]
+fn ambiguous_module_paths_and_duplicate_import_aliases_fall_back() {
+    for (clause, module, other, patch) in [
+        ("Sender", "./remote", "remote/index.js", ""),
+        ("Sender", "./remote.js", "remote.ts", ""),
+        ("Sender", "./remote/", "unrelated.ts", ""),
+        (
+            "Sender, Sender as Alternate",
+            "./remote",
+            "unrelated.ts",
+            "Alternate.prototype.send = other;",
+        ),
+    ] {
+        let mut index = Index::default();
+        let source =
+            format!("import {{ {clause} }} from '{module}';\n{patch}\nnew Sender().send();");
+        add(&mut index, "main.ts", &source);
+        add(&mut index, "remote.js", "export class Sender { send() {} }");
+        add(&mut index, other, "export class Sender { send() {} }");
+        let link = index
+            .links("main.ts")
+            .find(|l| l.span.line == 3 && l.span.columns[0] == 14)
+            .unwrap();
+        assert!(
+            matches!(link.answer, Answer::NameOnly),
+            "{source} {other}: {:?}",
+            link.answer
+        );
+    }
+}
+
+#[test]
+fn ordinary_typescript_instance_fields_do_not_hide_other_methods() {
+    for path in ["main.ts", "main.tsx"] {
+        check(
+            path,
+            "interface Printable { printLabel(): void; }
+class Printer implements Printable {
+    constructor(private readonly width: number) {}
+    printLabel() {}
+}
+const p = new Printer(80);
+p.§printLabel();
+function send(p: Printer) { p.§printLabel(); }",
+            &[4, 4],
+        );
+    }
+}
+
+#[test]
+fn jsx_and_tsx_bindings_are_preserved_inside_markup() {
+    for path in ["main.jsx", "main.tsx"] {
+        check(
+            path,
+            "class Printer {
+    printLabel() { return 'proof'; }
+}
+const printer = new Printer();
+const view = <div>{printer.§printLabel()}{new Printer().§printLabel()}</div>;
+const render = (printer) => <div>{printer.§printLabel()}</div>;",
+            &[2, 2, 0],
+        );
+    }
+}
+
+// The only project declaration of toLowerCase can be a library interface
+// unrelated to the string receiver, as in VS Code's textModelSearch.ts.
+#[test]
+fn string_conversion_keeps_its_singleton_list_and_builtin_names_still_work() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "lazy.js.d.ts",
+        "interface StringLikeSequence { toLowerCase(): string; }",
+    );
+    add(
+        &mut index,
+        "search.ts",
+        "class Searcher { next() {} }
+function scan(text: string, searcher: Searcher) {
+    searcher.next();
+    text.toLowerCase();
+    Math.max(1, 2);
+}",
+    );
+    let answer = |line, col| {
+        index
+            .links("search.ts")
+            .find(|l| l.span.line == line && l.span.columns[0] == col)
+            .unwrap()
+            .answer
+    };
+    assert!(matches!(
+        answer(3, 14),
+        Answer::Jump {
+            badge: Badge::Scoped,
+            ..
+        }
+    ));
+    assert!(matches!(answer(4, 10), Answer::NameOnly));
+    assert!(
+        matches!(index.lookup("search.ts",4,10),Answer::Matches{badge:Badge::BestMatches,targets,..}
+        if targets.len()==1 && targets[0].path=="lazy.js.d.ts")
+    );
+    assert!(matches!(
+        answer(5, 5),
+        Answer::Outside {
+            reference: Some("js.Math"),
+            ..
+        }
+    ));
+}

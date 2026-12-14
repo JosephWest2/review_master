@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { methodCards, printer } from "./methods.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -44,6 +45,7 @@ export function codeFixture(root, env, rvw) {
     ].join("\n"),
   );
   for (const n of [1, 2]) {
+    file("printer.ts", printer(n));
     file(
       "sales.py",
       [
@@ -443,6 +445,7 @@ export async function followNames(page) {
   } finally {
     page.off("request", listen);
   }
+  await methodCards(page, point, true);
 }
 
 // Keep the same file open while changing the snapshots behind it.
@@ -510,6 +513,7 @@ export async function followExploration(page, { repo, review }) {
     timeout: 10000,
   });
   await peek("head", 3);
+  await methodCards(page, point, false);
 }
 
 // Point at the new position before the browser delivers the scroll event.

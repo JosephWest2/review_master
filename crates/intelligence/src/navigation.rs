@@ -174,6 +174,7 @@ pub struct Symbols {
     // Binding position and property name, independent of statement order.
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
+    js_methods: Option<Box<extract::methods::Facts>>,
     js_derived: HashSet<u32>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
@@ -212,6 +213,10 @@ impl Symbols {
             + self.uncertain_names.capacity() * 32
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
+            + self
+                .js_methods
+                .as_deref()
+                .map_or(0, extract::methods::Facts::estimated_bytes)
             + self.js_derived.capacity() * 8
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
