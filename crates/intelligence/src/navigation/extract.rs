@@ -328,10 +328,8 @@ impl Grammar {
             containers: vec![],
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
-            rust_external_modules: false,
             rust_module_paths: false,
-            rust_no_std: false,
-            rust_roots: [None; RUST_LIBRARIES.len()],
+            rust_exports: RustScope::default(),
             uncertain_names: HashSet::new(),
             // A caller can supply the imports for an included method call.
             rust_methods: (self == Grammar::Rust
@@ -348,12 +346,10 @@ impl Grammar {
             return Ok(out);
         }
         let js_receivers = out.read_imports(source, tree, deadline)?;
-        if out.uncertain_bindings
-            && let Some(methods) = &mut out.rust_methods
-        {
+        if self == Grammar::Rust && out.uncertain_bindings {
             // A parse error or truncated import list can hide any binding.
             // Actual globs below have a known scope at each include! site.
-            methods.type_imports.push((0..u32::MAX, "*"));
+            out.rust_exports.prelude_overridden = true;
         }
         // A cursor retains the ancestry and field edges in one pass. In
         // particular, don't search from the root for each identifier's parent.
@@ -384,14 +380,20 @@ impl Grammar {
             }
             let field = cursor.field_name().unwrap_or("");
             if self == Grammar::Rust {
-                if kind == "mod_item" && node.child_by_field_name("body").is_none() {
-                    out.rust_external_modules = true;
+                if kind == "mod_item" {
+                    if let Some(body) = node.child_by_field_name("body") {
+                        if let Some(methods) = &mut out.rust_methods {
+                            methods.inline_modules.push(range(body));
+                        }
+                    } else {
+                        out.rust_exports.modules = true;
+                    }
                 }
                 if kind == "macro_invocation"
                     && let Some(methods) = &mut out.rust_methods
                     && let Some(path) = rust::included_file(node, source)
                 {
-                    methods.includes.push((node.start_byte() as u32, path));
+                    methods.includes.push((rust::scope(&stack), path));
                 }
                 rust::record_root(&mut out, node, &stack, source);
             }
@@ -2145,6 +2147,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
                 (Rust, "attribute", _) if matches!(&*n.name, "path" | "r#path") => {
                     symbols.rust_module_paths = true;
+                    if let Some(path) = rust::module_path(self.node, self.ancestors, self.source) {
+                        symbols
+                            .rust_methods
+                            .get_or_insert_with(Box::default)
+                            .module_paths
+                            .push(path);
+                    }
                     break;
                 }
                 (Rust, "attribute", _)
@@ -2155,7 +2164,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     // A crate root can select the core prelude for its
                     // children. In cfg_attr the first argument is the
                     // condition, only a later one can set no_std.
-                    symbols.rust_no_std |= self.node == name
+                    symbols.rust_exports.no_std |= self.node == name
                         || matches!(&self.source[name.byte_range()], "cfg_attr" | "r#cfg_attr")
                             && std::iter::successors(self.node.prev_sibling(), |s| {
                                 s.prev_sibling()

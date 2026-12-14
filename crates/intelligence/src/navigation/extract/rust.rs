@@ -3,16 +3,46 @@
 use super::*;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
+pub(super) fn scope(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
+    stack
+        .iter()
+        .rev()
+        .find(|e| matches!(e.node.kind(), "block" | "declaration_list"))
+        .map_or(0..u32::MAX, |e| range(e.node))
+}
+
 // Read the bound name, not every path component. Only root declarations
 // can redirect a child's import, but a literal include! can use a local name.
 pub(super) fn record_root(out: &mut Symbols, node: Node<'_>, stack: &[Edge<'_>], source: &str) {
     use RustOverride::*;
+    if matches!(node.kind(), "function_item" | "function_signature_item")
+        && let [outer @ .., owner, _] = stack
+        && owner.node.kind() == "trait_item"
+        && matches!(
+            field_text(node, "name", source),
+            Some("chars" | "r#chars" | "count" | "r#count")
+        )
+    {
+        // Declaring the trait in an included fragment also puts it in scope.
+        if outer.len() == 1 {
+            out.rust_exports.extension = true;
+        } else if let Some(methods) = &mut out.rust_methods {
+            methods.trait_imports.push(RustTraitImport {
+                scope: scope(outer),
+                library_root: None,
+            });
+        }
+        return;
+    }
     let (name, kind, at_root) = match stack {
-        [_] => match node.kind() {
-            "extern_crate_declaration" => (field_text(node, "alias", source), AllEditions, true),
-            "mod_item" => (field_text(node, "name", source), Rust2015, true),
-            _ => return,
-        },
+        _ if node.kind() == "extern_crate_declaration" => (
+            field_text(node, "alias", source),
+            AllEditions,
+            stack.len() == 1,
+        ),
+        _ if node.kind() == "mod_item" => {
+            (field_text(node, "name", source), Rust2015, stack.len() == 1)
+        }
         [_, .., parent] if matches!(parent.node.kind(), "use_declaration" | "use_list") => {
             let at_root = stack[1].node.kind() == "use_declaration";
             let name = match node.kind() {
@@ -28,7 +58,7 @@ pub(super) fn record_root(out: &mut Symbols, node: Node<'_>, stack: &[Edge<'_>],
                     .map(|p| field_text(p, "name", source).unwrap_or(&source[p.byte_range()])),
                 "use_wildcard" => {
                     if at_root {
-                        for root in &mut out.rust_roots {
+                        for root in &mut out.rust_exports.roots {
                             root.get_or_insert(Rust2015);
                         }
                     }
@@ -42,17 +72,19 @@ pub(super) fn record_root(out: &mut Symbols, node: Node<'_>, stack: &[Edge<'_>],
     };
     let Some(name) = name else { return };
     let name = name.strip_prefix("r#").unwrap_or(name);
-    if let Some(methods) = &mut out.rust_methods
-        && let Some(ty) = ["str", "String", "*"].into_iter().find(|&ty| name == ty)
-        && let Some(scope) = stack
-            .iter()
-            .rev()
-            .find(|e| matches!(e.node.kind(), "source_file" | "block" | "declaration_list"))
-    {
-        methods.type_imports.push((range(scope.node), ty));
-    }
     if at_root && let Some(i) = RUST_LIBRARIES.iter().position(|&root| root == name) {
-        out.rust_roots[i] = out.rust_roots[i].max(Some(kind));
+        let root = &mut out.rust_exports.roots[i];
+        *root = (*root).max(Some(kind));
+    } else if let Some(ty) = ["str", "String", "*"]
+        .into_iter()
+        .chain(RUST_LIBRARIES)
+        .find(|&ty| name == ty)
+    {
+        if at_root {
+            out.rust_exports.shadow(ty);
+        } else if let Some(methods) = &mut out.rust_methods {
+            methods.type_imports.push((scope(stack), ty));
+        }
     }
 }
 
@@ -129,6 +161,10 @@ pub(super) fn included_file(node: Node<'_>, source: &str) -> Option<Box<str>> {
     let path = args
         .named_children(&mut args.walk())
         .find(|n| !n.is_extra())?;
+    literal_path(path, source)
+}
+
+fn literal_path(path: Node<'_>, source: &str) -> Option<Box<str>> {
     if !literal(path, source) {
         return None;
     }
@@ -168,6 +204,79 @@ pub(super) fn included_file(node: Node<'_>, source: &str) -> Option<Box<str>> {
     }
     result.push_str(rest);
     Some(result.into())
+}
+
+// A module selected by #[path] can itself contain literal includes even
+// when its suffix would select another grammar or no grammar at all.
+pub(super) fn module_path(
+    node: Node<'_>,
+    stack: &[Edge<'_>],
+    source: &str,
+) -> Option<RustModulePath> {
+    fn next(n: Node<'_>) -> Option<Node<'_>> {
+        std::iter::successors(n.next_sibling(), |s| s.next_sibling()).find(|s| !s.is_extra())
+    }
+    fn value(name: Node<'_>, source: &str) -> Option<Box<str>> {
+        let equals = next(name)?;
+        if !matches!(&source[name.byte_range()], "path" | "r#path") || equals.kind() != "=" {
+            return None;
+        }
+        literal_path(next(equals)?, source)
+    }
+    let attr = stack
+        .iter()
+        .rev()
+        .find(|e| e.node.kind() == "attribute_item")?;
+    let attribute = attr.node.named_child(0)?.named_child(0)?;
+    if attribute != node && !matches!(&source[attribute.byte_range()], "cfg_attr" | "r#cfg_attr") {
+        return None;
+    }
+    let target = std::iter::successors(attr.node.next_named_sibling(), |s| s.next_named_sibling())
+        .find(|s| !s.is_extra() && s.kind() != "attribute_item")?;
+    if target.kind() != "mod_item" || target.child_by_field_name("body").is_some() {
+        return None;
+    }
+    let path = value(node, source)?;
+    let mut prefix = String::new();
+    let mut nested = false;
+    for parent in stack.iter().filter(|e| e.node.kind() == "mod_item") {
+        let mut directory = None;
+        for attr in
+            std::iter::successors(parent.node.prev_named_sibling(), |n| n.prev_named_sibling())
+                .take_while(|n| n.is_extra() || n.kind() == "attribute_item")
+                .filter(|n| !n.is_extra())
+        {
+            let name = attr.named_child(0)?.named_child(0)?;
+            // Either directory can contain a saved file. Finding one is
+            // not proof that this build selected it, even for nested cfg_attr.
+            if matches!(&source[name.byte_range()], "cfg_attr" | "r#cfg_attr")
+                && source[attr.byte_range()].contains("path")
+            {
+                return Some(RustModulePath::Unknown);
+            }
+            if let Some(path) = value(name, source) {
+                directory = Some(path);
+            }
+        }
+        if prefix.is_empty() {
+            nested = directory.is_none();
+        }
+        let name = field_text(parent.node, "name", source)?;
+        prefix.push_str(
+            directory
+                .as_deref()
+                .unwrap_or_else(|| name.strip_prefix("r#").unwrap_or(name)),
+        );
+        prefix.push('/');
+        if prefix.len() > 4096 {
+            break;
+        }
+    }
+    prefix.push_str(&path);
+    Some(RustModulePath::Literal {
+        nested,
+        path: prefix.into(),
+    })
 }
 
 pub(super) fn string_binding(p: Node<'_>, name: Node<'_>, source: &str) -> Option<RustString> {
@@ -289,6 +398,46 @@ mod tests {
         let methods = symbols.rust_methods.unwrap();
         let paths: Vec<_> = methods.includes.iter().map(|(_, path)| &**path).collect();
         assert_eq!(paths, ["../receipt.rs", "parts/label.rs", "../receipt.rs"]);
+    }
+
+    #[test]
+    fn rust_includes_keep_import_only_files_and_module_scopes() {
+        let parse = |source| {
+            Grammar::Rust
+                .symbols(source, Instant::now() + Duration::from_secs(5))
+                .unwrap()
+        };
+        let imports = parse("pub use shop::{support::{Ticket as r#str, Tally as _}};");
+        assert!(imports.rust_exports.slice_shadowed && imports.rust_exports.extension);
+        let nested = parse("mod tests { use super::*; use shop::Ticket as str; }");
+        assert!(!nested.rust_exports.slice_shadowed && !nested.rust_exports.extension);
+
+        let source = r##"#[path = "mapped"] mod r#part {
+            #[cfg_attr(all(), path = r#"caller.entry"#)] mod source;
+            ::std::r#include!("receipt.rs");
+        }"##;
+        let caller = parse(source);
+        assert_eq!(
+            caller.rust_module_paths().collect::<Vec<_>>(),
+            [&RustModulePath::Literal {
+                nested: false,
+                path: "mapped/caller.entry".into()
+            }]
+        );
+        let choices = parse(
+            r#"#[cfg_attr(any(), path = "mapped")] mod part {
+            #[path = "caller.entry"] mod source;
+        }"#,
+        );
+        assert_eq!(
+            choices.rust_module_paths().next(),
+            Some(&RustModulePath::Unknown)
+        );
+        let methods = caller.rust_methods.unwrap();
+        let (scope, path) = &methods.includes[0];
+        assert_eq!(&**path, "receipt.rs");
+        assert_eq!(scope.start as usize, source.find('{').unwrap());
+        assert_eq!(scope.end as usize, source.len());
     }
 
     #[test]

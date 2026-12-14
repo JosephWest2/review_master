@@ -3,9 +3,11 @@
 mod csharp;
 mod extract;
 mod imports;
+mod includes;
 mod python;
 mod resolve;
 use crate::Grammar;
+pub use includes::{RustIncludes, RustModulePath};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -102,7 +104,9 @@ struct RustMethods {
     calls: HashMap<u32, RustReceiver>,
     trait_imports: Vec<RustTraitImport>,
     type_imports: Vec<(std::ops::Range<u32>, &'static str)>,
-    includes: Vec<(u32, Box<str>)>,
+    includes: Vec<(std::ops::Range<u32>, Box<str>)>,
+    inline_modules: Vec<std::ops::Range<u32>>,
+    module_paths: Vec<RustModulePath>,
     uncertain: HashSet<Name>,
 }
 
@@ -213,10 +217,10 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
     uncertain_bindings: bool,
-    rust_external_modules: bool,
     rust_module_paths: bool,
-    rust_no_std: bool,
-    rust_roots: [Option<RustOverride>; RUST_LIBRARIES.len()],
+    // An import-only file can contribute bindings to a caller, even when
+    // it has no calls or includes of its own.
+    rust_exports: RustScope,
     uncertain_names: HashSet<Name>,
     rust_methods: Option<Box<RustMethods>>,
     // Binding position and property name, independent of statement order.
@@ -263,8 +267,17 @@ impl Symbols {
                     + m.calls.capacity() * 20
                     + m.trait_imports.capacity() * size_of::<RustTraitImport>()
                     + m.type_imports.capacity() * size_of::<(std::ops::Range<u32>, &str)>()
-                    + m.includes.capacity() * size_of::<(u32, Box<str>)>()
+                    + m.includes.capacity() * size_of::<(std::ops::Range<u32>, Box<str>)>()
                     + m.includes.iter().map(|(_, path)| path.len()).sum::<usize>()
+                    + m.inline_modules.capacity() * size_of::<std::ops::Range<u32>>()
+                    + m.module_paths.capacity() * size_of::<RustModulePath>()
+                    + m.module_paths
+                        .iter()
+                        .map(|path| match path {
+                            RustModulePath::Literal { path, .. } => path.len(),
+                            RustModulePath::Unknown => 0,
+                        })
+                        .sum::<usize>()
                     + m.uncertain.capacity() * 32
             })
             + self.written_members.capacity() * 32
@@ -346,17 +359,22 @@ struct File {
     symbols: Arc<Symbols>,
     changed: bool,
     rust: RustScope,
+    rust_blocks: Vec<(u32, RustScope)>,
 }
 
 // These bindings depend on the file's place in a snapshot. A literal
 // include! uses the caller's scope, even across package directories.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct RustScope {
+    modules: bool,
+    no_std: bool,
     prelude_overridden: bool,
     slice_shadowed: bool,
     owned_shadowed: bool,
     extension: bool,
-    roots: [bool; RUST_LIBRARIES.len()],
+    roots: [Option<RustOverride>; RUST_LIBRARIES.len()],
+    // An included sibling can redirect a standard import.
+    imports: [bool; RUST_LIBRARIES.len()],
 }
 
 fn rust_ancestors(path: &str) -> impl Iterator<Item = &str> {
@@ -410,11 +428,17 @@ impl Index {
 
     /// Apply saved edition evidence after all batches have arrived. Without
     /// it a crate root may use 2015 paths, even in a file with no method calls.
-    pub fn finish_rust_imports(&mut self, linked_paths: bool, modern: impl Fn(&str) -> bool) {
+    pub fn finish_rust_imports(
+        &mut self,
+        linked_paths: bool,
+        modern: impl Fn(&str) -> bool,
+        mut includes: RustIncludes<'_>,
+    ) {
         // A directory link can move a module or a crate root across package
         // boundaries. Its saved directory no longer proves the edition or
         // rules out an override in a different part of this snapshot.
         self.rust_module_paths |= linked_paths;
+        includes.share_items(self);
         self.finish_rust_preludes();
         if !linked_paths {
             self.rust_library_overrides.retain(|_, dirs| {
@@ -422,7 +446,7 @@ impl Index {
                 !dirs.is_empty()
             });
         }
-        self.finish_rust_includes();
+        includes.finish(self);
     }
 
     // Compute this once per file, after seeing both the manifests and
@@ -445,8 +469,10 @@ impl Index {
         let mut no_std = HashSet::new();
         if !core.is_empty() {
             for (path, &id) in &self.paths {
-                let symbols = &self.files[id].symbols;
-                if symbols.rust_no_std && symbols.rust_external_modules {
+                let file = &self.files[id];
+                if file.symbols.rust_exports.no_std
+                    && (file.symbols.rust_exports.modules || file.rust.modules)
+                {
                     no_std.insert(resolve::directory(path));
                 }
             }
@@ -460,9 +486,11 @@ impl Index {
                     && (self.rust_module_paths
                         || rust_ancestors(&file.path).any(|dir| dirs.contains(dir)))
             };
-            file.rust.prelude_overridden = visible(&std)
+            file.rust.prelude_overridden |= visible(&std)
                 || visible(&core)
-                    && (file.symbols.rust_no_std || self.rust_unseen_root || visible(&no_std));
+                    && (file.symbols.rust_exports.no_std
+                        || self.rust_unseen_root
+                        || visible(&no_std));
         }
     }
 
@@ -471,6 +499,20 @@ impl Index {
             || self.rust_library_overrides.get(root).is_some_and(|dirs| {
                 self.rust_module_paths || rust_ancestors(path).any(|dir| dirs.contains_key(dir))
             })
+    }
+
+    fn rust_root(&mut self, path: &str, scope: RustScope) {
+        if scope.modules {
+            for (root, binding) in RUST_LIBRARIES.into_iter().zip(scope.roots) {
+                if let Some(binding) = binding {
+                    let entries = self.rust_library_overrides.entry(root).or_default();
+                    let entry = entries
+                        .entry(resolve::directory(path).into())
+                        .or_insert(binding);
+                    *entry = (*entry).max(binding);
+                }
+            }
+        }
     }
 
     /// Supply one entry per regular, parsed file in a single immutable tree.
@@ -486,17 +528,7 @@ impl Index {
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's
         // prelude. A #[path] in any descendant can change its directory.
-        if symbols.rust_external_modules {
-            for (root, binding) in RUST_LIBRARIES.into_iter().zip(symbols.rust_roots) {
-                if let Some(binding) = binding {
-                    let entries = self.rust_library_overrides.entry(root).or_default();
-                    let entry = entries
-                        .entry(resolve::directory(&path).into())
-                        .or_insert(binding);
-                    *entry = (*entry).max(binding);
-                }
-            }
-        }
+        self.rust_root(&path, symbols.rust_exports);
         // A.B.C also declares A and A.B, even if neither contains a type.
         for mut ns in symbols.csharp.namespaces() {
             while !ns.is_empty() && !self.cs_namespaces.contains(ns) {
@@ -555,6 +587,7 @@ impl Index {
             symbols,
             changed,
             rust: RustScope::default(),
+            rust_blocks: Vec::new(),
         });
     }
     pub fn symbols(&self, path: &str) -> Option<&Symbols> {

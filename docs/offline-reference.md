@@ -108,13 +108,37 @@ another directory. The reader then treats matching dependencies as
 possible overrides across the snapshot.
 
 For a literal `include!("../receipt.rs")`, the reader checks the saved
-Rust file at that path relative to the caller. An alias such as
-`use support::Ticket as str` in the caller can hide the primitive type
-and both methods in the included file. A competing trait can hide
-`count` while leaving the inherent `chars` on `&str` available. Imports
-in a separate function or test module don’t apply to the inclusion. If several
-files include the same source, a conflict in any caller can hide a card.
-The reader doesn’t expand macros or evaluate computed paths.
+source relative to the caller. An included file can introduce items into
+the enclosing scope. For example, a file containing only
+`use support::Ticket as str` can hide the primitive type and both methods
+in the caller or a sibling inclusion, in either order. A competing trait
+can hide `count` while leaving the inherent `chars` on `&str` available.
+The reader collects these items through nested inclusions before applying
+the caller’s bindings. Imports in a separate function or module stay there.
+If several callers include one file, a conflict in any caller can hide a
+card in that file. Each side uses its own saved names and bindings.
+
+Literal includes, explicit Cargo targets and literal `#[path]` modules
+can select files with other suffixes. The reader checks them for conflicts
+without adding Rust navigation targets. For a link it reads the saved
+link text and matches relative names in the snapshot. A linked file’s own
+includes use its location at the link. A missing inclusion leaves its
+scope uncertain in the caller. The missing source or an unreadable entry
+point can itself include other files in the caller’s package or in the
+package named by the missing path, so cards there may also be hidden.
+This includes a missing directory behind a link or
+submodule where Cargo looks for targets or Rust looks for a declared
+module. An independent nested package keeps its own scope. If a
+conditional attribute can change an inline module’s directory, finding a
+file under one of the possible names doesn’t establish which caller was
+used. The reader doesn’t expand macros or evaluate computed paths.
+
+Each side checks up to 128 extra sources and 4 MiB in total, with at
+most 1 MiB per file. It budgets 1 MiB for saved link text and overhead,
+4 KiB per path and 40 link steps per lookup. It examines up to 16 MiB
+of path and link spellings in all and counts at most 131,072 source
+names, bindings, scopes and include or module paths together. Exhausting
+either total leaves Rust preludes uncertain across the side.
 
 A symlink or Git submodule can conceal a directory. A module there can
 refer back to a file in another package. When a link could be a module
@@ -127,8 +151,8 @@ A linked Rust file or a link where Cargo discovers targets, such as
 Cargo can also select a source such as `src/main.entry` that the reader
 does not index as Rust. These cases and explicit targets outside the
 saved Rust sources make all three import roots uncertain on that side.
-Without a possible replacement prelude, calls without those imports
-still qualify.
+Calls without those imports can still qualify when the reader can
+account for the prelude and inclusions.
 
 The reader also checks that it can see the manifest of each local package
 named in a saved `Cargo.toml`. This includes workspace roots and members,
@@ -139,6 +163,24 @@ checks local `[patch]` entries and `paths` overrides in saved
 `.cargo/config.toml` and `.cargo/config` files, relative to the directory
 containing `.cargo`. An unrelated directory link or a path that appears
 only in workspace exclusions or project metadata doesn’t name a package.
+
+The reader checks [included Cargo configurations](https://doc.rust-lang.org/cargo/reference/config.html#include)
+relative to the file that names them, including nested lists and
+`{ path = "...", optional = true }` entries. It checks up to 128 included
+configurations and 4 MiB per side, at most 1 MiB each. A missing, linked
+or unreadable include, an uncertain override directory or exceeding a
+limit can hide the provider. A [source replacement](https://doc.rust-lang.org/cargo/reference/source-replacement.html)
+can also select a local registry or a vendored package whose library
+name differs from its dependency name. A saved directory listing can’t
+establish which version Cargo selected.
+
+The reader withholds affected cards in packages with dependencies that
+could use these redirects, including workspace members and local packages
+built as dependencies. If there’s no visible package for the settings,
+the reader treats their directory as uncertain. Source replacement alone
+doesn’t redirect a path dependency. An included
+`paths` override can. A package without relevant dependencies and an
+independent sibling can keep their ordinary cards.
 
 An unread manifest can name a library used by a sibling, or select a
 binary anywhere in the snapshot. Even if a consumer renames a dependency,
@@ -163,7 +205,7 @@ and examines at most twice the number of saved entries across all patterns.
 More complex patterns, no visible match or reaching that limit before the
 check is complete can hide genuine cards. The reader can’t infer unlisted
 packages that left no trace in the snapshot. It never runs Cargo, follows
-a symlink or opens a submodule.
+a filesystem link or opens a submodule.
 
 In TypeScript and TSX, exported names can hide a built-in in another
 block of the same namespace in the same file, including dotted and nested

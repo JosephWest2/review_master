@@ -1,6 +1,6 @@
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Index},
+    navigation::{Answer, Badge, Index, RustIncludes},
 };
 use std::time::{Duration, Instant};
 
@@ -3608,7 +3608,10 @@ fn rust_string_methods_combine_only_the_callers_of_an_included_file() {
     );
     add(&mut index, "middle.rs", r#"include!("receipt.rs");"#, false);
     add(&mut index, "lib.rs", r#"include!("receipt.rs");"#, false);
-    index.finish_rust_imports(false, |_| true);
+    finish_includes(
+        &mut index,
+        &["main.rs", "middle.rs", "lib.rs", "receipt.rs"],
+    );
     // An extension can compete with count but not the inherent method on &str.
     for (path, count) in [("receipt.rs", false), ("other/receipt.rs", true)] {
         assert_eq!(
@@ -3626,6 +3629,92 @@ fn rust_string_methods_combine_only_the_callers_of_an_included_file() {
                 ..
             }
         ));
+    }
+}
+
+fn finish_includes(index: &mut Index, files: &[&str]) {
+    let mut includes = RustIncludes::default();
+    for &path in files {
+        includes.record(path, path, index.symbols(path).unwrap(), |name| {
+            files.iter().copied().find(|&p| p == name)
+        });
+    }
+    index.finish_rust_imports(false, |_| true, includes);
+}
+
+#[test]
+fn rust_string_methods_share_included_items_only_in_their_lexical_scope() {
+    let receipt = "fn width(s: &str) -> usize { s.chars().count() }";
+    let source = format!(
+        r#"mod changed {{ include!("shared.rs"); {receipt} include!("bindings.rs"); }}
+           mod ordinary {{ include!("shared.rs"); {receipt} }}
+           fn outer() {{ {{ include!("bindings.rs"); {receipt} }} {receipt} }}
+           {receipt}
+           mod outer {{ include!("bindings.rs"); mod inner {{ {receipt} }} }}"#
+    );
+    for order in [
+        ["caller.rs", "bindings.rs", "shared.rs", "cycle.rs"],
+        ["cycle.rs", "shared.rs", "bindings.rs", "caller.rs"],
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "caller.rs", &source, false);
+        add(&mut index, "shared.rs", "fn shared() {}", false);
+        add(&mut index, "bindings.rs", r#"include!("cycle.rs");"#, false);
+        add(
+            &mut index,
+            "cycle.rs",
+            r#"include!("bindings.rs"); use shop::{support::{Ticket as r#str}};"#,
+            false,
+        );
+        finish_includes(&mut index, &order);
+        let links: Vec<_> = index
+            .links("caller.rs")
+            .filter_map(|l| reference(l.answer).map(|key| (l.span.line, key)))
+            .filter(|(_, key)| key.contains("::"))
+            .collect();
+        assert_eq!(
+            links,
+            [2, 3, 4, 5]
+                .into_iter()
+                .flat_map(|line| [(line, "rust.str::chars"), (line, "rust.Iterator::count")])
+                .collect::<Vec<_>>()
+        );
+        for (i, line) in source.lines().enumerate() {
+            for (at, _) in line.match_indices("s.chars") {
+                assert!(matches!(
+                    index.lookup("caller.rs", i as u32 + 1, at as u32 + 1),
+                    Answer::Jump {
+                        badge: Badge::Scoped,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_share_a_trait_before_or_after_the_call() {
+    for binding in [
+        "use shop::fmt::{Write as _};",
+        "trait Tally { fn r#count(self) -> usize; }",
+    ] {
+        let code = "fn f(s: &str) { s.chars().count(); }";
+        let mut index = Index::default();
+        add(&mut index, "bindings.rs", binding, false);
+        add(&mut index, "receipt.rs", code, false);
+        add(
+            &mut index,
+            "caller.rs",
+            r#"include!("receipt.rs"); include!("bindings.rs");"#,
+            false,
+        );
+        finish_includes(&mut index, &["bindings.rs", "receipt.rs", "caller.rs"]);
+        assert_eq!(
+            reference(lookup(&index, "receipt.rs", code, "chars")),
+            Some("rust.str::chars")
+        );
+        assert_eq!(reference(lookup(&index, "receipt.rs", code, "count")), None);
     }
 }
 
