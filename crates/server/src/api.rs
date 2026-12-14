@@ -364,9 +364,7 @@ async fn agent(
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };
-    if op.action == operations::Action::Decide
-        && operations::check_decision_fields(&body, &[]).is_err()
-    {
+    if op.action == operations::Action::Decide && operations::check_unique_fields(&body).is_err() {
         return failure(
             StatusCode::BAD_REQUEST,
             "invalid",

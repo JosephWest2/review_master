@@ -1,49 +1,57 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
 use serde_json::{Value, json};
 
-/// A JSON object normally keeps the last value of a repeated key. Before a
-/// decision can change a review, check the original fields, including each
-/// enclosing MCP object on the path to the arguments. Skip unrelated values.
-pub fn check_decision_fields(input: &[u8], path: &[&str]) -> serde_json::Result<()> {
-    use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Visitor};
+/// Check the wire representation before dispatch. A JSON Value keeps only
+/// the last occurrence, so even the apparent operation can be misleading.
+pub fn check_unique_fields(input: &[u8]) -> serde_json::Result<()> {
+    use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
-    struct Fields<'a>(&'a [&'a str]);
-
-    impl<'de> DeserializeSeed<'de> for Fields<'_> {
-        type Value = ();
-
-        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-            d.deserialize_map(self)
+    struct Fields;
+    impl<'de> Deserialize<'de> for Fields {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Fields)
         }
     }
-
-    impl<'de> Visitor<'de> for Fields<'_> {
-        type Value = ();
+    impl<'de> Visitor<'de> for Fields {
+        type Value = Self;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a JSON object")
+            f.write_str("JSON with unique object fields")
         }
-
-        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
             let mut seen = std::collections::HashSet::new();
             while let Some(key) = map.next_key::<String>()? {
-                let descend = self.0.first() == Some(&key.as_str());
                 if !seen.insert(key) {
-                    return Err(M::Error::custom("Duplicate field in review decision"));
+                    return Err(M::Error::custom("Duplicate field in request"));
                 }
-                if descend {
-                    map.next_value_seed(Fields(&self.0[1..]))?;
-                } else {
-                    map.next_value::<IgnoredAny>()?;
-                }
+                map.next_value::<Fields>()?;
             }
-            Ok(())
+            Ok(self)
+        }
+        fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self, S::Error> {
+            while seq.next_element::<Fields>()?.is_some() {}
+            Ok(self)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_unit<E>(self) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+            Ok(self)
         }
     }
-
-    let mut decoder = serde_json::Deserializer::from_slice(input);
-    Fields(path).deserialize(&mut decoder)?;
-    decoder.end()
+    serde_json::from_slice::<Fields>(input).map(|_| ())
 }
 
 pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. The reader sees your answer labels, so make clear which choices let this exact revision land (go_ahead). Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";

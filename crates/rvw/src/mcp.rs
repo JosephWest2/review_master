@@ -2,7 +2,7 @@
 //! clients negotiate once with initialize on the same stdio pipe.
 use crate::client;
 use anyhow::Result;
-use rvw_server::operations::{OPERATIONS, check_decision_fields};
+use rvw_server::operations::{OPERATIONS, check_unique_fields};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::{
@@ -160,6 +160,13 @@ impl Requests {
         if msg["jsonrpc"] != "2.0" || !msg["method"].is_string() {
             return Some(error(&Value::Null, -32600, "Invalid request"));
         }
+        // Validate the envelope before trusting the tool name, request
+        // metadata or the target of a cancellation.
+        if check_unique_fields(line).is_err() {
+            return msg
+                .get("id")
+                .map(|id| error(id, -32602, "Duplicate field in request"));
+        }
         let Some(id) = msg.get("id").cloned() else {
             if msg["method"] == "notifications/cancelled"
                 && let Some(call) = self.active.remove(&msg["params"]["requestId"])
@@ -177,13 +184,6 @@ impl Requests {
         }
         if self.active.len() >= 64 {
             return Some(error(&id, -32603, "Too many concurrent requests"));
-        }
-        if msg["method"] == "tools/call"
-            && msg["params"]["name"] == "record_review_decision"
-            && msg["params"]["arguments"].is_object()
-            && check_decision_fields(line, &["params", "arguments"]).is_err()
-        {
-            return Some(error(&id, -32602, "Duplicate field in review decision"));
         }
         if msg["method"] == "initialize" {
             if !msg["params"]["protocolVersion"].is_string()

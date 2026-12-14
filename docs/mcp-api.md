@@ -88,7 +88,8 @@ work across commands and reconnects. The daemon filters the caller's own events 
 waits. A coding agent can record the reader's decision under its own session. Individual
 check-offs, private drafts and removing the reader's own additions stay with the reader.
 
-*(proposed)* `--session` takes precedence over `RVW_SESSION`. An empty environment value is ignored. When neither is available,
+Supply `--session` once, before or after the command. It takes precedence over
+`RVW_SESSION`. An empty environment value is ignored. When neither is available,
 pass `caller` in the arguments. A submission can also supply its caller as `session`.
 Names use printable ASCII with no surrounding whitespace. An empty name or conflicting
 identities fail. On a wait, `session` names the session **being watched**, independently
@@ -340,9 +341,9 @@ summary in `review`, with the same option attribution as `get_review`.
 
 Review ids use `rv_` followed by lowercase hexadecimal digits. In `rvw decide`,
 the positional id, `--review` and the `review_id` in `--input` must agree whenever
-you supply more than one. Give each JSON field once. Repeated fields in a decision
-or its enclosing MCP request, invalid ids and conflicting targets leave every review
-unchanged.
+you supply more than one. Give each JSON field once. MCP checks the whole request,
+including the tool name and metadata, before dispatch. Repeated fields, invalid ids
+and conflicting targets leave every review unchanged.
 
 ```json
 { "review_id": "rv_7f3a", "revision": 2, "option": "approve", "note": "Looks good.", "close": true }

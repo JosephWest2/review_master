@@ -457,6 +457,43 @@ fn decision_rejects_conflicting_cli_targets() {
 }
 
 #[test]
+fn decision_rejects_conflicting_sessions_across_subcommands() {
+    let home = Home::repo();
+    let submitted = home.rvw(&["submit", "--head", "HEAD"]);
+    let review = submitted["review_id"].as_str().unwrap();
+    let decide = [
+        "decide",
+        review,
+        "--revision",
+        "1",
+        "--option",
+        "approve",
+        "--close",
+        "--key",
+        "reader-choice",
+    ];
+    for command in [&decide[..], &["mcp"], &["config", "get", "review.undo_ms"]] {
+        let result = home
+            .agent()
+            .args(["--session", "one"])
+            .args(command)
+            .arg("--session=two")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--session"));
+    }
+    let pending = home.rvw(&["status", review]);
+    assert_eq!(pending["review"]["status"], "pending");
+    assert!(pending["review"]["response"].is_null());
+    let before = home.rvw(&[&["--session", "one"][..], &decide[..]].concat());
+    let after = home.rvw(&[&decide[..], &["--session", "one"][..]].concat());
+    assert_eq!(before, after);
+    assert_eq!(after["review"]["response"]["agent_session"], "one");
+}
+
+#[test]
 fn decision_rejects_duplicate_json_fields_before_recording_or_replay() {
     let home = Home::repo();
     let repo = home.root.path().join("repo");
@@ -536,6 +573,26 @@ fn decision_rejects_duplicate_json_fields_before_recording_or_replay() {
     reject_call(format!(
         r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{{}},"arguments":{valid}}}"#
     ));
+    // The last copy could dispatch another operation. Neither order can be trusted.
+    let decide =
+        format!(r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{valid}}}"#);
+    let withdraw = format!(
+        r#"{{"_meta":{meta},"name":"withdraw_review","arguments":{{"review_id":"{first}"}}}}"#
+    );
+    reject_call(format!(r#"{decide},"par\u0061ms":{withdraw}"#));
+    reject_call(format!(r#"{withdraw},"params":{decide}"#));
+    reject_call(format!(
+        r#"{{"_meta":{meta},"name":"record_review_decision","arguments":{valid},"name":"withdraw_review","arguments":{{"review_id":"{first}"}}}}"#
+    ));
+    for key in ["protocolVersion", "clientCapabilities"] {
+        let repeated = format!(
+            r#"{{"io.modelcontextprotocol/{key}":null,{}"#,
+            &meta.to_string()[1..]
+        );
+        reject_call(format!(
+            r#"{{"_meta":{repeated},"name":"record_review_decision","arguments":{valid}}}"#
+        ));
+    }
     for id in [&first, &second] {
         let status = agent.call("get_review", json!({"review_id":id}));
         assert_eq!(status["review"]["status"], "pending");

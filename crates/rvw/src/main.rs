@@ -8,7 +8,7 @@ mod mcp;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use rvw_server::operations::{Action, OPERATIONS, Operation, check_decision_fields};
+use rvw_server::operations::{Action, OPERATIONS, Operation, check_unique_fields};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -125,18 +125,24 @@ fn operation(
     cmd
 }
 
+// A global clap option keeps only the last value across subcommands.
+// Keep each occurrence until the caller identity has been checked.
+fn with_session(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("identity")
+                .long("session")
+                .help("Caller name, defaults to RVW_SESSION"),
+        )
+        .mut_subcommands(with_session)
+}
+
 fn cli() -> Command {
     let settings = data::settings();
     let mut app = Command::new("rvw")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Review Master")
         .after_help(settings.instructions())
-        .arg(
-            Arg::new("identity")
-                .long("session")
-                .global(true)
-                .help("Caller name, defaults to RVW_SESSION"),
-        )
         .subcommand(
             Command::new("serve")
                 .about("Run the local daemon in the foreground")
@@ -211,7 +217,7 @@ fn cli() -> Command {
             app = app.subcommand(operation(op, op.command, &settings));
         }
     }
-    app.subcommand(list).subcommand(config).subcommand(guidance)
+    with_session(app.subcommand(list).subcommand(config).subcommand(guidance))
 }
 
 fn read(path: &str) -> Result<Vec<u8>> {
@@ -230,7 +236,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
         let data = read(path)?;
         if op.action == Action::Decide {
-            check_decision_fields(&data, &[])?;
+            check_unique_fields(&data)?;
         }
         serde_json::from_slice(&data)?
     } else {
@@ -371,7 +377,15 @@ async fn run() -> Result<ExitCode> {
         });
     }
     let matches = cli().get_matches();
-    let session = matches.get_one::<String>("identity").cloned().or_else(|| {
+    let mut explicit =
+        std::iter::successors(Some(&matches), |m| m.subcommand().map(|(_, sub)| sub))
+            .filter_map(|m| m.get_one::<String>("identity"));
+    let name = explicit.next();
+    ensure!(
+        explicit.next().is_none(),
+        "Give --session once, before or after the command"
+    );
+    let session = name.cloned().or_else(|| {
         env::var("RVW_SESSION")
             .ok()
             .filter(|s| !s.trim().is_empty())
