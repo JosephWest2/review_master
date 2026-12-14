@@ -143,7 +143,7 @@ COMPARE WITH
   revisions.
 
 The menu scrolls vertically, with one choice per row. Long names wrap within the row.
-When you reopen a menu, the selected branch or tag appears just below *Working tree*.
+When you reopen a menu, the selected branch or tag appears first and is highlighted.
 Use the arrow keys to move between branches or type to narrow the list. The first match
 comes into view as you type. You can also find a tag or enter a commit id or expression
 such as `HEAD~1`. An agent can set

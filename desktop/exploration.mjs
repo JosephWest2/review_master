@@ -48,6 +48,7 @@ async function branchMenus(page, repo, env) {
   await compare.click();
   await last.waitFor();
   assert.match(await last.textContent(), /●/);
+  assert.ok(await last.evaluate((el) => el.matches(".chosen:first-child")));
   assert.ok(
     await last.evaluate((el) => {
       const row = el.getBoundingClientRect();

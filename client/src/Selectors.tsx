@@ -61,12 +61,17 @@ export function Selectors(props: {
     const names = refs().filter(
       (name) => !name.startsWith("refs/tags/") || query || name === active,
     );
-    // Keep the current ref beside the fixed choices, even past the result limit.
+    const options = [
+      ...(picker() === "compare" ? [null] : []),
+      "WORKTREE",
+      ...names,
+    ];
+    // Put the current choice under the initial keyboard highlight before limiting results.
     if (!query && active) {
-      const current = names.indexOf(active);
-      if (current > 0) names.unshift(...names.splice(current, 1));
+      const current = options.indexOf(active);
+      if (current > 0) options.unshift(...options.splice(current, 1));
     }
-    return [...(picker() === "compare" ? [null] : []), "WORKTREE", ...names]
+    return options
       .filter((name) =>
         label(name ?? undefined)
           .toLowerCase()
