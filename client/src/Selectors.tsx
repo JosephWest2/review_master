@@ -115,7 +115,7 @@ export function Selectors(props: {
       >
         <span class="cut">{label(props.base)}</span> <Icon name="down" />
       </button>
-      <Show when={picker()}>
+      <Show when={picker()} keyed>
         <div class="picker" style={{ left: `${left()}px`, top: `${top()}px` }}>
           <div class="cap">
             <span>{picker() === "compare" ? "Compare with" : "At"}</span>

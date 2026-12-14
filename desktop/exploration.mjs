@@ -27,7 +27,16 @@ async function branchMenus(page, repo, env) {
     assert.equal(await list.evaluate((el) => el.scrollTop), 0);
     await field.fill("other/" + "x".repeat(90));
     assert.ok(await fits());
-    await field.press("Escape");
+    await field.fill("topic/");
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const other = name === "At" ? "Compare with" : "At";
+    await page.getByRole("button", { name: other, exact: true }).click();
+    await list.getByTitle(`refs/heads/${prefix}0`).waitFor();
+    assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+    assert.ok(await field.evaluate((el) => document.activeElement === el));
+    await page.keyboard.press("Escape");
     await list.waitFor({ state: "hidden" });
   }
 }
