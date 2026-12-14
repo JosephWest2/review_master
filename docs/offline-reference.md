@@ -41,10 +41,12 @@ definitions take precedence. A namesake elsewhere in the snapshot can still
 produce a list instead of documentation. No key comes from highlighting,
 the filename, an import preview or the text under the pointer.
 
-In TypeScript and TSX, an explicitly exported declaration can hide a
-built-in in another block of the same namespace in the same file. This
-includes dotted and nested declarations. Private names stay in their block.
-This check only withholds the card. It adds no navigation target.
+In TypeScript and TSX, exported names can hide a built-in in another
+block of the same namespace in the same file, including dotted and nested
+namespaces. A `declare namespace` block exports its members implicitly
+unless it has an export list. With a list, only explicitly exported names
+are shared, under their exported aliases. Private names stay in their
+block. This check only withholds the card. It adds no navigation target.
 
 The two library entries require a direct absolute import, including
 `import statistics as stats` and `from statistics import median as middle`.

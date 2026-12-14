@@ -589,13 +589,28 @@ fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
 struct Namespaces {
     ids: HashMap<(usize, usize, Name), usize>,
     owner: HashMap<usize, usize>,
+    implicit: HashSet<usize>,
     bodies: Vec<(std::ops::Range<u32>, usize)>,
     exports: HashMap<usize, HashSet<Name>>,
 }
 
 impl Namespaces {
-    fn segment(&mut self, scope: usize, body: Node<'_>, exported: bool, name: &Name) {
+    fn segment(
+        &mut self,
+        scope: usize,
+        body: Node<'_>,
+        first: bool,
+        outer: &[Edge<'_>],
+        name: &Name,
+    ) {
         // A dotted continuation uses the previous segment's body as its scope.
+        let exported = !first
+            || self.implicit.contains(&scope)
+            || outer
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() != "ambient_declaration")
+                .is_some_and(|e| e.node.kind() == "export_statement");
         let parent = if exported {
             self.owner.get(&scope).copied()
         } else {
@@ -610,6 +625,18 @@ impl Namespaces {
             .ids
             .entry((parent, private, name.clone()))
             .or_insert(next);
+        // A declare namespace and its nested namespaces export members
+        // implicitly unless this block has its own export list. An export
+        // modifier on a declaration leaves that default in place.
+        if first
+            && outer.iter().any(|e| e.node.kind() == "ambient_declaration")
+            && !body.named_children(&mut body.walk()).any(|child| {
+                child.kind() == "export_statement"
+                    && child.child_by_field_name("declaration").is_none()
+            })
+        {
+            self.implicit.insert(body.start_byte());
+        }
         self.owner.insert(body.start_byte(), id);
         self.bodies.push((range(body), id));
     }
@@ -623,10 +650,12 @@ impl Namespaces {
         {
             outer = rest;
         }
-        let [.., block, export] = outer else { return };
-        if export.node.kind() == "export_statement"
-            && let Some(&id) = self.owner.get(&block.node.start_byte())
-        {
+        let block = match outer {
+            [.., block, export] if export.node.kind() == "export_statement" => block,
+            [.., block] if self.implicit.contains(&block.node.start_byte()) => block,
+            _ => return,
+        };
+        if let Some(&id) = self.owner.get(&block.node.start_byte()) {
             self.exports.entry(id).or_default().insert(name.clone());
         }
     }
@@ -2066,6 +2095,14 @@ impl<'t, 's> Site<'_, 't, 's> {
                     namespaces.export(&self.ancestors[..i], &n.name);
                     break;
                 }
+                (Typescript, "export_specifier", "alias" | "name")
+                    if (field == "alias" || edge.node.child_by_field_name("alias").is_none())
+                        && let [outer @ .., clause] = &self.ancestors[..i]
+                        && clause.node.kind() == "export_clause" =>
+                {
+                    namespaces.export(outer, &n.name);
+                    break;
+                }
                 (Typescript, "internal_module" | "module", "name") => {
                     // In A.B only A is bound in the surrounding scope.
                     let name = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
@@ -2082,13 +2119,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                     };
                     if let Some(scope) = scope {
                         if let Some(body) = body {
-                            let exported = !first
-                                || self.ancestors[..i]
-                                    .iter()
-                                    .rev()
-                                    .find(|e| e.node.kind() != "ambient_declaration")
-                                    .is_some_and(|e| e.node.kind() == "export_statement");
-                            namespaces.segment(scope.start as usize, body, exported, &n.name);
+                            namespaces.segment(
+                                scope.start as usize,
+                                body,
+                                first,
+                                &self.ancestors[..i],
+                                &n.name,
+                            );
                         }
                         shadows.push((scope, n.name.clone()));
                     }

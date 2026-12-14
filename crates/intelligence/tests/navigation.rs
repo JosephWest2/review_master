@@ -3935,3 +3935,62 @@ fn reference_reopened_typescript_namespaces() {
         }
     }
 }
+
+#[test]
+fn reference_ambient_namespace_exports() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export declare namespace Toolkit { const Math: { twice(n: number): number } }
+             export namespace Toolkit { export const run = () => ~Math.twice(1) }
+             export const y = @Math.max(1, 2);",
+            "export declare namespace Toolkit { function Math(n: number): number }
+             export namespace Toolkit { export const run = ~Math(1) }
+             export const y = @Math.max(1, 2);",
+            "export declare namespace Toolkit { class Math { static twice(n: number): number } }
+             export namespace Toolkit { export const run = ~Math.twice(1) }
+             export const y = @Math.max(1, 2);",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_nested_ambient_namespace_exports() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export declare namespace Toolkit { namespace Math { function twice(n: number): number } }
+             export namespace Toolkit { export const run = ~Math.twice(1) }
+             export const y = @Math.max(1, 2);",
+            "export declare namespace A { namespace B { const Math: { n: number } } }
+             export namespace A.B { export const x = ~Math.n }
+             export namespace A.C { export const y = @Math.max(1, 2) }",
+            "export declare namespace A.B { namespace C { const Math: { n: number } } }
+             export namespace A { export namespace B.C { export const x = ~Math.n } }
+             export const y = @Math.max(1, 2);",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
+
+#[test]
+fn reference_explicit_ambient_namespace_exports() {
+    for path in ["x.ts", "x.tsx"] {
+        for code in [
+            "export declare namespace A { const Math: number; export { Math } }
+             export namespace A { export const x = ~Math }
+             export const y = @Math.max(1, 2);",
+            "export declare namespace A { const Math: number; export { Math as Set } }
+             export namespace A { export const x = ~Set + @Math.max(1, 2) }",
+            "export declare namespace A { namespace Math { const n: number } export {} }
+             export namespace A { export const x = @Math.max(1, 2) }",
+            "export declare namespace A { const Math: number; export const n: number }
+             export namespace A { export const x = ~Math }",
+            "export namespace A { declare const Math: number }
+             export namespace A { export const x = @Math.max(1, 2) }",
+        ] {
+            check_reference_sites(path, code);
+        }
+    }
+}
