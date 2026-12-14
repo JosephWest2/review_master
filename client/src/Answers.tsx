@@ -172,8 +172,28 @@ export function Respond(props: {
   );
 }
 
-export function Summary(props: { view: View; close: () => void }) {
+type ReviewMode = Entry["review"]["mode"];
+
+export function Summary(props: {
+  view: View;
+  close: () => void;
+  changeMode: (mode: ReviewMode) => Promise<void>;
+}) {
   const revision = () => props.view.revision;
+  const review = () => props.view.entry.review;
+  const blocking = () => review().mode === "blocking";
+  const targetMode = (): ReviewMode =>
+    blocking() ? "non_blocking" : "blocking";
+  const [changing, setChanging] = createSignal(false);
+  async function changeMode(mode: ReviewMode) {
+    if (changing()) return;
+    setChanging(true);
+    try {
+      await props.changeMode(mode);
+    } finally {
+      setChanging(false);
+    }
+  }
   return (
     <section class="summary" aria-label="Review summary">
       <div class="cap">
@@ -184,6 +204,47 @@ export function Summary(props: { view: View; close: () => void }) {
       </div>
       <div class="contents">
         <h2>{revision().title}</h2>
+        <Show
+          when={
+            review().status === "pending" &&
+            review().latest_revision === revision().revision &&
+            !props.view.entry.held
+          }
+        >
+          <div class="flex reviewMode">
+            <Show
+              when={!blocking() || revision().blocking_required === false}
+              fallback={
+                <small>
+                  {revision().blocking_required
+                    ? "Policy requires a blocking review for this revision."
+                    : "The saved policy for this revision is unavailable."}
+                </small>
+              }
+            >
+              <small class="spacer" role="status">
+                {blocking()
+                  ? "The agent waits for your answer."
+                  : "The agent can continue without an answer."}
+              </small>
+              {/* A press in progress belongs to the action the reader saw. */}
+              <Show when={targetMode()} keyed>
+                {(mode) => (
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={changing()}
+                    onClick={() => changeMode(mode)}
+                  >
+                    {mode === "blocking"
+                      ? "Make blocking"
+                      : "Make informational"}
+                  </button>
+                )}
+              </Show>
+            </Show>
+          </div>
+        </Show>
         <Markdown text={revision().summary} />
         <Show when={revision().notes}>
           <h3>Revision {revision().revision}</h3>

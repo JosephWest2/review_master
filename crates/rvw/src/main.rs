@@ -89,6 +89,9 @@ fn operation(
         if field == "release" {
             arg = arg.help("Release your claim and leave the thread open");
         }
+        if field == "mode" {
+            arg = arg.value_name("blocking|non_blocking");
+        }
         if field == "items" {
             arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
         }
@@ -290,6 +293,8 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             op.action,
             Action::Gate | Action::Reply | Action::StartThread | Action::Status
         ) || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
+            || (op.action == Action::Amend
+                && matches!(name, "review_id" | "revision" | "mode" | "caller" | "key"))
         {
             ensure!(
                 fields.get(name).is_none_or(|prior| prior == &value),
@@ -328,7 +333,9 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
                 "items" if !s.trim_start().starts_with('[') => serde_json::from_slice(&read(s)?)?,
                 "base" if s == "null" => Value::Null,
-                "revision" if matches!(op.action, Action::Decide | Action::Gate) => {
+                "revision"
+                    if matches!(op.action, Action::Decide | Action::Gate | Action::Amend) =>
+                {
                     let revision: u32 = serde_json::from_str(s)?;
                     ensure!(revision > 0, "Expected a positive revision");
                     json!(revision)

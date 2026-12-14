@@ -10,7 +10,8 @@ for timings and known limits on the two repository sizes.
 
 - **Review.** Submit a snapshot or comparison from a coding agent or the command line.
   Read the author's sections, check off ranges, post plain comments, publish held
-  feedback and respond using the choices for that revision. A new revision carries
+  feedback and respond using the choices for that revision. You or an agent can
+  change whether the agent waits on a pending review. A new revision carries
   applicable check-offs and threads forward. The gate checks the reviewed tree.
 - **Explore.** Open a repository or plain directory, search, follow names, peek and
   list uses. Point at a resolved name to read its documentation. Git repositories

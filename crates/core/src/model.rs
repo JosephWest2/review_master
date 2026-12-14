@@ -222,6 +222,9 @@ pub struct Amendment {
     #[serde(rename = "review_id", with = "review_id")]
     pub review: Id,
     pub revision: u32,
+    // Keep the input of older keyed amendments identical on replay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
     pub title: Option<String>,
     pub summary: Option<String>,
     pub items: Option<Vec<Item>>,
@@ -248,6 +251,9 @@ pub struct Revision {
     pub payload: Value,
     #[serde(deserialize_with = "crate::legacy::rules")]
     pub rules: Value,
+    /// Effective requirement, including path matches. Older revisions only saved the rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking_required: Option<bool>,
     pub items: Vec<Item>,
     pub changed: BTreeSet<String>,
     pub options: Vec<Choice>,

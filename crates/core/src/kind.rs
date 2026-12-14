@@ -87,6 +87,12 @@ pub trait Kind: Send + Sync + 'static {
     /// Resolve the subject independently of the reading list.
     fn prepare(&self, request: Prepare<'_>) -> Result<Prepared>;
 
+    /// Reconstruct a missing blocking requirement off the store thread, using
+    /// only the rules and subject saved with the revision.
+    fn legacy_requires_blocking(&self, _scope: &str, _revision: &Revision) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Validate targets and assign stable ids in place. A standalone list
     /// has no revision. On carry-forward, map the previous
     /// targets onto the new subject and report changes by id. If a target

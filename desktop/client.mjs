@@ -180,6 +180,44 @@ Count all three.`,
   const choices = find(".answers button");
   assert.deepEqual(await choices.allTextContents(), labels);
   assert.deepEqual(await choices.evaluateAll((buttons) => buttons.map((b) => b.title)), details);
+  const badge = find(".top .badge").filter({ hasText: "Blocking" });
+  await button("Make informational").click();
+  await button("Make blocking").waitFor();
+  assert.equal(await badge.count(), 0);
+  assert.equal(read().mode, "non_blocking");
+  assert.deepEqual(await choices.allTextContents(), labels);
+  await button("Make blocking").click();
+  await badge.waitFor();
+  assert.equal(read().mode, "blocking");
+  assert.deepEqual(await find(".summary .option .markdown").allTextContents(), details);
+  // The agent completes the action while the reader is still pressing it.
+  // Releasing must not activate the opposite action that has just appeared.
+  const amendments = [];
+  const recordMode = (request) => {
+    if (request.url().endsWith("/owner/amend_review")) amendments.push(request.postDataJSON().mode);
+  };
+  page.on("request", recordMode);
+  for (const input of ["mouse", "Space"]) {
+    for (const mode of ["non_blocking", "blocking"]) {
+      const blocking = mode === "blocking";
+      const action = button(blocking ? "Make blocking" : "Make informational");
+      if (input === "mouse") {
+        await action.hover();
+        await page.mouse.down();
+      } else {
+        await action.focus();
+        await page.keyboard.down(input);
+      }
+      agent("amend", { review_id, revision: 1, mode });
+      await button(blocking ? "Make informational" : "Make blocking").waitFor();
+      if (input === "mouse") await page.mouse.up();
+      else await page.keyboard.up(input);
+      assert.equal(await badge.count(), Number(blocking));
+      assert.deepEqual(amendments, []);
+      assert.equal(read().mode, mode);
+    }
+  }
+  page.off("request", recordMode);
   await page.mouse.move(0, 0);
   const colors = await choices.evaluateAll((buttons) =>
     buttons.map((button) => getComputedStyle(button).backgroundColor),
@@ -406,15 +444,22 @@ Count all three.`,
   const note = find("dialog textarea");
   await note.fill("Ready to land.");
   const before = await code.evaluate((el) => el.scrollTop);
-  agent("amend", { review_id, revision: 1, title: "Autumn harvest" });
+  agent("amend", { review_id, revision: 1, title: "Autumn harvest", mode: "non_blocking" });
   await find(".top h1").filter({ hasText: "Autumn harvest" }).waitFor();
+  assert.equal(await badge.count(), 0);
+  assert.equal(await note.inputValue(), "Ready to land.");
   assert.equal(await note.evaluate((el) => el === document.activeElement), true);
   assert.equal(await code.evaluate((el) => el.scrollTop), before);
   await button("Send response").click();
   assert.equal(await find(".top .hold .cut").textContent(), "Request changes · r1");
+  await button("Summary").click();
+  assert.equal(await find(".summary .reviewMode").count(), 0);
+  await press("Escape");
   await find(".top .hold button").click();
   await find(".answers button").first().waitFor();
   assert.equal(read().status, "pending");
+  agent("amend", { review_id, revision: 1, mode: "blocking" });
+  await badge.waitFor();
   // Drop a live poll with a settings change in flight, verify the cursor
   // and the actor survive reconnection, and undo it from the notice.
   let interrupted, resumed;
@@ -449,6 +494,7 @@ Count all three.`,
   await button("Summary").click();
   const response = find(".summary h3").filter({ hasText: "Your response" });
   assert.equal(await response.textContent(), "Your response · Request changes");
+  assert.equal(await find(".summary .reviewMode").count(), 0);
   await press("Escape");
   await setting.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
@@ -534,6 +580,22 @@ Count all three.`,
   await page.goto(empty.url);
   await find(".code .row").first().waitFor();
   assert.equal(await find(".item,.badge,.segment").count(), 0);
+  // The agent posts a new revision between the click and the server handling it.
+  await button("Summary").click();
+  await page.route(
+    "**/owner/amend_review",
+    async (route) => {
+      agent("revise", { review_id: empty.review_id, head: revision, notes: "Another look" });
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const modeReply = page.waitForResponse("**/owner/amend_review");
+  await button("Make blocking").click();
+  assert.equal((await modeReply).status(), 409);
+  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  assert.equal(await find(".summary .reviewMode").count(), 0);
+  assert.equal(agent("status", { review_id: empty.review_id }).review.mode, "non_blocking");
   const comparison = agent("submit", {
     repo,
     base,
@@ -595,7 +657,7 @@ Count all three.`,
       const response = await route.fetch();
       assert.ok(response.ok());
       if (change === "amend") {
-        agent("amend", { review_id, revision: 1, title: "Amended selections" });
+        agent("amend", { review_id, revision: 1, title: "Amended selections", mode: "blocking" });
         await entry("Amended selections").waitFor();
       } else {
         agent("revise", { review_id, head: revision, notes: "Check again" });
@@ -606,25 +668,42 @@ Count all three.`,
     await page.route(match, pause);
     await entry(change === "amend" ? "Fast keyboard selections" : "Amended selections").click();
     await find(".top h1").filter({ hasText: "Amended selections" }).waitFor();
+    await badge.waitFor();
     await page.unroute(match, pause);
   }
   const picker = page.getByLabel("Revision", { exact: true });
   await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
   assert.equal(await picker.inputValue(), "1");
   assert.equal(await picker.locator("option").count(), 2);
+  await button("Summary").click();
+  assert.equal(await find(".summary .reviewMode").count(), 0);
+  await press("Escape");
   await press("r");
   await find("dialog .warning").filter({ hasText: "newer revision" }).waitFor();
   await press("Escape");
   // A policy warning and a blocking submission arrive while another
   // review is on screen. Neither one can take over the open review.
   git("switch", "-q", "main");
-  put(".review-master/config.toml", "review.require_read=true\nunknown.key=2\n");
+  put(
+    ".review-master/config.toml",
+    'review.require_read=true\nreview.blocking_paths=["src"]\nunknown.key=2\n',
+  );
   commit();
   git("switch", "-q", "change");
-  agent("submit", { repo, head: revision, mode: "blocking", title: "Waiting for review" });
+  const required = agent("submit", {
+    repo,
+    head: revision,
+    mode: "non_blocking",
+    title: "Waiting for review",
+  });
   await find(".messages").filter({ hasText: "Blocking review · Waiting for review" }).waitFor();
   await find(".messages").filter({ hasText: "Policy warning" }).waitFor();
   assert.equal(await find(".top h1").textContent(), "Amended selections");
+  await page.goto(required.url);
+  await badge.waitFor();
+  await button("Summary").click();
+  await find(".reviewMode").filter({ hasText: "Policy requires a blocking review" }).waitFor();
+  assert.equal(await button("Make informational").count(), 0);
   // A changed Markdown file opens as paged source. Only ask the parser on M,
   // and keep the source readable when the event limit prevents rendering.
   put("guide.md", `# Revised\n\n${"# Example\n\n".repeat(11000)}`);

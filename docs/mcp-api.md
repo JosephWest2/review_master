@@ -27,7 +27,7 @@ current contract for an operation, use its `--schema` flag, for example `rvw sub
   can include quoted code, and `get_context` can return the line under the pointer.
 - **Calls that create something accept an optional idempotency key** (`key`). Repeating a call
   with its key after a lost response returns the thing that was already created. This applies to `submit_review`,
-  `submit_revision`, `record_review_decision`, `start_thread`, `reply_to_thread` and changes to reading lists.
+  `submit_revision`, `amend_review`, `record_review_decision`, `start_thread`, `reply_to_thread` and changes to reading lists.
 - **State is the truth, events are notifications.** `get_review` returns the current review
   summary alongside the revision you ask for.
   An agent that lost its cursor loses nothing: a wait without one starts each review from its
@@ -155,7 +155,7 @@ filesystem root and the home directory itself are refused.
 | `set_reading_list` | Writes or replaces the current titled reading list for a repository |
 | `get_reading_list` | Returns the repository list with item ids and authors |
 | `remove_reading_list` | Removes a repository list and its check-offs if all items were added by agents |
-| `amend_review` | Changes the title, summary or items of a review that has no response yet |
+| `amend_review` | Changes the mode, title, summary or items on the latest pending revision |
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
 | `get_review` | Reads a saved revision, its rules, answer and thread locations alongside the current review summary |
 | `wait_for_feedback` | Waits for events on one or more reviews, from where the last wait left off |
@@ -378,10 +378,7 @@ records does not establish who set them. If no policy was saved, `rules` is null
 Reading leaves new activity, feedback cursors and claim deadlines alone. Drafts,
 individual check-offs and answers held for undo or left unsent stay private.
 
-`amend_review` takes `review_id`, the current revision number in `revision`, and any of
-`title`, `summary` and `items`. It returns a receipt for that revision. A revision that
-already has an answer needs a new submission through `submit_revision` for further changes.
-`withdraw_review` takes `review_id` and returns `withdrawn: true`. Both accept a `key`.
+`withdraw_review` takes `review_id` and an optional `key` and returns `withdrawn: true`.
 
 ### list_reviews
 
@@ -407,6 +404,32 @@ available threads reflect the same point in time. After delivery,
 `new_activity` shows the reader’s activity marker. An answer held for undo or left
 unsent stays private, so a pending review always reports `false`. Listing leaves
 the marker alone. Opening the review in the reader clears it.
+
+### amend_review
+
+Give the `review_id`, latest `revision` and any of `mode`, `title`, `summary` and
+`items`. At least one field must change. For “This is FYI now,” the mode alone is enough.
+
+```json
+{"review_id":"rv_7f3a","revision":2,"mode":"non_blocking","key":"fyi"}
+```
+
+`non_blocking` lets the agent continue. `blocking` asks it to wait. The receipt
+shows the resulting mode, the same revision and the choices already offered,
+including resolved defaults and `repository.options`. The optional `key` replays
+the original receipt, even if the mode has changed again. Use `get_review` or
+`rvw status` for the current state.
+
+The review must be pending on that revision. An amendment containing `mode`
+also requires that no answer is held for undo, even on an older revision.
+The saved policy can require blocking for the whole repository or for paths
+affected by this revision. A conflict leaves every field unchanged.
+
+One amendment can change several fields together. Only actual changes emit
+events, in order of description (`review.amended`), list (`items.amended`) and
+mode (`review.mode_changed`). The mode event carries the new `mode` and the
+agent's `session` with `by: "agent"`. The reader's action has `by: "human"`
+and the public `browser_session`. A mode change never delivers an answer.
 
 ### record_review_decision
 
@@ -570,6 +593,8 @@ wait runs out.
   thread resolution, the system event names the submitting session in `cause`. That session skips
   it too. A claim expiring still wakes the session. `response` wakes only on a response or the
   end of the review. `any` wakes on everything.
+- After a mode change, the current `mode` in each review summary says whether
+  to keep waiting. A pending `non_blocking` review can still receive feedback.
 - Events that arrive close together are returned together. A result carries at most 100. When
   there are more it says `more: true`, and calling again at once returns the rest.
 - **The daemon limits each wait** to `server.wait_ms` (45 seconds by default).
@@ -1071,7 +1096,9 @@ See [Written for capable agents](#written-for-capable-agents).
 - The agent sets the options the review offers, because it knows what it is asking and what it
   will do with each answer. Leaving them out gives the defaults.
 - A blocking review means the owner wants to see the work before it goes further, so merging or
-  building on it waits for their response. The chosen label, detail and note explain
+  building on it waits for their response while the review remains blocking.
+  The owner can make it informational or ask the agent to amend its mode.
+  The chosen label, detail and note explain
   what to do next. A choice such as *Use B* can start a new revision.
 - Feedback may arrive before the response. Starting on it at once is fine. A revision is the way to
   send fixes, as soon as there is something worth re-reading.
@@ -1118,6 +1145,8 @@ rvw gate HEAD --review rv_1 --revision 2 --option approve
 individual fields. For `rvw thread start` and `rvw reply`, give each JSON field once. Values supplied
 in more than one place must agree, including a positional thread id, `--thread`
 and `thread_id` in the input.
+For `rvw amend`, give each JSON field once. The review id, revision, mode, caller
+and key must agree wherever you supply them.
 Use dashes for underscores, `--review` for `review_id`, `--thread` for `thread_id` and
 `--watch-session` for the session being watched. `--items` accepts an array, a file or
 `-`. Supply multiple ids as an array or comma-separated list. Required repository paths
@@ -1135,7 +1164,9 @@ Add all three selectors. Missing or conflicting selectors fail the call. Values
 given twice through JSON, flags or a positional commit must agree, and each JSON
 field can appear only once. A valid check exits 1 when the expected answer is
 absent, held for undo, on an older revision or on a withdrawn review. A pending
-blocking review of the same tree still prevents a match. Closing a review
+blocking review of the same tree still prevents a match. Making that review
+informational lifts its block, but it still needs a delivered answer to satisfy
+a hook that names it. Closing a review
 preserves a delivered answer. The JSON result contains `allowed` and `tree`.
 
 Bare `rvw` starts the daemon and prints help. Use `rvw open --browser` for the browser.
@@ -1176,7 +1207,8 @@ also put `--session NAME` before the command.
 | `rvw guidelines` | Prints the rubric, the option sets and the review policy for a repository |
 | `rvw thread start --input -` | [Publish one comment on a review or exploration](#start_thread) |
 | `rvw reply <thread>` | [Reply, claim, release or change the thread state](#reply_to_thread) |
-| `rvw amend`, `rvw revise`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
+| `rvw amend rv_7f3a --revision 2 --mode non_blocking` | Makes the pending review informational. Use `--mode blocking` to ask the agent to wait. You can also amend the title, summary or items. |
+| `rvw revise`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
 | `rvw wait <review>` | Waits for feedback or the poll deadline. `--response` selects the response or end of review. |
 | `rvw status <review> [--revision <number>]` | Prints the requested revision and the current summary as JSON. Defaults to the latest revision. |
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
@@ -1194,10 +1226,11 @@ Rows marked *Planned* describe possible future interfaces.
 
 | Operations | MCP tool | Command |
 | --- | --- | --- |
-| The review loop: guidelines, submit, amend, revise, wait, withdraw, list | Yes | Yes |
+| The review loop: guidelines, submit, revise, wait, withdraw, list | Yes | Yes |
 | Start a published discussion on a review or exploration | `start_thread` | `rvw thread start` |
 | Reply, claim, release, address, decline, resolve or reopen a discussion | `reply_to_thread` | `rvw reply` |
 | Inspect the latest or a saved review revision | `get_review` | `rvw status` |
+| Change the mode, title, summary or items of a pending review | `amend_review` | `rvw amend` |
 | Record a choice, close the review, or both | `record_review_decision` | `rvw decide` |
 | Add to a review or repository reading list | `add_items` | `rvw add-items` |
 | Write, replace, read or remove a repository list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
@@ -1235,6 +1268,12 @@ actor and policy warnings appear in order. Use `/owner/undo_settings` with the c
 `/owner/opened`, `/owner/close_review` and `/owner/undo_response` each take `review_id`
 and return `received: true`. Opening clears the new activity indicator. Closing moves a
 review to history. Undo cancels the held response during the undo window.
+
+`/owner/amend_review` takes `review_id`, the displayed `revision`, a `mode` of
+`blocking` or `non_blocking` and an optional retry `key`. It returns `received: true`.
+The reader can change only the mode through this route. The same
+[amendment checks](#amend_review) apply. A conflict returns 409. Reload the
+displayed revision and inbox after a change or conflict.
 
 `/owner/get_review` returns the revision and its private checks. `/owner/get_reading_list`
 takes `repo` and returns `list` and `checks`. The owner views keep the code location under

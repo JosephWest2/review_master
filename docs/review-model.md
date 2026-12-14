@@ -256,8 +256,11 @@ removed files. It stays with the revision even when the author lists none of the
 
 ## Modes
 
-The mode says one thing: whether the agent waits. The agent proposes it when it submits. Repository
-policy can require blocking, and you can switch a review's mode in the UI at any time.
+The mode says whether the agent waits. The agent proposes it at submission.
+While the latest revision is pending, you can change it in **Summary** or ask an
+agent to change it with `amend_review` or `rvw amend`. Both name the review and
+the revision on screen. A held answer on any revision prevents a switch until
+you undo it or it is delivered.
 
 - **Non-blocking.** The agent does not wait. This is for changes that are already merged, for
   low-risk work, or for keeping you informed. You read when you like. Comments you leave are
@@ -271,8 +274,15 @@ policy can require blocking, and you can switch a review's mode in the UI at any
 Only a blocking review has a *Blocking* mark. The mode remains a field in the API.
 Waiting is private to the caller. No part of a review depends on an agent being present.
 
-The review's options determine what you can answer. The initial mode defaults to
-blocking when the caller leaves it out *(proposed)*.
+Changing the mode keeps the review in the queue with its revision, answers on
+offer, check-offs, threads and drafts intact. Switching to informational releases
+this review's block on its tree. An [exact-answer check](decisions.md#d4-enforcing-a-blocking-review)
+still needs the specified answer to be delivered. Switching back restores the block.
+
+The initial mode defaults to blocking. Each revision saves whether its policy
+requires blocking, including the result of matching paths in the snapshot or
+comparison. A revision with that requirement stays blocking. Later settings
+changes apply to new submissions and revisions.
 
 ## Check-offs
 
@@ -352,9 +362,10 @@ defaults in the settings
 ([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)).
 
 An option list needs at least one choice. Each has a nonempty label and a nonempty id unique
-within that list. Policy applies before the initial default is chosen. When the latest revision
-uses defaults, switching mode looks up the kind's defaults again for that mode *(proposed)*.
-Named and inline options stay as submitted. A held or delivered answer keeps the choice you made.
+within that list. Policy applies before the initial default is chosen. A mode amendment
+keeps the resolved list, including defaults, named sets, repository attribution and
+inline choices. For example, a review that offered *Seen* still offers *Seen* after
+you make it blocking.
 
 **By default you can answer at any time.** When `review.require_read` is enabled,
 every item on that revision's reading list needs a check before any answer,
@@ -454,7 +465,7 @@ stateDiagram-v2
 | `pending` or `responded` | The agent withdraws | `withdrawn` | `review.withdrawn` |
 | `pending` | You or an agent close an unanswered review | `closed` | `review.closed` |
 | `responded` | You or an agent close it | `closed` | `review.closed` |
-| any open status | You switch the mode | unchanged | `review.mode_changed` |
+| `pending` with no held answer | You or an agent switch the mode | `pending` | `review.mode_changed` |
 
 **The undo window.** When you answer in the reader, the response is held
 for a short time (15 seconds by default), like a draft, and you can take it back. During the window
@@ -476,7 +487,7 @@ one held response per review. What happens to it in each case:
 | The agent submits a revision | The held response is delivered when due, for the revision it was given on. The review is then pending on the new revision, and the UI says that your answer was to the earlier one. |
 | The agent withdraws the review | The review ends as withdrawn. The held response and any drafts are not delivered. They stay with the entry in your history, marked as not sent. |
 | You close the review | The held response is delivered at once, and then the review is closed. |
-| An agent tries to answer or close | The call returns a conflict. The private answer and its deadline stay in place. |
+| An agent tries to answer or close, or you or an agent try to switch mode | The call returns a conflict. The private answer and its deadline stay in place. |
 | Delivery fails at the deadline | The daemon retries after one second, doubling the delay up to a minute. You can still close the review or the agent can withdraw it. The response stays in history marked as not sent and drafts stay private. Removing the entry discards both. You cannot undo or replace a due response during retries. |
 | The daemon stops | When it starts again, a held response that is due is delivered then. One that is not due carries on waiting. |
 
@@ -491,11 +502,12 @@ where it can be removed after delivery or during retries if delivery fails.
 not change what is on screen. You can still respond on the revision you have open. The response is
 recorded for that revision, the header says which revision it answers and that a newer one is
 waiting, and the review stays in the queue. An agent's `amend_review` names the revision it
-changes, and is refused with the current state if a later one exists or that revision already
-has a delivered response. While a response is held the agent can still amend the list, title
-and summary *(proposed)*. An amendment must change at least one of these. It keeps the subject
-and options fixed. Required reading is checked when you choose an answer. An amendment
-drops check-offs for removed or changed targets.
+changes. A later revision or a delivered response on the latest one prevents the edit.
+An amendment must change at least one of the mode, list, title or summary. While a
+response is held the agent can still edit the list, title and summary by omitting
+`mode`. The whole amendment succeeds or fails together. It keeps the subject and
+options fixed. Required reading is checked when you choose an answer. Only removing
+an item or changing its target drops its check-off.
 
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
 options, such as *Seen*, and you can also close it without responding.
@@ -722,7 +734,7 @@ response that is still inside its undo window. An agent reads how far you have r
 | `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
 | `response.set` | Your response is delivered. It names the revision and identifies who recorded the choice. |
 | `revision.added` | The agent submits a revision, including any moves |
-| `review.mode_changed` | You switch modes or policy changes the mode on a new revision |
+| `review.mode_changed` | You or an agent switch modes, or policy changes the mode on a new revision |
 | `review.withdrawn`, `review.closed` | The review ends |
 
 `moved` lists the ids of items whose section title changed, including moves to or from
@@ -765,6 +777,10 @@ result. For example, a submission to the core can look like this.
 
 A submission receipt contains the saved revision fields plus `review_id`, `mode` and `carried`
 (an array of item ids). The receipt can include extra warnings for the submitting agent.
+Older revisions can lack `blocking_required`. In that case the daemon checks the
+saved rules against the saved manifests for the reader and again when asked to
+lift a block. If those manifests are unavailable, you can still read the
+discussion and the review stays blocking.
 The store sets `added_by` from the caller, ignoring any attribution in the input.
 This example abbreviates the saved snapshot metadata.
 
@@ -774,7 +790,7 @@ This example abbreviates the saved snapshot metadata.
   "payload": {"head": {"requested": "HEAD"}, "base": null, "stats": null}, "rules": {}, "changed": [],
   "items": [{"id": "intro", "section": "Getting started", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"},
              "added_by": {"by": "agent", "session": "s"}}],
-  "default_options": true,
+  "default_options": true, "blocking_required": false,
   "options": [{"id": "proceed", "label": "Proceed"},
               {"id": "revise", "label": "Revise"}],
   "warnings": []

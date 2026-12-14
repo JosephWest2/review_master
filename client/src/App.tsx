@@ -1427,6 +1427,13 @@ export function App() {
                 <Summary
                   view={data() as View}
                   close={() => setSummary(false)}
+                  changeMode={(mode) =>
+                    act("amend_review", {
+                      ...destination(),
+                      mode,
+                      key: crypto.randomUUID(),
+                    })
+                  }
                 />
               </Show>
             </div>

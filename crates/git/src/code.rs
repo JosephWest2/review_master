@@ -318,6 +318,21 @@ impl Kind for Code {
             .and_then(|reader| reader.operation().prepare(payload, self.policy.as_ref()))
             .map_err(invalid)
     }
+    fn legacy_requires_blocking(&self, scope: &str, revision: &Revision) -> core::Result<bool> {
+        let policy = &revision.rules["policy"];
+        if policy["require_blocking"] == true {
+            return Ok(true);
+        }
+        let Some(paths) = policy.get("blocking_paths") else {
+            return Ok(false);
+        };
+        let paths: BTreeSet<String> = serde_json::from_value(paths.clone())?;
+        if paths.is_empty() {
+            return Ok(false);
+        }
+        let (head, base) = self.snapshots(scope, revision).map_err(invalid)?;
+        Ok(Policy::paths_block(&paths, &head, base.as_ref()))
+    }
     fn prepare_items(
         &self,
         scope: &str,

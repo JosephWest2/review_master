@@ -84,7 +84,7 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
     }
 }
 
-pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
+pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
 pub fn rubric() -> Value {
     json!({"guidance":"Choose the places and reading order that help the reader understand the work. Notes can explain why each place matters."})
@@ -152,8 +152,8 @@ operations! {
         &["repo"], &[], &["rubric","suggested_note_words","policy","option_sets","guidance"];
     Submit, "submit_review", "submit", "Ask for a reading of a snapshot or comparison. Offer answers that explain what happens next.",
         &["repo","head"], &["base","compare","mode","title","summary","agent","session","follows","items","options","key"], RECEIPT;
-    Amend, "amend_review", "amend", "Correct the description or reading list before the reader answers.",
-        &["review_id","revision"], &["title","summary","items","key"], RECEIPT;
+    Amend, "amend_review", "amend", "Change whether the agent waits on the latest pending revision, or edit its description or reading list. The offered answers stay the same.",
+        &["review_id","revision"], &["mode","title","summary","items","key"], RECEIPT;
     Revise, "submit_revision", "revise", "Send fixes on a new head while keeping threads and applicable check-offs.",
         &["review_id","head"], &["base","compare","notes","items","options","addresses","key"], RECEIPT;
     Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. Omit revision for the latest.",
@@ -264,7 +264,8 @@ impl Operation {
     pub fn requires_unique_fields(&self) -> bool {
         matches!(
             self.action,
-            Action::Decide
+            Action::Amend
+                | Action::Decide
                 | Action::Gate
                 | Action::Reply
                 | Action::StartThread

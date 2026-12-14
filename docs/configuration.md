@@ -205,7 +205,10 @@ review), the stricter value wins whatever the order. Required blocking and requi
 over false. Blocking paths combine with the user layer. A path matches an exact name
 or its descendants. Deletions count, and an incomplete listing is treated as a match.
 A submission saves its policy and rubric. Each revision records the rules in effect at
-revision time. The owner can see the selected branch and commit, whether a configuration
+revision time and whether they require blocking for that snapshot or comparison.
+Changing a pending review's [mode](review-model.md#modes) uses that saved requirement
+and keeps its resolved choices, even if the settings have changed since submission.
+The owner can see the selected branch and commit, whether a configuration
 file was present, and whether a branch override was used. When the branch was overridden,
 the daemon also reads the ordinary default branch for comparison. The record includes the
 original source, built-in and repository values for comparison, and the relevant settings
