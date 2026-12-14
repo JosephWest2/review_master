@@ -25,8 +25,7 @@ static BUILTINS: LazyLock<HashMap<Grammar, Entries>> = LazyLock::new(|| {
 
 pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     if n.receiver.is_some()
-        || n.definition
-        || n.non_reference
+        || n.kind != OccurrenceKind::Reference
         || matches!(n.role, Role::Label | Role::Macro)
     {
         return None;
@@ -54,7 +53,7 @@ impl Index {
         if f.symbols.grammar != Grammar::Python
             || i.module != "statistics"
             || i.conditional
-            || n.non_reference
+            || n.kind != OccurrenceKind::Reference
             || self.local_statistics
             || f.symbols.uncertain_bindings
             || n.byte < i.byte

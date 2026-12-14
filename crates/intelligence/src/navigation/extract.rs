@@ -487,9 +487,8 @@ impl Grammar {
                         python_closure: 0,
                         role: Role::Read,
                         receiver: None,
-                        definition: false,
+                        kind: OccurrenceKind::Reference,
                         qualified: false,
-                        non_reference: false,
                     };
                     site.usage(&mut n, &mut pool);
                     site.reference_context(&mut n, &mut out);
@@ -526,7 +525,7 @@ impl Grammar {
                         }
                         def.pos = out.names.len() as u32;
                         out.definitions.entry(n.name.clone()).or_default().push(def);
-                        n.definition = true;
+                        n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
                         && n.role != Role::Type
@@ -1885,10 +1884,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         if !matches!(family, Python | Typescript | Rust | Go) {
             return;
         }
-        n.non_reference = matches!(
+        if matches!(
             self.node.kind(),
             "property_identifier" | "field_identifier" | "package_identifier"
-        );
+        ) {
+            n.kind = OccurrenceKind::Other;
+        }
         let mut field = self.field;
         for edge in self.ancestors.iter().rev() {
             match (family, edge.node.kind(), field) {
@@ -1903,7 +1904,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 )
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
-                    n.non_reference = true;
+                    n.kind = OccurrenceKind::Other;
                     break;
                 }
                 // Another alias can write to the same module object.
@@ -1916,7 +1917,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
                 | (Go, "import_spec", _)
                 | (Typescript, "nested_type_identifier" | "export_clause", _) => {
-                    n.non_reference = true;
+                    n.kind = OccurrenceKind::Other;
                     break;
                 }
                 _ => field = edge.field,

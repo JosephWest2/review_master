@@ -3449,6 +3449,18 @@ fn reference(answer: Answer<'_>) -> Option<&'static str> {
 }
 
 #[test]
+fn bundled_references_keep_the_existing_index_capacity() {
+    // One more word per occurrence pushes the 49,315-file Rust fixture
+    // over the 1 GiB index limit. Check the same accounting on a small file.
+    let mut index = Index::default();
+    add(&mut index, "calls.py", &"sum([])\n".repeat(4096), false);
+    let symbols = index.symbols("calls.py").unwrap();
+    assert_eq!(symbols.len(), 4096);
+    let bytes = symbols.estimated_bytes();
+    assert!(bytes <= 512 + 4096 * 104, "{bytes} bytes");
+}
+
+#[test]
 fn bundled_catalog_is_reachable_through_both_navigation_paths() {
     // Keep this inventory independent of the catalog. Losing an entry
     // must fail even if the resolver and viewer agree on the smaller set.

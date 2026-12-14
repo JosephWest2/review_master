@@ -47,6 +47,17 @@ pub struct Span {
     pub columns: [u32; 2],
 }
 
+// These states are exclusive. Keep them in a single byte so that adding
+// reference metadata doesn't add another machine word to every occurrence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OccurrenceKind {
+    Definition,
+    Reference,
+    // A property key or import can still have a syntactic match in the
+    // snapshot, but isn't eligible for a bundled reference.
+    Other,
+}
+
 struct Occurrence {
     name: Name,
     span: Span,
@@ -59,9 +70,8 @@ struct Occurrence {
     role: Role,
     // Some("") for complex receivers. These must never fall through to locals.
     receiver: Option<Name>,
-    definition: bool,
+    kind: OccurrenceKind,
     qualified: bool,
-    non_reference: bool,
 }
 
 // A class suite runs immediately inside its enclosing closure. After a
@@ -356,7 +366,7 @@ impl Index {
             .names
             .iter()
             .enumerate()
-            .filter(|(_, n)| !n.definition)
+            .filter(|(_, n)| n.kind != OccurrenceKind::Definition)
         {
             self.references
                 .entry(n.name.clone())

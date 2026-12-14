@@ -382,7 +382,9 @@ impl Index {
             });
             if let Some(inner) = imports.clone().min_by_key(|i| i.scope.len())
                 && (inner.scope.len() < depth
-                    || g == Python && !n.definition && (inner.scope.len() == depth || conditional))
+                    || g == Python
+                        && n.kind != OccurrenceKind::Definition
+                        && (inner.scope.len() == depth || conditional))
             {
                 let fallback = inner.class.is_some()
                     && imports
