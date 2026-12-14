@@ -30,6 +30,16 @@ export async function reviewComparison(page, repo, agent, path) {
   await source("live edit").waitFor();
   await compare("Revision 1");
   await source("first snapshot").waitFor();
+  await button("Compare with").click();
+  const selected = page.locator(".picker .chosen");
+  await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  assert.match(await selected.textContent(), /●.*Revision 1/);
+  await page.keyboard.press("ArrowUp");
+  assert.match(await selected.textContent(), /None/);
+  await page.keyboard.press("ArrowDown");
+  assert.match(await selected.textContent(), /Revision 1/);
+  await page.keyboard.press("Enter");
+  await page.locator(".picker").waitFor({ state: "hidden" });
   assert.ok(await source("live edit").isVisible(), await page.locator(".code").textContent());
   assert.equal(await source("third snapshot").count(), 0);
   assert.equal((await button("At").textContent()).trim(), "Working tree");

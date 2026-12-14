@@ -48,16 +48,37 @@ async function branchMenus(page, repo, env) {
   await compare.click();
   await last.waitFor();
   assert.match(await last.textContent(), /●/);
-  assert.ok(await last.evaluate((el) => el.matches(".chosen:first-child")));
   assert.ok(
-    await last.evaluate((el) => {
-      const row = el.getBoundingClientRect();
-      const bounds = el.parentElement.getBoundingClientRect();
-      return row.top >= bounds.top && row.bottom <= bounds.bottom;
-    }),
+    await list.getByTitle("None", { exact: true }).evaluate((el) => el.matches(":first-child")),
   );
+  for (const query of ["", "topic/"]) {
+    await field.fill(query);
+    assert.ok(await last.evaluate((el) => el.matches(".chosen")));
+    assert.ok(
+      await last.evaluate((el) => {
+        const row = el.getBoundingClientRect();
+        const bounds = el.parentElement.getBoundingClientRect();
+        return row.top >= bounds.top && row.bottom <= bounds.bottom;
+      }),
+    );
+  }
+  await field.fill("");
   await list.getByTitle("None", { exact: true }).click();
   await compare.filter({ hasText: "None" }).waitFor();
+  const viewport = page.viewportSize();
+  if (viewport) {
+    await page.setViewportSize({ width: 640, height: 260 });
+    await compare.click();
+    await last.waitFor();
+    for (let i = 0; i < 4; i++) await field.press("ArrowDown");
+    assert.ok(
+      await list
+        .locator(".chosen")
+        .evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight),
+    );
+    await field.press("Escape");
+    await page.setViewportSize(viewport);
+  }
 }
 
 export async function exploration(page, root, env, rvw, pair, { agent, path }) {
@@ -324,5 +345,27 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await source("new value").waitFor({ state: "hidden" });
   await source("old column").waitFor();
   await reviewComparison(page, repo, agent, path);
+  // An unqualified Git ref picks the tag before a same-named branch.
+  execFileSync("git", ["update-ref", "--stdin"], {
+    cwd: repo,
+    env,
+    input: "create refs/heads/shared HEAD\ncreate refs/tags/shared HEAD~1\n",
+  });
+  const tagged = agent("submit", {
+    repo,
+    head: "shared",
+    title: "Read tagged version",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  await page.goto(tagged.url);
+  await source("old column").waitFor();
+  await button("At").click();
+  const pickedTag = page.locator('.picker [title="refs/tags/shared"]');
+  await pickedTag.waitFor();
+  assert.match(await pickedTag.textContent(), /●/);
+  assert.ok(await pickedTag.evaluate((el) => el.matches(".chosen")));
+  await picker.press("Escape");
+  agent("withdraw", { review_id: tagged.review_id });
   assert.deepEqual(errors, []);
 }

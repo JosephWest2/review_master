@@ -143,9 +143,9 @@ COMPARE WITH
   revisions.
 
 The menu scrolls vertically, with one choice per row. Long names wrap within the row.
-When you reopen a menu, the selected branch or tag appears first and is highlighted.
-Use the arrow keys to move between branches or type to narrow the list. The first match
-comes into view as you type. You can also find a tag or enter a commit id or expression
+When you reopen a menu, the current choice is highlighted at the top, just after *None*
+if that option is present. The arrow keys move through the list, including earlier revisions.
+Typing narrows the list and keeps the current choice in view if it still matches. You can also find a tag or enter a commit id or expression
 such as `HEAD~1`. An agent can set
 either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
 

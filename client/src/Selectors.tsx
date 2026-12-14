@@ -9,7 +9,9 @@ import {
 import { type Comparison, type Revision, request } from "./api";
 import { Icon } from "./Icon";
 
-function label(name?: string) {
+type Choice = string | number | null;
+function label(name?: Choice) {
+  if (typeof name === "number") return `Revision ${name}`;
   if (name === "WORKTREE") return "Working tree";
   if (!name) return "None";
   return /^[0-9a-f]{40,}$/.test(name)
@@ -31,7 +33,7 @@ export function Selectors(props: {
   const [text, setText] = createSignal("");
   const [refs, setRefs] = createSignal<string[]>([]);
   const [error, setError] = createSignal("");
-  const [index, setIndex] = createSignal(0);
+  const [cursor, setCursor] = createSignal<number>();
   const [left, setLeft] = createSignal(0),
     [top, setTop] = createSignal(0);
   let button!: HTMLButtonElement;
@@ -42,7 +44,9 @@ export function Selectors(props: {
       ? "Saved working tree"
       : label(requested);
   };
-  const selected = createMemo(() => {
+  const selected = createMemo<Choice | undefined>(() => {
+    if (picker() === "compare" && props.snapshot.base_revision)
+      return props.snapshot.base_revision;
     const requested =
       picker() === "at" ? props.payload.head.requested : props.base;
     if (!requested) return null;
@@ -52,32 +56,43 @@ export function Selectors(props: {
         : requested;
     }
     if (refs().includes(requested)) return requested;
-    const branch = `refs/heads/${requested}`;
-    return refs().includes(branch) ? branch : `refs/tags/${requested}`;
+    // A short ref names the tag when a local branch has the same name.
+    for (const prefix of ["refs/", "refs/tags/", "refs/heads/"]) {
+      if (refs().includes(prefix + requested)) return prefix + requested;
+    }
   });
-  const choices = createMemo(() => {
+  const choices = createMemo<Choice[]>(() => {
     const query = text().trim().toLowerCase();
     const active = selected();
-    const names = refs().filter(
-      (name) => !name.startsWith("refs/tags/") || query || name === active,
-    );
-    const options = [
-      ...(picker() === "compare" ? [null] : []),
-      "WORKTREE",
-      ...names,
-    ];
-    // Put the current choice under the initial keyboard highlight before limiting results.
-    if (!query && active) {
-      const current = options.indexOf(active);
-      if (current > 0) options.unshift(...options.splice(current, 1));
+    const compare = picker() === "compare";
+    const matches = (name: Choice) => label(name).toLowerCase().includes(query);
+    const options: Choice[] = [];
+    if (compare && matches(null)) options.push(null);
+    // Keep a matching selection visible even beyond the branch result limit.
+    if (active != null && matches(active)) options.push(active);
+    if (active !== "WORKTREE" && matches("WORKTREE")) options.push("WORKTREE");
+    for (const name of refs()) {
+      if (options.length >= 200) break;
+      if (name === active || (!query && name.startsWith("refs/tags/")))
+        continue;
+      if (matches(name)) options.push(name);
     }
-    return options
-      .filter((name) =>
-        label(name ?? undefined)
-          .toLowerCase()
-          .includes(query),
-      )
-      .slice(0, 200);
+    if (compare && !query) {
+      for (let n = (props.snapshot.revision ?? 0) - 1; n > 0; n--)
+        if (n !== active) options.push(n);
+    }
+    return options;
+  });
+  const index = createMemo(() => {
+    const current = selected();
+    return (
+      cursor() ??
+      (current === undefined ? 0 : Math.max(0, choices().indexOf(current)))
+    );
+  });
+  createEffect(() => {
+    if (!picker()) return;
+    list.children[index()]?.scrollIntoView({ block: "nearest" });
   });
   function open(side: "at" | "compare", target: HTMLElement) {
     if (picker() === side) {
@@ -86,9 +101,9 @@ export function Selectors(props: {
     }
     const box = target.getBoundingClientRect();
     setLeft(Math.max(6, Math.min(innerWidth - 272, box.left)));
-    setTop(box.bottom + 4);
+    setTop(Math.min(box.bottom + 4, Math.max(6, innerHeight - 160)));
     setText("");
-    setIndex(0);
+    setCursor();
     setRefs([]);
     setError("");
     setPicker(side);
@@ -109,9 +124,10 @@ export function Selectors(props: {
     document.addEventListener("pointerdown", outside, true);
     onCleanup(() => document.removeEventListener("pointerdown", outside, true));
   });
-  function choose(name: string | null) {
+  function choose(name: Choice) {
     const side = picker();
     setPicker();
+    if (typeof name === "number") return props.revision(name);
     props.choose(side === "at" ? { at: name ?? undefined } : { compare: name });
   }
   return (
@@ -140,7 +156,10 @@ export function Selectors(props: {
         <span class="cut">{label(props.base)}</span> <Icon name="down" />
       </button>
       <Show when={picker()} keyed>
-        <div class="picker" style={{ left: `${left()}px`, top: `${top()}px` }}>
+        <div
+          class="picker"
+          style={{ left: `${left()}px`, "--picker-top": `${top()}px` }}
+        >
           <div class="cap">
             <span>{picker() === "compare" ? "Compare with" : "At"}</span>
           </div>
@@ -151,7 +170,7 @@ export function Selectors(props: {
             value={text()}
             onInput={(e) => {
               setText(e.currentTarget.value);
-              setIndex(0);
+              setCursor();
               list.scrollTop = 0;
             }}
             onKeyDown={(e) => {
@@ -164,25 +183,22 @@ export function Selectors(props: {
                 if (
                   text().trim() &&
                   (name === undefined ||
-                    (!index() &&
-                      label(name ?? undefined).toLowerCase() !==
+                    (cursor() === undefined &&
+                      label(name).toLowerCase() !==
                         text().trim().toLowerCase()))
                 )
                   choose(text().trim());
                 else if (name !== undefined) choose(name);
               } else if (["ArrowUp", "ArrowDown"].includes(e.key)) {
-                setIndex((i) =>
+                setCursor(
                   Math.max(
                     0,
                     Math.min(
                       choices().length - 1,
-                      i + (e.key === "ArrowUp" ? -1 : 1),
+                      index() + (e.key === "ArrowUp" ? -1 : 1),
                     ),
                   ),
                 );
-                list
-                  .querySelector(".chosen")
-                  ?.scrollIntoView({ block: "nearest" });
               } else return;
               e.preventDefault();
               e.stopPropagation();
@@ -194,34 +210,14 @@ export function Selectors(props: {
                 <button
                   type="button"
                   classList={{ none: name === null, chosen: index() === i() }}
-                  title={name ?? "None"}
+                  title={typeof name === "string" ? name : label(name)}
                   onClick={() => choose(name)}
                 >
                   <span>{name === selected() ? "●" : "○"}</span>
-                  {label(name ?? undefined)}
+                  {label(name)}
                 </button>
               )}
             </For>
-            <Show when={picker() === "compare" && !text()}>
-              <For
-                each={Array.from(
-                  { length: Math.max(0, (props.snapshot.revision ?? 0) - 2) },
-                  (_, i) => (props.snapshot.revision ?? 0) - 2 - i,
-                )}
-              >
-                {(n) => (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPicker();
-                      props.revision(n);
-                    }}
-                  >
-                    Revision {n}
-                  </button>
-                )}
-              </For>
-            </Show>
             <Show when={text().trim() && !choices().length}>
               <button type="button" onClick={() => choose(text().trim())}>
                 {text()}
