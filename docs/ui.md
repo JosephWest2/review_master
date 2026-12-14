@@ -48,8 +48,10 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   header and no sign of whether an agent is listening. A review that is not blocking shows no
   mark at all: there is no "non-blocking" label, here or in the launcher's list. How blocking is
   stored is left to the implementation.
-- **Summary.** The *Summary* button, beside the response options, shows and hides the summary of
-  the whole review. It opens as a box at the top right, under the header and over everything
+- **Summary.** The document icon and *Summary* label show and hide the summary of the whole
+  review. They light up while it is open. A vertical divider separates this control from the
+  answers, or from *Respond* on a narrow screen. When space is tight, use the document
+  icon alone. The summary opens at the top right, under the header and over everything
   else there, the assistant included. The box is big enough to read a real summary, with
   headings and lists, and scrolls if the summary is longer. It is not a card over the code
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent

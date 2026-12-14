@@ -249,6 +249,30 @@ header {
   padding: 0.19rem 0.5rem;
   border-radius: 0.3rem;
 }
+.summaryToggle {
+  flex: none;
+  padding: 0 0.5rem;
+  height: 2.48rem;
+  font-weight: 500;
+  font-size: 0.96rem;
+  gap: 0.45rem;
+}
+.summaryToggle svg {
+  color: var(--muted);
+}
+.summaryToggle[aria-expanded="true"] {
+  background: var(--highlight);
+  color: var(--blue);
+}
+.summaryToggle:where(:hover, [aria-expanded="true"]) svg {
+  color: inherit;
+}
+.answerDivider {
+  height: 1.65rem;
+  width: 1px;
+  flex: none;
+  background: var(--edge);
+}
 .answers {
   max-width: 57%;
   overflow: auto;
@@ -974,6 +998,11 @@ textarea {
 .messages > div > span {
   flex: 1;
 }
+@media (max-width: 34rem) {
+  .summaryToggle span {
+    display: none;
+  }
+}
 @media (max-width: 74rem) {
   .toolbar {
     gap: 0.4rem;
@@ -1053,6 +1082,15 @@ textarea {
   }
   .path {
     max-width: 100%;
+  }
+}
+@media (max-width: 27rem) {
+  .top {
+    gap: 0.25rem;
+    padding: 0 0.25rem;
+  }
+  .top .btn {
+    padding: 0 0.35rem;
   }
 }
 .note:not(.expanded) .markdown {

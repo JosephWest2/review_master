@@ -1113,12 +1113,18 @@ export function App() {
                   <>
                     <button
                       type="button"
-                      class="btn"
+                      class="summaryToggle"
+                      aria-label="Summary"
+                      title="Summary"
                       aria-expanded={summary()}
                       onClick={() => setSummary(!summary())}
                     >
-                      Summary
+                      <Icon name="summary" />
+                      <span>Summary</span>
                     </button>
+                    <Show when={canAnswer() || entry()?.held}>
+                      <span class="answerDivider" aria-hidden="true" />
+                    </Show>
                     <Show when={entry()?.held}>
                       <Hold
                         entry={reviewData().entry}
