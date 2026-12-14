@@ -330,6 +330,7 @@ impl Grammar {
             uncertain_bindings: tree.root_node().has_error(),
             rust_external_modules: false,
             rust_module_paths: false,
+            rust_no_std: false,
             rust_roots: [None; RUST_LIBRARIES.len()],
             uncertain_names: HashSet::new(),
             // Both supported methods require a chars call. Avoid collecting
@@ -2130,6 +2131,23 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
                 (Rust, "attribute", _) if matches!(&*n.name, "path" | "r#path") => {
                     symbols.rust_module_paths = true;
+                    break;
+                }
+                (Rust, "attribute", _)
+                    if matches!(&*n.name, "no_std" | "r#no_std")
+                        && matches!(&self.ancestors[..i], [_, item] if item.node.kind() == "inner_attribute_item")
+                        && let Some(name) = edge.node.named_child(0) =>
+                {
+                    // A crate root can select the core prelude for its
+                    // children. In cfg_attr the first argument is the
+                    // condition, only a later one can set no_std.
+                    symbols.rust_no_std |= self.node == name
+                        || matches!(&self.source[name.byte_range()], "cfg_attr" | "r#cfg_attr")
+                            && std::iter::successors(self.node.prev_sibling(), |s| {
+                                s.prev_sibling()
+                            })
+                            .find(|s| !s.is_extra())
+                            .is_some_and(|s| s.kind() == ",");
                     break;
                 }
                 (Rust, "attribute", _)

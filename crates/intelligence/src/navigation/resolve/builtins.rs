@@ -34,7 +34,8 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     let key = BUILTINS.get(&family(symbols.grammar))?.get(&*n.name)?;
     // Some imports have no target to return (a module, relative import,
     // glob or ambiguous binding). They still preclude a built-in.
-    if symbols.uncertain_bindings
+    if f.rust_prelude_overridden
+        || symbols.uncertain_bindings
         || symbols.uncertain_names.contains(&n.name)
         || symbols.imports.iter().any(|i| {
             i.visible_at(n)
@@ -102,6 +103,11 @@ impl Index {
                 })?;
                 let at = &symbols.names[binding.pos as usize];
                 match binding.rust_string? {
+                    // A replacement prelude can export its own str or
+                    // String. A literal has a known type regardless.
+                    RustString::Slice { .. } | RustString::Owned if f.rust_prelude_overridden => {
+                        return None;
+                    }
                     // A trait on String or &mut str can win before the
                     // receiver is dereferenced or reborrowed as &str.
                     RustString::Slice { mutable }
@@ -115,7 +121,8 @@ impl Index {
             }
             RustReceiver::Chars(pos) => {
                 let chars = &symbols.names[pos as usize];
-                return (!extension
+                return (!f.rust_prelude_overridden
+                    && !extension
                     && !shadowed("Iterator", n)
                     && matches!(
                         self.resolve(f, chars, false),

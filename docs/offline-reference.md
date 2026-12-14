@@ -67,8 +67,8 @@ A conflicting type, method or import can also suppress a card. Imports
 can bring competing traits into scope, including
 imports through a project module or crate alias named `std`, `core` or
 `alloc`. In that case the reader withholds `count` and also `chars` on owned or
-borrowed `String` and on `&mut str`. A plain `&str` still has its own `chars`
-method.
+borrowed `String` and on `&mut str`. A reference to the primitive `str`
+still has its own `chars` method.
 
 The reader checks each snapshot separately, even when the file containing
 the call is identical on both sides. A crate that declares modules can
@@ -86,26 +86,39 @@ A package’s binaries and sibling packages can use its library by the
 `std`, `core` or `alloc` makes imports through that name uncertain across
 the snapshot. This can hide a card in an unrelated package.
 
+A Cargo library or dependency named `std` can replace the prelude that
+Rust imports automatically. A crate with `#![no_std]` gets its prelude
+from `core` instead. The reader checks for that attribute in the file and
+in possible crate roots, including conditional `cfg_attr` declarations.
+An alias in Rust source alone doesn’t replace the prelude.
+
+A replacement prelude can supply its own `str`, `String` or competing
+trait without a `use` in the file you’re reading. The reader then withholds
+primitive type cards and both method cards for an explicitly typed string.
+A string literal or a local inferred from one keeps its inherent `chars`
+method, but `count` can still refer to another trait. These checks can
+hide genuine cards when the library simply re-exports the standard prelude.
+
 A module with `#[path]` or a target outside the package, including a
 build script under the older `[project]` header, can use source from
 another directory. The reader then treats matching dependencies as
 possible overrides across the snapshot.
 
-A symlink can name a directory. A linked module or Cargo target can
-belong to a different package from the one suggested by its saved path.
-When a link could be a module directory, the reader considers library
-overrides from anywhere on that side, including Rust 2015 imports.
-An unrelated link can consequently hide a genuine card when another
-package declares the same library name.
+A symlink or Git submodule can conceal a directory. A module there can
+refer back to a file in another package. When a link could be a module
+directory, the reader considers library overrides from anywhere on that
+side, including Rust 2015 imports. An unrelated link can consequently
+hide a genuine card when another package declares the same library name.
 
 A linked Rust file or a link where Cargo discovers targets, such as
-`src` or `src/bin`, can hide an entire crate root. Cargo can also select
-a source such as `src/main.entry` that the reader does not index as Rust.
-These cases, an explicit target outside the saved Rust sources, and
-unreadable manifests (including those over 1 MiB) make all three import
-roots uncertain on that side. Calls without such imports still qualify.
-The reader uses only saved files. It never runs Cargo or follows a link
-to inspect a target.
+`src` or `src/bin`, can hide an entire crate root, including `#![no_std]`.
+Cargo can also select a source such as `src/main.entry` that the reader
+does not index as Rust. These cases and explicit targets outside the
+saved Rust sources make all three import roots uncertain on that side.
+Without a possible replacement prelude, calls without those imports
+still qualify. An unreadable `Cargo.toml`, including one over 1 MiB,
+also leaves the package’s prelude uncertain. The reader uses only saved
+files. It never runs Cargo, follows a symlink or opens a submodule.
 
 In TypeScript and TSX, exported names can hide a built-in in another
 block of the same namespace in the same file, including dotted and nested

@@ -112,6 +112,8 @@ const RUST_LIBRARIES: [&str; 3] = ["std", "core", "alloc"];
 enum RustOverride {
     Rust2015,
     AllEditions,
+    // Only a library supplied by Cargo can also replace the implicit prelude.
+    Cargo,
 }
 
 #[derive(PartialEq)]
@@ -211,6 +213,7 @@ pub struct Symbols {
     uncertain_bindings: bool,
     rust_external_modules: bool,
     rust_module_paths: bool,
+    rust_no_std: bool,
     rust_roots: [Option<RustOverride>; RUST_LIBRARIES.len()],
     uncertain_names: HashSet<Name>,
     rust_methods: Option<Box<RustMethods>>,
@@ -337,6 +340,11 @@ struct File {
     path: String,
     symbols: Arc<Symbols>,
     changed: bool,
+    rust_prelude_overridden: bool,
+}
+
+fn rust_ancestors(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::once("").chain(path.match_indices('/').map(|(i, _)| &path[..i]))
 }
 
 #[derive(Default)]
@@ -356,6 +364,7 @@ pub struct Index {
     local_statistics: bool,
     rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
     rust_module_paths: bool,
+    rust_unseen_root: bool,
     pub incomplete: bool,
 }
 
@@ -370,11 +379,17 @@ impl Index {
     /// Keep this evidence on one snapshot, independently of the shared blobs.
     pub fn add_rust_dependencies(&mut self, path: &str, declares: impl Fn(&str) -> bool) {
         for root in RUST_LIBRARIES.into_iter().filter(|root| declares(root)) {
-            self.rust_library_overrides.entry(root).or_default().insert(
-                resolve::directory(path).to_owned(),
-                RustOverride::AllEditions,
-            );
+            self.rust_library_overrides
+                .entry(root)
+                .or_default()
+                .insert(resolve::directory(path).to_owned(), RustOverride::Cargo);
         }
+    }
+
+    /// An unseen crate root can redirect imports or specify no_std. It
+    /// doesn't by itself supply a replacement standard library.
+    pub fn mark_unseen_rust_root(&mut self) {
+        self.rust_unseen_root = true;
     }
 
     /// Apply saved edition evidence after all batches have arrived. Without
@@ -383,24 +398,63 @@ impl Index {
         // A directory link can move a module or a crate root across package
         // boundaries. Its saved directory no longer proves the edition or
         // rules out an override in a different part of this snapshot.
+        self.rust_module_paths |= linked_paths;
+        self.finish_rust_preludes();
         if linked_paths {
-            self.rust_module_paths = true;
             return;
         }
         self.rust_library_overrides.retain(|_, dirs| {
-            dirs.retain(|dir, kind| *kind == RustOverride::AllEditions || !modern(dir));
+            dirs.retain(|dir, kind| *kind != RustOverride::Rust2015 || !modern(dir));
             !dirs.is_empty()
         });
     }
 
+    // Compute this once per file, after seeing both the manifests and
+    // possible crate roots. The same blob may use a different prelude
+    // at another path or on the other side of a comparison.
+    fn finish_rust_preludes(&mut self) {
+        let cargo = |root: &str| {
+            self.rust_library_overrides
+                .get(root)
+                .into_iter()
+                .flatten()
+                .filter_map(|(dir, kind)| (*kind == RustOverride::Cargo).then_some(dir.as_str()))
+                .collect::<HashSet<_>>()
+        };
+        let std = cargo("std");
+        let core = cargo("core");
+        if std.is_empty() && core.is_empty() {
+            return;
+        }
+        let mut no_std = HashSet::new();
+        if !core.is_empty() {
+            for (path, &id) in &self.paths {
+                let symbols = &self.files[id].symbols;
+                if symbols.rust_no_std && symbols.rust_external_modules {
+                    no_std.insert(resolve::directory(path));
+                }
+            }
+        }
+        for file in &mut self.files {
+            if file.symbols.grammar != Grammar::Rust {
+                continue;
+            }
+            let visible = |dirs: &HashSet<&str>| {
+                !dirs.is_empty()
+                    && (self.rust_module_paths
+                        || rust_ancestors(&file.path).any(|dir| dirs.contains(dir)))
+            };
+            file.rust_prelude_overridden = visible(&std)
+                || visible(&core)
+                    && (file.symbols.rust_no_std || self.rust_unseen_root || visible(&no_std));
+        }
+    }
+
     fn rust_library_overridden(&self, path: &str, root: &str) -> bool {
-        self.rust_library_overrides.get(root).is_some_and(|dirs| {
-            self.rust_module_paths
-                || dirs.contains_key("")
-                || path
-                    .match_indices('/')
-                    .any(|(i, _)| dirs.contains_key(&path[..i]))
-        })
+        self.rust_unseen_root
+            || self.rust_library_overrides.get(root).is_some_and(|dirs| {
+                self.rust_module_paths || rust_ancestors(path).any(|dir| dirs.contains_key(dir))
+            })
     }
 
     /// Supply one entry per regular, parsed file in a single immutable tree.
@@ -484,6 +538,7 @@ impl Index {
             path,
             symbols,
             changed,
+            rust_prelude_overridden: false,
         });
     }
     pub fn symbols(&self, path: &str) -> Option<&Symbols> {
