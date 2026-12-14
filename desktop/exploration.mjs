@@ -36,6 +36,30 @@ async function branchMenus(page, repo, env) {
     assert.ok(await list.evaluate((el) => el.scrollTop > 0));
     await field.fill("topic/");
     assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+    // Wheel scrolling is independent of the keyboard cursor. At the
+    // boundary an arrow must expose the row Enter will select.
+    const chosen = list.locator(".chosen");
+    const visible = () =>
+      chosen.evaluate((row) => {
+        const box = row.getBoundingClientRect();
+        const view = row.parentElement.getBoundingClientRect();
+        return box.top >= view.top - 1 && box.bottom <= view.bottom + 1;
+      });
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    assert.equal(await visible(), false);
+    await field.press("ArrowUp");
+    assert.equal(await chosen.getAttribute("title"), `refs/heads/${prefix}0`);
+    assert.ok(await visible());
+    for (let i = 1; i < refs.length; i++) await field.press("ArrowDown");
+    await list.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    assert.equal(await visible(), false);
+    await field.press("ArrowDown");
+    assert.equal(await chosen.getAttribute("title"), `refs/heads/${prefix}9`);
+    assert.ok(await visible());
     await field.fill("other/" + "x".repeat(90));
     assert.ok(await fits());
     await field.fill("topic/");

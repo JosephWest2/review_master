@@ -90,10 +90,11 @@ export function Selectors(props: {
     const current = cursor() === undefined ? selected() : cursor();
     return current === undefined ? 0 : Math.max(0, choices().indexOf(current));
   });
-  createEffect(() => {
+  function revealChoice() {
     if (!picker() || !choices().length) return;
     list.children[index()]?.scrollIntoView({ block: "nearest" });
-  });
+  }
+  createEffect(revealChoice);
   function open(side: "at" | "compare", target: HTMLElement) {
     if (picker() === side) {
       setPicker();
@@ -216,6 +217,9 @@ export function Selectors(props: {
                 confirm();
               } else if (["ArrowUp", "ArrowDown"].includes(e.key)) {
                 const next = index() + (e.key === "ArrowUp" ? -1 : 1);
+                // Scrolling can hide the current row. At either end an arrow
+                // selects that row for Enter without changing the index.
+                if (next < 0 || next >= choices().length) revealChoice();
                 setCursor(
                   choices()[Math.max(0, Math.min(choices().length - 1, next))],
                 );
