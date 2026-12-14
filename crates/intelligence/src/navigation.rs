@@ -61,6 +61,7 @@ struct Occurrence {
     receiver: Option<Name>,
     definition: bool,
     qualified: bool,
+    non_reference: bool,
 }
 
 // A class suite runs immediately inside its enclosing closure. After a
@@ -125,6 +126,7 @@ struct Import {
     statement: String,
     global: bool,
     commonjs: bool,
+    conditional: bool,
     local: bool,
     // Beyond a conditional class import's suite, lookup might still reach
     // an outer binding.
@@ -157,6 +159,8 @@ pub struct Symbols {
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
+    uncertain_bindings: bool,
+    uncertain_names: HashSet<Name>,
     // Binding position and property name, independent of statement order.
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
@@ -195,6 +199,7 @@ impl Symbols {
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
+            + self.uncertain_names.capacity() * 32
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
             + self.js_derived.capacity() * 8
@@ -252,6 +257,8 @@ pub enum Answer<'a> {
         path: Option<&'a str>,
         line: Option<u32>,
         statement: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reference: Option<&'static str>,
     },
     // Defer the whole-snapshot search until asked.
     NameOnly,
@@ -287,6 +294,7 @@ pub struct Index {
     // An own property installed by a base constructor can hide a derived
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
+    local_statistics: bool,
     pub incomplete: bool,
 }
 
@@ -299,6 +307,11 @@ impl Index {
     }
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        // A package can re-export or construct attributes dynamically.
+        // Absence of a matching definition does not prove it is the stdlib.
+        self.local_statistics |= path
+            .split('/')
+            .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
         }

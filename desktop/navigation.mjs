@@ -45,6 +45,24 @@ export function codeFixture(root, env, rvw) {
   );
   for (const n of [1, 2]) {
     file(
+      "sales.py",
+      [
+        "import statistics as stats",
+        `from statistics import ${n === 1 ? "mean" : "median"} as middle`,
+        "",
+        "def invoice(prices):",
+        `    total = sum(prices, start=${n})`,
+        "    count = len(prices)",
+        "    average = stats.mean(prices)",
+        "    center = middle(prices)",
+        "    return sorted(prices)",
+        "",
+        "def apply(sum, prices):",
+        "    return sum(prices)",
+        "",
+      ].join("\n"),
+    );
+    file(
       "lib.ts",
       `${"\n".repeat(n - 1)}/** Adds ${n} to <value> 🍐 */\nexport function compute(value: number) {\n  return value + ${n};\n}\n`,
     );
@@ -82,6 +100,7 @@ export function codeFixture(root, env, rvw) {
       { path: "range.ts", lines: [[201, 201]] },
       { path: "late.ts", lines: [[201, 201]] },
       { path: "scroll.ts" },
+      { path: "sales.py" },
     ],
   };
   const review = JSON.parse(
@@ -832,5 +851,117 @@ async function delayedDocumentation(page) {
   } finally {
     if (!wrapped) await page.keyboard.press("y");
     await page.setViewportSize(original);
+  }
+}
+
+export async function bundledReferences(page, { review, repo }, window) {
+  const original = window ? await window.evaluate((w) => w.getSize()) : page.viewportSize();
+  const resize = (width, height) =>
+    window
+      ? window.evaluate((w, size) => w.setSize(...size), [width, height])
+      : page.setViewportSize({ width, height });
+  const card = page.locator(".signature");
+  const dialog = page.locator("dialog.reference[open]");
+  const press = (key) => page.keyboard.press(key);
+  const requests = [];
+  const listen = (req) => {
+    const { origin, pathname } = new URL(req.url());
+    if (
+      origin !== new URL(page.url()).origin ||
+      /\/assets\/|\/navigation$|\/file_rows$/.test(pathname)
+    )
+      requests.push(pathname);
+  };
+  const open = async (key, expected, back) => {
+    const before = page.url();
+    await press(key);
+    await dialog.waitFor();
+    assert.equal(await dialog.evaluate((node) => node.classList.contains("quick")), key === "v");
+    assert.match(await dialog.locator(".refHead").textContent(), /CPython 3\.14\.10/);
+    assert.match(await dialog.locator(".refActive").textContent(), expected);
+    if (key === "v") {
+      await dialog.getByText("Open source").click();
+      await page.locator(".reference:not(.quick)").waitFor();
+      assert.match(await dialog.locator(".refActive").textContent(), expected);
+    }
+    if (back === "Back") await dialog.getByText("Back", { exact: true }).click();
+    else await press(back);
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(page.url(), before);
+    assert.ok(await page.locator('.code[aria-label="sales.py"]').isVisible());
+  };
+  try {
+    await resize(1440, 900);
+    await page.goto(review.items[5].url);
+    await page.locator('.code[aria-label="sales.py"] .source').first().waitFor();
+    if (await page.locator(".code.split").count()) await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await point(page, "total =", "sum");
+    await card.waitFor();
+    assert.equal(await card.locator("code").textContent(), "sum(iterable, /, start=0)");
+    assert.match(await card.textContent(), /return the total/);
+    const compact = () => card.evaluate((node) => node.classList.contains("aboveSource"));
+    assert.equal(await compact(), false);
+    page.on("request", listen);
+    await point(page, "count =", "len");
+    assert.match(await card.textContent(), /len\(obj, \/\)/);
+    assert.deepEqual(requests, []);
+    await open("g", /builtin_len\(/, "Alt+ArrowLeft");
+    page.off("request", listen); // Switching to split layout loads new rows.
+    await press("s");
+    await page.locator(".code.split").waitFor();
+    await point(page, "total =", "sum", "base");
+    page.on("request", listen);
+    await open("v", /builtin_sum_impl\(/, "Escape");
+    await point(page, "average =", "mean");
+    assert.match(await card.textContent(), /arithmetic mean/);
+    await open("g", /def mean\(data\)/, "Back");
+    await point(page, "center =", "middle", "base");
+    assert.match(await card.textContent(), /statistics.mean/);
+    await point(page, "center =", "middle");
+    assert.match(await card.textContent(), /statistics.median/);
+    await open("v", /def median\(data\)/, "Escape");
+    page.off("request", listen);
+    assert.equal(requests.length, 2, JSON.stringify(requests));
+    assert.match(requests[0], /\/assets\/bltinmodule/);
+    assert.match(requests[1], /\/assets\/statistics/);
+    await point(page, "total =", "sum");
+    await press("w");
+    await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
+    assert.equal(await dialog.count(), 0);
+    await page.getByRole("button", { name: "Close locations" }).click();
+    await point(page, "return sum", "sum");
+    assert.match(await card.textContent(), /Scoped/);
+    await point(page, "return sorted", "sorted");
+    await press("g");
+    await page.locator(".followMessage").filter({ hasText: "Defined outside" }).waitFor();
+    await press("Escape");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+
+    const id = await page.evaluate(
+      async (path) => {
+        const { owner } = await import("/session.js");
+        return (await (await owner("explore", { path })).json()).exploration_id;
+      },
+      join(repo, "sales.py"),
+    );
+    await resize(610, 900);
+    await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
+    await page.locator('.code[aria-label="sales.py"] .source').first().waitFor();
+    await page.mouse.move(0, 0);
+    if (!window) await changeDelay(page, 400);
+    const start = await page.evaluate(() => performance.now());
+    await point(page, "total =", "sum");
+    if (!window) assert.equal(await card.count(), 0);
+    await card.waitFor();
+    if (!window) assert.ok((await page.evaluate(() => performance.now())) - start >= 400);
+    assert.equal(await compact(), true);
+    await card.locator(".provenance").filter({ hasText: "CPython 3.14.10" }).waitFor();
+    await open("g", /builtin_sum_impl\(/, "Escape");
+    if (!window) await changeDelay(page, 0);
+  } finally {
+    page.off("request", listen);
+    await resize(...(window ? original : [original.width, original.height]));
   }
 }

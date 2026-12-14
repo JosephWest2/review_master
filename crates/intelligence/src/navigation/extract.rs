@@ -326,6 +326,8 @@ impl Grammar {
             definitions: HashMap::new(),
             containers: vec![],
             imports: vec![],
+            uncertain_bindings: tree.root_node().has_error(),
+            uncertain_names: HashSet::new(),
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
@@ -366,6 +368,12 @@ impl Grammar {
                 if kind == "query_expression" {
                     out.csharp.query(node, &mut binding_scopes);
                 }
+            }
+            if self == Grammar::Python && kind == "wildcard_import"
+                || self == Grammar::Rust && kind == "use_wildcard"
+                || self == Grammar::Go && kind == "dot"
+            {
+                out.uncertain_bindings = true;
             }
             if kind == "for_statement"
                 && let Some(&name) = conditions.loops.get(&node.start_byte())
@@ -441,6 +449,7 @@ impl Grammar {
                     && node.parent().is_some_and(|p| csharp::generic_block(p, source)))
                 && (write_key
                     || is_name(kind)
+                    || (self == Grammar::Go && kind == "iota")
                     || (self == Grammar::CSharp && kind == "implicit_parameter")
                     || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
                 && node.end_byte() > node.start_byte()
@@ -480,8 +489,10 @@ impl Grammar {
                         receiver: None,
                         definition: false,
                         qualified: false,
+                        non_reference: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    site.reference_context(&mut n, &mut out);
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
                         && js_receivers.contains(token)
@@ -1863,6 +1874,53 @@ impl<'t, 's> Site<'_, 't, 's> {
                 _ => {}
             }
             field = edge.field;
+        }
+    }
+
+    // Preserve normal navigation for unsupported binding forms. An
+    // unresolved use of one of these names is not evidence of a built-in.
+    fn reference_context(&self, n: &mut Occurrence, symbols: &mut Symbols) {
+        use Grammar::*;
+        let family = resolve::family(self.grammar);
+        if !matches!(family, Python | Typescript | Rust | Go) {
+            return;
+        }
+        n.non_reference = matches!(
+            self.node.kind(),
+            "property_identifier" | "field_identifier" | "package_identifier"
+        );
+        let mut field = self.field;
+        for edge in self.ancestors.iter().rev() {
+            match (family, edge.node.kind(), field) {
+                // The import extractor deliberately understands only a subset
+                // of nested use lists, comments and multiline import clauses.
+                (Typescript, "import_statement" | "import_alias", _)
+                | (Rust, "use_declaration", _)
+                | (
+                    Typescript,
+                    "assignment_expression" | "augmented_assignment_expression",
+                    "left",
+                )
+                | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
+                    symbols.uncertain_names.insert(n.name.clone());
+                    n.non_reference = true;
+                    break;
+                }
+                // Another alias can write to the same module object.
+                (Python, "assignment" | "augmented_assignment" | "for_statement", "left")
+                    if self.field == "attribute" && matches!(&*n.name, "mean" | "median") =>
+                {
+                    symbols.uncertain_names.insert(n.name.clone());
+                    break;
+                }
+                (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
+                | (Go, "import_spec", _)
+                | (Typescript, "nested_type_identifier" | "export_clause", _) => {
+                    n.non_reference = true;
+                    break;
+                }
+                _ => field = edge.field,
+            }
         }
     }
 

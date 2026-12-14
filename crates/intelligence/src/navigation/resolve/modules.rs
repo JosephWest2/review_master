@@ -52,6 +52,7 @@ impl Index {
                     path: Some(&origin.path),
                     line: Some(i.line),
                     statement: &i.statement,
+                    reference: None,
                 });
                 continue;
             }
@@ -139,6 +140,7 @@ impl Index {
                         path: Some(&origin.path),
                         line: Some(i.line),
                         statement: &i.statement,
+                        reference: self.statistics(origin, n, i),
                     });
                 }
             }

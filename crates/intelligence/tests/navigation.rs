@@ -3440,3 +3440,206 @@ fn documentation_across_constrained_template_headers() {
         }
     }
 }
+
+fn reference(answer: Answer<'_>) -> Option<&'static str> {
+    match answer {
+        Answer::Outside { reference, .. } => reference,
+        _ => None,
+    }
+}
+
+#[test]
+fn bundled_catalog_is_reachable_through_both_navigation_paths() {
+    // Keep this inventory independent of the catalog. Losing an entry
+    // must fail even if the resolver and viewer agree on the smaller set.
+    for (family, extensions, names) in [
+        (
+            "python",
+            "py",
+            "abs aiter all anext any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile complex delattr dict dir divmod enumerate eval exec filter float format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass iter len list locals map max memoryview min next object oct open ord pow print property range repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip __import__ AttributeError BaseException BaseExceptionGroup Exception KeyError TypeError ValueError",
+        ),
+        (
+            "rust",
+            "rs",
+            "u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize str bool char f32 f64",
+        ),
+        (
+            "go",
+            "go",
+            "any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr append cap clear close complex copy delete imag len make max min new panic print println real recover nil iota",
+        ),
+        (
+            "js",
+            "js jsx ts tsx",
+            "Array ArrayBuffer BigInt Boolean Date Error Function JSON Map Math Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set String Symbol SyntaxError TypeError WeakMap WeakSet",
+        ),
+    ] {
+        for extension in extensions.split_whitespace() {
+            let path = format!("sample.{extension}");
+            for name in names.split_whitespace() {
+                let code = match family {
+                    "go" if name == "iota" => "package example\nconst (\n A = iota\n B\n)\n".into(),
+                    "go" => format!("package example\nvar _ = {name}\n"),
+                    "rust" => format!("type T = &'static {name};"),
+                    "js" => format!("const value = {name};"),
+                    _ => format!("value = {name}"),
+                };
+                let mut index = Index::default();
+                add(&mut index, &path, &code, false);
+                let key = format!("{family}.{name}");
+                assert_eq!(
+                    reference(lookup(&index, &path, &code, name)),
+                    Some(key.as_str()),
+                    "{code}"
+                );
+                let keys = index
+                    .links(&path)
+                    .filter_map(|l| reference(l.answer))
+                    .collect::<Vec<_>>();
+                assert_eq!(keys, [key], "{code}");
+            }
+        }
+    }
+}
+
+#[test]
+fn references_follow_bindings_and_snapshot_completeness() {
+    let code = "import statistics as s\nfrom statistics import (mean as avg, median as mid)\nprint(s.mean(xs), s.median(xs), avg(xs), mid(xs), sum(xs))";
+    let mut index = Index::default();
+    add(&mut index, "sample.py", code, false);
+    let keys = |index: &Index| {
+        index
+            .links("sample.py")
+            .filter_map(|l| reference(l.answer))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys(&index),
+        [
+            "python.print",
+            "statistics.mean",
+            "statistics.median",
+            "statistics.mean",
+            "statistics.median",
+            "python.sum"
+        ]
+    );
+    let alias = "from statistics import median as mean\nmean(xs)";
+    add(&mut index, "alias.py", alias, false);
+    assert_eq!(
+        reference(lookup(&index, "alias.py", alias, "mean")),
+        Some("statistics.median")
+    );
+    index.incomplete = true;
+    assert!(keys(&index).is_empty());
+    index.incomplete = false;
+    add(
+        &mut index,
+        "src/statistics/__init__.py",
+        "from .other import mean, median",
+        false,
+    );
+    assert_eq!(keys(&index), ["python.print", "python.sum"]);
+
+    for (path, code, name) in [
+        (
+            "x.py",
+            "import statistics as s\ndef f(s): return s.mean(xs)",
+            "mean",
+        ),
+        (
+            "x.py",
+            "from statistics import mean as avg\nfrom vendor import avg\navg(xs)",
+            "avg",
+        ),
+        (
+            "x.py",
+            "from vendor import avg\nfrom statistics import mean as avg\navg(xs)",
+            "avg",
+        ),
+        (
+            "x.py",
+            "if cond:\n import statistics as s\ns.mean(xs)",
+            "mean",
+        ),
+        (
+            "x.py",
+            "from .statistics import median\nmedian(xs)",
+            "median",
+        ),
+        (
+            "x.py",
+            "import statistics\nstatistics.mean = custom\nstatistics.mean(xs)",
+            "mean",
+        ),
+        (
+            "x.py",
+            "from statistics import mean\nmean = custom\nmean(xs)",
+            "mean",
+        ),
+        ("x.py", "from other import *\nsum(xs)", "sum"),
+        ("x.py", "import item as sum\nsum(xs)", "sum"),
+        ("x.py", "from .item import total as sum\nsum(xs)", "sum"),
+        ("x.py", "from other import sum\nsum(xs)", "sum"),
+        ("x.py", "def run(sum): return sum(xs)", "sum"),
+        (
+            "x.py",
+            "def run(x):\n match x:\n  case {'action': sum}: return sum(xs)",
+            "sum",
+        ),
+        ("x.py", "if (sum := factory()): sum(xs)", "sum"),
+        (
+            "x.py",
+            "def f(v):\n match v:\n  case [*sum]: return sum([])",
+            "sum",
+        ),
+        (
+            "x.py",
+            "def f(v):\n match v:\n  case [] as sum: return sum([])",
+            "sum",
+        ),
+        ("x.py", "import statistics as s\ndel s\ns.mean([])", "mean"),
+        ("x.ts", "type X = Other.Map<number>", "Map"),
+        (
+            "x.js",
+            "import {X as /* local */ Map} from './lib'; new Map()",
+            "Map",
+        ),
+        ("x.js", "Map = other; new Map()", "Map"),
+        (
+            "x.rs",
+            "use crate::{custom::{Item as u32}}; type X = u32;",
+            "u32",
+        ),
+        (
+            "x.py",
+            "def f(v):\n match v:\n  case Callback(function=sum): return sum([])",
+            "sum",
+        ),
+        ("x.py", "call(sum=5)", "sum"),
+        ("x.py", "table.sum(xs)", "sum"),
+        ("x.py", "obj.statistics.mean(xs)", "mean"),
+        ("x.py", "def f(:\n sum(xs)", "sum"),
+        (
+            "x.ts",
+            "import {Widget as Map} from './lib'; new Map();",
+            "Map",
+        ),
+        ("x.js", "function f(JSON) { return JSON.parse(x) }", "JSON"),
+        ("x.tsx", "table.Map()", "Map"),
+        (
+            "x.go",
+            "package example\nfunc f(len func()) { len() }",
+            "len",
+        ),
+        (
+            "x.rs",
+            "use custom::Number as u32; type Count = u32;",
+            "u32",
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, code, false);
+        assert_eq!(reference(lookup(&index, path, code, name)), None, "{code}");
+    }
+}

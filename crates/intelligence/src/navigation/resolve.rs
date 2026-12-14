@@ -493,11 +493,14 @@ impl Index {
             })
             .peekable();
         if !known && replacements.peek().is_none() {
-            return if builtin(g, n) {
+            return if !self.incomplete
+                && let Some(key) = builtin(f, n)
+            {
                 Answer::Outside {
                     path: None,
                     line: None,
                     statement: "Language built-in",
+                    reference: Some(key),
                 }
             } else {
                 Answer::None

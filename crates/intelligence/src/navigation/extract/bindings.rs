@@ -397,7 +397,30 @@ impl<'t, 's> Site<'_, 't, 's> {
             {
                 Field
             }
-            ("assignment", "left") if g == Grammar::Python => Variable,
+            ("assignment" | "augmented_assignment", "left") | ("named_expression", "name")
+                if g == Grammar::Python =>
+            {
+                Variable
+            }
+            ("splat_pattern" | "as_pattern", "")
+                if g == Grammar::Python
+                    && self.ancestors[..i]
+                        .iter()
+                        .any(|e| e.node.kind() == "case_pattern") =>
+            {
+                Variable
+            }
+            // A single name in a case pattern captures the matched value.
+            ("dotted_name", _)
+                if g == Grammar::Python
+                    && p.named_child_count() == 1
+                    && self.ancestors[..i].last().is_some_and(|e| {
+                        matches!(e.node.kind(), "case_pattern" | "keyword_pattern")
+                    })
+                    && &*n.name != "_" =>
+            {
+                Variable
+            }
             ("delete_statement", _) if g == Grammar::Python => Variable,
             ("assignment_expression", "left") if g == Grammar::Php => Variable,
             ("declaration", "declarator") => {

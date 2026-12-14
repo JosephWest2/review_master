@@ -1,139 +1,83 @@
+//! Only the resolver can attach a reference. The reader receives a stable
+//! catalog key, never a guess based on the spelling or the import preview.
 use super::*;
-// Only recognize unqualified built-ins after checking all snapshot bindings.
-// An absent declaration alone says nothing about where a name came from.
-pub(super) fn builtin(g: Grammar, n: &Occurrence) -> bool {
-    if n.receiver.is_some() {
-        return false;
+use std::sync::LazyLock;
+
+const CATALOG: &str = include_str!("../../../../../client/src/reference/catalog.txt");
+type Entries = HashMap<&'static str, &'static str>;
+static BUILTINS: LazyLock<HashMap<Grammar, Entries>> = LazyLock::new(|| {
+    let mut result: HashMap<_, Entries> = HashMap::new();
+    for line in CATALOG.lines() {
+        let (key, _) = line.split_once('|').unwrap();
+        let (language, name) = key.split_once('.').unwrap();
+        let grammar = match language {
+            "go" => Grammar::Go,
+            "rust" => Grammar::Rust,
+            "js" => Grammar::Typescript,
+            "python" => Grammar::Python,
+            "statistics" => continue,
+            _ => unreachable!("unknown catalog language"),
+        };
+        result.entry(grammar).or_default().insert(name, key);
     }
-    let name = &*n.name;
-    match family(g) {
-        Grammar::Go => matches!(
-            name,
-            "any"
-                | "bool"
-                | "byte"
-                | "comparable"
-                | "complex64"
-                | "complex128"
-                | "error"
-                | "float32"
-                | "float64"
-                | "int"
-                | "int8"
-                | "int16"
-                | "int32"
-                | "int64"
-                | "rune"
-                | "string"
-                | "uint"
-                | "uint8"
-                | "uint16"
-                | "uint32"
-                | "uint64"
-                | "uintptr"
-                | "append"
-                | "cap"
-                | "clear"
-                | "close"
-                | "complex"
-                | "copy"
-                | "delete"
-                | "imag"
-                | "len"
-                | "make"
-                | "max"
-                | "min"
-                | "new"
-                | "panic"
-                | "print"
-                | "println"
-                | "real"
-                | "recover"
-                | "nil"
-                | "iota"
-        ),
-        Grammar::Rust => matches!(
-            name,
-            "u8" | "u16"
-                | "u32"
-                | "u64"
-                | "u128"
-                | "usize"
-                | "i8"
-                | "i16"
-                | "i32"
-                | "i64"
-                | "i128"
-                | "isize"
-                | "str"
-                | "bool"
-                | "char"
-                | "f32"
-                | "f64"
-        ),
-        Grammar::Typescript => matches!(
-            name,
-            "Array"
-                | "ArrayBuffer"
-                | "BigInt"
-                | "Boolean"
-                | "Date"
-                | "Error"
-                | "Function"
-                | "JSON"
-                | "Map"
-                | "Math"
-                | "Number"
-                | "Object"
-                | "Promise"
-                | "Proxy"
-                | "RangeError"
-                | "ReferenceError"
-                | "Reflect"
-                | "RegExp"
-                | "Set"
-                | "String"
-                | "Symbol"
-                | "SyntaxError"
-                | "TypeError"
-                | "WeakMap"
-                | "WeakSet"
-        ),
-        Grammar::Python => matches!(
-            name,
-            "abs"
-                | "all"
-                | "any"
-                | "bool"
-                | "bytes"
-                | "dict"
-                | "enumerate"
-                | "float"
-                | "int"
-                | "isinstance"
-                | "len"
-                | "list"
-                | "map"
-                | "max"
-                | "min"
-                | "object"
-                | "open"
-                | "print"
-                | "range"
-                | "set"
-                | "str"
-                | "sum"
-                | "tuple"
-                | "type"
-                | "zip"
-                | "AttributeError"
-                | "BaseException"
-                | "BaseExceptionGroup"
-                | "Exception"
-                | "KeyError"
-                | "TypeError"
-                | "ValueError"
-        ),
-        _ => false,
+    result
+});
+
+pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
+    if n.receiver.is_some()
+        || n.definition
+        || n.non_reference
+        || matches!(n.role, Role::Label | Role::Macro)
+    {
+        return None;
+    }
+    let symbols = &f.symbols;
+    let key = BUILTINS.get(&family(symbols.grammar))?.get(&*n.name)?;
+    // Some imports have no target to return (a module, relative import,
+    // glob or ambiguous binding). They still preclude a built-in.
+    if symbols.uncertain_bindings
+        || symbols.uncertain_names.contains(&n.name)
+        || symbols
+            .imports
+            .iter()
+            .any(|i| i.visible_at(n) && (i.alias == *n.name || i.alias == "*"))
+        || f.named(&n.name)
+            .any(|d| !d.js_member && d.scope.contains(&n.byte) && d.class.is_none())
+    {
+        return None;
+    }
+    Some(key)
+}
+
+impl Index {
+    pub(super) fn statistics(&self, f: &File, n: &Occurrence, i: &Import) -> Option<&'static str> {
+        if f.symbols.grammar != Grammar::Python
+            || i.module != "statistics"
+            || i.conditional
+            || n.non_reference
+            || self.local_statistics
+            || f.symbols.uncertain_bindings
+            || n.byte < i.byte
+        {
+            return None;
+        }
+        let name = match n.receiver.as_deref() {
+            Some(receiver) if receiver == i.alias && i.name == "*" => &*n.name,
+            None if i.alias == *n.name => &i.name,
+            _ => return None,
+        };
+        if f.symbols.uncertain_names.contains(name)
+            || f.symbols.uncertain_names.contains(i.alias.as_str())
+            || f.symbols.imports.iter().any(|other| {
+                !std::ptr::eq(other, i) && other.alias == i.alias && other.scope == i.scope
+            })
+        {
+            return None;
+        }
+        match name {
+            "mean" => Some("statistics.mean"),
+            "median" => Some("statistics.median"),
+            _ => None,
+        }
     }
 }

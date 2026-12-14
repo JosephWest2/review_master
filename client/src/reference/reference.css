@@ -1,0 +1,141 @@
+.reference[open] {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  width: min(95vw, 86rem);
+  height: 88vh;
+  max-height: 94vh;
+  box-shadow: 0 20px 90px #0009;
+  border-radius: 10px;
+  overflow: hidden;
+  color: #d5d9e2;
+}
+dialog.reference.quick {
+  height: min(42vh, 36rem);
+  margin: auto auto 1rem;
+}
+.reference::backdrop {
+  background: #070b14a1;
+}
+.refHead,
+.refFoot {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.7rem 1.1rem;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.refFile {
+  flex: 1 1 auto;
+  color: #d5d9e2;
+  font-family: var(--mono);
+}
+.refIntro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 1.1rem;
+  background: var(--raised);
+  padding: 1rem 1.1rem 1.1rem;
+  color: #b1bed3;
+}
+.refIntro code {
+  font: 500 1.1rem / 1.5 var(--mono);
+  color: #eef3ff;
+}
+.refFoot {
+  font-size: 0.9rem;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  color: var(--muted);
+}
+.refSource {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  white-space: pre;
+  background: var(--panel);
+  font: 1rem / 1.7 var(--mono);
+  outline: none;
+  user-select: text;
+}
+.refLineBox {
+  width: max-content;
+  min-width: 100%;
+}
+.refNumber {
+  display: inline-block;
+  width: 5.1rem;
+  text-align: right;
+  color: #8690a5;
+  padding-right: 1.4rem;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.refActive {
+  background: var(--highlight);
+  box-shadow: inset 3px 0 var(--blue);
+}
+.refActive .refNumber {
+  color: var(--blue);
+}
+.refT1 {
+  color: #93a0ba;
+}
+.refT2 {
+  color: #c8a2ff;
+}
+.refT3 {
+  color: #a3dcb2;
+}
+.refT4 {
+  color: #f0b587;
+}
+.refT5 {
+  color: #84bfff;
+}
+.refT6 {
+  color: #7ed5c8;
+}
+.refT7 {
+  color: #e8a2ac;
+}
+@media (max-width: 750px) {
+  dialog.reference[open] {
+    width: 97vw;
+  }
+  .refHead,
+  .refFoot {
+    gap: 0.35rem;
+    padding: 0.6rem;
+  }
+  .refHead .provenance {
+    font-size: 11px;
+  }
+  .refFile {
+    font-size: 0.85rem;
+  }
+  .refIntro {
+    padding: 0.75rem;
+  }
+  .refSource {
+    font-size: 0.9rem;
+  }
+  .refNumber {
+    width: 3.5rem;
+    padding-right: 0.75rem;
+  }
+  .reference.quick .refIntro div {
+    display: none;
+  }
+}
+.refBlock {
+  overflow-anchor: none;
+  min-width: 100%;
+}
+.refLine {
+  height: 1.7em;
+}

@@ -120,6 +120,7 @@ impl Index {
                     path: Some(&origin.path),
                     line: Some(i.line),
                     statement: &i.statement,
+                    reference: None,
                 })
             }
             _ => None,

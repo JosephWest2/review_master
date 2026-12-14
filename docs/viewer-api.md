@@ -191,7 +191,7 @@ An answer's `kind` determines the action.
 | `jump` | `badge`, `target`. Follow that location. |
 | `matches` | `badge`, ordered `targets`, `truncated`. Show a list even for one target. Up to 64 per reply. Definition lists keep the top 64. |
 | `name_only` | Fetch the ranked list on demand. Only present in file links. |
-| `outside` | Show “Defined outside this repository” with the import's `statement`, `path` and `line`. Built-ins have a description and null path and line. |
+| `outside` | Show “Defined outside this repository” with the import's `statement`, `path` and `line`. Built-ins have a description and null path and line. Optional `reference` is a [bundled catalog](offline-reference.md) key such as `python.sum` or `statistics.mean`. Only use it on a settled, complete index. Unknown keys keep the outside message. Known keys provide a card and, where available, read-only source for Peek and Go to definition. |
 | `none` | No known target. Do not underline. |
 
 Badge labels are `scoped` (Scoped), `resolved` (Resolved), `best_matches` (Best

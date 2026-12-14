@@ -99,6 +99,7 @@ impl Symbols {
                 continue;
             }
             if node.byte_range().len() > 8192 {
+                self.uncertain_bindings = true;
                 continue;
             }
             let text = src[node.byte_range()].trim().trim_end_matches(';');
@@ -168,6 +169,13 @@ impl Symbols {
                 }
                 parent = p.parent();
             }
+            let conditional = self.grammar == Grammar::Python
+                && node.parent().is_none_or(|suite| {
+                    suite.kind() != "module"
+                        && suite.parent().is_none_or(|p| {
+                            !matches!(p.kind(), "function_definition" | "class_definition")
+                        })
+                });
             let mut add = |module: &str, name: &str, alias: &str| {
                 if self.imports.len() < 1024
                     && module.len() <= 512
@@ -182,11 +190,14 @@ impl Symbols {
                         byte: node.start_byte() as u32,
                         statement: text.chars().take(240).collect(),
                         global,
+                        conditional,
                         commonjs: k == "variable_declarator",
                         local,
                         class,
                         scope: scope.clone(),
                     });
+                } else {
+                    self.uncertain_bindings = true;
                 }
             };
             use Grammar::*;
@@ -257,7 +268,16 @@ impl Symbols {
                     let module = field("module_name");
                     let mut walk = node.walk();
                     for item in node.children_by_field_name("name", &mut walk) {
-                        let (name, alias) = alias(&src[item.byte_range()]);
+                        let value =
+                            |key| item.child_by_field_name(key).map(|v| &src[v.byte_range()]);
+                        let name = value("name").unwrap_or(&src[item.byte_range()]);
+                        let alias = value("alias").unwrap_or_else(|| {
+                            if module.is_none() {
+                                name.split('.').next().unwrap()
+                            } else {
+                                name
+                            }
+                        });
                         if let Some(m) = module {
                             add(m, name, alias)
                         } else {

@@ -1,0 +1,164 @@
+python.abs|abs(x, /)|Return the magnitude of a number, including the modulus of a complex number.
+python.aiter|aiter(async_iterable, /)|Get the asynchronous iterator used by async for.
+python.all|all(iterable, /)|Return True unless an item is falsy. Empty input passes.
+python.anext|anext(async_iterator[, default])|Await this to get the next item or the supplied default on exhaustion.
+python.any|any(iterable, /)|Return True at the first truthy item. Empty input gives False.
+python.ascii|ascii(obj, /)|Like repr, with escapes for characters outside ASCII.
+python.bin|bin(number, /)|Format an integer in base two with a 0b prefix.
+python.bool|bool(x=False, /)|Test truth and return True or False.
+python.breakpoint|breakpoint(*args, **kwargs)|Call the configured debugging hook at this point.
+python.bytearray|bytearray([source[, encoding[, errors]]])|Create mutable bytes from a length, binary data, integers or encoded text.
+python.bytes|bytes([source[, encoding[, errors]]])|Create immutable bytes from a length, binary data, integers or encoded text.
+python.callable|callable(obj, /)|Check whether an object supports calls. Individual arguments can still fail.
+python.chr|chr(i, /)|Turn a Unicode code point into one character.
+python.classmethod|classmethod(function, /)|Bind the class as the first argument, even on calls through an instance.
+python.compile|compile(source, filename, mode, flags=0, …)|Compile text or a syntax tree for execution or evaluation.
+python.complex|complex(real=0, imag=0)|Construct a complex number from components or parse a single string.
+python.delattr|delattr(obj, name, /)|Remove the attribute identified by a string.
+python.dict|dict([mapping_or_pairs], **kwargs)|Build a dictionary. Later values replace earlier ones for the same key.
+python.dir|dir([obj])|List names in scope or discover attributes of an object.
+python.divmod|divmod(a, b, /)|Return the floor quotient and remainder together.
+python.enumerate|enumerate(iterable, start=0)|Yield pairs of a running count and each successive item.
+python.eval|eval(source, /, globals=None, locals=None)|Evaluate an expression or code object in the given namespaces and return its result.
+python.exec|exec(source, /, globals=None, locals=None, *, closure=None)|Execute statements or a code object and return None.
+python.filter|filter(function, iterable, /)|Yield items that pass a test. None uses the item’s own truth value.
+python.float|float(x=0.0, /)|Convert a number or numeric text to floating point.
+python.format|format(value, format_spec='', /)|Ask the value’s type to format it as text using the given specification.
+python.frozenset|frozenset([iterable])|Collect distinct hashable items in an immutable set.
+python.getattr|getattr(obj, name[, default])|Read an attribute by name, using the optional fallback if absent.
+python.globals|globals()|Return the dictionary backing the current global namespace.
+python.hasattr|hasattr(obj, name, /)|Return False if looking up the attribute raises AttributeError.
+python.hash|hash(obj, /)|Compute the integer hash used by sets and dictionary keys.
+python.help|help([obj])|Start interactive help or display documentation for a topic or object.
+python.hex|hex(number, /)|Format an integer in base sixteen with a 0x prefix.
+python.id|id(obj, /)|Return an integer identifying this object for its lifetime.
+python.input|input(prompt='', /)|Show a prompt and read one line of text without its trailing newline.
+python.int|int(x=0, /) or int(text, /, base=10)|Truncate a number toward zero or parse digits in the selected base.
+python.isinstance|isinstance(obj, classinfo, /)|Test membership in a type or its subclasses. A tuple tests alternatives.
+python.issubclass|issubclass(cls, classinfo, /)|Check whether a class is the given type or derives from it.
+python.iter|iter(obj) or iter(callable, sentinel)|Get an iterator or repeatedly call a function until its result equals the sentinel.
+python.len|len(obj, /)|Return the number of items in a sequence or collection.
+python.list|list(iterable=(), /)|Copy successive items into a new mutable sequence.
+python.locals|locals()|Return a mapping of names bound in this local scope.
+python.map|map(function, iterable, /, *iterables, strict=False)|Yield results of calling the function on corresponding items. Strict mode rejects uneven lengths.
+python.max|max(iterable, *, key=None[, default])|Return the largest item by comparison key. Also accepts multiple positional items.
+python.memoryview|memoryview(object)|Access buffer data through a view without copying it.
+python.min|min(iterable, *, key=None[, default])|Return the smallest item by comparison key. Also accepts multiple positional items.
+python.next|next(iterator[, default])|Read one item. On exhaustion return the default or raise StopIteration.
+python.object|object()|Create a fresh instance of the root class of Python objects.
+python.oct|oct(number, /)|Format an integer in base eight with a 0o prefix.
+python.open|open(file, mode='r', buffering=-1, encoding=None, …)|Open a stream for a path or file descriptor. The default reads text.
+python.ord|ord(c, /)|Read the integer code point of a single character or the value of one byte.
+python.pow|pow(base, exp, mod=None)|Raise base to a power, optionally computing the result modulo mod.
+python.print|print(*objects, sep=' ', end='\n', file=None, flush=False)|Write text separated by sep and finish with end. Output defaults to standard output.
+python.property|property(fget=None, fset=None, fdel=None, doc=None)|Define an attribute whose reads, writes and deletion can call functions.
+python.range|range(stop) or range(start, stop[, step])|Represent evenly spaced integers up to but excluding stop.
+python.repr|repr(obj, /)|Produce a string representation intended for inspection.
+python.reversed|reversed(sequence, /)|Iterate from the last item back to the first.
+python.round|round(number, ndigits=None)|Round to a decimal position. Built-in numeric types break exact ties toward even.
+python.set|set([iterable])|Collect distinct hashable items in a mutable set.
+python.setattr|setattr(obj, name, value, /)|Assign an attribute whose name is supplied as text.
+python.slice|slice(stop) or slice(start, stop[, step])|Describe a slice for indexing, with None for omitted bounds.
+python.sorted|sorted(iterable, /, *, key=None, reverse=False)|Return a new ordered list. Equal keys keep their original order.
+python.staticmethod|staticmethod(function, /)|Keep a function on a class without supplying an implicit first argument.
+python.str|str(object='')|Get a text representation. With an encoding, decode binary data instead.
+python.sum|sum(iterable, /, start=0)|Add the items to start and return the total. Empty input returns start, normally zero.
+python.super|super([type[, object_or_type]])|Look up inherited methods after a class in the method resolution order.
+python.tuple|tuple(iterable=(), /)|Build an immutable sequence in iteration order.
+python.type|type(obj) or type(name, bases, namespace, **kwargs)|Return an object’s class or construct a class from its name, bases and attributes.
+python.vars|vars([obj])|Read the object’s __dict__ or return the current local names.
+python.zip|zip(*iterables, strict=False)|Yield tuples of corresponding items until the shortest input ends. Strict mode requires equal lengths.
+python.__import__|__import__(name, globals=None, locals=None, fromlist=(), level=0)|Load a module for an import statement. The fromlist influences which module is returned.
+python.AttributeError|AttributeError(*args, name=None, obj=None)|Indicate that an attribute lookup or assignment failed.
+python.BaseException|BaseException(*args)|Root of Python’s exception hierarchy, including process exit and interrupts.
+python.BaseExceptionGroup|BaseExceptionGroup(message, exceptions)|Bundle related failures, including ones outside Exception.
+python.Exception|Exception(*args)|Common base for errors normally handled by application code.
+python.KeyError|KeyError(key)|Signal that a mapping lacks the requested key.
+python.TypeError|TypeError(*args)|Indicate that an operation received an incompatible type.
+python.ValueError|ValueError(*args)|Indicate an unsuitable value of an otherwise acceptable type.
+statistics.mean|statistics.mean(data)|Return the arithmetic mean. Empty input raises StatisticsError.
+statistics.median|statistics.median(data)|Return the middle value in sorted order or the average of the middle pair.
+go.any|type any = interface{}|An alias for the empty interface. Values of every concrete type implement it.
+go.bool|type bool|A logical value, either true or false.
+go.byte|type byte = uint8|An unsigned eight-bit value, often used for binary data.
+go.comparable|type comparable interface|Constraint for generic keys or other types that support equality comparisons.
+go.complex64|type complex64|A complex number with float32 components.
+go.complex128|type complex128|A complex number with float64 components.
+go.error|type error interface { Error() string }|Describes a failure with a message. A nil error conventionally means success.
+go.float32|type float32|A single-precision binary floating-point number.
+go.float64|type float64|A double-precision binary floating-point number.
+go.int|type int|A signed integer, 32 or 64 bits depending on the target.
+go.int8|type int8|A signed eight-bit integer from -128 through 127.
+go.int16|type int16|A signed sixteen-bit integer.
+go.int32|type int32|A signed 32-bit integer, also spelled rune.
+go.int64|type int64|A signed 64-bit integer.
+go.rune|type rune = int32|A signed integer commonly used for a Unicode code point.
+go.string|type string|An immutable sequence of bytes. Indexing yields a byte.
+go.uint|type uint|An unsigned integer the same width as int.
+go.uint8|type uint8|An unsigned integer from 0 through 255.
+go.uint16|type uint16|An unsigned sixteen-bit integer.
+go.uint32|type uint32|An unsigned 32-bit integer.
+go.uint64|type uint64|An unsigned 64-bit integer.
+go.uintptr|type uintptr|An unsigned integer wide enough to represent pointer bits. It does not keep objects alive.
+go.append|append(slice []T, values ...T) []T|Return the extended slice. A larger backing array may be allocated.
+go.cap|cap(v) int|Report the capacity of a slice, array, pointer to array or channel.
+go.clear|clear(m)|Remove every map entry or reset each slice element to its zero value.
+go.close|close(ch)|End sends on a channel. Receivers can still drain buffered values.
+go.complex|complex(real, imag)|Combine real and imaginary components into a complex number.
+go.copy|copy(dst, src) int|Copy elements up to the shorter length and return the count.
+go.delete|delete(m, key)|Remove a key from a map if present.
+go.imag|imag(z)|Extract the imaginary component of a complex number.
+go.len|len(v) int|Count elements, buffered channel values or bytes in a string.
+go.make|make(T, size...) T|Initialize a slice, map or channel. The size arguments depend on T.
+go.max|max(x, y...)|Choose the greatest of one or more ordered values.
+go.min|min(x, y...)|Choose the least of one or more ordered values.
+go.new|new(T) *T|Allocate a zero value of type T and return its address.
+go.panic|panic(v any)|Start unwinding the current goroutine, running deferred calls along the way.
+go.print|print(args...)|Write values for debugging in an implementation-defined format.
+go.println|println(args...)|Print debugging values with spaces and a final newline.
+go.real|real(z)|Extract the real component of a complex number.
+go.recover|recover() any|Called directly by a deferred function during a panic, stop unwinding and return the panic value.
+go.nil|nil|Zero value for pointers, functions, slices, maps, channels and interfaces.
+go.iota|iota|Index of the current constant specification within a const declaration, starting at zero.
+rust.u8|u8|Unsigned eight-bit integer from 0 through 255.
+rust.u16|u16|Unsigned sixteen-bit integer.
+rust.u32|u32|Unsigned 32-bit integer.
+rust.u64|u64|Unsigned 64-bit integer.
+rust.u128|u128|Unsigned 128-bit integer.
+rust.usize|usize|Pointer-sized unsigned integer used for indexing and sizes.
+rust.i8|i8|Signed eight-bit integer from -128 through 127.
+rust.i16|i16|Signed sixteen-bit integer.
+rust.i32|i32|Signed 32-bit integer. The usual fallback for unconstrained integer literals.
+rust.i64|i64|Signed 64-bit integer.
+rust.i128|i128|Signed 128-bit integer.
+rust.isize|isize|Pointer-sized signed integer used for offsets.
+rust.str|str|A UTF-8 string slice, usually borrowed as &str.
+rust.bool|bool|A logical value, either true or false.
+rust.char|char|One Unicode scalar value. A displayed character may span several scalars.
+rust.f32|f32|Single-precision IEEE 754 floating-point number.
+rust.f64|f64|Double-precision IEEE 754 floating-point number.
+js.Array|Array(...items)|Create an array. A lone numeric argument specifies its length.
+js.ArrayBuffer|new ArrayBuffer(byteLength[, options])|Allocate raw bytes for typed arrays and data views.
+js.BigInt|BigInt(value)|Convert an integer or its textual representation to an arbitrary-precision integer.
+js.Boolean|Boolean(value)|Convert a value to true or false according to its truthiness.
+js.Date|new Date([value])|Represent an instant from a timestamp or date string. With no arguments use the current time.
+js.Error|new Error([message[, options]])|Describe a failure with an optional message and cause.
+js.Function|new Function(...parameters, body)|Compile a function from strings with access to global scope.
+js.JSON|JSON|Namespace for parsing JSON text and serializing values with stringify.
+js.Map|new Map([entries])|Store key-value pairs in insertion order. Objects can serve as keys.
+js.Math|Math|Namespace of numeric constants and functions including rounding and trigonometry.
+js.Number|Number([value])|Convert a value to a floating-point number. No argument gives zero.
+js.Object|Object([value])|Wrap a primitive, preserve an object or create an empty object for null or undefined.
+js.Promise|new Promise(executor)|Call executor with resolve and reject to represent eventual success or failure.
+js.Proxy|new Proxy(target, handler)|Intercept operations on a target through handler methods.
+js.RangeError|new RangeError([message[, options]])|Describe a value outside an operation’s allowed range.
+js.ReferenceError|new ReferenceError([message[, options]])|Describe an invalid reference, such as an unavailable binding.
+js.Reflect|Reflect|Namespace of functions for operations such as property access and construction.
+js.RegExp|new RegExp(pattern[, flags])|Construct a regular expression for matching text.
+js.Set|new Set([iterable])|Collect unique values in insertion order.
+js.String|String([value])|Convert a value to text. No argument gives the empty string.
+js.Symbol|Symbol([description])|Create a unique symbol, optionally labeled for debugging.
+js.SyntaxError|new SyntaxError([message[, options]])|Describe input that fails to parse according to the expected grammar.
+js.TypeError|new TypeError([message[, options]])|Describe an operation incompatible with the supplied value.
+js.WeakMap|new WeakMap([entries])|Associate data with eligible keys without keeping them alive.
+js.WeakSet|new WeakSet([iterable])|Track membership of objects or non-registered symbols without retaining them.

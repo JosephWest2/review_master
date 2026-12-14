@@ -18,8 +18,9 @@ for timings and known limits on the two repository sizes.
   list without a review. Standalone comments belong to the repository. Agents can
   show locations, guide a tour and annotate ranges.
 - **Run locally.** The desktop app and browser share the same client and daemon.
-  The local build includes its grammars. Parser-based navigation can return a ranked list
-  or no result. It cannot prove every binding or resolve every external symbol.
+  The local build includes its grammars and an [offline reference](offline-reference.md)
+  for built-ins in Python, Go, Rust and the JavaScript family. Parser-based navigation
+  can return a ranked list or no result. It cannot prove every binding or resolve every external symbol.
 - **Keep snapshots.** A review pins existing commits under `refs/review-master/`,
   including the checkout's `HEAD` when submitting a working tree that has one. The
   daemon keeps captured changes and non-ignored untracked files in its own store,

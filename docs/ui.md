@@ -472,6 +472,10 @@ or with any comparison.
   the [index](code-intelligence.md#go-to-definition-in-tiers). **Best matches**
   always lets you choose, even for one result. A name defined outside the
   repository shows the import or a description of the built-in.
+- **[Offline reference](offline-reference.md)** cards identify the bundled
+  version. For Python’s `sum`, `len`, `statistics.mean` and `statistics.median`,
+  `v` and `g` open a read-only excerpt or file over the viewer. Press Escape,
+  Alt+Left or **Back** to return. The source stays separate from the snapshot.
 - **Peek** with `v` opens an excerpt on the same side below the code. Open the
   definition from there or press `Escape` to close it. An ambiguous name offers
   the same list as `g`.
