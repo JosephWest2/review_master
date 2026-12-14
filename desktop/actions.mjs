@@ -4,12 +4,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-function tools(root, env, rvw) {
+function tools(root, env, rvw, session = "author") {
   const repo = join(root, "thread-test");
   const run = (args, input) =>
     JSON.parse(
       execFileSync(rvw, args, {
-        env: { ...env, RVW_SESSION: "author" },
+        env: { ...env, RVW_SESSION: session },
         cwd: repo,
         input: JSON.stringify(input),
         encoding: "utf8",
@@ -33,6 +33,96 @@ function tools(root, env, rvw) {
     return result.result.structuredContent;
   }
   return { repo, run, mcp };
+}
+
+export async function publishedDiscussions(page, root, env, rvw, pair, { agent }) {
+  const { repo, run, mcp } = tools(root, env, rvw, "reader-helper");
+  const path = "selection-changes.txt";
+  const review = agent("submit", { repo, head: "HEAD", base: "HEAD~1", items: [{ path }] });
+  const review_id = review.review_id;
+  const goto = async (side) => {
+    await page.locator(".code .source").first().waitFor();
+    await page.keyboard.press("Control+g");
+    await page.getByLabel("Line side").selectOption(side);
+    await page.getByLabel("Line number").fill("102");
+    await page.keyboard.press("Enter");
+    const line = page.locator(".code .source").filter({ hasText: new RegExp(`^${side} 102$`) });
+    await report(
+      page,
+      () => line.dblclick({ position: { x: 8, y: 8 } }),
+      (c) => c.selection?.start.line === 102 && c.selection.side === side,
+    );
+  };
+  for (const side of ["base", "head"]) {
+    const reviewing = side === "base";
+    if (reviewing) {
+      await page.goto(review.items[0].url);
+      const feedback = page.getByRole("button", { name: /^Feedback/ });
+      await feedback.click();
+      await page.getByLabel("Hold until I publish").click();
+      await feedback.filter({ hasText: "Holding" }).waitFor();
+      await page.getByText("Comment on review", { exact: true }).click();
+      const field = page.locator(".blurb textarea");
+      await field.fill("A private draft");
+      await field.press("Control+Enter");
+      await field.waitFor({ state: "detached" });
+    } else {
+      execFileSync(rvw, [join(repo, path), "--compare", "HEAD~1"], { env });
+      await pair();
+      await page.waitForURL((url) => url.hash.startsWith("#explore="));
+    }
+    await goto(side);
+    const { file, snapshot, selection } = mcp("get_context", reviewing ? { review_id } : { repo });
+    assert.equal(file, path);
+    const body = `Why is this ${side} value safe?`;
+    const args = { ...snapshot, anchor: { path: file, selection }, body };
+    await page.keyboard.press("Escape");
+    // Move to another line and keep typing while the selected code is sent.
+    const draft = page.locator(".blurb textarea");
+    const note = page.locator('.code .marker.annotation[aria-label*="Viewer only"]');
+    if (reviewing) {
+      const annotation = mcp("annotate", {
+        review_id,
+        set: "Notes",
+        notes: [
+          { path, side, lines: [104, 105], quote: "base 104\nbase 105", body: "Viewer only" },
+        ],
+      });
+      assert.equal(annotation.notes[0].status, "found");
+      await note.waitFor();
+      await page
+        .locator(".code .source")
+        .filter({ hasText: /^base 103$/ })
+        .hover();
+      await page.keyboard.press("c");
+      await draft.fill("Still drafting");
+    }
+    const { thread_id } = reviewing
+      ? mcp("start_thread", args)
+      : run(["thread", "start", "--input", "-"], args);
+    const feedback = agent("wait", reviewing ? { reviews: [review_id] } : { repo });
+    assert.doesNotMatch(JSON.stringify(feedback), /A private draft|Still drafting|Viewer only/);
+    const event = feedback.events.find((e) => e.thread?.id === thread_id);
+    assert.equal(event.type, "thread.created");
+    assert.equal(event.session, "reader-helper");
+    assert.equal(event.thread.original.quote, side);
+    assert.equal(event.thread.original.data.side, side);
+    const marker = page.locator(`.code .marker.unread[aria-label*="${body}"]`);
+    await marker.waitFor();
+    if (reviewing) {
+      assert.ok(await note.isVisible());
+      assert.equal(agent("status", { review_id }).threads.length, 1);
+      assert.equal(await draft.inputValue(), "Still drafting");
+      assert.ok(await draft.evaluate((el) => document.activeElement === el));
+      await draft.press("Escape");
+    }
+    await marker.click();
+    const reply = page.locator(".reply").filter({ hasText: body });
+    await reply.getByText("reader-helper", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    if (reviewing) await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+  }
+  agent("withdraw", { review_id });
 }
 
 async function report(page, action, ready = () => true) {

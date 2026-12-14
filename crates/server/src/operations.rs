@@ -160,6 +160,8 @@ operations! {
         &["review_id"], &[], &["review","revision","threads","pin_pending","url"];
     Wait, "wait_for_feedback", "wait", "Watch exactly one of reviews, session or repo. Reuse the cursor to pick up where you left off.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
+    StartThread, "start_thread", "thread start", "Publish one comment as your session. Give review_id and revision, or exploration_id and an anchor. For a viewer note use annotate.",
+        &["body"], &["review_id","revision","exploration_id","anchor","key"], &["thread_id"];
     Reply, "reply_to_thread", "reply", "Claim an open thread or release your claim. Reply or mark it addressed or declined. Resolve or reopen it at the reader's request.",
         &["thread_id"], &["claim","release","body","state","key"], &["thread"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
@@ -207,6 +209,24 @@ fn field(name: &str) -> Value {
             json!({"type":"boolean","description":"Release your session's claim and leave the thread open. Can include a reply without a state change."})
         }
         "review_id" | "follows" => json!({"type":"string","pattern":"^rv_[0-9a-f]+$"}),
+        "exploration_id" => {
+            json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Saved standalone snapshot from get_context."})
+        }
+        "anchor" => {
+            let pair = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}});
+            let point = json!({"type":"object","additionalProperties":false,"required":["line","column"],
+                "properties":{"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1}}});
+            let side = json!({"enum":["head","base"]});
+            json!({
+                "type":"object","required":["path"],"additionalProperties":false,
+                "description":"Omit for a whole review. Give a path for a file, with optional side (default head), one-based inclusive lines and Unicode scalar columns. Or give path and the selection from get_context.",
+                "properties":{
+                    "path":{"type":"string"},"side":side,"lines":pair,"columns":pair,
+                    "selection":{"type":"object","additionalProperties":false,"required":["side","start","end","whole"],
+                        "properties":{"side":side,"start":point,"end":point,"whole":{"type":"boolean"}}}
+                }
+            })
+        }
         "thread_id" => json!({"type":"string","pattern":"^th_[0-9]+$"}),
         "claim" | "open_threads" => json!({"type":"boolean"}),
         "revision" => json!({"type":"integer","minimum":1}),

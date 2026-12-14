@@ -1,5 +1,7 @@
 #[path = "actions.rs"]
 mod actions;
+#[path = "start_thread.rs"]
+mod start_thread;
 #[path = "viewer.rs"]
 mod viewer;
 
@@ -1363,6 +1365,16 @@ fn commands_http_and_tools_have_one_contract() {
         ));
         assert_eq!(&cli, schema);
         assert_eq!(tools.as_array().unwrap().contains(schema), op.mcp());
+        if op.name == "start_thread" {
+            let fields = &schema["inputSchema"]["properties"];
+            assert_eq!(schema["inputSchema"]["required"], json!(["body"]));
+            assert_eq!(fields["exploration_id"]["type"], "string");
+            let location = &fields["anchor"]["properties"];
+            assert_eq!(location["side"]["enum"], json!(["head", "base"]));
+            assert_eq!(location["columns"]["maxItems"], 2);
+            assert_eq!(location["selection"]["type"], "object");
+            assert_eq!(schema["outputSchema"]["required"], json!(["thread_id"]));
+        }
         if op.name == "reply_to_thread" {
             let fields = &schema["inputSchema"]["properties"];
             assert_eq!(fields["release"]["type"], "boolean");

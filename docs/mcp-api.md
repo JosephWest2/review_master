@@ -27,7 +27,7 @@ current contract for an operation, use its `--schema` flag, for example `rvw sub
   can include quoted code, and `get_context` can return the line under the pointer.
 - **Calls that create something accept an optional idempotency key** (`key`). Repeating a call
   with its key after a lost response returns the thing that was already created. This applies to `submit_review`,
-  `submit_revision`, `record_review_decision`, `reply_to_thread` and changes to reading lists.
+  `submit_revision`, `record_review_decision`, `start_thread`, `reply_to_thread` and changes to reading lists.
 - **State is the truth, events are notifications.** `get_review` always returns the current state.
   An agent that lost its cursor loses nothing: a wait without one starts each review from its
   beginning.
@@ -158,6 +158,7 @@ filesystem root and the home directory itself are refused.
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
 | `get_review` | Returns the current state: status, how far you have read, threads, response |
 | `wait_for_feedback` | Waits for events on one or more reviews, from where the last wait left off |
+| `start_thread` | Publishes one comment on a review revision or a saved exploration |
 | `reply_to_thread` | Replies to a discussion, changes its state, claims it or releases the caller's claim |
 | `withdraw_review` | Takes a review back |
 | `record_review_decision` | Records the reader's choice, closes the review, or does both together |
@@ -591,6 +592,61 @@ in the code.
 The caller's session is independent of the optional session being watched. The whole wait
 counts as activity for claims held by the caller.
 
+### start_thread
+
+Select code and ask an agent “Ask the author why this retry is safe.” The agent can
+take `snapshot`, `file` and `selection` from [`get_context`](#show-and-annotate)
+and send the following request. The snapshot fields go at the top level.
+
+```json
+{
+  "review_id": "rv_7f3a", "revision": 2,
+  "anchor": {
+    "path": "src/retry.rs",
+    "selection": {
+      "side": "base", "whole": false,
+      "start": {"line": 41, "column": 5}, "end": {"line": 41, "column": 12}
+    }
+  },
+  "body": "Why is this retry safe?", "key": "ask-about-retry"
+}
+```
+
+The same selection can be given as an explicit range. A viewer selection ends
+at an exclusive caret. Explicit lines and columns are one-based and inclusive.
+
+```sh
+rvw thread start --review rv_7f3a --revision 2 \
+  --anchor '{"path":"src/retry.rs","side":"base","lines":[41,41],"columns":[5,11]}' \
+  --body "Why is this retry safe?"
+```
+
+- For a review, give `review_id` and the latest `revision`. Omit `anchor` for the
+  whole review. A later revision conflicts, even if the text still matches.
+  Discussion stays open after an answer and ends on closing or withdrawal.
+- While exploring, give `exploration_id` from `snapshot` and include an anchor.
+  On the command line, pass `snapshot.exploration_id` from `rvw context --repo .`
+  as `--exploration-id`. It identifies the repository and both saved sides.
+  Later edits, pointer moves and picker changes leave it intact.
+- A file anchor takes `path` and optionally `side` (`head` by default, or `base`).
+  Add `lines` and optionally `columns` to quote code. Alternatively, give `path`
+  and the entire `selection`, which carries its own side. The daemon quotes
+  [the saved source](#submit_review). Whole-line selections keep the separators
+  between lines and omit the last line ending, just like explicit line ranges.
+  A missing side, bad range or oversized quote fails the call.
+- A custom comparison in a review can refer to code outside the submission.
+  A mixed selector or `base_revision` is rejected. To discuss the submitted
+  comparison, return to **Submitted** and take the selection there.
+
+The result is `{"thread_id":"th_9"}`. The reader sees the calling session as author.
+Only the supplied `body` goes out, even while the reader is holding comments.
+The review author receives `thread.created` through [`wait_for_feedback`](#wait_for_feedback).
+A standalone thread appears in repository waits. The default wait skips the
+sending session's own actions. Both kinds of thread appear in `list_reviews` with
+`open_threads: true`. Retrying with the same session, `key` and inputs returns
+the original id. [`annotate`](#show-and-annotate) leaves viewer notes without
+starting a discussion or sending feedback.
+
 ### reply_to_thread
 
 To claim a thread before starting on it:
@@ -989,7 +1045,7 @@ rvw gate HEAD --review rv_1 --revision 2 --option approve
 ```
 
 `--input -` reads one JSON object from standard input. Flags generally override
-individual fields. For `rvw reply`, give each JSON field once. Values supplied
+individual fields. For `rvw thread start` and `rvw reply`, give each JSON field once. Values supplied
 in more than one place must agree, including a positional thread id, `--thread`
 and `thread_id` in the input.
 Use dashes for underscores, `--review` for `review_id`, `--thread` for `thread_id` and
@@ -1048,6 +1104,7 @@ also put `--session NAME` before the command.
 | `rvw reading-list set --repo . --title "How sessions expire" --items items.json` | Writes or replaces a repository list |
 | `rvw reading-list get --repo .`, `rvw reading-list remove --repo .` | Reads or removes the repository list |
 | `rvw guidelines` | Prints the rubric, the option sets and the review policy for a repository |
+| `rvw thread start --input -` | [Publish one comment on a review or exploration](#start_thread) |
 | `rvw reply <thread>` | [Reply, claim, release or change the thread state](#reply_to_thread) |
 | `rvw amend`, `rvw revise`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
 | `rvw wait <review>` | Waits for feedback or the poll deadline. `--response` selects the response or end of review. |
@@ -1068,6 +1125,7 @@ Rows marked *Planned* describe possible future interfaces.
 | Operations | MCP tool | Command |
 | --- | --- | --- |
 | The review loop: guidelines, submit, amend, revise, status, wait, withdraw, list | Yes | Yes |
+| Start a published discussion on a review or exploration | `start_thread` | `rvw thread start` |
 | Reply, claim, release, address, decline, resolve or reopen a discussion | `reply_to_thread` | `rvw reply` |
 | Record a choice, close the review, or both | `record_review_decision` | `rvw decide` |
 | Add to a review or repository reading list | `add_items` | `rvw add-items` |

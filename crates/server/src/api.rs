@@ -365,7 +365,10 @@ async fn agent(
         &body,
         matches!(
             op.action,
-            operations::Action::Decide | operations::Action::Gate | operations::Action::Reply
+            operations::Action::Decide
+                | operations::Action::Gate
+                | operations::Action::Reply
+                | operations::Action::StartThread
         ),
     ) {
         Ok(input) => input,

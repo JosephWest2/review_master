@@ -478,8 +478,71 @@ struct Location {
     lines: Option<Range>,
     #[serde(default)]
     columns: Option<Range>,
+    #[serde(skip)]
+    through_newline: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Point {
+    line: usize,
+    column: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    side: String,
+    start: Point,
+    end: Point,
+    whole: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selected {
+    path: String,
+    selection: Selection,
+}
+
 impl Location {
+    // Viewer selections end at an exclusive caret. A caret at the start
+    // of the next line includes the preceding line ending, even for CRLF.
+    fn request(data: Value) -> Result<Self> {
+        let Some(selection) = data.get("selection") else {
+            return Ok(serde_json::from_value(data)?);
+        };
+        ensure!(
+            selection["start"].is_object() && selection["end"].is_object(),
+            "expected a viewer selection"
+        );
+        let Selected { path, selection } = serde_json::from_value(data)?;
+        let Selection {
+            side,
+            start,
+            end,
+            whole,
+        } = selection;
+        ensure!(
+            start.column > 0 && end.column > 0 && end.line > 0,
+            "invalid selection"
+        );
+        if whole {
+            ensure!(
+                start.column == 1 && end.column == 1,
+                "whole lines start at column one"
+            );
+        }
+        let through_newline = !whole && end.column == 1;
+        Ok(Self {
+            path,
+            side: Some(side),
+            lines: Some([start.line, end.line - usize::from(through_newline)]),
+            columns: (!whole).then_some([start.column, end.column - 1]),
+            through_newline,
+        })
+    }
+
     fn target(&self) -> Result<Target> {
         let mut target = Target {
             path: self.path.clone(),
@@ -508,12 +571,18 @@ impl Operation<'_> {
                 data,
             });
         }
-        let loc: Location = serde_json::from_value(data)?;
+        let loc = Location::request(data)?;
         let (head, base) = self.subject(revision, &BTreeSet::from([loc.target()?.path]))?;
         let view = Comparison::build(self, &head, base.as_ref())?;
-        self.quote(&view, loc)
+        let exploration = revision.and_then(|r| r.payload.get("exploration_id"));
+        self.quote(&view, loc, exploration)
     }
-    fn quote(&mut self, view: &Comparison<'_>, mut loc: Location) -> Result<Anchor> {
+    fn quote(
+        &mut self,
+        view: &Comparison<'_>,
+        mut loc: Location,
+        exploration: Option<&Value>,
+    ) -> Result<Anchor> {
         let mut target = loc.target()?;
         ensure!(
             view.validate(self, &mut target)?,
@@ -521,15 +590,22 @@ impl Operation<'_> {
         );
         let (a, b) = view.entries(&target.path);
         let base = loc.side.as_deref() == Some("base");
-        ensure!(
-            if base { a.is_some() } else { b.is_some() },
-            "missing anchor side"
-        );
+        let entry = (if base { a } else { b }).context("missing anchor side")?;
         loc.path.clone_from(&target.path);
         let mut summary = loc.path.clone();
         let quote = if let Some([a, b]) = loc.lines {
             summary.push_str(&format!(":{a}-{b}"));
             let file = view.render(self, &loc.path)?;
+            if loc.through_newline
+                && let Some([_, end]) = &mut loc.columns
+            {
+                let last = file
+                    .rows
+                    .iter()
+                    .find(|row| (if base { row.base } else { row.head }) == Some(b))
+                    .context("missing selection end")?;
+                *end = last.text.chars().count() + 1;
+            }
             let mut text = String::new();
             for row in file.rows.iter().filter(|r| target.selects(r)) {
                 let n = if base { row.base } else { row.head };
@@ -575,10 +651,15 @@ impl Operation<'_> {
             ensure!(loc.columns.is_none(), "columns require lines");
             None
         };
+        let mut data = serde_json::to_value(loc)?;
+        if let Some(id) = exploration {
+            data["content_id"] = json!(entry.id);
+            data["exploration_id"] = id.clone();
+        }
         Ok(Anchor {
             summary,
             quote,
-            data: serde_json::to_value(loc)?,
+            data,
         })
     }
     pub(super) fn remap(
@@ -623,7 +704,7 @@ impl Operation<'_> {
                 }
             }
         }
-        let current = self.quote(&new, loc)?;
+        let current = self.quote(&new, loc, None)?;
         // Earlier versions normalized internal separators to LF.
         Ok((anchor.quote == current.quote
             || current

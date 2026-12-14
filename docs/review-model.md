@@ -388,7 +388,7 @@ that window passes, an agent still sees the review as pending.
 returns to the queue, marked as a revision of something you have already answered.
 
 **Later activity does not bring it back.** Once you answer the latest revision, an agent's
-reply or change of thread state marks the history entry as having something new. Claiming
+new discussion, reply or change of thread state marks the history entry as having something new. Claiming
 or releasing work alone leaves that mark unchanged. The queue is only for what needs an
 answer from you.
 
@@ -584,6 +584,13 @@ expires at the same time as a call lapses first.
 **Authorship.** A comment records who wrote it. A comment that the built-in assistant drafted and
 you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that
 text from a model is never presented as if you had typed it.
+
+You can ask a coding agent to [start a discussion](mcp-api.md#start_thread) on
+your selection. Its session appears as the author. Its message goes out immediately
+and your held comments and replies stay private. The agent names the current
+submission or the saved exploration. If a newer submission arrives before the
+comment is saved, the call fails. Once posted, the thread follows later revisions
+like one you posted yourself.
 
 **Questions to the built-in assistant are not comments.** A question asked at the code with `q` is
 between you and the assistant. It is not a thread, it produces no events, and the submitting agent

@@ -48,6 +48,7 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                         }
                 }),
                 Some("array") => value.is_array(),
+                Some("object") => value.is_object(),
                 Some("boolean") => value.is_boolean(),
                 _ => {
                     value.is_string()
@@ -412,6 +413,51 @@ impl Api {
                 let mut summary = json!(db.record_decision(session, key, decode(v)?).await?);
                 attribute_answer(&mut summary["response"]);
                 json!({"review":summary})
+            }
+            StartThread => {
+                let (target, snapshot) = match (
+                    v.get("review_id"),
+                    v.get("revision"),
+                    v.get("exploration_id"),
+                ) {
+                    (Some(id), Some(n), None) => (
+                        Target::Review {
+                            review: review(id)?,
+                            revision: decode(n.clone())?,
+                        },
+                        None,
+                    ),
+                    (None, None, Some(id)) => {
+                        let id: String = decode(id.clone())?;
+                        let (target, revision) = self.exploration(&id).await?.thread_target(id);
+                        (target, Some(revision))
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "Give review_id and revision together, or exploration_id alone",
+                        ));
+                    }
+                };
+                let anchor = v["anchor"].take();
+                if anchor
+                    .as_object()
+                    .is_some_and(|fields| fields.values().any(Value::is_null))
+                {
+                    return Err(invalid(
+                        "Omit unused anchor fields instead of setting them to null",
+                    ));
+                }
+                let id = db
+                    .start_thread(
+                        session,
+                        key,
+                        target,
+                        anchor,
+                        decode(v["body"].take())?,
+                        snapshot,
+                    )
+                    .await?;
+                json!({"thread_id":core::thread_id::format(id)})
             }
             Reply => json!({"thread":db.reply(session,key,decode(v)?).await?}),
             Status => {
