@@ -3595,6 +3595,60 @@ fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
 }
 
 #[test]
+fn rust_string_methods_check_the_library_import_root() {
+    for root in ["core", "std", "alloc"] {
+        for declaration in [
+            format!("extern crate foreign as {root};"),
+            format!("mod {root};"),
+            format!("mod {root} {{ pub use foreign::Extension; }}"),
+        ] {
+            check_reference_sites(
+                "sample.rs",
+                &format!(
+                    "{declaration} use {root}::Extension;\n\
+                     fn owned(s: String) {{ s.~chars().~count(); }}\n\
+                     fn mutable(s: &mut str) {{ s.~chars().~count(); }}\n\
+                     fn slice(s: &str) {{ s.@chars().~count(); }}"
+                ),
+            );
+        }
+    }
+    check_reference_sites(
+        "sample.rs",
+        "mod core; use std::fmt::Write; fn f(s: String) { s.@chars().@count(); }",
+    );
+    check_reference_sites(
+        "sample.rs",
+        "mod core; fn f(s: String) { { use core::Extension as _; s.~chars().~count(); } s.@chars().@count(); }",
+    );
+}
+
+#[test]
+fn rust_string_methods_check_canonically_equivalent_receiver_names() {
+    for (first, second) in [
+        ("café", "cafe\u{301}"),
+        ("K", "K"),
+        ("é", "e\u{341}"),
+        ("e\u{341}", "e\u{301}"),
+        ("각", "\u{1100}\u{1161}\u{11a8}"),
+    ] {
+        for (param, local) in [(first, second), (second, first)] {
+            check_reference_sites(
+                "sample.rs",
+                &format!(
+                    "fn f({param}: &str, safe: &str) {{ let {local} = foreign::Other; \
+                     {param}.~chars().~count(); safe.@chars().@count(); }}"
+                ),
+            );
+            check_reference_sites(
+                "sample.rs",
+                &format!("fn f({param}: &str) {{ {param}.@chars().@count(); }}"),
+            );
+        }
+    }
+}
+
+#[test]
 fn rust_string_methods_require_a_clear_receiver_and_call() {
     for code in [
         "fn f(s: &str) { s.~chars; s.~count(); chars(); ~count(); }",

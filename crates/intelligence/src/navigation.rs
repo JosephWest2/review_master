@@ -100,8 +100,14 @@ enum RustReceiver {
 #[derive(Default)]
 struct RustMethods {
     calls: HashMap<u32, RustReceiver>,
-    trait_imports: Vec<std::ops::Range<u32>>,
+    trait_imports: Vec<RustTraitImport>,
     uncertain: HashSet<Name>,
+}
+
+#[derive(PartialEq)]
+struct RustTraitImport {
+    scope: std::ops::Range<u32>,
+    library_root: Option<&'static str>,
 }
 
 struct Definition {
@@ -237,7 +243,7 @@ impl Symbols {
             + self.rust_methods.as_ref().map_or(0, |m| {
                 size_of::<RustMethods>()
                     + m.calls.capacity() * 20
-                    + m.trait_imports.capacity() * 8
+                    + m.trait_imports.capacity() * size_of::<RustTraitImport>()
                     + m.uncertain.capacity() * 32
             })
             + self.written_members.capacity() * 32

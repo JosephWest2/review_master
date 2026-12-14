@@ -1,6 +1,38 @@
 //! Exact syntax for the two Rust library cards. A navigation ranking hint
 //! discards qualification and patterns, so it cannot establish a string type.
 use super::*;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
+
+impl RustMethods {
+    /// Rust compares identifiers in NFC. Retain original source spans and
+    /// withhold method cards only for names with competing spellings.
+    pub(super) fn check_spellings(
+        &mut self,
+        pool: &Pool<'_>,
+        deadline: Instant,
+    ) -> Result<(), Limit> {
+        let mut alternatives = HashMap::new();
+        for (i, name) in pool.values().enumerate() {
+            if i % 512 == 0 && Instant::now() >= deadline {
+                return Err(Limit::Timeout);
+            }
+            if name.is_ascii() || is_nfc(name) {
+                continue;
+            }
+            let key: String = name.nfc().collect();
+            // Two non-NFC spellings can coincide even if the normalized
+            // identifier never occurs in the source.
+            if let Some(other) = pool
+                .get(key.as_str())
+                .or_else(|| alternatives.insert(key, name))
+            {
+                self.uncertain.insert(other.clone());
+                self.uncertain.insert(name.clone());
+            }
+        }
+        Ok(())
+    }
+}
 
 fn ungroup(mut node: Node<'_>) -> Option<Node<'_>> {
     while node.kind() == "parenthesized_expression" {

@@ -208,14 +208,19 @@ impl Symbols {
                     };
                     // A trait can add a method without importing its name,
                     // even in a nested use list or with an anonymous alias.
-                    if let Some(methods) = &mut self.rust_methods
-                        && !matches!(
-                            path.trim_start_matches("::").split("::").next(),
-                            Some("std" | "core" | "alloc")
-                        )
-                        && methods.trait_imports.last() != Some(&scope)
-                    {
-                        methods.trait_imports.push(scope.clone());
+                    if let Some(methods) = &mut self.rust_methods {
+                        // Keep the root until lookup. A module or extern crate
+                        // declared later can shadow the standard library.
+                        let root = path.trim_start_matches("::").split("::").next();
+                        let import = RustTraitImport {
+                            scope: scope.clone(),
+                            library_root: ["std", "core", "alloc"]
+                                .into_iter()
+                                .find(|&name| Some(name) == root),
+                        };
+                        if methods.trait_imports.last() != Some(&import) {
+                            methods.trait_imports.push(import);
+                        }
                     }
                     let (prefix, items) = path
                         .split_once("::{")

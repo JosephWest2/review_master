@@ -57,9 +57,12 @@ doesn’t infer types through aliases, fields, constructors, iterator variables
 or adapters.
 
 The resolver follows the visible binding, including shadowing by patterns
-and closures. A conflicting type, method or import can suppress a card.
-An import outside `std`, `core` or `alloc` could bring a competing trait into
-scope. There the reader withholds `count` and also `chars` on owned or
+and closures. If the file spells the same Rust identifier in different
+Unicode forms that normalize to the same name, the reader withholds method
+cards for that receiver. A conflicting type, method or import can also
+suppress a card. Imports can bring competing traits into scope, including
+imports through a project module or crate alias named `std`, `core` or
+`alloc`. In that case the reader withholds `count` and also `chars` on owned or
 borrowed `String` and on `&mut str`. A plain `&str` still has its own `chars`
 method.
 

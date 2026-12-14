@@ -57,21 +57,26 @@ impl Index {
         let receiver = methods.calls.get(&n.byte)?;
         let uncertain =
             |name: &str| symbols.uncertain_names.contains(name) || methods.uncertain.contains(name);
-        let shadowed = |name: &str, site: &Occurrence| {
-            uncertain(name)
+        let declared = |name: &str, site: &Occurrence| {
+            methods.uncertain.contains(name)
                 || f.named(name).any(|d| d.visible_at(site))
                 || self
                     .definitions
                     .get(&Grammar::Rust)
                     .is_some_and(|defs| defs.contains_key(name))
         };
+        let shadowed = |name: &str, site: &Occurrence| {
+            symbols.uncertain_names.contains(name) || declared(name, site)
+        };
         if symbols.uncertain_bindings || shadowed(&n.name, n) {
             return None;
         }
-        let extension = methods
-            .trait_imports
-            .iter()
-            .any(|scope| scope.contains(&n.byte));
+        // Every use path contributes its own root to uncertain_names. Only
+        // independent declarations can disqualify that library path here.
+        let extension = methods.trait_imports.iter().any(|import| {
+            import.scope.contains(&n.byte)
+                && import.library_root.is_none_or(|root| declared(root, n))
+        });
         match *receiver {
             RustReceiver::Literal => {}
             RustReceiver::Name { pos, item } => {

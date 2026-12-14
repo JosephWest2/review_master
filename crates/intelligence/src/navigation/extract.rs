@@ -580,6 +580,12 @@ impl Grammar {
                             out.uncertain_names.insert(n.name.clone());
                         }
                     }
+                    if let Some(methods) = &mut out.rust_methods
+                        && !methods.calls.is_empty()
+                        && !source.is_ascii()
+                    {
+                        methods.check_spellings(&pool, deadline)?;
+                    }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
                     return Ok(out);
