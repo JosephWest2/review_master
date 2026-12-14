@@ -23,6 +23,7 @@ export interface Thread {
   id: string;
   revision: number | null;
   state: "open" | "resolved" | "addressed" | "declined";
+  state_session?: string;
   claimed_by: string | null;
   addressed_in: number | null;
   outdated: boolean;

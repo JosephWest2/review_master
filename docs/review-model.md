@@ -82,6 +82,7 @@ erDiagram
     THREAD {
         int revision "the revision it was made on"
         string state
+        string state_session "when an agent set the current state"
         string anchor "summary, quote and data"
         string claimed_by
     }
@@ -386,17 +387,18 @@ that window passes, an agent still sees the review as pending.
 **A review can come back.** If the agent submits a revision, the review is pending again and
 returns to the queue, marked as a revision of something you have already answered.
 
-**Later activity does not bring it back.** If an agent replies on a thread of a review that is in
-the history, the entry is marked as having something new, and the history shows a count. The queue
-is only for what needs an answer from you.
+**Later activity does not bring it back.** Once you answer the latest revision, an agent's
+reply or change of thread state marks the history entry as having something new. Claiming
+or releasing work alone leaves that mark unchanged. The queue is only for what needs an
+answer from you.
 
 **Both lists follow what you and the agent did in Review Master, and nothing else.** A review does
 not move because a branch was merged, rebased or deleted. See
 [D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git).
 
 Within each mode the queue shows the most recently submitted revision first. History uses the
-time of the response or the end of the review. A reply marks the entry until you open it.
-Opening is an explicit action. Fetching the review alone leaves the mark in place.
+time of the response or the end of the review. Opening the review clears the mark.
+Fetching the review alone leaves it in place.
 
 **History is kept.** An entry keeps everything stored with the review: its description, reading
 list, notes, threads with the text they quote, your response and the event log. Its pinned commits
@@ -548,26 +550,36 @@ any label they already carried. See
 ```mermaid
 stateDiagram-v2
     [*] --> open
-    open --> addressed: agent submits a revision that addresses it
+    open --> addressed: agent marks it addressed in a reply or revision
     open --> declined: agent explains why not
-    addressed --> resolved: human confirms
-    declined --> resolved: human accepts
-    addressed --> open: human reopens
-    declined --> open: human reopens
-    open --> resolved: human resolves directly
-    resolved --> open: human reopens
+    addressed --> resolved: reader, agent or automatic resolution
+    declined --> resolved: reader or agent
+    addressed --> open: reader or agent
+    declined --> open: reader or agent
+    open --> resolved: reader or agent
+    resolved --> open: reader or agent
 ```
 
-An agent can move a thread to *addressed* or *declined*. Only you can resolve it, and you can
-reopen one you resolved. A user setting can
-resolve addressed threads automatically when the anchored lines changed in the new revision.
+An agent can mark an open discussion *addressed* or *declined*. You can resolve
+or reopen a published discussion yourself or ask an agent, including the author of
+the fix. This works while exploring and on an active review, even after you answer.
+Closing or withdrawing a review ends the discussion.
+
+Resolving keeps the revision that addressed the thread, if any. Reopening clears
+that link and returns the thread to open work. Both keep the comments and anchor.
+The thread records the agent session that set its current state. A later reply or
+claim leaves that attribution in place. A change by you or by automatic resolution
+clears it. The automatic setting resolves an addressed thread when the anchored
+lines change in a new revision.
 
 **Claims.** Several agents may work in one repository. Before working on a thread an agent claims
 it, and a claimed thread is not offered to others. A claim is a field on the thread, not a state.
 It records the claiming session, and it lapses when that session has made no call for 30 minutes
-(a setting). Leaving the open state releases the claim. Answering on a thread and listing it
-as addressed in a revision both respect another session's claim. A claim that expires at the
-same time as a call lapses first.
+(a setting). The claiming session can release its claim to offer the open thread to
+others immediately. Leaving the open state also releases the claim. Another agent
+cannot reply, change the state, release the claim or list the thread as addressed
+in a revision while the claim lasts. You retain the reader controls. A claim that
+expires at the same time as a call lapses first.
 
 **Authorship.** A comment records who wrote it. A comment that the built-in assistant drafted and
 you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that
@@ -684,7 +696,7 @@ response that is still inside its undo window. An agent reads how far you have r
 | `item.removed` | You remove one of your items and its check-off. Carries the item id and, for a review, the revision number. |
 | `items.amended` | The agent changes the reading list. Lists moves and items removed after you checked them off. |
 | `thread.created`, `comment.added` | You or an agent comment |
-| `thread.claimed` | An agent session claims a thread, or a claim lapses |
+| `thread.claimed` | An agent session claims or releases a thread, or a claim lapses |
 | `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
 | `response.set` | Your response is delivered. It names the revision and identifies who recorded the choice. |
 | `revision.added` | The agent submits a revision, including any moves |
@@ -701,6 +713,10 @@ the current state.
 A delivered answer produces a `response.set` event with the chosen option and any note.
 
 ### JSON in the store
+
+Schema version 4 adds the optional `state_session` on threads. For older discussions
+it uses the last state change in the event log. Saved calls and replies stay as
+recorded, so retries across the upgrade return their original results.
 
 Schema version 3 keeps old thread labels as optional legacy data. It leaves thread ids,
 claims, states, mapped anchors, comments, check-offs, event positions and saved replies

@@ -158,7 +158,7 @@ filesystem root and the home directory itself are refused.
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
 | `get_review` | Returns the current state: status, how far you have read, threads, response |
 | `wait_for_feedback` | Waits for events on one or more reviews, from where the last wait left off |
-| `reply_to_thread` | Claims a thread, replies to it, or marks it addressed or declined |
+| `reply_to_thread` | Replies to a discussion, changes its state, claims it or releases the caller's claim |
 | `withdraw_review` | Takes a review back |
 | `record_review_decision` | Records the reader's choice, closes the review, or does both together |
 | `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
@@ -610,9 +610,34 @@ To reply and change its state:
 }
 ```
 
-Claiming a thread tells other agents working in the repository that it is taken. A claim lapses
-when its session goes quiet. A reply to a thread that another session has claimed since is
-refused, with the name of the session that holds it.
+Once a comment is published, the reader can ask any agent, including the one
+that made the fix, to resolve or reopen the discussion. This works on review
+and standalone threads. Each call returns the updated `thread`. A `body` adds a
+reply and can accompany any one of these actions.
+
+| Request for `th_9` | Command | Effect |
+| --- | --- | --- |
+| `{"thread_id":"th_9","state":"resolved"}` | `rvw reply th_9 --state resolved` | Resolve an open, addressed or declined discussion. |
+| `{"thread_id":"th_9","state":"open"}` | `rvw reply th_9 --state open` | Reopen a resolved, addressed or declined discussion. |
+| `{"thread_id":"th_9","release":true}` | `rvw reply th_9 --release` | Give up your session's claim. Other agents can find the open thread immediately. |
+
+Only open threads can be claimed, addressed or declined. Omitting `claim` or
+passing `claim: false` leaves a claim alone. Leaving the open state clears it.
+A claim also lapses when its session goes quiet. If another session holds the
+claim, the call fails with that session's name. An explicit release requires your
+own live claim. Use `release: true` without a state or `claim: true`. Resolve or
+reopen without requesting a claim. You can do either on an unclaimed thread or
+one you already hold.
+
+An answer leaves the discussion active. Closing or withdrawing the review ends it.
+Held comments stay private. If any part of a call fails, the whole thread stays
+unchanged. Asking for its current state again is a conflict. Retrying a successful
+call with its original key returns its first result.
+
+`thread.state_changed` and `thread.claimed` record `by: "agent"` and the calling
+`session`. An explicit release has `claimed_by: null`. Expiry has the same value
+with `by: "system"`. Actionable waits skip the caller's own changes. The thread's
+optional `state_session` names the agent that set the current state.
 
 **Keys and callers** *(proposed)*. A `key` is optional. Without one, each call runs independently,
 even with identical input. A supplied key must be nonempty and is remembered per session and
@@ -963,7 +988,10 @@ rvw wait rv_1 --response
 rvw gate HEAD --review rv_1 --revision 2 --option approve
 ```
 
-`--input -` reads one JSON object from standard input. Flags override individual fields.
+`--input -` reads one JSON object from standard input. Flags generally override
+individual fields. For `rvw reply`, give each JSON field once. Values supplied
+in more than one place must agree, including a positional thread id, `--thread`
+and `thread_id` in the input.
 Use dashes for underscores, `--review` for `review_id`, `--thread` for `thread_id` and
 `--watch-session` for the session being watched. `--items` accepts an array, a file or
 `-`. Supply multiple ids as an array or comma-separated list. Required repository paths
@@ -1020,7 +1048,8 @@ also put `--session NAME` before the command.
 | `rvw reading-list set --repo . --title "How sessions expire" --items items.json` | Writes or replaces a repository list |
 | `rvw reading-list get --repo .`, `rvw reading-list remove --repo .` | Reads or removes the repository list |
 | `rvw guidelines` | Prints the rubric, the option sets and the review policy for a repository |
-| `rvw amend`, `rvw revise`, `rvw reply`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
+| `rvw reply <thread>` | [Reply, claim, release or change the thread state](#reply_to_thread) |
+| `rvw amend`, `rvw revise`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
 | `rvw wait <review>` | Waits for feedback or the poll deadline. `--response` selects the response or end of review. |
 | `rvw status <review>` | Prints the current state as JSON |
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
@@ -1038,7 +1067,8 @@ Rows marked *Planned* describe possible future interfaces.
 
 | Operations | MCP tool | Command |
 | --- | --- | --- |
-| The review loop: guidelines, submit, amend, revise, status, wait, reply, withdraw, list | Yes | Yes |
+| The review loop: guidelines, submit, amend, revise, status, wait, withdraw, list | Yes | Yes |
+| Reply, claim, release, address, decline, resolve or reopen a discussion | `reply_to_thread` | `rvw reply` |
 | Record a choice, close the review, or both | `record_review_decision` | `rvw decide` |
 | Add to a review or repository reading list | `add_items` | `rvw add-items` |
 | Write, replace, read or remove a repository list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |

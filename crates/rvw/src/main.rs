@@ -77,6 +77,12 @@ fn operation(
         if field == "base" {
             arg = arg.help("Base commit, or null to remove the comparison");
         }
+        if field == "state" {
+            arg = arg.help("Set the state to addressed, declined, resolved or open (reopen)");
+        }
+        if field == "release" {
+            arg = arg.help("Release your claim and leave the thread open");
+        }
         if field == "items" {
             arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
         }
@@ -235,7 +241,7 @@ fn read(path: &str) -> Result<Vec<u8>> {
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
         let data = read(path)?;
-        if matches!(op.action, Action::Decide | Action::Gate) {
+        if matches!(op.action, Action::Decide | Action::Gate | Action::Reply) {
             RequestJson::unique(&data)?
         } else {
             serde_json::from_slice(&data)?
@@ -261,10 +267,11 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         }
     }
     let mut set = |name: &str, value: Value| -> Result<()> {
-        if op.action == Action::Gate {
+        if matches!(op.action, Action::Gate | Action::Reply) {
             ensure!(
                 fields.get(name).is_none_or(|prior| prior == &value),
-                "Conflicting {name} values for gate"
+                "Conflicting {name} values for {}",
+                op.command
             );
         }
         fields.insert(name.into(), value);
@@ -276,7 +283,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         }
         let value = if matches!(
             name,
-            "open_threads" | "claim" | "modified" | "tour" | "clear" | "close"
+            "open_threads" | "claim" | "release" | "modified" | "tour" | "clear" | "close"
         ) {
             json!(true)
         } else {

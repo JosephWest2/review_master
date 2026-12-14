@@ -418,6 +418,186 @@ fn run(stdio: bool) {
 }
 
 #[test]
+fn thread_actions_share_claims_and_retries_between_cli_and_mcp() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let shot = h.owner("explore", json!({"repo":repo}));
+    let mut helper = h.agent();
+    helper.env("RVW_SESSION", "helper");
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::spawn(helper)),
+        pending: None,
+    };
+    let available = || h.rvw(&["list", "--open-threads"])["threads"].clone();
+    for target in [
+        json!({"review_id":review["review_id"], "revision":1, "body":"Fix it"}),
+        json!({"exploration_id":shot["exploration_id"], "anchor":{"path":"f","lines":[1,1],"side":"head"}, "body":"Fix it"}),
+    ] {
+        let created = h.owner("comment", target);
+        let id = created["thread_id"].as_str().unwrap();
+        agent.call("reply_to_thread", json!({"thread_id":id,"claim":true}));
+        assert_eq!(available(), json!([]));
+        for change in ["--release", "--state=resolved", "--state=open"] {
+            let error = h.refused(&["reply", id, change, "--body", "Refused"]);
+            assert_eq!(error["code"], "conflict", "{error}");
+            assert!(error["message"].as_str().unwrap().contains("helper"));
+        }
+        for args in [
+            json!({"thread_id":id}),
+            json!({"thread_id":id,"claim":false}),
+        ] {
+            let reply = agent.call("reply_to_thread", args);
+            assert_eq!(reply["thread"]["claimed_by"], "helper");
+            assert_eq!(reply["thread"]["comments"].as_array().unwrap().len(), 1);
+        }
+        let released = agent.call(
+            "reply_to_thread",
+            json!({"thread_id":id,"release":true,"key":id}),
+        );
+        assert!(released["thread"]["claimed_by"].is_null());
+        assert_eq!(available()[0], released["thread"]);
+        h.rvw(&["reply", id, "--claim"]);
+        assert_eq!(
+            h.rvw(&["reply", id, "--release", "--key", id, "--session", "helper"]),
+            released
+        );
+        assert_eq!(available()[0]["claimed_by"], "author");
+        agent.start(
+            "reply_to_thread",
+            json!({"thread_id":id,"release":true,"body":"Refused"}),
+        );
+        let error = agent.mcp.as_mut().unwrap().receive();
+        assert_eq!(error["isError"], true);
+        assert_eq!(
+            parse(error["content"][0]["text"].as_str().unwrap())["error"]["code"],
+            "conflict"
+        );
+        let handoff = h.rvw(&[
+            "reply",
+            "--thread",
+            id,
+            "--release",
+            "--body",
+            "Please take this",
+        ]);
+        assert_eq!(handoff["thread"]["comments"].as_array().unwrap().len(), 2);
+        assert!(handoff["thread"]["claimed_by"].is_null());
+        let resolved = agent.call(
+            "reply_to_thread",
+            json!({"thread_id":id,"state":"resolved"}),
+        );
+        assert_eq!(resolved["thread"]["state_session"], "helper");
+        assert_eq!(available(), json!([]));
+        let reopened = h.rvw(&["reply", id, "--state", "open"]);
+        assert_eq!(reopened["thread"]["state_session"], "author");
+        assert_eq!(available()[0], reopened["thread"]);
+        h.rvw(&["reply", id, "--state", "declined"]);
+        agent.call("reply_to_thread", json!({"thread_id":id,"state":"open"}));
+        let done = h.rvw(&["reply", id, "--state", "resolved", "--body", "Confirmed"]);
+        assert_eq!(done["thread"]["state_session"], "author");
+        assert_eq!(done["thread"]["comments"].as_array().unwrap().len(), 3);
+    }
+    drop(agent);
+    h.stop();
+    assert_eq!(available(), json!([]));
+    let status = h.rvw(&["status", review["review_id"].as_str().unwrap()]);
+    assert_eq!(status["threads"][0]["state_session"], "author");
+    let view = h.owner(
+        "get_exploration",
+        json!({"exploration_id":shot["exploration_id"]}),
+    );
+    assert_eq!(view["threads"][0]["state_session"], "author");
+}
+
+#[test]
+fn thread_actions_reject_conflicting_inputs_before_any_change() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    let [one, two] = ["one", "two"].map(|body| {
+        h.owner("comment", json!({"review_id":id,"revision":1,"body":body}))["thread_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let before = h.rvw(&["status", id]);
+    let file = h.root.path().join("reply.json");
+    let reject = |input: &str, args: &[&str]| {
+        fs::write(&file, input).unwrap();
+        let out = h
+            .agent()
+            .arg("reply")
+            .args(args)
+            .arg("--input")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{input} {args:?}: {out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(
+        reject(r#"{"body":"wrong target"}"#, &[&one, "--thread", &two]).contains("Conflicting")
+    );
+    let args = json!({"thread_id":one, "claim":false, "release":false,
+        "state":"addressed", "body":"Done", "key":"done", "caller":"author"});
+    let input = args.to_string();
+    for extra in [
+        &[two.as_str()][..],
+        &["--thread", &two],
+        &["--claim"],
+        &["--release"],
+        &["--body", "different"],
+        &["--state", "declined"],
+        &["--key", "other"],
+        &["--caller", "helper"],
+    ] {
+        assert!(reject(&input, extra).contains("Conflicting"), "{extra:?}");
+    }
+    for (field, value) in [
+        ("release", json!("true")),
+        ("release", Value::Null),
+        ("claim", Value::Null),
+        ("state", json!("reopen")),
+        ("state", Value::Null),
+        ("thread_id", json!("th_+1")),
+    ] {
+        let mut bad = json!({"thread_id":one, "body":"invalid"});
+        bad[field] = value;
+        reject(&bad.to_string(), &[]);
+    }
+    let headers = format!(
+        "Authorization: Bearer {}\r\nX-Rvw-Session: author\r\n",
+        h.secret("token")
+    );
+    for duplicate in [
+        format!(r#""thread_\u0069d":"{two}""#),
+        r#""state":"declined""#.into(),
+        r#""claim":true"#.into(),
+        r#""release":true"#.into(),
+    ] {
+        let raw = format!("{{{duplicate},{}", &input[1..]);
+        assert!(reject(&raw, &[]).contains("Duplicate"));
+        let response = h.post("api/reply_to_thread", &headers, &raw);
+        assert!(response.starts_with("HTTP/1.1 400") && response.contains("Duplicate"));
+    }
+    assert_eq!(h.rvw(&["status", id]), before);
+    fs::write(&file, input).unwrap();
+    let result = h.rvw(&[
+        "reply",
+        &one,
+        "--thread",
+        &one,
+        "--state",
+        "addressed",
+        "--input",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(result["thread"]["state"], "addressed");
+}
+
+#[test]
 fn decision_rejects_conflicting_cli_targets() {
     let home = Home::repo();
     let repo = home.root.path().join("repo");
@@ -1183,6 +1363,18 @@ fn commands_http_and_tools_have_one_contract() {
         ));
         assert_eq!(&cli, schema);
         assert_eq!(tools.as_array().unwrap().contains(schema), op.mcp());
+        if op.name == "reply_to_thread" {
+            let fields = &schema["inputSchema"]["properties"];
+            assert_eq!(fields["release"]["type"], "boolean");
+            for state in ["open", "addressed", "declined", "resolved"] {
+                assert!(
+                    fields["state"]["enum"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(state))
+                );
+            }
+        }
     }
     m.send(
         "tools/call",

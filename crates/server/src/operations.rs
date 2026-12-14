@@ -160,8 +160,8 @@ operations! {
         &["review_id"], &[], &["review","revision","threads","pin_pending","url"];
     Wait, "wait_for_feedback", "wait", "Watch exactly one of reviews, session or repo. Reuse the cursor to pick up where you left off.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
-    Reply, "reply_to_thread", "reply", "Claim a thread to coordinate work, reply, or mark it addressed or declined.",
-        &["thread_id"], &["claim","body","state","key"], &["thread"];
+    Reply, "reply_to_thread", "reply", "Claim an open thread or release your claim. Reply or mark it addressed or declined. Resolve or reopen it at the reader's request.",
+        &["thread_id"], &["claim","release","body","state","key"], &["thread"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["key"], &["withdrawn"];
     Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
@@ -202,7 +202,10 @@ fn field(name: &str) -> Value {
         "base" => json!({"type":["string","null"]}),
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
         "until" => json!({"enum":["any","actionable","response"]}),
-        "state" => json!({"enum":["addressed","declined"]}),
+        "state" => json!({"enum":["addressed","declined","resolved","open"]}),
+        "release" => {
+            json!({"type":"boolean","description":"Release your session's claim and leave the thread open. Can include a reply without a state change."})
+        }
         "review_id" | "follows" => json!({"type":"string","pattern":"^rv_[0-9a-f]+$"}),
         "thread_id" => json!({"type":"string","pattern":"^th_[0-9]+$"}),
         "claim" | "open_threads" => json!({"type":"boolean"}),

@@ -114,6 +114,13 @@ export function Blurb(props: {
           <>
             <div class="threadState">
               <strong>{published() ? t().state : "Held"}</strong>
+              <Show when={t().state_session}>
+                {(session) => (
+                  <span class="cut" title={session()}>
+                    by agent <bdi>{session()}</bdi>
+                  </span>
+                )}
+              </Show>
               <Show when={t().addressed_in}>in r{t().addressed_in}</Show>
               <Show when={t().claimed_by}>Claimed by {t().claimed_by}</Show>
               <Show when={t().intent}>

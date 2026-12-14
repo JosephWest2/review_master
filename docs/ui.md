@@ -595,6 +595,14 @@ Use **Read threads** and **Next thread** to go through conversations one at a ti
 including whole-file, review and outdated threads. An outdated thread shows the
 original quote. The reading list counts open published threads on its ranges.
 
+On a published discussion, **Resolve** marks it settled and **Reopen** returns it
+to open work. You can also ask an agent to do either, including the agent that made
+the fix. When an agent changes the state, its session appears beside the state.
+The last reply and the claim each show their own author. An agent can give up
+its claim while leaving the thread open. These changes appear as you read, both in
+a review and while exploring. On an answered review, a reply or change of state
+marks the history entry until you open it again.
+
 Escape keeps unfinished text in this tab through a reload. Return to its marker or
 repeat the file or review command to continue. Emptying the box clears that draft.
 Only posting sends text to the daemon. A posted message marked *Held* is private
