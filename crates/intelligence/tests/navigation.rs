@@ -3624,6 +3624,106 @@ fn rust_string_methods_check_the_library_import_root() {
 }
 
 #[test]
+fn rust_string_methods_check_external_crate_aliases_on_each_side() {
+    for root in ["core", "std", "alloc"] {
+        let code = format!(
+            "use {root}::fmt::Write;\nfn width(s: String) -> usize {{ s.chars().count() }}"
+        );
+        let symbols = std::sync::Arc::new(
+            Grammar::Rust
+                .symbols(&code, Instant::now() + Duration::from_secs(5))
+                .unwrap(),
+        );
+        for first in [false, true] {
+            let side = |declaration: &str| {
+                let mut index = Index::default();
+                if first {
+                    index.insert("receipt.rs".into(), symbols.clone(), false);
+                }
+                let (path, module) = if first {
+                    // Even when the module name is too long for navigation,
+                    // its source still shares the declaring crate's aliases.
+                    (
+                        "bin/main.rs",
+                        format!("#[path = \"../receipt.rs\"] mod {};", "m".repeat(513)),
+                    )
+                } else {
+                    ("main.rs", "mod receipt;".to_owned())
+                };
+                add(&mut index, path, &format!("{declaration} {module}"), true);
+                if !first {
+                    index.insert("receipt.rs".into(), symbols.clone(), false);
+                }
+                index
+            };
+            let base = side("");
+            for alias in [
+                format!("extern crate foreign as {root};"),
+                format!("pub extern crate self as r#{root};"),
+            ] {
+                let head = side(&alias);
+                for (method, key) in [
+                    ("chars", "rust.str::chars"),
+                    ("count", "rust.Iterator::count"),
+                ] {
+                    for (index, expected) in [(&head, None), (&base, Some(key))] {
+                        let col = code.lines().nth(1).unwrap().find(method).unwrap() as u32 + 1;
+                        let link = index
+                            .links("receipt.rs")
+                            .find(|l| l.span.line == 2 && l.span.columns[0] == col)
+                            .unwrap();
+                        assert_eq!(reference(link.answer), expected, "{alias} {method}");
+                        assert_eq!(
+                            reference(lookup(index, "receipt.rs", &code, method)),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_in_standalone_files_do_not_share_extern_crates() {
+    let code = "use std::fmt::Write; fn width(s: String) { s.chars().count(); }";
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "one.rs",
+        "extern crate foreign as std; fn main() {}",
+        false,
+    );
+    add(&mut index, "two.rs", code, false);
+    assert_eq!(
+        reference(lookup(&index, "two.rs", code, "chars")),
+        Some("rust.str::chars")
+    );
+    assert_eq!(
+        reference(lookup(&index, "two.rs", code, "count")),
+        Some("rust.Iterator::count")
+    );
+}
+
+#[test]
+fn rust_string_methods_check_shadow_spellings_over_the_identifier_limit() {
+    for (name, shadow) in [
+        ("K".repeat(171), "K".repeat(171)),
+        ("é".repeat(171), "e\u{301}".repeat(171)),
+        ("x".repeat(511), format!("r#{}", "x".repeat(511))),
+    ] {
+        assert_eq!(shadow.len(), 513);
+        check_reference_sites(
+            "sample.rs",
+            &format!(
+                "fn f({name}: &str, safe: &str) {{ let {shadow} = foreign::Other; \
+                 {name}.~chars().~count(); safe.@chars().@count(); }}"
+            ),
+        );
+    }
+}
+
+#[test]
 fn rust_string_methods_check_canonically_equivalent_receiver_names() {
     for (first, second) in [
         ("café", "cafe\u{301}"),

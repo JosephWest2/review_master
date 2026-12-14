@@ -59,12 +59,26 @@ or adapters.
 The resolver follows the visible binding, including shadowing by patterns
 and closures. If the file spells the same Rust identifier in different
 Unicode forms that normalize to the same name, the reader withholds method
-cards for that receiver. A conflicting type, method or import can also
-suppress a card. Imports can bring competing traits into scope, including
+cards for that receiver. This includes a shadowing name whose raw or
+Unicode spelling exceeds the 512-byte indexing limit. The reader compares
+the spellings during parsing and keeps only the indexed names.
+
+A conflicting type, method or import can also suppress a card. Imports
+can bring competing traits into scope, including
 imports through a project module or crate alias named `std`, `core` or
 `alloc`. In that case the reader withholds `count` and also `chars` on owned or
 borrowed `String` and on `&mut str`. A plain `&str` still has its own `chars`
 method.
+
+The reader checks each snapshot separately, even when the file containing
+the call is identical on both sides. A crate that declares modules can
+introduce a library alias with `extern crate` in another file. The reader
+also checks dependency names in enclosing `Cargo.toml` files, including
+renames, inherited dependencies and target-specific tables. A module
+with `#[path]` or a build target outside the package can use source from
+another directory. In those cases the reader treats a matching dependency
+as a possible override across the snapshot. It reads the saved files
+offline and cannot tell which optional dependencies or targets are active.
 
 In TypeScript and TSX, exported names can hide a built-in in another
 block of the same namespace in the same file, including dotted and nested

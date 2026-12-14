@@ -102,7 +102,10 @@ struct RustMethods {
     calls: HashMap<u32, RustReceiver>,
     trait_imports: Vec<RustTraitImport>,
     uncertain: HashSet<Name>,
+    crate_aliases: Vec<&'static str>,
 }
+
+const RUST_LIBRARIES: [&str; 3] = ["std", "core", "alloc"];
 
 #[derive(PartialEq)]
 struct RustTraitImport {
@@ -199,6 +202,8 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
     uncertain_bindings: bool,
+    rust_external_modules: bool,
+    rust_module_paths: bool,
     uncertain_names: HashSet<Name>,
     rust_methods: Option<Box<RustMethods>>,
     // Binding position and property name, independent of statement order.
@@ -244,6 +249,7 @@ impl Symbols {
                 size_of::<RustMethods>()
                     + m.calls.capacity() * 20
                     + m.trait_imports.capacity() * size_of::<RustTraitImport>()
+                    + m.crate_aliases.capacity() * size_of::<&str>()
                     + m.uncertain.capacity() * 32
             })
             + self.written_members.capacity() * 32
@@ -341,6 +347,8 @@ pub struct Index {
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
     local_statistics: bool,
+    rust_library_overrides: HashMap<&'static str, HashSet<String>>,
+    rust_module_paths: bool,
     pub incomplete: bool,
 }
 
@@ -351,6 +359,27 @@ impl Index {
             self.go_module = Some(module.to_owned());
         }
     }
+    /// An explicit dependency can replace a library in Rust's extern prelude.
+    /// Keep this evidence on one snapshot, independently of the shared blobs.
+    pub fn add_rust_dependencies(&mut self, path: &str, declares: impl Fn(&str) -> bool) {
+        for root in RUST_LIBRARIES.into_iter().filter(|root| declares(root)) {
+            self.rust_library_overrides
+                .entry(root)
+                .or_default()
+                .insert(resolve::directory(path).to_owned());
+        }
+    }
+
+    fn rust_library_overridden(&self, path: &str, root: &str) -> bool {
+        self.rust_library_overrides.get(root).is_some_and(|dirs| {
+            self.rust_module_paths
+                || dirs.contains("")
+                || path
+                    .match_indices('/')
+                    .any(|(i, _)| dirs.contains(&path[..i]))
+        })
+    }
+
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
         // A package can re-export or construct attributes dynamically.
@@ -360,6 +389,15 @@ impl Index {
             .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
+        }
+        self.rust_module_paths |= symbols.rust_module_paths;
+        // Only a crate with out-of-line modules can supply another file's
+        // prelude. A #[path] in any descendant can change its directory.
+        if symbols.rust_external_modules
+            && let Some(methods) = &symbols.rust_methods
+            && !methods.crate_aliases.is_empty()
+        {
+            self.add_rust_dependencies(&path, |root| methods.crate_aliases.contains(&root));
         }
         // A.B.C also declares A and A.B, even if neither contains a type.
         for mut ns in symbols.csharp.namespaces() {

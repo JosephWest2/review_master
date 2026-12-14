@@ -74,6 +74,76 @@ fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
     (!path.ends_with(".h")).then_some(grammar)
 }
 
+fn cargo_manifest(path: &str) -> bool {
+    path.rsplit('/').next() == Some("Cargo.toml")
+}
+
+// Cargo targets can live outside the directory containing the manifest.
+// In that case there is no safe directory boundary for a dependency.
+fn external_target(manifest: &toml::Table) -> bool {
+    let outside = |value: &toml::Value| {
+        value
+            .as_str()
+            .is_some_and(|path| path.starts_with('/') || path.split('/').any(|part| part == ".."))
+    };
+    let target = |t: &toml::Value| t.get("path").is_some_and(outside);
+    manifest.get("lib").is_some_and(target)
+        || manifest
+            .get("package")
+            .and_then(|p| p.get("build"))
+            .is_some_and(outside)
+        || ["bin", "test", "example", "bench"].iter().any(|key| {
+            manifest
+                .get(*key)
+                .and_then(toml::Value::as_array)
+                .is_some_and(|targets| targets.iter().any(target))
+        })
+}
+
+// The dependency key, including a renamed or inherited one, is the crate
+// name visible in source. The package named by its value can be different.
+fn cargo_dependencies(index: &RwLock<Index>, path: &str, bytes: Option<&[u8]>) {
+    let manifest = bytes
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok());
+    let path = if manifest.as_ref().is_some_and(external_target) {
+        ""
+    } else {
+        path
+    };
+    index.write().unwrap().add_rust_dependencies(path, |name| {
+        let Some(manifest) = &manifest else {
+            return true;
+        };
+        let declares = |table: &toml::Table| {
+            [
+                "dependencies",
+                "dev-dependencies",
+                "build-dependencies",
+                "dev_dependencies",
+                "build_dependencies",
+            ]
+            .iter()
+            .any(|key| {
+                table
+                    .get(*key)
+                    .and_then(toml::Value::as_table)
+                    .is_some_and(|t| t.contains_key(name))
+            })
+        };
+        declares(manifest)
+            || manifest
+                .get("target")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|targets| {
+                    targets
+                        .values()
+                        .filter_map(toml::Value::as_table)
+                        .any(declares)
+                })
+    });
+}
+
 impl Blobs {
     /// Only one builder owns this weak cache. Publish one batch at a time,
     /// outside all Git and parsing work. Readers may inspect partial results.
@@ -122,6 +192,9 @@ impl Blobs {
             let limit = reader.budgets().bytes.min(4 << 20);
             while let Some(&(path, e)) = entries.peek() {
                 if e.unavailable() || e.size > 1 << 20 {
+                    if cargo_manifest(path) {
+                        cargo_dependencies(index, path, None);
+                    }
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
                     if Grammar::detect(path, "").is_some_and(Grammar::navigable) {
@@ -144,6 +217,11 @@ impl Blobs {
             }
             let paths = batch.iter().map(|(path, _)| *path).collect::<Vec<_>>();
             let data = reader.contents(snapshot, &paths)?;
+            for (path, bytes) in paths.iter().zip(&data) {
+                if cargo_manifest(path) {
+                    cargo_dependencies(index, path, bytes.as_deref());
+                }
+            }
             let cache = &self.parsed;
             let process = |i: usize| {
                 let (path, id) = batch[i];
@@ -211,6 +289,97 @@ mod tests {
     use rvw_git::{Budgets, DirectoryStore};
     use rvw_intelligence::navigation::{Answer, Badge};
     use std::fs;
+
+    #[test]
+    fn rust_string_methods_check_dependency_names_for_the_current_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        fs::create_dir_all(root.path().join("shop/src")).unwrap();
+        let path = "shop/src/receipt.rs";
+        let code = "use core::fmt::Write;\nfn f(s: String) { s.chars().count(); }";
+        fs::write(root.path().join(path), code).unwrap();
+        fs::write(root.path().join("other.rs"), format!("{code}\n")).unwrap();
+        let mut blobs = Blobs::default();
+        let mut previous: Option<Index> = None;
+        let renamed = "[dependencies]\ncore = { package = 'foreign', path = '../other' }";
+        let custom = "#[path = \"../../other.rs\"] mod receipt;";
+        for (deps, module, inside, outside) in [
+            ("[dependencies]\nforeign = '1'", "", true, true),
+            (renamed, "mod receipt;", false, true),
+            (
+                "[dependencies.std]\npackage = 'foreign'\nversion = '1'",
+                "",
+                true,
+                true,
+            ),
+            (
+                "[target.'cfg(unix)'.dev-dependencies.core]\npackage = 'foreign'\nversion = '1'",
+                "",
+                false,
+                true,
+            ),
+            ("[dependencies]\ncore.workspace = true", "", false, true),
+            ("[package.metadata]\ncore = 'some text'", "", true, true),
+            (renamed, custom, false, false),
+            (
+                "[dependencies]\ncore = '1'\n[[bin]]\npath = '../other.rs'",
+                "",
+                false,
+                false,
+            ),
+            (
+                "[dependencies]\ncore = '1'\n[lib]\npath = '../other.rs'",
+                "",
+                false,
+                false,
+            ),
+            (
+                "[dependencies]\ncore = '1'\n[lib]\npath = 'src/receipt.rs'",
+                "",
+                false,
+                true,
+            ),
+            ("[dependencies]\nforeign = '1'", custom, true, true),
+        ] {
+            fs::write(root.path().join("shop/Cargo.toml"), deps).unwrap();
+            fs::write(root.path().join("shop/src/main.rs"), module).unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            blobs
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            let index = index.into_inner().unwrap();
+            assert!(!index.incomplete);
+            if let Some(other) = &previous {
+                assert!(std::ptr::eq(
+                    index.symbols(path).unwrap(),
+                    other.symbols(path).unwrap()
+                ));
+            }
+            for method in ["chars", "count"] {
+                let column = code.lines().nth(1).unwrap().find(method).unwrap() as u32 + 1;
+                for (file, expected) in [(path, inside), ("other.rs", outside)] {
+                    assert_eq!(
+                        matches!(
+                            index.lookup(file, 2, column),
+                            Answer::Outside {
+                                reference: Some(_),
+                                ..
+                            }
+                        ),
+                        expected,
+                        "{file} {deps} {module} {method}"
+                    );
+                }
+            }
+            previous = Some(index);
+        }
+    }
 
     #[test]
     fn an_unindexed_overload_cannot_turn_a_list_into_a_jump() {

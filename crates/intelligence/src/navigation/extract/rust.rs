@@ -9,6 +9,7 @@ impl RustMethods {
     pub(super) fn check_spellings(
         &mut self,
         pool: &Pool<'_>,
+        oversized: &[&str],
         deadline: Instant,
     ) -> Result<(), Limit> {
         let mut alternatives = HashMap::new();
@@ -28,6 +29,20 @@ impl RustMethods {
             {
                 self.uncertain.insert(other.clone());
                 self.uncertain.insert(name.clone());
+            }
+        }
+        // A skipped spelling can normalize to a short, indexed name. Match
+        // it without retaining the oversized token or changing source spans.
+        for name in oversized {
+            if Instant::now() >= deadline {
+                return Err(Limit::Timeout);
+            }
+            let key: String = name.strip_prefix("r#").unwrap_or(name).nfc().collect();
+            if let Some(original) = pool
+                .get(key.as_str())
+                .or_else(|| alternatives.get(&key).copied())
+            {
+                self.uncertain.insert(original.clone());
             }
         }
         Ok(())

@@ -71,11 +71,13 @@ impl Index {
         if symbols.uncertain_bindings || shadowed(&n.name, n) {
             return None;
         }
-        // Every use path contributes its own root to uncertain_names. Only
-        // independent declarations can disqualify that library path here.
+        // A use path itself contributes its root to uncertain_names. Look
+        // for independent declarations, including in other files on this side.
         let extension = methods.trait_imports.iter().any(|import| {
             import.scope.contains(&n.byte)
-                && import.library_root.is_none_or(|root| declared(root, n))
+                && import.library_root.is_none_or(|root| {
+                    self.rust_library_overridden(&f.path, root) || declared(root, n)
+                })
         });
         match *receiver {
             RustReceiver::Literal => {}

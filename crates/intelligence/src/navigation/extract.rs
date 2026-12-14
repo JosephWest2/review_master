@@ -328,6 +328,8 @@ impl Grammar {
             containers: vec![],
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
+            rust_external_modules: false,
+            rust_module_paths: false,
             uncertain_names: HashSet::new(),
             // Both supported methods require a chars call. Avoid collecting
             // extra facts for the rest of a large snapshot.
@@ -356,6 +358,7 @@ impl Grammar {
         let mut shadows = Vec::new();
         let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
+        let mut oversized_rust_names = Vec::new();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -370,6 +373,27 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             let field = cursor.field_name().unwrap_or("");
+            if self == Grammar::Rust
+                && kind == "mod_item"
+                && node.child_by_field_name("body").is_none()
+            {
+                out.rust_external_modules = true;
+            }
+            // A crate root can introduce a name used only in another module.
+            // A block-local extern declaration cannot affect a sibling file.
+            if self == Grammar::Rust
+                && kind == "extern_crate_declaration"
+                && stack.len() == 1
+                && let Some(alias) = field_text(node, "alias", source)
+                && let Some(root) = RUST_LIBRARIES
+                    .into_iter()
+                    .find(|&r| r == alias.strip_prefix("r#").unwrap_or(alias))
+            {
+                let methods = out.rust_methods.get_or_insert_with(Box::default);
+                if !methods.crate_aliases.contains(&root) {
+                    methods.crate_aliases.push(root);
+                }
+            }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
                 if kind == "query_expression" {
@@ -449,7 +473,7 @@ impl Grammar {
                 }
             }
             let write_key = js && write_keys.remove(&node.id());
-            if node.is_named()
+            let symbol = node.is_named()
                 && !node.is_missing()
                 // The placeholder name in a recovered C# header isn't a symbol.
                 && !(self == Grammar::CSharp && alternate.is_some() && field == "name"
@@ -459,9 +483,8 @@ impl Grammar {
                     || (self == Grammar::Go && kind == "iota")
                     || (self == Grammar::CSharp && kind == "implicit_parameter")
                     || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
-                && node.end_byte() > node.start_byte()
-                && node.end_byte() - node.start_byte() <= 512
-            {
+                && node.end_byte() > node.start_byte();
+            if symbol && node.end_byte() - node.start_byte() <= 512 {
                 let token = &source[node.byte_range()];
                 let point = node.start_position();
                 let start = node.start_byte() - point.column;
@@ -558,6 +581,8 @@ impl Grammar {
                     }
                     out.names.push(n);
                 }
+            } else if symbol && out.rust_methods.is_some() {
+                oversized_rust_names.push(&source[node.byte_range()]);
             }
             if cursor.goto_first_child() {
                 stack.push(Edge { node, field });
@@ -582,9 +607,9 @@ impl Grammar {
                     }
                     if let Some(methods) = &mut out.rust_methods
                         && !methods.calls.is_empty()
-                        && !source.is_ascii()
+                        && (!oversized_rust_names.is_empty() || !source.is_ascii())
                     {
-                        methods.check_spellings(&pool, deadline)?;
+                        methods.check_spellings(&pool, &oversized_rust_names, deadline)?;
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
@@ -2115,6 +2140,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                     if let Some(methods) = &mut symbols.rust_methods =>
                 {
                     methods.uncertain.insert(n.name.clone());
+                    break;
+                }
+                (Rust, "attribute", _) if matches!(&*n.name, "path" | "r#path") => {
+                    symbols.rust_module_paths = true;
                     break;
                 }
                 (Rust, "attribute", _)

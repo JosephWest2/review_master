@@ -214,7 +214,7 @@ impl Symbols {
                         let root = path.trim_start_matches("::").split("::").next();
                         let import = RustTraitImport {
                             scope: scope.clone(),
-                            library_root: ["std", "core", "alloc"]
+                            library_root: RUST_LIBRARIES
                                 .into_iter()
                                 .find(|&name| Some(name) == root),
                         };
