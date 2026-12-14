@@ -1,10 +1,119 @@
 //! A Rust method link needs a chain of concrete declarations. Never pick the
 //! first spelling match, even if the snapshot only has one.
 use super::*;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
-// Entries live for just one file-link iterator. Resolve each lexical binding
-// first, then share both hits and misses by concrete declaration, name and arity.
-pub(super) type MethodCache<'a> = HashMap<(&'a str, u32, &'a str, u8), Option<Hit<'a>>>;
+// Classify each spelling once per file-link iterator. A declaration is
+// identified by its path and position, even for a shared parse. Multiple
+// methods for that owner make the entry ambiguous for every caller.
+pub(in crate::navigation) struct Candidates<'a> {
+    owners: HashMap<(&'a str, u32), Option<Hit<'a>>>,
+    foreign: Vec<Hit<'a>>,
+    standalone: bool,
+}
+pub(super) type MethodCache<'a> = HashMap<&'a str, Option<Candidates<'a>>>;
+
+impl Candidates<'_> {
+    // An inherent method wins at the *same* receiver type. With a value
+    // Rust tries T, &T and &mut T in order. With a reference there can
+    // also be candidates before dereferencing it.
+    fn first(
+        &self,
+        index: &Index,
+        f: &File,
+        n: &Occurrence,
+        call: &RustCall,
+        actual: RustReceiver,
+        expected: RustReceiver,
+    ) -> bool {
+        use RustReceiver::*;
+        // A generated constant, static or import can hide even a parameter
+        // before the invocation. The self keyword cannot be rebound.
+        if call.statement_macro
+            && f.symbols.rust_block_macros.iter().any(|m| {
+                m.scope.contains(&n.byte)
+                    && m.name
+                        .as_ref()
+                        .is_none_or(|name| index.rust_item_macros.contains(name))
+            })
+        {
+            return actual == expected
+                && n.receiver
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("self."));
+        }
+        if actual == expected {
+            return true;
+        }
+        if f.symbols.rust_file_macro
+            || call.opaque_import
+            || call.statement_macro && expected != Shared
+            || prelude_method(&n.name, actual, expected)
+        {
+            return false;
+        }
+        let borrowed = (actual, expected) == (Value, Shared);
+        let later =
+            |d: &Definition| borrowed && matches!(d.rust, RustDecl::TraitMethod(Shared | Mutable));
+        f.symbols
+            .imports
+            .iter()
+            .filter(|i| i.visible_at(n))
+            .all(|i| {
+                // A local declaration was checked in the candidate walk.
+                // A re-export can still put an unseen trait in scope.
+                if let Some(module) = index.rust_module(f, &i.module) {
+                    return module.rust_child(&i.name, None).is_some();
+                }
+                if matches!(
+                    i.module.split("::").next(),
+                    Some("crate" | "self" | "super")
+                ) {
+                    return self.foreign.iter().all(|(_, d)| later(d));
+                }
+                // A dependency might be absent, skipped or re-exported. Only
+                // a directly visible trait whose receiver cannot come first
+                // rules out that competition.
+                let Some((other, d)) = unique(
+                    self.foreign
+                        .iter()
+                        .copied()
+                        .filter(|(_, d)| d.owner.as_deref() == Some(&i.name)),
+                ) else {
+                    return false;
+                };
+                later(d)
+                    && !other.symbols.uncertain_bindings
+                    && other
+                        .path
+                        .strip_suffix("/src/lib.rs")
+                        .and_then(|dir| dir.rsplit('/').next())
+                        == Some(&i.module)
+            })
+    }
+}
+
+// The standard prelude is in scope even in a file with no use declarations.
+// Consuming methods precede both borrows. A shared method such as Clone::clone
+// cannot steal a call to an inherent clone(&self) on an owned value.
+fn prelude_method(name: &str, actual: RustReceiver, expected: RustReceiver) -> bool {
+    use RustReceiver::*;
+    const CONSUMING: &str =
+        "into try_into into_iter into_future clamp max min count last step_by chain zip
+        intersperse intersperse_with map collect collect_into for_each filter filter_map enumerate
+        peekable skip_while take_while map_while skip take scan flat_map flatten map_windows fuse
+        inspect partition partition_in_place is_partitioned fold reduce max_by_key max_by min_by_key
+        min_by rev unzip copied cloned cycle array_chunks sum product cmp cmp_by partial_cmp
+        partial_cmp_by eq eq_by ne lt le gt ge is_sorted is_sorted_by is_sorted_by_key rfold";
+    const BORROWED: &str =
+        "clone clone_from to_owned to_string as_ref as_mut size_hint len is_empty
+        next next_back next_chunk advance_by advance_back_by nth nth_back by_ref try_collect
+        try_fold try_rfold try_reduce try_for_each all any find rfind try_find find_map position
+        rposition extend extend_one extend_reserve";
+    CONSUMING.split_ascii_whitespace().any(|s| name == s)
+        || (actual, expected) != (Value, Shared)
+            && BORROWED.split_ascii_whitespace().any(|s| name == s)
+}
 
 fn source_root(path: &str) -> &str {
     // A child named `src` is still in the enclosing tree.
@@ -64,7 +173,7 @@ impl File {
                 best = None;
             }
         }
-        best.filter(|d| d.rust.typed())
+        best.filter(|d| d.rust.receiver().is_some())
     }
 
     // An inline module's children have the module's byte range as their
@@ -95,11 +204,42 @@ impl File {
 }
 
 impl Index {
-    // A #[path] can pull in an impl from anywhere, including a skipped file
-    // outside src. File ancestry cannot establish uniqueness in that tree.
-    pub(in crate::navigation) fn record_rust_redirect(&mut self, path: &str) {
+    // Keep the source spelling and spans in the ordinary name index. For
+    // method proofs, neither spelling is reliable if Rust folds one onto
+    // another (including onto ASCII, as with the Kelvin sign).
+    pub(in crate::navigation) fn record_rust_spelling(&mut self, name: &str) {
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        if !is_nfc(name) {
+            self.noncanonical_rust_names.insert(name.to_owned());
+            self.noncanonical_rust_names.insert(name.nfc().collect());
+        }
+    }
+
+    // A #[path] makes both trees uncertain. The declaring crate may
+    // include unseen impls, and a shared file's crate or super can now
+    // denote two different modules. Resolve per path, never per blob.
+    pub(in crate::navigation) fn record_rust_redirect(&mut self, path: &str, target: &RustPath) {
         self.redirected_rust_roots
             .insert(source_root(path).to_owned());
+        let mut dir = directory(path);
+        // Within an inline module foo.rs owns foo/, just like foo/mod.rs.
+        if target.inline
+            && !matches!(
+                path.rsplit('/').next(),
+                Some("mod.rs" | "lib.rs" | "main.rs")
+            )
+        {
+            dir = path.strip_suffix(".rs").unwrap_or(dir);
+        }
+        let Some(literal) = &target.literal else {
+            self.unknown_rust_path = true;
+            return;
+        };
+        if let Some(target) = modules::relative(dir, literal) {
+            // The attribute can name a directory containing further modules.
+            self.redirected_rust_roots
+                .insert(source_root(&child(&target, "")).to_owned());
+        }
     }
 
     /// Supply all skipped sources after a full pass with no omitted paths.
@@ -233,10 +373,17 @@ impl Index {
 
     fn rust_type<'a>(&'a self, from: &'a File, binding: &'a Definition) -> Option<Hit<'a>> {
         // Untagged hints feed the list ranking only.
-        if binding.rust == RustDecl::Other {
+        if matches!(binding.rust, RustDecl::Other | RustDecl::TraitMethod(_)) {
             return None;
         }
         let path = binding.hint.as_deref()?;
+        if binding.rust.receiver().is_some()
+            && path
+                .split("::")
+                .any(|n| self.noncanonical_rust_names.contains(n))
+        {
+            return None;
+        }
         let (module, name) = path
             .rsplit_once("::")
             .map_or((None, path), |(m, n)| (Some(m), n));
@@ -268,11 +415,17 @@ impl Index {
         n: &Occurrence,
         receiver: &str,
         function: u32,
-    ) -> Option<Hit<'a>> {
+    ) -> Option<(Hit<'a>, RustReceiver)> {
         let (local, field) = receiver
             .split_once('.')
             .map_or((receiver, None), |(a, b)| (a.trim(), Some(b.trim())));
+        if self.noncanonical_rust_names.contains(local)
+            || field.is_some_and(|name| self.noncanonical_rust_names.contains(name))
+        {
+            return None;
+        }
         let binding = f.rust_binding(local, n, function)?;
+        let mut mode = binding.rust.receiver()?;
         let (mut owner, mut ty) = self.rust_type(f, binding)?;
         if let Some(field) = field {
             let at = owner.symbols.names[ty.pos as usize].byte;
@@ -281,12 +434,10 @@ impl Index {
                     .rust_named(field)
                     .filter(|d| d.kind == Kind::Field && d.scope.contains(&at)),
             )?;
-            if !property.rust.typed() {
-                return None;
-            }
+            mode = property.rust.receiver()?;
             (owner, ty) = self.rust_type(owner, property)?;
         }
-        Some((owner, ty))
+        Some(((owner, ty), mode))
     }
 
     pub(super) fn rust_method<'a>(
@@ -300,6 +451,7 @@ impl Index {
         let call = &calls[calls.binary_search_by_key(&n.byte, |c| c.byte).ok()?];
         let root = source_root(&f.path);
         if f.symbols.uncertain_bindings
+            || self.unknown_rust_path
             || affected(&self.redirected_rust_roots, root)
             || self.incomplete
                 && self
@@ -309,14 +461,26 @@ impl Index {
         {
             return None;
         }
-        let (owner, ty) = self.rust_receiver(f, n, receiver, call.function)?;
-        let find = || self.rust_candidate(f, root, (owner, ty), &n.name, call.arguments);
-        let (file, method) = if let Some(cache) = methods {
-            let key = (owner.path.as_str(), ty.pos, n.name.as_ref(), call.arguments);
-            *cache.entry(key).or_insert_with(find)
+        let ((owner, ty), actual) = self.rust_receiver(f, n, receiver, call.function)?;
+        let find = || self.rust_candidates(f, root, &n.name);
+        let uncached;
+        let candidates = if let Some(cache) = methods {
+            cache.entry(&n.name).or_insert_with(find).as_ref()?
         } else {
-            find()
-        }?;
+            uncached = find()?;
+            &uncached
+        };
+        if candidates.standalone && !std::ptr::eq(f, owner) {
+            return None;
+        }
+        let (file, method) = candidates
+            .owners
+            .get(&(owner.path.as_str(), ty.pos))
+            .copied()??;
+        let (expected, arity) = method.rust.method()?;
+        if arity != call.arguments || !candidates.first(self, f, n, call, actual, expected) {
+            return None;
+        }
         Some(Answer::Jump {
             target: file.location(method),
             badge: if std::ptr::eq(file, f) {
@@ -327,19 +491,18 @@ impl Index {
         })
     }
 
-    fn rust_candidate<'a>(
+    fn rust_candidates<'a>(
         &'a self,
         f: &'a File,
         root: &str,
-        (owner, ty): Hit<'a>,
         name: &'a str,
-        arguments: u8,
-    ) -> Option<Hit<'a>> {
+    ) -> Option<Candidates<'a>> {
         // Without a unique crate root, require all three declarations in
         // the same file. Two crate roots can include the same source.
-        let standalone = || std::ptr::eq(f, owner) && self.module_file(root, root).is_none();
-        if name.starts_with("r#")
-            || !self.rust_connected(f, root) && !standalone()
+        let standalone = self.module_file(root, root).is_none();
+        if self.noncanonical_rust_names.contains(name)
+            || name.starts_with("r#")
+            || !standalone && !self.rust_connected(f, root)
             || self
                 .candidates(f, &format!("r#{name}"))
                 .enumerate()
@@ -351,7 +514,11 @@ impl Index {
         {
             return None;
         }
-        let mut hit = None;
+        let mut candidates = Candidates {
+            owners: HashMap::new(),
+            foreign: vec![],
+            standalone,
+        };
         for (i, (file, d)) in self.candidates(f, name).enumerate() {
             if i >= LIMIT {
                 return None;
@@ -363,6 +530,9 @@ impl Index {
                 if root.is_empty() {
                     return None;
                 }
+                if d.rust.method().is_none() {
+                    candidates.foreign.push((file, d));
+                }
                 continue;
             }
             // Discard a competitor only when it belongs to a *different*
@@ -371,18 +541,15 @@ impl Index {
             if file.symbols.uncertain_bindings {
                 return None;
             }
-            let (declared, other) = self.rust_type(file, d)?;
-            if !std::ptr::eq(declared, owner) || other.pos != ty.pos {
-                continue;
-            }
-            if !matches!(d.rust, RustDecl::Method(n) | RustDecl::ImportedMethod(n) if n == arguments)
-                || hit.is_some()
-                || !std::ptr::eq(file, f) && !self.rust_connected(file, root)
-            {
-                return None;
-            }
-            hit = Some((file, d));
+            let (owner, ty) = self.rust_type(file, d)?;
+            candidates
+                .owners
+                .entry((&owner.path, ty.pos))
+                .and_modify(|hit| *hit = None)
+                .or_insert_with(|| {
+                    (std::ptr::eq(file, f) || self.rust_connected(file, root)).then_some((file, d))
+                });
         }
-        hit
+        Some(candidates)
     }
 }

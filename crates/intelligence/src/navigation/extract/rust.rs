@@ -18,10 +18,31 @@ pub(in crate::navigation) struct Imports {
     count: usize,
     opaque_until: u32,
     conditional_until: usize,
+    item_macro_until: usize,
+    pub(in crate::navigation) opaque_imports: Vec<Range<u32>>,
 }
 
 impl Imports {
     pub(in crate::navigation) fn record(&mut self, node: Node<'_>, src: &str, scope: Range<u32>) {
+        // Like a use, an extern crate binding is visible throughout its
+        // block, even before the declaration. It cannot prove a local path.
+        if node.kind() == "extern_crate_declaration" {
+            if let Some(binding) = node
+                .child_by_field_name("alias")
+                .or_else(|| node.child_by_field_name("name"))
+            {
+                let name = &src[binding.byte_range()];
+                self.names
+                    .entry(name.strip_prefix("r#").unwrap_or(name).into())
+                    .or_default()
+                    .push(ImportPath {
+                        scope,
+                        path: None,
+                        renamed: true,
+                    });
+            }
+            return;
+        }
         let Some(root) = node.child_by_field_name("argument") else {
             return;
         };
@@ -117,6 +138,49 @@ impl Imports {
         }
     }
 
+    // A macro in statement position can introduce items (even without
+    // arguments) that hide a type anywhere in the block. Check the block
+    // on entry so the item's position relative to a let doesn't matter.
+    pub(super) fn macros<'s>(
+        &mut self,
+        site: &Site<'_, '_, 's>,
+        pool: &mut Pool<'s>,
+        symbols: &mut Symbols,
+    ) {
+        let node = site.node;
+        for statement in node.named_children(&mut node.walk()) {
+            let expr = if statement.kind() == "expression_statement" {
+                statement.named_child(0).unwrap_or(statement)
+            } else {
+                statement
+            };
+            if !is_invocation(expr, site.source) {
+                continue;
+            }
+            if node.kind() == "source_file" {
+                symbols.rust_file_macro = true;
+                return;
+            }
+            self.item_macro_until = self.item_macro_until.max(node.end_byte());
+            let name = expr
+                .child_by_field_name("macro")
+                .or_else(|| expr.child_by_field_name("function"))
+                .and_then(|m| site.source[m.byte_range()].rsplit("::").next())
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches("r#");
+            let name = (!name.is_empty()
+                && name.len() <= 512
+                && !may_emit_item(&site.source[expr.byte_range()])
+                && !self.imported_prefix(name, expr.start_byte() as u32))
+            .then(|| intern(pool, name));
+            symbols.rust_block_macros.push(RustMacro {
+                scope: range(node),
+                name,
+            });
+        }
+    }
+
     // A statement macro can emit a let using an identifier it was passed.
     // Follow nested token trees, but not through a surrounding expression
     // (e.g. a macro used as a value in an initializer).
@@ -130,15 +194,7 @@ impl Imports {
         // The alternate parse for closure arguments replaces the bang with
         // a space. The original source still distinguishes the invocation.
         // In outer!(inner!(x), || {}), outer can bind x directly.
-        while parents.any(|e| {
-            if e.node.kind() == "call_expression"
-                && let Some(function) = e.node.child_by_field_name("function")
-                && let Some(args) = e.node.child_by_field_name("arguments")
-            {
-                return site.source[function.end_byte()..args.start_byte()].contains('!');
-            }
-            e.node.kind() == "macro_invocation"
-        }) {
+        while parents.any(|e| is_invocation(e.node, site.source)) {
             if let Some(block) = parents
                 .clone()
                 .find(|e| e.node.kind() != "expression_statement")
@@ -160,7 +216,9 @@ impl Imports {
                         .split(|c: char| c != '_' && !c.is_alphanumeric())
                         .any(|part| part == key)
         };
-        symbols.rust_path_attribute |= applies("path");
+        if applies("path") {
+            site.rust_paths(symbols);
+        }
         // An inner cfg applies to the containing file or inline module.
         if applies("cfg")
             && let [.., scope, item] = site.ancestors
@@ -188,8 +246,56 @@ impl Imports {
         if imports.next().is_some() {
             return Err(());
         }
-        Ok(Some((first.path.as_ref().ok_or(())?, first.renamed)))
+        let target = first.path.as_ref().ok_or(())?;
+        // Resolve the first component where the use was declared. An
+        // inner extern crate does not change an outer use of model::A.
+        if self.imported_prefix(target, first.scope.start) {
+            return Err(());
+        }
+        Ok(Some((target, first.renamed)))
     }
+
+    fn imported_prefix(&self, path: &str, at: u32) -> bool {
+        let first = path.split("::").next().unwrap_or_default();
+        self.names
+            .get(first)
+            .is_some_and(|bindings| bindings.iter().any(|binding| binding.scope.contains(&at)))
+    }
+}
+
+// The rule or the invocation can supply the tokens of an item. Another
+// bang can call a nested macro whose output is unknown without expansion.
+fn may_emit_item(text: &str) -> bool {
+    let Some((_, tokens)) = text.split_once('!') else {
+        return true;
+    };
+    tokens.contains('!')
+        || tokens
+            .split(|c: char| c != '_' && !c.is_alphanumeric())
+            .any(|word| {
+                matches!(
+                    word,
+                    "trait"
+                        | "impl"
+                        | "use"
+                        | "const"
+                        | "static"
+                        | "struct"
+                        | "extern"
+                        | "mod"
+                        | "type"
+                )
+            })
+}
+
+fn is_invocation(node: Node<'_>, src: &str) -> bool {
+    if node.kind() == "call_expression"
+        && let Some(function) = node.child_by_field_name("function")
+        && let Some(args) = node.child_by_field_name("arguments")
+    {
+        return src[function.end_byte()..args.start_byte()].contains('!');
+    }
+    node.kind() == "macro_invocation"
 }
 
 fn attribute_name<'s>(attribute: Node<'_>, src: &'s str) -> Option<&'s str> {
@@ -242,21 +348,82 @@ fn nominal(item: Node<'_>, src: &str) -> bool {
             })
 }
 
-fn instance_arguments(item: Node<'_>) -> Option<u8> {
+fn receiver(node: Node<'_>) -> RustReceiver {
+    if node.child(0).is_none_or(|n| n.kind() != "&") {
+        RustReceiver::Value
+    } else if node
+        .named_children(&mut node.walk())
+        .any(|n| n.kind() == "mutable_specifier")
+    {
+        RustReceiver::Mutable
+    } else {
+        RustReceiver::Shared
+    }
+}
+
+fn instance_arguments(item: Node<'_>) -> Option<(RustReceiver, u8)> {
     let params = item.child_by_field_name("parameters")?;
     let mut cursor = params.walk();
     let mut args = params.named_children(&mut cursor).filter(|n| !n.is_extra());
-    if args.next()?.kind() != "self_parameter" {
+    let first = args.next()?;
+    if first.kind() != "self_parameter" {
         return None;
     }
-    args.try_fold(0u8, |count, arg| {
+    let count = args.try_fold(0u8, |count, arg| {
         (arg.kind() == "parameter")
             .then_some(count)
             .and_then(|n| n.checked_add(1))
-    })
+    })?;
+    Some((receiver(first), count))
 }
 
 impl<'s> Site<'_, '_, 's> {
+    // Keep literal targets with the shared parse until it has a file
+    // path. A cfg_attr can contain several alternatives and other strings.
+    fn rust_paths(&self, symbols: &mut Symbols) {
+        let mut prefix = String::new();
+        for module in self
+            .ancestors
+            .iter()
+            .filter(|e| e.node.kind() == "mod_item")
+        {
+            if let Some(name) = module.node.child_by_field_name("name") {
+                prefix.push_str(self.source[name.byte_range()].trim_start_matches("r#"));
+                prefix.push('/');
+            }
+        }
+        let mut pending = vec![self.node];
+        while let Some(node) = pending.pop() {
+            for child in node.named_children(&mut node.walk()) {
+                if child.kind() == "token_tree" {
+                    pending.push(child);
+                    continue;
+                }
+                if !matches!(child.kind(), "string_literal" | "raw_string_literal") {
+                    continue;
+                }
+                let key =
+                    std::iter::successors(child.prev_named_sibling(), |n| n.prev_named_sibling())
+                        .find(|n| !n.is_extra());
+                if !key.is_some_and(|n| matches!(&self.source[n.byte_range()], "path" | "r#path")) {
+                    continue;
+                }
+                let text = &self.source[child.byte_range()];
+                let literal = text
+                    .split_once('"')
+                    .and_then(|(_, quoted)| quoted.rsplit_once('"'))
+                    .filter(|(path, _)| {
+                        child.kind() == "raw_string_literal" || !path.contains('\\')
+                    })
+                    .map(|(path, _)| format!("{prefix}{path}").into_boxed_str());
+                symbols.rust_paths.push(RustPath {
+                    literal,
+                    inline: !prefix.is_empty(),
+                });
+            }
+        }
+    }
+
     pub(super) fn rust_declaration(
         &self,
         def: &mut Definition,
@@ -266,14 +433,21 @@ impl<'s> Site<'_, '_, 's> {
         let Some((edge, outer)) = self.ancestors.split_last() else {
             return;
         };
-        if self.node.start_byte() < imports.conditional_until
+        if def.kind == Kind::Macro && edge.node.kind() == "macro_definition" {
+            if may_emit_item(&self.source[edge.node.byte_range()]) {
+                def.rust = RustDecl::ItemMacro;
+            }
+            return;
+        }
+        if self.node.start_byte() < imports.item_macro_until
+            || self.node.start_byte() < imports.conditional_until
             || self.source[self.node.byte_range()].starts_with("r#")
         {
             return;
         }
         let item = edge.node;
         let top = outer.len() == 1;
-        let mut tag = RustDecl::Typed;
+        let mut tag = RustDecl::Typed(RustReceiver::Value);
         let unshadowed = |name| {
             matches!(
                 imports.declared(name, self.node.start_byte() as u32),
@@ -313,18 +487,35 @@ impl<'s> Site<'_, '_, 's> {
                 if !matches!(self.field, "name" | "pattern") || conditional(item, self.source) {
                     return;
                 }
+                tag = RustDecl::Typed(receiver(ty));
                 while ty.kind() == "reference_type" {
                     let Some(inner) = ty.child_by_field_name("type") else {
                         return;
                     };
                     ty = inner;
+                    if ty.kind() == "reference_type" {
+                        tag = RustDecl::Typed(RustReceiver::Nested);
+                    }
                 }
                 ty
             }
-            (Kind::Parameter, "self_parameter") | (Kind::Method, "function_item") => {
+            (Kind::Parameter, "self_parameter")
+            | (Kind::Method, "function_item" | "function_signature_item") => {
                 let [_, imp, body, rest @ ..] = outer else {
                     return;
                 };
+                if imp.node.kind() == "trait_item" {
+                    // Only an unconditional trait declaration can establish
+                    // that an imported method would tie or come later.
+                    if rest.is_empty()
+                        && !conditional(imp.node, self.source)
+                        && !conditional(item, self.source)
+                        && let Some((mode, _)) = instance_arguments(item)
+                    {
+                        def.rust = RustDecl::TraitMethod(mode);
+                    }
+                    return;
+                }
                 if imp.node.kind() != "impl_item"
                     || body.node.kind() != "declaration_list"
                     || !nominal(imp.node, self.source)
@@ -336,13 +527,18 @@ impl<'s> Site<'_, '_, 's> {
                     if !rest.is_empty() || conditional(item, self.source) {
                         return;
                     }
-                    let Some(count) = instance_arguments(item) else {
+                    let Some((mode, count)) = instance_arguments(item) else {
                         return;
                     };
                     tag = if trait_impl {
                         RustDecl::Competitor
                     } else {
-                        RustDecl::Method(count)
+                        match mode {
+                            RustReceiver::Value => RustDecl::ValueMethod(count),
+                            RustReceiver::Shared => RustDecl::SharedMethod(count),
+                            RustReceiver::Mutable => RustDecl::MutMethod(count),
+                            RustReceiver::Nested => return,
+                        }
                     };
                 } else if trait_impl
                     || !matches!(rest, [f, params] if f.node.kind()=="function_item" && params.node.kind()=="parameters")
@@ -374,10 +570,12 @@ impl<'s> Site<'_, '_, 's> {
                     return;
                 }
                 tag = match (tag, renamed) {
-                    (RustDecl::Method(count), false) => RustDecl::ImportedMethod(count),
-                    (RustDecl::Method(_) | RustDecl::Competitor, _) => RustDecl::ImportedCompetitor,
-                    (_, true) => return,
-                    _ => RustDecl::Imported,
+                    (RustDecl::ValueMethod(n), false) => RustDecl::ImportedValueMethod(n),
+                    (RustDecl::SharedMethod(n), false) => RustDecl::ImportedSharedMethod(n),
+                    (RustDecl::MutMethod(n), false) => RustDecl::ImportedMutMethod(n),
+                    (RustDecl::Typed(mode), false) => RustDecl::Imported(mode),
+                    (_, _) if def.kind == Kind::Method => RustDecl::ImportedCompetitor,
+                    _ => return,
                 };
                 hint = target.clone();
             }
@@ -421,7 +619,7 @@ impl<'s> Site<'_, '_, 's> {
                 .definitions
                 .get(local)?
                 .iter()
-                .any(|d| d.local && d.rust.typed())
+                .any(|d| d.local && d.rust.receiver().is_some())
             || !matches!(imports.declared(local, n.byte), Ok(None))
         {
             return None;
@@ -458,6 +656,15 @@ impl<'s> Site<'_, '_, 's> {
             byte: n.byte,
             function: function.node.start_byte() as u32,
             arguments: u8::try_from(count).ok()?,
+            statement_macro: self.node.start_byte() < imports.item_macro_until,
+            opaque_import: imports
+                .opaque_imports
+                .iter()
+                .any(|scope| scope.contains(&n.byte))
+                || symbols
+                    .imports
+                    .iter()
+                    .any(|i| i.visible_at(n) && imports.imported_prefix(&i.module, i.byte)),
         })
     }
 }

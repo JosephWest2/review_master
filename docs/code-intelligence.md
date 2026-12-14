@@ -500,10 +500,13 @@ For a declared Rust receiver, a skipped file outside the receiver’s source tre
 need not block a link. Once the full path list has been checked, the index knows
 which conventional `src` trees have missing Rust files. A nested `mod src;`
 belongs to the outer tree. At a repository-level crate root any descendant
-can matter. A `#[path]` attribute can bring in code from outside the tree,
-so navigation keeps the list for that tree. A missing file in the same tree,
-an unfinished pass or an omitted path also keeps the answer uncertain. The
-side still reports any gaps in the snapshot.
+can matter. A `#[path]` attribute can bring in code from outside the tree.
+Navigation keeps lists for both the declaring tree and the tree it points
+to. A source shared by two crates can give `crate` and `super` different
+meanings. If the path needs escape processing, navigation cannot rule out
+either tree and keeps lists across the snapshot. A missing file in the
+same tree, an unfinished pass or an omitted path also keeps the answer
+uncertain. The side still reports any gaps in the snapshot.
 
 On Linux with glibc, the daemon sets a 1 MiB heap trim threshold at startup. This
 keeps large index allocations from raising the threshold and leaving free pages
@@ -763,8 +766,9 @@ inherent method. It also follows one declared field, as in
 imports at the field declaration, including nested groups such as
 `use crate::{global_state::{GlobalState, Snapshot}, Request};`. The parser
 looks for top-level declarations in conventional Rust module files. It checks
-the first component of a qualified type at the annotation. An inner module
-or a type parameter called `model` can change what `model::A` means.
+the first component of a qualified type at the annotation or import. An
+inner module, a type parameter or an `extern crate` alias called `model`
+can change what `model::A` means. An alias applies throughout its block.
 
 Across files the caller and the implementation need unconditional `mod`
 declarations leading from one `lib.rs` or `main.rs`. These can pass through
@@ -775,12 +779,30 @@ count. A same-named method can be ruled out when its owner resolves to a
 different concrete type declaration. Trait defaults, blanket implementations
 and unresolved re-exports can leave that question open.
 
+The receiver written on the method matters. An inherent method taking
+`&mut self` is tried immediately on a field of type `&mut GlobalState`.
+On an owned value, Rust tries the value, a shared borrow and then a
+mutable borrow. A trait method taking `&self` can win before that mutable
+borrow, even when a dependency supplies the trait or a derive supplies its
+implementation. An inherent method wins a tie at the same step. Navigation
+keeps a list if imports, macros or the standard prelude leave an earlier
+method possible.
+
 An inner binding hides the earlier type after its initializer. A statement
 macro such as `replace!(state);` could introduce a new `state` binding for
-the rest of the block. A macro used as a value leaves the binding alone.
-While resolving a file, the index checks each binding separately. Calls on
-the same declared type with the same method name and argument count reuse
-the candidate check for that batch.
+the rest of the block. It can also introduce items that change the meaning
+of a type annotation anywhere in the block, even before the invocation.
+An import or constant introduced that way can also hide a parameter.
+The item can come from tokens passed to the macro or from another macro
+it invokes. A macro used as a value leaves the binding alone.
+
+Rust treats canonically equivalent Unicode identifiers as the same name.
+The viewer keeps the original spelling and locations, and leaves a list
+when normalization could hide a binding.
+
+For each file batch the index groups methods with the same name by their
+owner’s declaration. It checks the binding, visible imports, receiver and
+argument count again at every call.
 
 This identifies the declaration in the saved source. It does not predict
 runtime dispatch or check argument types. Inferred types, aliases, trait

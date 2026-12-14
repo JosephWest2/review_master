@@ -82,6 +82,14 @@ struct ClassBinding {
     suite_end: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RustReceiver {
+    Value,
+    Shared,
+    Mutable,
+    Nested,
+}
+
 // Only parser-checked Rust declarations can establish a receiver. Keep the
 // ordinary (lossy) ranking hints separate from that decision.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,10 +98,18 @@ enum RustDecl {
     Nominal,
     Module,
     InlineModule,
-    Typed,
-    Imported,
-    Method(u8),
-    ImportedMethod(u8),
+    Typed(RustReceiver),
+    Imported(RustReceiver),
+    // Keep the tag and the full argument count in two bytes. A larger
+    // enum adds a word to every definition, even outside Rust.
+    ValueMethod(u8),
+    SharedMethod(u8),
+    MutMethod(u8),
+    ImportedValueMethod(u8),
+    ImportedSharedMethod(u8),
+    ImportedMutMethod(u8),
+    TraitMethod(RustReceiver),
+    ItemMacro,
     // A concrete owner can rule out a competitor even when the method
     // itself (e.g. a trait override) is never a target.
     Competitor,
@@ -101,14 +117,32 @@ enum RustDecl {
 }
 
 impl RustDecl {
-    fn typed(self) -> bool {
-        matches!(self, Self::Typed | Self::Imported)
+    fn receiver(self) -> Option<RustReceiver> {
+        match self {
+            Self::Typed(r) | Self::Imported(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn method(self) -> Option<(RustReceiver, u8)> {
+        match self {
+            Self::ValueMethod(n) | Self::ImportedValueMethod(n) => Some((RustReceiver::Value, n)),
+            Self::SharedMethod(n) | Self::ImportedSharedMethod(n) => {
+                Some((RustReceiver::Shared, n))
+            }
+            Self::MutMethod(n) | Self::ImportedMutMethod(n) => Some((RustReceiver::Mutable, n)),
+            _ => None,
+        }
     }
 
     fn imported(self) -> bool {
         matches!(
             self,
-            Self::Imported | Self::ImportedMethod(_) | Self::ImportedCompetitor
+            Self::Imported(_)
+                | Self::ImportedValueMethod(_)
+                | Self::ImportedSharedMethod(_)
+                | Self::ImportedMutMethod(_)
+                | Self::ImportedCompetitor
         )
     }
 }
@@ -117,6 +151,19 @@ struct RustCall {
     byte: u32,
     function: u32,
     arguments: u8,
+    statement_macro: bool,
+    opaque_import: bool,
+}
+
+struct RustMacro {
+    scope: std::ops::Range<u32>,
+    // Imports can rename the rule, so a spelling check cannot exclude it.
+    name: Option<Name>,
+}
+
+struct RustPath {
+    literal: Option<Box<str>>,
+    inline: bool,
 }
 
 struct Definition {
@@ -205,7 +252,9 @@ pub struct Symbols {
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
     rust_calls: Vec<RustCall>,
-    rust_path_attribute: bool,
+    rust_paths: Vec<RustPath>,
+    rust_file_macro: bool,
+    rust_block_macros: Vec<RustMacro>,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
@@ -259,6 +308,13 @@ impl Symbols {
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
             + self.rust_calls.capacity() * size_of::<RustCall>()
+            + self.rust_block_macros.capacity() * size_of::<RustMacro>()
+            + self.rust_paths.capacity() * size_of::<RustPath>()
+            + self
+                .rust_paths
+                .iter()
+                .map(|p| p.literal.as_deref().map_or(0, str::len))
+                .sum::<usize>()
             + self.uncertain_names.capacity() * 32
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
@@ -358,6 +414,9 @@ pub struct Index {
     // Known only after a full pass with no omitted paths.
     missing_rust_roots: Option<HashSet<String>>,
     redirected_rust_roots: HashSet<String>,
+    unknown_rust_path: bool,
+    rust_item_macros: HashSet<Name>,
+    noncanonical_rust_names: HashSet<String>,
     pub incomplete: bool,
 }
 
@@ -370,8 +429,8 @@ impl Index {
     }
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
-        if symbols.rust_path_attribute {
-            self.record_rust_redirect(&path);
+        for target in &symbols.rust_paths {
+            self.record_rust_redirect(&path, target);
         }
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
@@ -398,6 +457,14 @@ impl Index {
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
         for (name, defs) in &symbols.definitions {
+            if symbols.grammar == Grammar::Rust
+                && defs.iter().any(|d| d.rust == RustDecl::ItemMacro)
+            {
+                self.rust_item_macros.insert(
+                    name.strip_prefix("r#")
+                        .map_or_else(|| name.clone(), Name::from),
+                );
+            }
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {
                     d.kind == Kind::Field
@@ -418,12 +485,13 @@ impl Index {
                     .push(id);
             }
         }
-        for (i, n) in symbols
-            .names
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind != OccurrenceKind::Definition)
-        {
+        for (i, n) in symbols.names.iter().enumerate() {
+            if symbols.grammar == Grammar::Rust && !n.name.is_ascii() {
+                self.record_rust_spelling(&n.name);
+            }
+            if n.kind == OccurrenceKind::Definition {
+                continue;
+            }
             self.references
                 .entry(n.name.clone())
                 .or_default()

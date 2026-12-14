@@ -325,7 +325,9 @@ impl Grammar {
             csharp: Default::default(),
             names: vec![],
             rust_calls: vec![],
-            rust_path_attribute: false,
+            rust_paths: vec![],
+            rust_file_macro: false,
+            rust_block_macros: vec![],
             definitions: HashMap::new(),
             containers: vec![],
             imports: vec![],
@@ -400,6 +402,7 @@ impl Grammar {
             };
             if self == Grammar::Rust {
                 match kind {
+                    "source_file" | "block" => rust_types.macros(&site, &mut pool, &mut out),
                     "macro_invocation" => rust_types.pattern_macro(&site),
                     "identifier"
                         if alternate.is_some()

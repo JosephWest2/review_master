@@ -160,7 +160,7 @@ impl Index {
     }
 }
 
-fn relative(dir: &str, path: &str) -> Option<String> {
+pub(super) fn relative(dir: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
     }

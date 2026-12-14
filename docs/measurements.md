@@ -528,44 +528,73 @@ has the timing distributions and controls.
 
 ### Declared Rust receivers
 
-At rust-analyzer `6b2e67779572`, the call to `self.global_state.respond` on
+At rust-analyzer `6b2e67779572`, `self.global_state.respond(response)` on
 line 66 of `handlers/dispatch.rs` linked to `GlobalState::respond` on line 592
 of `global_state.rs`. We tested the original tree and a copy without the
-eight-byte parser fixture that contains NUL. Both the file links and explicit
-lookup chose that declaration. Each file batch had 986 names and 410 jumps.
-The ready batches were 150,986 and 150,987 bytes of uncompressed JSON.
+eight-byte parser fixture that contains NUL. File links and explicit lookup
+agreed on both trees. The 986 names in the file included 408 jumps, up from
+400 before receiver lookup. Each ready batch grew by 1,944 bytes, to 150,524
+and 150,525 bytes of uncompressed JSON respectively.
 
-On each tree, 3,726 Rust method jumps kept their destinations and 362 new
-ones became available. The original tree still had zero built-in reference
-links and the complete tree kept all 667. We checked coverage across the
-tree and verified individual targets in the examples.
+All 3,726 earlier method jumps kept their destinations on each tree.
+Receiver lookup added 251 across 59 files, including all eight calls
+to `respond` in `dispatch.rs`. The stricter check returned 111 of the
+previous version’s jumps to lists, including two calls to `snapshot`.
+Each list kept the same locations in the same order as before receiver
+lookup. The original tree still had zero built-in references and the
+complete tree kept all 667. We compared file links with explicit lookup
+across the trees and verified individual examples.
 
-Requiring stronger evidence turned 59 jumps from the first receiver
-implementation back into lists on each tree. All 59 had the same ordered
-locations as before receiver lookup. In 16 small examples covering competing
-methods, shadowing, module membership and skipped files, 14 wrong jumps
-became lists and two lists stayed lists. Chrome and installed Electron
-showed these choices on both sides at widths of 610 and 1,440 pixels.
+We compiled 64 small Rust examples to check method selection, shadowing,
+imports, macros, shared files and missing sources. The stricter check
+replaced 22 incorrect jumps with lists. Two calls in shared files with
+two valid destinations also returned to lists. The nine correct jumps and
+31 earlier lists were unchanged. Chrome and installed Electron each
+exercised both sides of all 64 comparisons. Each hover used the file links.
+All 36 jumps reused the declaration. Each of the 220 list actions fetched
+one answer.
 
-Chrome and installed Electron each ran 25 hovers per side at eight widths
-from 600 to 2,160 pixels, 20 per exploration tree and 24 in unified view.
-All 928 showed the highlight and card by the next frame with zero row or
-navigation requests. Unified hover to card insertion took 1.2 and 1.5 ms
-at p95 respectively. All 50 cached `g` actions started by the next frame
-without a definition request. Key to DOM change took 1.9 and 2.1 ms at p95.
-After 75 seconds idle, daemon memory fell from 161.60 to 27.21 MB with
-Chrome and from 162.60 to 27.50 MB with Electron. Both readers retained
-the declaration and could still follow it without fetching the answer.
+In the real example each reader ran 25 hovers per side at eight widths from
+600 to 2,160 pixels, another 25 per side at 1,440 pixels, 20 per exploration
+tree and 24 in unified view. Once the file links were ready, all 1,028
+hovers showed the highlight and card by the next frame with zero row or
+navigation requests. In unified view the card appeared in the DOM in
+1.0 and 1.1 ms at p95 in Chrome and Electron respectively.
+All 50 cached `g` actions started by the next frame without a definition
+request. Key to DOM change took 2.3 and 3.0 ms at p95.
+
+We waited 75 seconds on each comparison side and in each exploration.
+In the first comparison tests, daemon memory fell from 146.78 to 25.69 MB
+with Chrome and from 145.97 to 26.17 MB with Electron. It stayed below
+29 MB at the end of each idle period. Both readers still showed the
+declaration and followed it on the correct side without fetching the
+answer again.
 
 An inferred receiver with one candidate needed one definition request per
-`g`. In 36 trials per reader after the cached jumps, the list appeared in
-the DOM at 107.0 and 104.6 ms p95. The second animation frame after insertion,
-a proxy for presentation, took 114.5 and 113.0 ms from keydown. Both missed
-the 50 ms budget. Fresh sessions repeating the same 36 lookups took 20.3
-and 17.6 ms to the DOM and 48.4 and 48.1 ms to the second frame at p95.
-The same fresh-session control before the fix took 156.0 and 51.1 ms to
-the DOM. These runs varied with conditions. See
+`g`. For each build and reader we measured 36 actions after the cached
+jumps and 108 more across three fresh sessions. We reversed the order of
+the builds between the last two sessions. The table gives p95 milliseconds
+from keydown to list insertion in the DOM and to the second animation
+frame after insertion, a proxy for presentation. The fetched-list path
+missed its 50 ms budget in both versions. See
 [issue #47](https://github.com/JosephWest2/review_master/issues/47).
+
+| Inferred receiver | Chrome, DOM / frame | Electron, DOM / frame |
+| --- | ---: | ---: |
+| Previous, after cached jumps | 31.0 / 48.2 | 19.7 / 48.1 |
+| Current, after cached jumps | 107.3 / 113.9 | 166.6 / 179.8 |
+| Previous, fresh sessions | 86.6 / 97.3 | 124.7 / 139.9 |
+| Current, fresh sessions | 103.6 / 113.9 | 51.8 / 79.7 |
+| Previous, simultaneous | 143.9 / 147.2 | 72.8 / 81.1 |
+| Current, simultaneous | 148.1 / 159.8 | 82.7 / 97.5 |
+
+The three fresh Electron sessions on the current build took 63.4, 51.8
+and 44.5 ms to list insertion at p95. To compare under similar load we
+also ran both builds at once, starting 72 pairs of actions per reader.
+In those runs the definition requests alone took 142.3 and 144.7 ms at p95
+in Chrome and 70.7 and 81.3 ms in Electron, previous and current.
+The same lookup on the in-memory index took 0.238 and 0.228 microseconds
+at p95 over 2,000 calls per build. All returned the same list.
 
 We measured three fresh Linux release processes per tree. Cold times include
 building the manifest. Each process resolved the file 21 times before JSON
@@ -575,18 +604,27 @@ excerpts above. Neither index reached the 1 GiB limit.
 
 | Snapshot | Files | Skipped | Cold, s | File links, ms | Worst p95, ms | Estimated index bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| rust-analyzer, original | 2,098 | 1 | 1.013 | 0.171 | 0.194 | 161,507,138 |
-| rust-analyzer, complete | 2,097 | 0 | 1.061 | 0.118 | 0.201 | 161,507,138 |
-| Git | 4,882 | 0 | 1.245 | 4.959 | 9.331 | 184,996,674 |
-| Rust 1.82 | 49,315 | 20 | 6.826 | 3.483 | 6.228 | 1,062,527,361 |
+| rust-analyzer, original | 2,098 | 1 | 1.043 | 0.102 | 0.117 | 161,632,057 |
+| rust-analyzer, complete | 2,097 | 0 | 1.003 | 0.104 | 0.117 | 161,632,057 |
+| Git | 4,882 | 0 | 1.315 | 5.361 | 13.951 | 184,999,746 |
+| Rust 1.82 | 49,315 | 20 | 6.979 | 3.932 | 6.231 | 1,064,772,199 |
 
-A separate 5,000-line Rust file has 9,801 identifiers and 4,704 calls to
-`emit` on 64 distinct types. Reusing candidate checks within one file cut
-the median of five fresh runs from 50.20 to 4.53 ms. All 4,704 calls still
-reached their own methods. The links occupied 2,229,321 bytes in both runs.
-In 21 in-memory trials pinned to one CPU, median / p95 thread time fell from
-41.54 / 48.29 to 4.47 / 8.85 ms. Wall time fell from 41.68 / 48.52 to
-4.48 / 8.91 ms. To repeat the 20 ms budget check after `make client`, run
+Two 5,000-line Rust callers each have 9,801 identifiers and 4,704 calls on
+64 types. One calls `emit` throughout. The other calls `emit_0` through
+`emit_47` on each type. Grouping declarations once per method name kept all
+4,704 destinations correct in both files. Their bare file links still took
+2,229,321 and 2,247,875 bytes respectively.
+
+We alternated the previous per-owner cache and the new grouping on one CPU.
+Each cell gives median / p95 milliseconds before JSON encoding over five
+fresh processes with 21 resolutions each.
+
+| Names | Previous wall | Previous thread CPU | Grouped wall | Grouped thread CPU |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.51 / 5.93 | 4.50 / 5.90 | 4.23 / 4.91 | 4.22 / 4.89 |
+| 48 | 35.28 / 44.19 | 35.19 / 44.07 | 5.64 / 7.18 | 5.62 / 7.16 |
+
+To repeat the 20 ms budget check after `make client`, run
 
 ```sh
 cargo test --locked -p rvw-intelligence --release --test rust_receivers repeated_typed_calls -- --ignored --nocapture
