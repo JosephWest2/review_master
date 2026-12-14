@@ -733,8 +733,10 @@ export function App() {
       if (row !== undefined) {
         navigation++;
         save(from);
-        v.jump(row, side, column);
+        // The first arrival banner takes height from the code viewport.
+        // Scroll against the space the destination will actually have.
         setArrival(next);
+        v.jump(row, side, column);
         remember(state(here));
         return;
       }

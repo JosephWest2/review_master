@@ -99,6 +99,11 @@ export function renderCode(
     signal,
   );
   function rect(row: number) {
+    // A followed name can be several visual lines into a wrapped row.
+    if (row === active && pinned && wrap) {
+      const ink = hint.bounds();
+      if (ink?.height) return ink;
+    }
     const box = host.getBoundingClientRect();
     const top = box.top + heights.top(row) - host.scrollTop;
     const y =
@@ -534,6 +539,18 @@ export function renderCode(
       host.scrollTop = Math.max(0, start - host.clientHeight * 0.25);
     focus();
     draw();
+    if (wrap && which && !mode) {
+      // The logical row can start in view but wrap past the bottom.
+      const ink = hint.bounds();
+      const box = host.getBoundingClientRect();
+      if (
+        ink &&
+        (ink.top < box.top || ink.bottom > box.top + host.clientHeight)
+      ) {
+        host.scrollTop += ink.top - box.top - host.clientHeight * 0.25;
+        draw();
+      }
+    }
     shade(rows, lines, selection);
   }
   function change(direction: number) {

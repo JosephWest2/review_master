@@ -28,35 +28,52 @@ function LocationPanel(props: {
   const source = createMemo(() => l.list()?.origin ?? l.list()?.snapshot);
   // Pick the other half of the code area on opening and after a jump.
   // Paging or moving the pointer over the list must not move its controls.
+  function place() {
+    if (!panel.isConnected) return;
+    const viewer = props.viewer();
+    const target = viewer?.target();
+    const area = panel.parentElement?.getBoundingClientRect();
+    const line = viewer && target && viewer.rect(target.row);
+    const above = line && area ? line.top - area.top : 0;
+    const below = line && area ? area.bottom - line.bottom : 0;
+    panel.classList.toggle("above", above > below);
+    // Leave the whole line clear even when a short window or zoom
+    // makes the normal panel taller than half the reading area.
+    if (line && area)
+      panel.style.setProperty("--room", `${Math.max(above, below)}px`);
+    else panel.style.removeProperty("--room");
+    reveal(l.index());
+  }
+  // The banner resizes the code before a same-file jump. Measure once
+  // the jump has painted its target and the list has its final height.
   createEffect(
-    on([props.viewer, source, props.arrival], ([viewer]) => {
-      const target = viewer?.target();
-      const area = panel.parentElement?.getBoundingClientRect();
-      const line = viewer && target && viewer.rect(target.row);
-      const above = line && area ? line.top - area.top : 0;
-      const below = line && area ? area.bottom - line.bottom : 0;
-      panel.classList.toggle("above", above > below);
-      // Leave the whole line clear even when a short window or zoom
-      // makes the normal panel taller than half the reading area.
-      if (line && area)
-        panel.style.setProperty("--room", `${Math.max(above, below)}px`);
-      else panel.style.removeProperty("--room");
-    }),
+    on([props.viewer, source, props.arrival], () => queueMicrotask(place)),
   );
   const [offset, setOffset] = createSignal(0);
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
   const visible = createMemo(() => rows().slice(first(), first() + 48));
-  createEffect(() => {
-    const index = l.index();
+  function reveal(index: number) {
     if (!scroller) return;
-    if (index < 0) scroller.scrollTop = 0;
-    else if (
-      index * 28 < scroller.scrollTop ||
-      (index + 1) * 28 > scroller.scrollTop + scroller.clientHeight
-    )
-      scroller.scrollTop = Math.max(0, index * 28 - scroller.clientHeight / 2);
-  });
+    if (index < 0) {
+      scroller.scrollTop = 0;
+      return;
+    }
+    const top = index * 28;
+    const height = scroller.clientHeight;
+    if (top < scroller.scrollTop || top + 28 > scroller.scrollTop + height)
+      scroller.scrollTop = top - (height - 28) / 2;
+    // With a tall header and only one row of space, the outer panel can
+    // also scroll. Keep the choice visible without scrolling the reader.
+    if (panel.scrollHeight > panel.clientHeight) {
+      const box = panel.getBoundingClientRect();
+      const y = scroller.getBoundingClientRect().top + top - scroller.scrollTop;
+      if (y + 28 > box.bottom)
+        panel.scrollTop += Math.ceil(y + 28 - box.bottom);
+      else if (y < box.top) panel.scrollTop -= Math.ceil(box.top - y);
+    }
+  }
+  createEffect(() => reveal(l.index()));
   return (
     <section
       ref={panel}

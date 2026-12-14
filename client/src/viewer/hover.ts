@@ -121,7 +121,13 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   }
 
   let last:
-    | { node: HTMLElement; side: Side; rest: boolean; link: Link }
+    | {
+        node: HTMLElement;
+        side: Side;
+        rest: boolean;
+        link: Link;
+        range?: Range;
+      }
     | undefined;
   function hide() {
     clearTimeout(timer);
@@ -161,7 +167,6 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       return;
     }
     clear();
-    last = { node, side, link, rest };
     const layer = shade(
       rows,
       lines,
@@ -172,6 +177,8 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       },
       "follow",
     );
+    const range = layer?.values().next().value as Range | undefined;
+    last = { node, side, link, rest, range };
     const answer = link.answer;
     if (!rest) return;
     const card =
@@ -188,7 +195,6 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
     if (!card) return;
     const display = () => {
       pending = undefined;
-      const range = layer?.values().next().value;
       if (
         !range ||
         !node.isConnected ||
@@ -206,12 +212,19 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       );
       if (card.help) hint.append(element("p", "documentation", card.help));
       document.body.append(hint);
-      visible = { hint, range: range as Range, dirty: false };
+      visible = { hint, range, dirty: false };
       place(hint, visible.range, lines);
     };
     if (delay === 0) return display();
     pending = { since: performance.now(), display };
     setDelay(delay);
   }
-  return { show, clear, hide, setDelay, layoutChanged };
+  return {
+    show,
+    clear,
+    hide,
+    setDelay,
+    layoutChanged,
+    bounds: () => last?.range?.getBoundingClientRect(),
+  };
 }

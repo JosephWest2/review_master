@@ -17,6 +17,9 @@ export function codeFixture(root, env, rvw) {
   const file = (path, body) => writeFileSync(join(repo, path), body);
   file("extra.ts", "export function find() {}\nexport function only() {}\n");
   file("more.ts", "export function find() {}\n");
+  const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
+  calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
+  file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
   file("uses.ts", `import { compute } from './lib';\n${"compute(1);\n".repeat(67)}`);
   file(
     "range.ts",
@@ -819,9 +822,84 @@ async function refreshedDocumentation(tab, review) {
   }
 }
 
+// Check the destination ink and the selected result separately. A logical
+// row can be active even when the followed name is hidden by the panel.
+async function visibleDestinations(page, review) {
+  const original = page.viewportSize();
+  const press = (key) => page.keyboard.press(key);
+  const file = page.locator('.code[aria-label="locations.ts"]');
+  const results = page.locator(".locations .results");
+  const open = async (width, height, wrap) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await press("Control+p");
+    await page.getByRole("textbox", { name: "Find a file" }).fill("locations.ts");
+    await page.locator(".finder .option").filter({ hasText: "locations.ts" }).first().click();
+    await file.locator(".source").first().waitFor();
+    await file.focus();
+    if (!(await file.evaluate((e) => e.classList.contains("split")))) await press("s");
+    await page.locator(".code.split").waitFor();
+    if ((await file.evaluate((e) => e.classList.contains("wrap"))) !== wrap) await press("y");
+    await page.locator(wrap ? ".code.wrap" : ".code:not(.wrap)").waitFor();
+    await file.evaluate((e) => {
+      e.scrollTop = 0;
+    });
+    await page.mouse.move(10, 10);
+    await point(page, "tally(2)", "tally");
+    await press("w");
+    await results.locator("button").first().waitFor();
+  };
+  async function visible(line) {
+    await file.locator(`.row.active[data-row="${line - 1}"]`).waitFor();
+    await results
+      .locator(".chosen small")
+      .filter({ hasText: new RegExp(`^${line}$`) })
+      .waitFor();
+    assert.ok(
+      await results.evaluate(async (list) => {
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const name = CSS.highlights.get("follow")?.values().next().value;
+        if (name?.toString() !== "tally") return false;
+        const ink = name.getBoundingClientRect();
+        const row = list.querySelector(".chosen").getBoundingClientRect();
+        const viewport = list.getBoundingClientRect();
+        return (
+          document
+            .elementFromPoint(ink.left + ink.width / 2, ink.top + ink.height / 2)
+            ?.closest(".code") &&
+          row.top >= viewport.top - 1 &&
+          row.bottom <= viewport.bottom + 1 &&
+          !!document.elementFromPoint(row.left + row.width / 2, row.bottom - 2)?.closest(".chosen")
+        );
+      }),
+      `hidden source or result at line ${line}`,
+    );
+  }
+  try {
+    await open(1280, 840, false);
+    await press("Shift+F8");
+    await visible(51);
+    await open(1280, 840, true);
+    await results
+      .locator("button")
+      .filter({ has: page.locator("small").filter({ hasText: /^17$/ }) })
+      .click();
+    await visible(17);
+    await open(520, 385, false);
+    for (let line = 2; line <= 11; line++) {
+      await press("F8");
+      await visible(line);
+    }
+  } finally {
+    await page.setViewportSize(original);
+  }
+}
+
 // Split a real file response before the pointed name, then pause a
 // subsequent lookup until the pointer has moved to another identifier.
 export async function lateAnswers(page, review) {
+  await visibleDestinations(page, review);
   await refreshedDocumentation(page, review);
   await scrollPlacement(page, review);
   await latePlacement(page, review, false);
