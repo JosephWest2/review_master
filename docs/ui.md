@@ -105,8 +105,10 @@ leaves a response you are typing, code focus and scroll position alone.
 
 `[` toggles the left panel. At widths up to 57 rem the panel starts closed, opens over the
 code and closes when you choose a file or item, press Escape or click the backdrop.
-`?` opens the commands and keys. The footer has the same command. Use the browser's
-zoom controls for the whole interface.
+`?` opens the commands and keys. The footer has the same command. Zoom scales the whole interface.
+In the desktop app, press `Ctrl-+` or `Ctrl-=` to zoom in, `Ctrl--` to zoom out and
+`Ctrl-0` to return to 100%. The numeric keypad works too. On macOS you can also
+use Command. In a browser, use its zoom controls.
 
 ### One viewer, with or without a diff
 
@@ -784,6 +786,7 @@ The table also marks proposed shortcuts for future features.
 | Check the item off and move to the next | `x` |
 | Respond to the review | `r`, then the option's number |
 | Open the assistant chat | `a` (planned) |
+| Zoom in, out or reset the desktop reader | `Ctrl-+`, `Ctrl--`, `Ctrl-0` |
 | Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
 | Search in all files | `Ctrl-Shift-f` |
 | Find a file | `Ctrl-p` |

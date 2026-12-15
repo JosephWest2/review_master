@@ -84,6 +84,28 @@ async function pair(contents, origin, ticket) {
   });
 }
 
+// The installed reader has no application menu. Use native page zoom so
+// the whole window, including text fields and dialogs, scales together.
+function zoomShortcuts(contents) {
+  const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.isComposing || input.alt) return;
+    const command = process.platform === "darwin" && input.meta;
+    if (!(input.control || command) || (input.meta && input.control)) return;
+    const plus = input.key === "+" || input.key === "=" || input.code === "NumpadAdd";
+    const minus = input.key === "-" || input.code === "NumpadSubtract";
+    if (!plus && !minus && input.key !== "0") return;
+    event.preventDefault();
+    const current = Math.round(contents.getZoomFactor() * 100);
+    const next = plus
+      ? levels.find((level) => level > current)
+      : minus
+        ? levels.findLast((level) => level < current)
+        : 100;
+    if (next !== undefined) contents.setZoomFactor(next / 100);
+  });
+}
+
 function raise(window) {
   if (window.isMinimized()) window.restore();
   window.show();
@@ -160,6 +182,7 @@ async function run() {
     },
   });
   restrict(window.webContents, origin);
+  zoomShortcuts(window.webContents);
   await pair(window.webContents, origin, ticket);
   initialized.resolve({ window, origin });
   await first;

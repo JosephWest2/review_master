@@ -143,6 +143,33 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.deepEqual(await history(), ["/"]);
   assert.equal(await page.goBack(), null);
   await page.locator(".launcher .queue h2").waitFor();
+  phase("whole-window zoom");
+  const ratio = await page.evaluate(() => devicePixelRatio);
+  // Send the keys through Electron. Page-level input bypasses before-input-event.
+  const zoom = async (keyCode, factor, modifiers = [mac ? "meta" : "control"]) => {
+    await app.evaluate(
+      ({ BrowserWindow }, { keyCode, modifiers }) => {
+        const contents = BrowserWindow.getAllWindows()[0].webContents;
+        for (const type of ["keyDown", "keyUp"]) {
+          contents.sendInputEvent({ type, keyCode, modifiers });
+        }
+      },
+      { keyCode, modifiers },
+    );
+    await page.waitForFunction(
+      (wanted) => Math.abs(devicePixelRatio - wanted) < 0.015,
+      ratio * factor,
+    );
+  };
+  await zoom("=", 1.1);
+  await zoom("+", 1.25);
+  await zoom("-", 1.1);
+  await zoom("0", 1);
+  await zoom("-", 0.9, ["control", "isKeyPad"]);
+  await zoom("+", 1, ["control", "isKeyPad"]);
+  await zoom("-", 0.9, ["control"]);
+  await zoom("0", 1, ["control"]);
+  await page.locator(".launcher .queue h2").waitFor();
   await app.close();
   app = null;
 
