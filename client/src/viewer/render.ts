@@ -452,7 +452,7 @@ export function renderCode(
     }
   }
   let height = host.clientHeight;
-  function draw() {
+  function draw(pinnedOffset = 0) {
     // A zoom can redraw the source before the sidebar takes its new
     // position. Keep the last target until we can hit-test that layout.
     if (scale !== devicePixelRatio && !drag) pointer = undefined;
@@ -525,7 +525,15 @@ export function renderCode(
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
-      host.scrollTop = y + heights.top(anchor) - before;
+      const start = heights.top(anchor);
+      host.scrollTop =
+        pinnedOffset && anchor === active
+          ? start +
+            Math.min(
+              pinnedOffset,
+              Math.max(0, heights.top(anchor + 1) - start - heights.line),
+            )
+          : y + start - before;
       // Follow the same anchor unless the reader has already scrolled away.
       if (hintTop === y) hintTop = host.scrollTop;
       // Remeasuring wrapped rows can change the top row without scrolling.
@@ -1114,6 +1122,7 @@ export function renderCode(
   const observer = new ResizeObserver(() => {
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = parseFloat(getComputedStyle(host).lineHeight);
+    let pinnedOffset = 0;
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
       // Use the same anchor as draw while wrapped rows still have their
@@ -1132,10 +1141,13 @@ export function renderCode(
       lines.clear();
       hits.clear();
       size();
-      host.scrollTop = heights.top(index) + offset;
+      // A partly scrolled keyboard target may be many lines tall. Until
+      // draw measures it, any offset past the first line hits another row.
+      if (wrap && !followsMouse() && offset > 0) pinnedOffset = offset;
+      host.scrollTop = heights.top(index) + offset - pinnedOffset;
     }
     rail.draw();
-    draw();
+    draw(pinnedOffset);
   });
   observer.observe(host);
   return {

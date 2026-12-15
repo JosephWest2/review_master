@@ -642,7 +642,8 @@ async function installed(t, phase) {
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
   };
-  for (const compact of [false, true]) {
+  for (const maximum of [1.25, 5, 2]) {
+    const compact = maximum > 1.25;
     if (compact) {
       // At extreme zoom the controls can take up the entire window.
       await window.evaluate((w) => w.setContentSize(960, 720));
@@ -657,7 +658,23 @@ async function installed(t, phase) {
     await zoomAndLayout("=", 1.1);
     await zoomAndLayout("=", 1.25);
     if (compact) {
-      for (const scale of [1.5, 1.75, 2, 2.5, 3, 4, 5]) await zoomAndLayout("=", scale);
+      for (const scale of [1.5, 1.75, 2, 2.5, 3, 4, 5]) {
+        await zoomAndLayout("=", scale);
+        if (scale === maximum) break;
+      }
+      if (maximum === 2) {
+        // Leave the keyboard destination visible, partway through its wraps.
+        await wrapped.evaluate((el) => {
+          const row = el.querySelector('.row.active[data-row="200"]');
+          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 35;
+        });
+        await page.waitForFunction(() => {
+          const el = document.querySelector('.code[aria-label="range.ts"]');
+          const row = el.querySelector('.row.active[data-row="200"]')?.getBoundingClientRect();
+          const top = el.getBoundingClientRect().top;
+          return row && row.top < top - 30 && row.bottom > top;
+        });
+      }
       await zoomAndLayout("0", 1);
     }
     await page.keyboard.press("c");
