@@ -881,6 +881,36 @@ Count all three.`,
   } finally {
     await page.unroute(reviewRoute, beforeSettings);
   }
+  const crowded = agent("submit", {
+    repo,
+    head: revision,
+    title: "Cache TTL",
+    mode: "blocking",
+    options: ["Request changes", "Approve for staging", "Approve for production", "Discuss"].map(
+      (label, i) => ({ id: "choice" + i, label }),
+    ),
+    items: [{ path: "src/plan.rs" }],
+  });
+  await page.setViewportSize({ width: 1024, height: 650 });
+  await page.goto(crowded.items[0].url);
+  await find(".answers .answer").first().waitFor();
+  agent("revise", { review_id: crowded.review_id, head: revision, notes: "Second pass" });
+  const revisionLink = find(".top .link").filter({ hasText: "newer revision 2" });
+  await revisionLink.waitFor();
+  // A shrinking button used to paint the revision number over Settings.
+  const digit = await revisionLink.evaluate((link) => {
+    const text = link.lastChild;
+    const range = document.createRange();
+    range.setStart(text, text.length - 1);
+    range.setEnd(text, text.length);
+    const box = range.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  });
+  await page.mouse.click(digit.x, digit.y);
+  await revisionLink.waitFor({ state: "hidden" });
+  assert.equal(await picker.inputValue(), "2");
+  assert.equal(await settings.count(), 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });
