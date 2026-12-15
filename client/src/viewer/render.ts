@@ -1118,10 +1118,35 @@ export function renderCode(
     },
     { signal },
   );
+  let wheelScale: number | undefined;
+  host.addEventListener(
+    "wheel",
+    (event) => {
+      if (!event.ctrlKey) wheelScale = devicePixelRatio;
+    },
+    { passive: true, signal },
+  );
+  host.addEventListener(
+    "scrollend",
+    () => {
+      wheelScale = undefined;
+    },
+    { signal },
+  );
   let width = host.clientWidth;
   const observer = new ResizeObserver(() => {
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
+    // Chromium can finish a wheel animation using the old pixel scale,
+    // overriding the restored row even after scrollend. Refresh the scroll
+    // container at the new scale without detaching it or losing focus.
+    const moving = wheelScale !== undefined && wheelScale !== devicePixelRatio;
+    const display = host.style.display;
+    if (moving) host.style.display = "flow-root";
     const line = parseFloat(getComputedStyle(host).lineHeight);
+    if (moving) {
+      host.style.display = display;
+      wheelScale = undefined;
+    }
     let pinnedOffset = 0;
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
