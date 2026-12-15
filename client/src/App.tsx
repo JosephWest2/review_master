@@ -525,6 +525,9 @@ export function App() {
         restore ||
         document.activeElement?.classList.contains("code") === true;
       batch(() => {
+        // The old file remains usable while the snapshot loads. Discard
+        // any Peek opened there since the request started.
+        follow.close();
         if (layoutSetting) {
           setSplit(layoutSetting === "split");
           setChanges(layoutSetting === "changes_only");

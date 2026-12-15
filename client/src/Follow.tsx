@@ -398,8 +398,24 @@ export function followCode(
       // Keyboard movement and selection belong to the last reader used.
       // Pointing here must never run a command on the name behind it.
       const area = pane.parentElement;
+      let pointer: { x: number; y: number } | undefined;
+      // Docking can move Peek over a stationary mouse without delivering
+      // a pointer event. Never run a command on the newly covered source.
+      const placement = new ResizeObserver(() => {
+        if (!pointer) return;
+        const under = document.elementFromPoint(
+          pointer.x / devicePixelRatio,
+          pointer.y / devicePixelRatio,
+        );
+        if (pane.contains(under)) setReading(code);
+      });
+      placement.observe(pane);
       function activate(event: Event) {
         if (!(event.target instanceof Element)) return;
+        if (!area?.contains(event.target)) {
+          if (event instanceof PointerEvent) pointer = undefined;
+          return;
+        }
         // Expanding a window under a stationary mouse can send a move
         // before resize. Neither reader has its new row geometry yet.
         if (
@@ -413,19 +429,30 @@ export function followCode(
           event.stopPropagation();
           return;
         }
+        if (event instanceof PointerEvent)
+          pointer = {
+            x: event.clientX * devicePixelRatio,
+            y: event.clientY * devicePixelRatio,
+          };
         if (pane.contains(event.target)) setReading(code);
         else if (event.target.closest(".code")) setReading();
       }
+      // A responsive sidebar can briefly cover both readers while the
+      // window shrinks. A leave alone does not mean the mouse moved.
       const events = ["focusin", "pointermove", "pointerdown"];
-      for (const event of events) area?.addEventListener(event, activate, true);
+      for (const event of events)
+        document.addEventListener(event, activate, true);
+      pane.addEventListener("pointerenter", activate);
       props.peek.code = code;
       if (props.peek.focus) {
         code.focus();
         setReading(code);
       }
       onCleanup(() => {
+        placement.disconnect();
+        pane.removeEventListener("pointerenter", activate);
         for (const event of events)
-          area?.removeEventListener(event, activate, true);
+          document.removeEventListener(event, activate, true);
         props.peek.code = undefined;
         code.destroy();
         setReading();

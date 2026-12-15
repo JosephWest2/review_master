@@ -251,6 +251,12 @@ export async function scrollPeek(page, review, window) {
     await placement(page, main, pane, resize);
     await cancellation(page, pane, main, review.items[lookup - 1].path);
 
+    await resize(1440, 900);
+    await page.goto(review.items[lookup].url);
+    await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
+    await coveredTarget(page, main, pane, resize);
+    await pendingComparison(page, main, pane);
+
     // Peek in the current file must not take over its search or row IDs.
     await page.goto(review.items[0].url);
     const file = page.locator('.readingSurface > .canvas > .code[aria-label="main.ts"]');
@@ -275,6 +281,72 @@ export async function scrollPeek(page, review, window) {
     page.off("request", listen);
     await resize(...(window ? original : [original.width, original.height]));
   }
+}
+
+async function coveredTarget(page, main, pane, resize) {
+  // Move Peek under the stationary mouse by narrowing the reader. Focus
+  // and the last real pointer event still belong to the main source.
+  await resize(1440, 900);
+  const call = main.locator('[data-side="head"] .source').filter({ hasText: "cost =" });
+  await call.evaluate((el) => {
+    const file = el.closest(".code");
+    file.scrollTop +=
+      el.getBoundingClientRect().top - file.getBoundingClientRect().top - file.clientHeight * 0.76;
+  });
+  await point(page, "cost =", "subtotal");
+  await page.keyboard.press("v");
+  await page.locator(".peek.docked .range").waitFor();
+  await page.mouse.move(16, 16);
+  const [x, y] = await point(page, "cost =", "subtotal");
+  await resize(820, 900);
+  await page.locator(".peek:not(.docked)").waitFor();
+  assert.ok(
+    await pane.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [x, y]),
+    "the same pointer must now be over Peek",
+  );
+  for (const key of ["g", "c"]) {
+    await page.keyboard.press(key);
+    assert.equal(await page.locator(".blurb").count(), 0, "a covered row cannot receive a comment");
+    assert.equal(await pane.count(), 1, "a covered name cannot open its definition");
+    assert.equal(await main.count(), 1);
+  }
+  await page.keyboard.press("Escape");
+  await pane.waitFor({ state: "detached" });
+}
+
+// A second Peek may open after navigation begins but before its snapshot arrives.
+async function pendingComparison(page, main, pane) {
+  await main.evaluate((file) => {
+    file.scrollTop = 88 * parseFloat(getComputedStyle(file).lineHeight);
+  });
+  await point(page, "cost =", "subtotal", "base");
+  const held = await page.evaluateHandle(() => {
+    const original = window.fetch;
+    const gate = Promise.withResolvers();
+    window.fetch = async (path, init) => {
+      const reply = await original(path, init);
+      if (path === "/owner/get_review") await gate.promise;
+      return reply;
+    };
+    return () => {
+      window.fetch = original;
+      gate.resolve();
+    };
+  });
+  const pending = page.waitForRequest("**/owner/get_review");
+  try {
+    await page.keyboard.press("d");
+    await pending;
+    await point(page, "cost =", "subtotal", "base");
+    await page.keyboard.press("v");
+    await pane.locator('.range[data-side="base"]').waitFor();
+  } finally {
+    await held.evaluate((resume) => resume());
+    await held.dispose();
+  }
+  await page.getByRole("button", { name: "Compare with" }).filter({ hasText: "None" }).waitFor();
+  await main.locator(".row.active").waitFor();
+  assert.equal(await pane.count(), 0, "the previous comparison must not keep its Peek");
 }
 
 // The marked row can already be in view while the name itself is hidden.

@@ -559,12 +559,14 @@ or with any comparison.
     copy and documentation gestures as in the main reader. The documentation
     delay and bundled references apply here too. Point in either pane to
     direct movement there. There is only one Peek. While pointing inside it,
-    name and comment commands leave the original target alone.
+    name and comment commands leave the original target alone, even if
+    resizing moved Peek under the pointer.
   - Press `Escape` to close Peek and focus the main reader. **Open definition**
     goes to the marked definition even after scrolling away from it. Back
     returns to the name that opened Peek. Changing layout keeps the target
     side and scroll position. Changing files or snapshots closes Peek and
-    cancels pending reads.
+    cancels pending reads, including a Peek opened while the next snapshot
+    was loading.
 - **Where used** with `w` opens **Syntactic uses** in the location list. Changed
   files come first. Uses show the name and column, and may include other symbols
   with the same name. *More uses* fetches the next page. Use `F8` and `Shift-F8`
