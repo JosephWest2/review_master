@@ -4077,3 +4077,37 @@ fn documentation_layout_keeps_the_plain_lookup_and_limits_each_excerpt() {
         format!("A\n\n{}…", "🍐".repeat(317))
     );
 }
+
+#[test]
+fn documentation_keeps_operators_inside_block_comments() {
+    for (path, declaration, statement) in [
+        ("x.c", "void read(int *p) {}", "*p = 0;"),
+        ("x.cpp", "void read(int **p) {}", "**p = 0;"),
+        ("x.rs", "fn read(counter: &mut i32) {}", "*counter += 1;"),
+    ] {
+        for margin in ["", " * "] {
+            let source = format!(
+                "/** Reset.\n{margin}```\n{margin}  {statement}\n{margin}```\n */\n{declaration}"
+            );
+            let mut index = Index::default();
+            add(&mut index, path, &source, false);
+            let Answer::Jump { target, .. } = lookup(&index, path, &source, "read") else {
+                panic!("{source}");
+            };
+            assert_eq!(
+                target.documentation_lines.unwrap(),
+                format!("Reset.\n```\n  {statement}\n```"),
+                "{source}"
+            );
+            assert_eq!(
+                target.documentation.unwrap(),
+                format!("Reset. ``` {statement} ```")
+            );
+        }
+    }
+    check_documentation(&[
+        ("x.c", "/**\n *p = 0;\n */\nvoid read() {}", Some("*p = 0;")),
+        ("x.c", "/** Detached. */\n\nvoid read() {}", None),
+        ("x.c", "/**\n * @license MIT\n */\nvoid read() {}", None),
+    ]);
+}

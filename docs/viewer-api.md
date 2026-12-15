@@ -151,7 +151,11 @@ Resolve these indices before appending links. Repeated references share an
 excerpt within a page. Its encoded size counts towards the page limit.
 Use the target’s signature, optional container, path and line to build the card.
 Style the original text locally. The excerpt supports simple Markdown and
-JSDoc or Javadoc tags. Create text nodes for all repository strings, including
+JSDoc or Javadoc tags. Keep code spans and link destinations literal when
+matching emphasis. A fence closes with the same character repeated at least
+as many times as in the opener. Use the definition language or path to
+distinguish PHPDoc from parameter tags that put the name first.
+Create text nodes for all repository strings, including
 HTML and link destinations. Showing a card needs no request. To peek,
 open a separate row page at that target. History can retain the original review,
 revision, comparison, side, path, source line and scroll position.

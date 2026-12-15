@@ -128,15 +128,16 @@ export function signatureCard({
   language,
   container,
 }: Signature) {
+  const syntax = language ?? path?.split(".").pop();
   const card = element("div", "symbolCard");
   const source = element("span", "definitionPath");
   if (container) source.append(element("strong", "cut", container));
   source.append(element("span", "cut", origin));
   card.append(
-    signatureCode(form, language ?? path?.split(".").pop()),
+    signatureCode(form, syntax),
     element("span", "provenance", tag),
     source,
   );
-  if (help) card.append(documentation(help));
+  if (help) card.append(documentation(help, syntax));
   return card;
 }

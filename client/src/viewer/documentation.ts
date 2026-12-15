@@ -1,23 +1,74 @@
 import { element } from "./paint";
 
-// Only matched delimiters get a style. Literal text, including HTML, links
-// and images, is always a text node. Keep code opaque inside emphasis.
-function inline(parent: HTMLElement, text: string, emphasis = true) {
-  const pattern = emphasis
-    ? /`([^`]+)`|\{@code\s+([^}]+)\}|(?<![\p{L}\p{N}_])(\*\*|__|\*|_)(?=\S)(.+?)(?<!\s)\3(?![\p{L}\p{N}_])/gu
-    : /`([^`]+)`|\{@code\s+([^}]+)\}/g;
+// Consume opaque spans before pairing emphasis. A wildcard in code must
+// never close an outer span. Leave ambiguous Python names and links intact.
+function inline(parent: HTMLElement, text: string) {
+  const tokens =
+    /(`+)(?!`)(.+?)(?<!`)\1(?!`)|\{@code\s+([^}]+)\}|\[[^\]]*\]\((?:[^()]|\([^()]*\))*(?:\)|$)|https?:\/\/\S+|<[^>]+>|__[\p{ID_Continue}]+__|\\.|`+|(\*+|_+)/gu;
   let start = 0;
-  for (const match of text.matchAll(pattern)) {
-    const [whole, code, java, marker, body] = match;
-    parent.append(text.slice(start, match.index));
+  let open: { marker: string; span: HTMLElement } | undefined;
+  for (const match of text.matchAll(tokens)) {
+    const [whole, , code, java, marker] = match;
+    const end = match.index + whole.length;
+    const current = open?.span ?? parent;
     if (marker) {
-      const span = element(marker.length === 2 ? "strong" : "em", "");
-      inline(span, body, false);
-      parent.append(span);
-    } else parent.append(element("code", "", code ?? java));
-    start = match.index + whole.length;
+      if (marker.length > 2) continue;
+      if (open) {
+        if (
+          open.marker !== marker ||
+          /\s/u.test(text[match.index - 1]) ||
+          /^[\p{ID_Continue}]/u.test(text.slice(end))
+        )
+          continue;
+        current.append(text.slice(start, match.index));
+        parent.append(current);
+        open = undefined;
+      } else {
+        if (
+          /[\p{ID_Continue}/]$/u.test(text.slice(0, match.index)) ||
+          !/^\S/u.test(text.slice(end))
+        )
+          continue;
+        parent.append(text.slice(start, match.index));
+        open = {
+          marker,
+          span: element(marker.length === 2 ? "strong" : "em", ""),
+        };
+      }
+    } else if (code || java) {
+      current.append(
+        text.slice(start, match.index),
+        element("code", "", code ?? java),
+      );
+    } else if (whole.startsWith("`")) break;
+    else continue;
+    start = end;
   }
+  if (open) parent.append(open.marker, ...open.span.childNodes);
   parent.append(text.slice(start));
+}
+
+// Optional JSDoc names can contain arrays and quoted defaults. Only
+// separate the description at whitespace after the outermost bracket.
+function parameter(text: string) {
+  if (!text.startsWith("["))
+    return /^(?:<\w+>|[\p{ID_Start}_$][\p{ID_Continue}$.]*(?:\[\])?)(?=\s|$)/u.exec(
+      text,
+    )?.[0];
+  let depth = 0;
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+    } else if (/["'`]/.test(c)) quote = c;
+    else if (c === "[") depth++;
+    else if (c === "]" && --depth === 0) {
+      if (i > 1 && !/^\S/.test(text.slice(i + 1))) return text.slice(0, i + 1);
+      return;
+    }
+  }
 }
 
 function tag(line: string) {
@@ -28,9 +79,10 @@ function tag(line: string) {
   const returns = kind.startsWith("return");
   const type = /^\{(?!@)([^{}]+)\}(?:\s+|$)/.exec(value);
   const rest = value.slice(type?.[0].length ?? 0);
-  const name =
-    param || (!returns && !type)
-      ? /^(\[[^\]]+\]|\S+)/.exec(rest)?.[0]
+  const name = param
+    ? parameter(rest)
+    : !returns && !type
+      ? /^\S+/.exec(rest)?.[0]
       : undefined;
   if (
     (param && !name) ||
@@ -58,23 +110,28 @@ function tag(line: string) {
   return row;
 }
 
-export function documentation(text: string) {
+export function documentation(text: string, language?: string) {
   const root = element("div", "documentation");
   const lines = text.split("\n");
+  const php = /^(php8?|phtml)$/i.test(language ?? "");
   let paragraph: HTMLElement | undefined;
   let list: HTMLElement | undefined;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
-    const fence = /^(`{3,}|~{3,})\s*([\w+#.-]*)$/.exec(line);
+    const fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[0];
     const item = /^(?:[-+*]|(\d+)[.)])\s+(.+)$/.exec(line);
     const heading = /^#{1,6}\s+(.+)$/.exec(line);
-    const field = tag(line);
+    const field = php ? undefined : tag(line);
     if (!item) list = undefined;
     if (!line) paragraph = undefined;
     else if (fence) {
       paragraph = undefined;
       const start = ++i;
-      while (i < lines.length && lines[i].trim() !== fence[1]) i++;
+      while (i < lines.length) {
+        const close = lines[i].trim();
+        if (close.startsWith(fence) && /^(`+|~+)$/.test(close)) break;
+        i++;
+      }
       const body = lines.slice(start, i).join("\n");
       root.append(element("pre", "", body || line));
     } else if (item) {
@@ -100,7 +157,8 @@ export function documentation(text: string) {
         paragraph = element("p", "");
         root.append(paragraph);
       } else paragraph.append(" ");
-      inline(paragraph, line);
+      if (line.startsWith("@")) paragraph.append(line);
+      else inline(paragraph, line);
     }
   }
   // Keep a simple, single paragraph as plain text.

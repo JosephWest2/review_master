@@ -45,6 +45,7 @@
 .symbolCard .declaration,
 .symbolCard .documentation {
   grid-column: 1 / -1;
+  align-self: stretch;
   min-width: 0;
 }
 .symbolCard .declaration {
@@ -52,11 +53,13 @@
   tab-size: 4;
   user-select: text;
 }
-.signature .declaration,
+.signature .declaration {
+  overflow: hidden;
+}
 .signature .documentation {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 9;
   overflow: hidden;
 }
 .symbolCard .documentation {
@@ -64,9 +67,6 @@
   line-height: 1.45;
   border-top: 1px solid var(--edge);
   padding-top: 0.45rem;
-}
-.signature .documentation {
-  -webkit-line-clamp: 9;
 }
 .documentation > * {
   margin: 0;
@@ -123,10 +123,15 @@
   font-weight: 550;
   max-width: 45%;
 }
+/* Reserve the last row for provenance even when the viewport limits the card. */
 .signature.aboveSource {
+  grid-template-rows: minmax(0, max-content) auto;
   row-gap: 0.3rem;
   padding-block: 0.45rem;
   overflow: hidden;
+}
+.signature.aboveSource:has(.documentation) {
+  grid-template-rows: minmax(0, max-content) minmax(0, auto) auto;
 }
 .signature.aboveSource .documentation {
   -webkit-line-clamp: 5;

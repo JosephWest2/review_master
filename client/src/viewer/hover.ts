@@ -63,12 +63,29 @@ function place(
   const below = box.bottom + 8;
   if (above >= height + 6) {
     hint.style.top = `${Math.max(6, Math.min(view.top, box.top) - 8 - height)}px`;
-  } else if (innerHeight - below >= above) {
-    hint.style.top = `${below}px`;
-    hint.style.maxHeight = `${Math.max(0, innerHeight - below - 6)}px`;
-  } else {
-    hint.style.top = "6px";
-    hint.style.maxHeight = `${Math.max(0, above - 6)}px`;
+    return;
+  }
+  const under = innerHeight - below;
+  hint.style.top = under >= above ? `${below}px` : "6px";
+  const space = Math.max(under, above) - 6;
+  if (height <= space) return;
+  hint.style.height = `${Math.max(0, space)}px`;
+
+  // In a short viewport the declaration itself can run out of space.
+  // Scroll only its own box, leaving the source and the path in place.
+  const code = hint.querySelector<HTMLElement>(".declaration");
+  if (!code || code.scrollHeight <= code.clientHeight) return;
+  const functions = code.querySelectorAll(".t-function");
+  const name = range.toString();
+  const symbol =
+    Array.from(functions).find((span) => span.textContent === name) ??
+    (functions.length === 1 ? functions[0] : undefined);
+  if (symbol) {
+    const box = symbol.getBoundingClientRect();
+    code.scrollTop +=
+      box.top -
+      code.getBoundingClientRect().top -
+      (code.clientHeight - box.height) / 2;
   }
 }
 
@@ -156,7 +173,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         visible.dirty = false;
         hint.classList.remove("aboveSource");
         hint.style.width = "";
-        hint.style.maxHeight = "";
+        hint.style.height = "";
         place(hint, range, lines);
       }
       return;

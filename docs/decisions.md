@@ -1388,7 +1388,8 @@ show a compact card above the code. Keep the source still.
 
 **Presentation (#192).** Use the source palette for recognizable parts of
 the declaration, including offline references. Preserve the signature text.
-Keep the owner and location with the provenance. Show paragraphs, emphasis,
+Allow long declarations to wrap so the name stays visible. Keep the owner
+and location with the provenance. Show paragraphs, emphasis,
 lists, code examples and common parameter, return and exception descriptions
 in the card. The pointer and keyboard share the same rendering. Use only
 text that has arrived with the links or ships with the reader. Treat HTML

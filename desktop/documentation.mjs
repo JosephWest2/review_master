@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 
+const search =
+  "public static CompletableFuture<Map<String, List<Optional<ConcurrentHashMap<String, String>>>>> search(int n) {";
+const longer = `public Map<${"Optional<".repeat(17)}String${">".repeat(17)}, String> lookup(int n) {`;
+
 export const examples = [
   {
     path: "rates.rs",
@@ -9,9 +13,12 @@ export const examples = [
       "/// Apply a **member** discount to `price`.",
       "///",
       "/// # Examples",
-      "/// ```rust",
+      "/// ```rust,no_run",
+      "/// # use std::fs;",
       "/// assert_eq!(discount(20), 18);",
-      "/// ```",
+      "/// ````",
+      "/// # Returns",
+      "/// Discounted price.",
       "pub fn discount(price: u32) -> u32 {",
       "    price * 9 / 10",
       "}",
@@ -67,6 +74,9 @@ export const examples = [
     source: [
       "/** Show `title`.",
       " * @param {string} title - heading",
+      " * @param {string[]} [tags=[]] - filter by tag",
+      ' * @param [names=["a]", "b"]] - labels',
+      " * @param [unfinished - literal",
       " * @unknown <img src=https://example.invalid> [x](url)",
       " * ```js",
       ` * ${"x".repeat(330)}`,
@@ -87,6 +97,10 @@ export const examples = [
       '    """Count the **items**.',
       "",
       "    Count every entry, even `None`.",
+      "    Call __init__ before reading __dict__.",
+      "    [source](https://example.invalid/__init__.py)",
+      "    *Use `*.rs` and `*.py`.*",
+      "    [glob](dir/**/file) **Keep ``a`*b``**.",
       "",
       "    1. Keep duplicates",
       "    2. Skip *nothing*",
@@ -97,6 +111,63 @@ export const examples = [
     ],
     call: "size([])",
   },
+  {
+    path: "reset.c",
+    name: "reset",
+    form: "static void reset(int *p) {",
+    source: [
+      "/** Set to zero.",
+      "~~~~c example",
+      "~~~",
+      "```",
+      "  *p = 0;",
+      "~~~~~",
+      "After.",
+      "*/",
+      "static void reset(int *p) {",
+      "  *p = 0;",
+      "}",
+      "void run(int *p) { reset(p); }",
+    ],
+    call: "reset(p)",
+  },
+  {
+    path: "cost.php",
+    name: "cost",
+    form: "function cost($n) {",
+    source: [
+      "<?php",
+      "/** Price.",
+      " * @param int $n amount",
+      " * @param array<string, int> $tags keys",
+      " */",
+      "function cost($n) {",
+      "  return $n;",
+      "}",
+      "cost(1);",
+    ],
+    call: "cost(1)",
+  },
+  ...[
+    ["search", search],
+    ["lookup", longer],
+  ].map(([name, form]) => ({
+    path: `${name}.java`,
+    name,
+    form,
+    source: [
+      "class Catalog {",
+      `    void run() { ${name}(3); }`,
+      // Keep the long declaration outside the visible rows so the side card fits.
+      ...Array(80).fill(""),
+      "    /** Find entries. */",
+      `    ${form}`,
+      "        return null;",
+      "    }",
+      "}",
+    ],
+    call: `${name}(3)`,
+  })),
 ];
 
 // Exercise actual index answers and viewer styles in both installed readers.
@@ -113,9 +184,14 @@ export async function formattedExamples(page, review, resize, point) {
     )
       requests.push(pathname);
   };
-  for (const width of [1440, 560]) {
-    await resize(width, 900);
+  for (const [width, height] of [
+    [1440, 900],
+    [560, 900],
+    [420, 320],
+  ]) {
+    await resize(width, height);
     for (const [i, { path, name, form, call }] of examples.entries()) {
+      if (height === 320 && name !== "search" && name !== "lookup") continue;
       await page.mouse.move(0, 0);
       await page.goto(review.items[i + 6].url);
       const source = page.locator(`.code[aria-label="${path}"] [data-side=head] .source`);
@@ -128,6 +204,20 @@ export async function formattedExamples(page, review, resize, point) {
       assert.deepEqual(await code.allInnerTexts(), [form]);
       assert.equal(await code.textContent(), form);
       assert.equal(await code.locator(".t-function").first().textContent(), name);
+      assert.ok(
+        await card.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const declaration = node.querySelector(".declaration").getBoundingClientRect();
+          const symbol = node.querySelector(".t-function").getBoundingClientRect();
+          const path = node.querySelector(".definitionPath").getBoundingClientRect();
+          return (
+            symbol.top >= Math.max(box.top, declaration.top) &&
+            symbol.bottom <= Math.min(box.bottom, declaration.bottom) &&
+            path.bottom <= box.bottom
+          );
+        }),
+        `${name} clipped at ${width}px`,
+      );
       assert.ok((await card.locator(".definitionPath").textContent()).includes(path));
       assert.equal(await card.locator(".provenance").textContent(), "Scoped");
       const color = (node) => node.first().evaluate((el) => getComputedStyle(el).color);
@@ -158,8 +248,14 @@ export async function formattedExamples(page, review, resize, point) {
       if (name === "discount") {
         assert.equal(await docs.locator("p strong").textContent(), "member");
         assert.equal(await docs.locator("code").textContent(), "price");
-        assert.equal(await docs.locator("pre").textContent(), "assert_eq!(discount(20), 18);");
-        assert.equal(await docs.locator(".docHeading").textContent(), "Examples");
+        assert.equal(
+          await docs.locator("pre").textContent(),
+          "# use std::fs;\nassert_eq!(discount(20), 18);",
+        );
+        assert.deepEqual(await docs.locator(".docHeading").allTextContents(), [
+          "Examples",
+          "Returns",
+        ]);
         if (width === 1440)
           assert.ok(await card.evaluate((el) => !el.classList.contains("aboveSource")));
       } else if (name === "charge") {
@@ -183,6 +279,12 @@ export async function formattedExamples(page, review, resize, point) {
         );
         assert.ok(await docs.evaluate((node) => node.scrollHeight <= node.clientHeight + 1));
       } else if (name === "report") {
+        assert.deepEqual(await docs.locator(".docTag").allTextContents(), [
+          "Param title string — heading",
+          "Param [tags=[]] string[] — filter by tag",
+          'Param [names=["a]", "b"]] — labels',
+        ]);
+        assert.equal(await docs.locator("p").nth(1).textContent(), "@param [unfinished - literal");
         assert.equal(await code.locator(".t-string").textContent(), "'🍐'");
         assert.match(
           await docs.textContent(),
@@ -190,9 +292,29 @@ export async function formattedExamples(page, review, resize, point) {
         );
         assert.equal(await docs.locator("img, a").count(), 0);
         assert.match(await docs.locator("pre").textContent(), /^x+…$/);
-      } else {
+      } else if (name === "reset") {
+        assert.equal(await docs.locator("pre").textContent(), "~~~\n```\n  *p = 0;");
+        assert.equal(await docs.locator("p").last().textContent(), "After.");
+      } else if (name === "cost") {
+        assert.deepEqual(await docs.locator("p").allTextContents(), [
+          "Price.",
+          "@param int $n amount",
+          "@param array<string, int> $tags keys",
+        ]);
+      } else if (name === "size") {
         assert.equal(await docs.locator("p").count(), 2);
+        assert.equal(
+          await docs.locator("p").last().textContent(),
+          "Count every entry, even None. Call __init__ before reading __dict__. [source](https://example.invalid/__init__.py) Use *.rs and *.py. [glob](dir/**/file) Keep a`*b.",
+        );
+        assert.deepEqual(await docs.locator("em code").allTextContents(), ["*.rs", "*.py"]);
+        assert.equal(await docs.locator("strong code").textContent(), "a`*b");
         assert.equal(await docs.locator("ol li em").textContent(), "nothing");
+      } else {
+        if (width === 1440)
+          assert.ok(await card.evaluate((el) => !el.classList.contains("aboveSource")));
+        assert.equal(await docs.textContent(), "Find entries.");
+        assert.equal(await card.locator(".definitionPath strong").textContent(), "Catalog");
       }
       // After the first complete answer, leaving and returning uses the preload.
       page.on("request", listen);

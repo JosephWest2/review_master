@@ -481,9 +481,17 @@ or with any comparison.
 
   The excerpt separates paragraphs, headings, lists and fenced examples. It
   shows inline code and emphasis, and gives parameters, returns and exceptions
-  their own lines. Unfinished examples remain readable through the end of
-  the excerpt. HTML, links and images stay as text. Longer cards show the
-  first few lines. Follow the name to read the full comment in the source.
+  their own lines. Code can contain punctuation such as `*.rs` inside
+  emphasis. Names such as `__init__`, HTML, links and images stay as text.
+  Fenced examples can include options such as `rust,no_run`. An unfinished
+  example runs to the end of the excerpt. The reader understands common
+  JSDoc and Javadoc tags, including optional parameters with array defaults.
+  PHPDoc and unrecognized tags stay literal.
+
+  Long signatures wrap. In a short window the card keeps the location in
+  view and brings the recognized function name into the visible part of
+  the declaration. Longer comments show their first few lines. Follow the
+  name to read the full comment in the source.
 
   The card sits 16 pixels to the right of the visible source in that pane,
   aligned with the line. If it cannot fit there, a shorter card floats above

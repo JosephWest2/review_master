@@ -61,6 +61,26 @@ fn excerpt<'a>(lines: impl Iterator<Item = &'a str> + Clone) -> Option<Box<Docum
     Some(Box::new(Documentation { plain, lines }))
 }
 
+// The first star in /** belongs to the opener. On later lines strip a
+// decorative margin only when it runs through the whole block. In particular,
+// a dereference in an otherwise undecorated example is source text.
+fn block_lines(block: &str) -> impl Iterator<Item = &str> + Clone {
+    let mut lines = block.lines();
+    let first = lines.next().unwrap_or_default();
+    let first = first.strip_prefix('*').unwrap_or(first);
+    let decorated = lines.clone().all(|line| {
+        let text = line.trim_start();
+        text.is_empty() || text == "*" || text.starts_with("* ") || text.starts_with("*\t")
+    });
+    std::iter::once(first.strip_prefix(' ').unwrap_or(first)).chain(lines.map(move |line| {
+        if decorated && let Some(text) = line.trim_start().strip_prefix('*') {
+            text.strip_prefix(' ').unwrap_or(text)
+        } else {
+            line
+        }
+    }))
+}
+
 fn starts_with_any(text: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|prefix| {
         text.get(..prefix.len())
@@ -852,13 +872,11 @@ impl Site<'_, '_, '_> {
                 } else {
                     block
                 };
-                let content = block.lines().map(|s| {
-                    let line = s.trim_start().strip_prefix('*').unwrap_or(s);
-                    line.strip_prefix(' ').unwrap_or(line)
-                });
-                let mut body = content
-                    .clone()
+                // Notices and directives can have irregular margins.
+                let mut body = block
+                    .lines()
                     .map(str::trim_start)
+                    .map(|s| s.strip_prefix('*').unwrap_or(s).trim_start())
                     .filter(|s| !s.is_empty())
                     .peekable();
                 if body.peek().is_some_and(|s| directive(self.grammar, s)) {
@@ -886,6 +904,7 @@ impl Site<'_, '_, '_> {
                     }
                     break;
                 }
+                let content = block_lines(block);
                 if !rust {
                     return excerpt(content);
                 }

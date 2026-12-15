@@ -484,10 +484,13 @@ The viewer shows source spelling, including escapes. The index keeps a plain
 excerpt with whitespace collapsed for lookups. When the layout differs it
 also keeps line breaks, one blank line between paragraphs and indentation
 inside examples for the reader. It removes the comment margin and common
-indentation on Python docstring continuation lines. Each spelling is limited
-to 320 Unicode scalars, plus an ellipsis when shortened. The navigation
-page carries just the reader spelling, shared across uses. Empty text leaves
-the signature and provenance alone.
+indentation on Python docstring continuation lines. In a block comment,
+the reader removes a leading star when every nonblank continuation line
+has a separate star at the start. Without that margin, an example such
+as `*p = 0;` keeps its operator. Each spelling is limited to 320 Unicode
+scalars, plus an ellipsis when shortened. The navigation page carries
+just the reader spelling, shared across uses. Empty text leaves the
+signature and provenance alone.
 
 The signature is the trimmed source line containing the name. For lines over
 320 bytes the index keeps the first 160 scalars. The viewer recognizes common
