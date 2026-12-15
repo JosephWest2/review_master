@@ -264,6 +264,58 @@ header {
   padding: 0.19rem 0.5rem;
   border-radius: 0.3rem;
 }
+.summaryToggle {
+  flex: none;
+  padding: 0 0.5rem;
+  height: 2.48rem;
+  font-weight: 500;
+  font-size: 0.96rem;
+  gap: 0.45rem;
+}
+.summaryToggle svg {
+  color: var(--muted);
+}
+.summaryToggle[aria-expanded="true"] {
+  background: var(--highlight);
+  color: var(--blue);
+}
+.summaryToggle:where(:hover, [aria-expanded="true"]) svg {
+  color: inherit;
+}
+.answerDivider {
+  height: 1.65rem;
+  width: 1px;
+  flex: none;
+  background: var(--edge);
+}
+/* Reserve enough for a short answer. A longer one shares the row with the title. */
+.top .response {
+  min-width: 7rem;
+  max-width: min(50%, 24rem);
+}
+/* Fixed status labels can be wider than the short-answer allowance. */
+.top .statusOnly {
+  min-width: min-content;
+}
+.top .hold {
+  min-width: min-content;
+  gap: 0.35rem;
+}
+/* Keep the revision visible if the reader switches revisions during Undo. */
+:where(.top .hold) > .cut {
+  display: grid;
+  grid-template-columns: minmax(4.25rem, 1fr) auto;
+  min-width: min-content;
+  gap: 0.25em;
+}
+.top .heldLabel {
+  text-align: end;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top .hold > :last-child {
+  flex: none;
+}
 .answers {
   max-width: 57%;
   overflow: auto;
@@ -1098,6 +1150,25 @@ textarea {
 .messages > div > span {
   flex: 1;
 }
+@media (max-width: 48rem) {
+  .top:has(> .link, > .hold) .summaryToggle span {
+    display: none;
+  }
+}
+@media (max-width: 34rem) {
+  /* Keep the answer above Undo when both would crowd out the title. */
+  .top .hold {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+  .top .hold > .cut {
+    max-width: 100%;
+  }
+  .summaryToggle span {
+    display: none;
+  }
+}
 @media (max-width: 74rem) {
   .toolbar {
     gap: 0.4rem;
@@ -1142,7 +1213,7 @@ textarea {
     flex-wrap: wrap;
     padding-block: 0.35rem;
   }
-  .top .hold {
+  :root:not(.window-controls) .top .hold {
     min-width: 0;
   }
   .top .btn {
@@ -1188,6 +1259,18 @@ textarea {
   }
   .path {
     max-width: 100%;
+  }
+}
+@media (max-width: 27rem) {
+  .top:has(.hold) .brand svg {
+    display: none;
+  }
+  .top {
+    gap: 0.25rem;
+    padding: 0 0.25rem;
+  }
+  .top .btn {
+    padding: 0 0.35rem;
   }
 }
 
