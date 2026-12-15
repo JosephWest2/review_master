@@ -30,30 +30,85 @@ import {
 } from "./navigation.mjs";
 import { browserSelections } from "./selections.mjs";
 
-// The combined workflows share this watchdog. Each action keeps its own deadline.
-test("installed Review Master", { timeout: 300000 }, async (t) => {
+// Keep one installation and paired session. Only a workflow boundary resets
+// the watchdog. Playwright operations still have their own shorter deadlines.
+const phaseLimit = 90_000;
+
+async function runPhases(report, run) {
+  const expired = Promise.withResolvers();
+  let current, since, timer;
+  let timeout;
+  const record = (status) => {
+    report(`${current} ${status} ${Math.round(performance.now() - since)} ms`);
+  };
+  function phase(name) {
+    // Closing the browser during teardown can unblock an outstanding await.
+    if (timeout) throw timeout;
+    if (current) record("completed");
+    current = name;
+    since = performance.now();
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timeout = Error(`${name} timed out`);
+      expired.reject(timeout);
+    }, phaseLimit);
+  }
+  phase("installation");
+  try {
+    await Promise.race([run(phase), expired.promise]);
+    record("completed");
+  } catch (error) {
+    record("failed");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test("a stalled phase fails even after several long successful workflows", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reports = [];
+  const result = runPhases(
+    (message) => reports.push(message),
+    async (phase) => {
+      for (const name of ["review", "exploration", "client", "stalled"]) {
+        t.mock.timers.tick(phaseLimit - 1);
+        phase(name);
+      }
+      await new Promise(() => {});
+    },
+  );
+  t.mock.timers.tick(phaseLimit);
+  await assert.rejects(result, /stalled timed out/);
+  assert.equal(reports.length, 5);
+  assert.match(reports.at(-1), /^stalled failed \d+ ms$/);
+});
+
+test("installed Review Master", async (t) => {
+  await runPhases(
+    (message) => t.diagnostic(message),
+    (phase) => installed(t, phase),
+  );
+});
+
+async function installed(t, phase) {
   const { root, prefix, env, runtime, executablePath, resources, rvw } = installation();
   const plain = join(root, "plain");
   mkdirSync(plain);
   writeFileSync(join(plain, "example.txt"), "Plain directory");
   const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: plain });
   let app, browser;
-  let current = "installation";
-  let since = performance.now();
-  const phase = (next) => {
-    const now = performance.now();
-    t.diagnostic(`${current} ${Math.round(now - since)} ms`);
-    current = next;
-    since = now;
-  };
   t.after(async () => {
-    phase("cleanup");
+    const started = performance.now();
     try {
       await Promise.all([browser?.close(), app?.close()]);
     } finally {
-      if (existsSync(rvw)) cli("stop");
-      rmSync(root, { recursive: true, force: true });
-      phase();
+      try {
+        if (existsSync(rvw)) cli("stop");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        t.diagnostic(`cleanup ${Math.round(performance.now() - started)} ms`);
+      }
     }
   });
 
@@ -424,9 +479,11 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
   await followNames(page);
+  phase("desktop destinations");
   await visibleDestinations(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
+  phase("desktop opening context");
   const submission = fixture(root, env, rvw);
   cli("open");
   await page.waitForURL(`${origin}/`);
@@ -446,8 +503,11 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.equal(shown.view, opening.view);
   assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
+  phase("desktop comment");
   await desktopComment(page);
+  phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
+  phase("desktop overlap");
   await desktopOverlap(page, root, env, rvw, submission);
   await checkWindow();
   await app.close();
@@ -458,20 +518,30 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   // With the window closed the link and the CLI work in the browser alone.
   await tab.goto(code.review.items[0].url);
   await followNames(tab);
+  phase("browser exploration navigation");
   await followExploration(tab, code);
   phase("browser reference");
   await bundledReferences(tab, code);
+  phase("browser startup documentation");
   await startupDocumentation(tab, code.review);
+  phase("browser destinations");
+  await visibleDestinations(tab, code.review);
+  phase("browser late answers");
   await lateAnswers(tab, code.review);
   code.withdraw();
-  await browserSelections(tab, submission);
+  await browserSelections(tab, submission, phase);
+  phase("browser comments");
   await browserComments(tab, submission);
+  phase("browser actions");
   cli(join(root, "thread-test"));
   await pairBrowser();
   await tab.waitForURL((url) => url.hash.startsWith("#explore="));
   await viewerActions(tab, root, env, rvw, submission, t, true);
-  await viewerWindows(browser, tab, root, env, rvw, submission);
+  phase("browser windows");
+  await viewerWindows(browser, tab, root, env, rvw, submission, phase);
+  phase("browser opening show");
   await openingShow(browser, root, env, rvw, submission);
+  phase("browser link");
   const browserStart = performance.now();
   await tab.goto(review);
   await tab.locator("#root > *").first().waitFor();
@@ -488,8 +558,10 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   });
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
   phase("exploration");
-  await exploration(tab, root, env, rvw, pairBrowser, submission);
+  await exploration(tab, root, env, rvw, pairBrowser, submission, phase);
+  phase("viewer comparison");
   await viewerComparison(tab, root, env, rvw, submission);
+  phase("checked ranges");
   await checkedRanges(tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
   phase("published discussions");
@@ -508,8 +580,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   app = null;
   env.RVW_PORT = "0";
   phase("client");
-  await exerciseClient(tab, rvw, root, env);
-});
+  await exerciseClient(tab, rvw, root, env, phase);
+}
 
 // Only instrument the disposable startup document. A row stream can be
 // cancelled after its first record has already been decoded and painted.

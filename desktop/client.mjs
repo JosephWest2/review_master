@@ -6,7 +6,7 @@ import { latePage, stableWrap } from "./scroll.mjs";
 
 // A real paired Chromium page, the packaged binary and an isolated repository.
 // The desktop test owns the disposable home and tears down the daemon.
-export async function exerciseClient(page, rvw, root, env) {
+export async function exerciseClient(page, rvw, root, env, phase) {
   const repo = join(root, "fruit");
   mkdirSync(join(repo, "src"), { recursive: true });
   mkdirSync(join(repo, ".review-master"));
@@ -264,6 +264,7 @@ Count all three.`,
   await find(".code.split:not(.wrap) .word").first().waitFor();
   await press("s");
   await find(".code:focus:not(.split) .row").first().waitFor();
+  phase("client check-offs and ranges");
   // Playwright can miss the route and response after a layout change. Hold
   // the viewer's next check at fetch until the CLI has replaced its target.
   const check = await page.evaluateHandle(() => {
@@ -391,6 +392,7 @@ Count all three.`,
   await press("x");
   await find(".document h1").waitFor();
   assert.equal(await find(".document h2").textContent(), "End");
+  phase("client document loading");
   // Opening a long document cold only needs the first source page.
   const requests = [];
   const record = (req) => {
@@ -485,6 +487,7 @@ Count all three.`,
   assert.equal(read().status, "pending");
   agent("amend", { review_id, revision: 1, mode: "blocking" });
   await badge.waitFor();
+  phase("client reconnect and settings");
   // Drop a live poll with a settings change in flight, verify the cursor
   // and the actor survive reconnection, and undo it from the notice.
   let interrupted, resumed;
@@ -596,6 +599,7 @@ Count all three.`,
   await search.fill("autumn");
   await button("Close review Autumn harvest").click();
   await find(".resolved").filter({ hasText: "1" }).waitFor();
+  phase("client revisions and queue");
   const empty = agent("submit", {
     repo,
     head: revision,
@@ -729,6 +733,7 @@ Count all three.`,
   await button("Summary").click();
   await find(".reviewMode").filter({ hasText: "Policy requires a blocking review" }).waitFor();
   assert.equal(await button("Make informational").count(), 0);
+  phase("client large documents");
   // A changed Markdown file opens as paged source. Only ask the parser on M,
   // and keep the source readable when the event limit prevents rendering.
   put("guide.md", `# Revised\n\n${"# Example\n\n".repeat(11000)}`);
@@ -751,6 +756,7 @@ Count all three.`,
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
+  phase("client responses");
   // The reader asks the submitting agent to record the answer and finish.
   const delegated = agent("submit", {
     repo,
