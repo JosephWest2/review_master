@@ -65,6 +65,9 @@ export function findLayer(
     clear();
     active = selected;
     if (previous === hits) return paint();
+    // The first canvas clear can synchronously start the graphics backend.
+    // Keep it off the source paint path until there are marks to draw or erase.
+    if (!hits.length && !byLine.size) return;
     previous = hits;
     byLine.clear();
     const ctx = canvas.getContext("2d");

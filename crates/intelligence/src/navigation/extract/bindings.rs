@@ -954,6 +954,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             exported,
             js_member,
             js_static_function,
+            rust_string: if out.rust_methods.is_some() {
+                rust::string_binding(p, self.node, self.source)
+            } else {
+                None
+            },
             js_value_name: private_name
                 || js
                     && matches!(
