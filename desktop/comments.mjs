@@ -315,3 +315,108 @@ export async function browserComments(page, { agent, review, path, common, remov
   }
   assert.deepEqual(errors, []);
 }
+
+// Each case replaces the renderer before zoom uncovers a stationary mouse.
+// Compare the author's stored anchor with the painted cell, not the active row.
+export async function zoomComments(page, { agent, review, path }, zoom) {
+  const press = (key) => page.keyboard.press(key);
+  const labels = page.locator('.code[aria-label^="labels"]');
+  const open = async () => {
+    // A reload of the same URL would restore the previous history entry.
+    await page.goto(review.items[1].url);
+    await page.locator('.code[aria-label="selection-changes.txt"] .row').first().waitFor();
+    await page.goto(review.items[0].url);
+    await labels.locator(".row").first().waitFor();
+    await page.mouse.move(140, 300);
+  };
+  async function uncover(x, y, side, file, body) {
+    await zoom("=", 1.5);
+    const point = [x / 1.2, y / 1.2];
+    await page.waitForFunction(
+      ([x, y]) => document.elementFromPoint(x, y)?.closest(".cell"),
+      point,
+    );
+    const { line, quote } = await page.evaluate(
+      ([x, y, side]) => {
+        const cell = document.elementFromPoint(x, y).closest(".cell");
+        if (cell.dataset.side !== side) throw Error("Unexpected side under mouse");
+        return {
+          line: Number([...cell.querySelectorAll(".number")].at(-1).textContent),
+          quote: cell.querySelector(".source").textContent,
+        };
+      },
+      [...point, side],
+    );
+    assert.ok(line > 1);
+    await press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(body);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+    const { threads } = agent("status", { review_id: review.review_id });
+    const { original } = threads.find((t) => t.comments[0].body === body);
+    assert.deepEqual(original.data, { path: file, side, lines: [line, line], columns: null }, body);
+    assert.equal(original.quote, quote);
+    return line;
+  }
+  for (const split of [true, false]) {
+    await open();
+    await press("s");
+    await page.locator(".code.split .row").first().waitFor();
+    if (!split) {
+      await press("s");
+      await page.locator(".code:not(.split) .row").first().waitFor();
+    }
+    await page.mouse.move(240, 336);
+    await uncover(240, 336, split ? "base" : "head", path, split ? "Split" : "Unified");
+    await zoom("-", 1.25);
+  }
+  await open();
+  // A deliberate jump must survive the same layout change.
+  await press("Home");
+  await press("ArrowDown");
+  await press("s");
+  await labels.locator(".active[data-row='1']").waitFor();
+  await page.mouse.move(240, 336);
+  await zoom("=", 1.5);
+  await press("c");
+  await page.locator(".blurb textarea").waitFor();
+  assert.match(await page.locator(".blurbTitle b").textContent(), /head line 2\b/);
+  await press("Escape");
+  await zoom("-", 1.25);
+  await open();
+  // This hover is only a fallback until Back makes it a destination.
+  await labels.locator("#row-15 .source").hover();
+  const file = "selection-offset.txt";
+  const item = page.locator(".itemLink").filter({ hasText: file });
+  const box = await item.boundingBox();
+  const x = Math.floor(box.x + box.width / 2);
+  const y = Math.floor(box.y + box.height / 2);
+  await page.mouse.click(x, y);
+  await page.locator(`.code[aria-label="${file}"] .row`).first().waitFor();
+  const line = await uncover(x, y, "head", file, "Sidebar");
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        async write([item]) {
+          window.copied = await (await item.getType("text/plain")).text();
+        },
+      },
+    });
+  });
+  await press("Shift+ArrowDown");
+  await zoom("-", 1.25);
+  await zoom("=", 1.5);
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  await page.waitForFunction(() => window.copied);
+  assert.equal(await page.evaluate(() => window.copied), `stable ${line}\nstable ${line + 1}\n`);
+
+  await zoom("-", 1.25);
+  await page.goBack();
+  await labels.locator("#row-15.active").waitFor();
+  await zoom("=", 1.5);
+  await press("c");
+  await page.locator(".blurb textarea").waitFor();
+  assert.match(await page.locator(".blurbTitle b").textContent(), /head line 15\b/);
+  await press("Escape");
+}

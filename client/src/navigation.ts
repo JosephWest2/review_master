@@ -5,6 +5,7 @@ export interface Position {
   line: number;
   offset?: number;
   left?: number;
+  passive?: boolean;
   baseId?: string;
   headAnchor?: number;
   headOffset?: number;
@@ -42,6 +43,9 @@ export function link(): Partial<Place> {
 }
 
 export function remember(place: Place, replace = false) {
+  // Back and Forward deliberately return to the saved target.
+  if (place.position?.passive)
+    place = { ...place, position: { ...place.position, passive: false } };
   const url = !place.review_id
     ? `/#explore=${place.exploration_id}`
     : `/r/${place.review_id}${place.item ? `/${place.item}` : ""}`;

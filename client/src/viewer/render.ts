@@ -15,7 +15,35 @@ import {
   type Viewer,
 } from "./target";
 
+// The pointer stays in the same physical spot when the page zoom changes.
+// Read its current CSS coordinates even if there was no new pointer event.
+function pointerAt(e: PointerEvent) {
+  const x = e.clientX * devicePixelRatio;
+  const y = e.clientY * devicePixelRatio;
+  return {
+    get x() {
+      return x / devicePixelRatio;
+    },
+    get y() {
+      return y / devicePixelRatio;
+    },
+  };
+}
+
+// A sidebar click can replace the viewer without another mouse event.
+// Only the physical position outlives a renderer, never its code target.
+let mouse: ReturnType<typeof pointerAt> | undefined;
+function trackMouse(e: PointerEvent) {
+  if (e.pointerType === "mouse") mouse = pointerAt(e);
+}
+document.addEventListener("pointermove", trackMouse, true);
+document.addEventListener("pointerdown", trackMouse, true);
+document.addEventListener("pointerleave", () => {
+  mouse = undefined;
+});
+
 interface Options {
+  openingScale: number;
   wrap: boolean;
   start: number;
   position?: Position;
@@ -67,22 +95,8 @@ export function renderCode(
       (page.after ? "head" : "base"),
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
-  // The pointer stays in the same physical spot when the page zoom changes.
-  // Read its current CSS coordinates even if there was no new pointer event.
-  function pointerAt(e: PointerEvent) {
-    const x = e.clientX * devicePixelRatio;
-    const y = e.clientY * devicePixelRatio;
-    return {
-      get x() {
-        return x / devicePixelRatio;
-      },
-      get y() {
-        return y / devicePixelRatio;
-      },
-    };
-  }
   let pointer: ReturnType<typeof pointerAt> | undefined;
-  let scale = devicePixelRatio;
+  let scale = options.openingScale;
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
@@ -93,7 +107,7 @@ export function renderCode(
   let pinned: "opening" | "jump" | "marker" | "change" | false =
     restored?.marker
       ? "marker"
-      : options.position || options.checkedSide
+      : (options.position && !options.position.passive) || options.checkedSide
         ? "jump"
         : "opening";
   let blank = false;
@@ -233,6 +247,9 @@ export function renderCode(
       return {
         line: cell.line,
         side: data?.head ? ("head" as const) : ("base" as const),
+        // Carry the viewport through layout changes without turning a
+        // default row or a hover into a deliberate keyboard destination.
+        passive: followsMouse(),
         baseId: page.before?.id,
         headAnchor,
         headOffset,
@@ -745,23 +762,9 @@ export function renderCode(
     },
     { signal },
   );
-  // Keep the physical mouse position even while it is over the sidebar.
-  // Zoom can uncover a different cell without a pointer event.
-  let mouse: typeof pointer;
-  document.addEventListener(
-    "pointermove",
-    (e) => {
-      if (e.pointerType === "mouse") mouse = pointerAt(e);
-    },
-    { capture: true, signal },
-  );
-  document.addEventListener(
-    "pointerleave",
-    () => {
-      mouse = undefined;
-    },
-    { signal },
-  );
+  function followsMouse() {
+    return !pinned || (pinned === "opening" && !selection && !nameTarget);
+  }
   function refreshPointer() {
     if (signal.aborted || scale === devicePixelRatio) return;
     scale = devicePixelRatio;
@@ -770,7 +773,7 @@ export function renderCode(
     // Check once per zoom, after the responsive sidebar updates. A covered
     // position keeps the last target, even when a panel later closes.
     if (
-      (!pinned || (pinned === "opening" && !selection && !nameTarget)) &&
+      followsMouse() &&
       mouse &&
       host.contains(document.elementFromPoint(mouse.x, mouse.y))
     ) {

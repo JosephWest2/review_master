@@ -16,7 +16,7 @@ import {
   viewerWindows,
 } from "./actions.mjs";
 import { exerciseClient } from "./client.mjs";
-import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { browserComments, desktopComment, fixture, zoomComments } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
@@ -725,6 +725,18 @@ async function installed(t, phase) {
   );
   await page.keyboard.press("Escape");
   await zoom("0", 1);
+  phase("zoom after changing layout or file");
+  const zoomRoot = join(root, "zoom");
+  mkdirSync(zoomRoot);
+  const sample = fixture(zoomRoot, env, rvw);
+  await window.evaluate((w) => w.setContentSize(1280, 840));
+  await zoom("=", 1.1);
+  await zoom("=", 1.25);
+  await zoomComments(page, sample, zoom);
+  await zoom("0", 1);
+  await page.goto(code.review.items[4].url);
+  await pane.locator(".row").first().waitFor();
+  sample.agent("withdraw", { review_id: sample.review.review_id });
   await window.evaluate((w, size) => w.setContentSize(...size), oldSize);
   phase("desktop actions");
   phase("desktop opening context");
