@@ -135,6 +135,14 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
+  const history = () =>
+    app.evaluate(({ BrowserWindow }) => {
+      const nav = BrowserWindow.getAllWindows()[0].webContents.navigationHistory;
+      return nav.getAllEntries().map((entry) => new URL(entry.url).pathname);
+    });
+  assert.deepEqual(await history(), ["/"]);
+  assert.equal(await page.goBack(), null);
+  await page.locator(".launcher .queue h2").waitFor();
   await app.close();
   app = null;
 
@@ -171,6 +179,13 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     assert.equal(state.documents, 2);
   });
   await startupTiming.dispose();
+  const opened = new URL(page.url()).pathname;
+  assert.deepEqual(await history(), ["/", opened]);
+  await page.goBack();
+  await page.locator(".launcher .queue h2").waitFor();
+  assert.equal(await page.goBack(), null);
+  await page.goForward();
+  await source("Plain directory");
   phase("directory setup");
   const other = join(root, "other");
   mkdirSync(other);
