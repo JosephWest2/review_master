@@ -247,6 +247,7 @@ export async function readingContext(page, repo, agent, window) {
         { id: "wrapped", path, lines: [[341, 342]] },
         { id: "huge", path, lines: [[430, 430]] },
         { id: "across", path, lines: [[790, 791]] },
+        { id: "opening", path: "opening.rs", [base ? "base_lines" : "lines"]: [[7, 8]] },
         ...(base ? [{ id: "old", path, base_lines: [[597, 600]] }] : []),
       ],
     });
@@ -279,6 +280,48 @@ export async function readingContext(page, repo, agent, window) {
     await code.locator("#row-719.active").waitFor();
     assert.equal(await code.evaluate((el) => el.scrollTop), saved);
 
+    await resize(1210, 830);
+    await setWrap(true);
+    await click("opening");
+    await check(6, 7);
+    await click("short");
+    await check(591, 602);
+    await click("opening");
+    await check(6, 7);
+
+    // Start with a fresh row cache each time. A reader can act before
+    // the first six lines arrive, even without changing the scroll offset.
+    for (const action of ["scroll", "ArrowDown", "Shift+ArrowDown"]) {
+      const release = Promise.withResolvers();
+      const route = "**/owner/file_rows";
+      const hold = async (request) => {
+        const input = request.request().postDataJSON();
+        if (input.path === "opening.rs" && input.offset === 0) await release.promise;
+        await request.continue();
+      };
+      await page.route(route, hold);
+      try {
+        await page.goto(snapshot.items.at(-1).url);
+        await code.locator("#row-6.active .range").waitFor();
+        assert.equal(await code.locator("#row-5").count(), 0);
+        if (action === "scroll") await code.evaluate((el) => el.scrollBy(0, 45));
+        else {
+          await press(action);
+          await code.locator("#row-7.active").waitFor();
+        }
+        const position = () =>
+          code.locator("#row-6").evaluate((el) => el.getBoundingClientRect().top);
+        const before = await position();
+        release.resolve();
+        await code.locator("#row-5").waitFor();
+        assert.ok(Math.abs((await position()) - before) < 2, action);
+      } finally {
+        release.resolve();
+        await page.unroute(route, hold);
+      }
+    }
+    await setWrap(false);
+    await resize(1420, 910);
     await page.goto(comparison.items[0].url);
     await check(0, 1);
     await click("short");
@@ -302,6 +345,8 @@ export async function readingContext(page, repo, agent, window) {
     await check(429);
     await click("old");
     await check(596, 599, "base");
+    await click("opening");
+    await check(6, 7, "base");
   } finally {
     await page.evaluate(() => {
       document.documentElement.style.zoom = "";

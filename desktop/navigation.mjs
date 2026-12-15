@@ -46,6 +46,12 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(43),
     ].join("\n"),
   );
+  file(
+    "opening.rs",
+    Array.from({ length: 5000 }, (_, i) =>
+      i < 6 ? `//${" words".repeat(34)}` : `// line ${i + 1}`,
+    ).join("\n"),
+  );
   const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
   counts[49] += ` // ${"detail ".repeat(90)}`;
   for (const n of [1, 2]) {

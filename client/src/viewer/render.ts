@@ -73,6 +73,7 @@ export function renderCode(
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
+  let openingScroll: number | undefined;
   let travel = 0,
     lastMove = 0;
   let pinned: "jump" | "marker" | "change" | false = restored?.marker
@@ -416,6 +417,7 @@ export function renderCode(
   function draw() {
     const atEnd = rail.atEnd();
     const y = host.scrollTop;
+    if (y !== openingScroll || !pinned) openingScroll = undefined;
     const top = heights.row(y);
     const bottom = heights.row(y + host.clientHeight);
     const movement = top - (previousTop ?? top);
@@ -469,7 +471,12 @@ export function renderCode(
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
-      host.scrollTop = y + heights.top(anchor) - before;
+      // The opening page can start at the snippet. Its estimated context
+      // may clamp at a file edge until the missing rows have wrapped.
+      if (openingScroll !== undefined) {
+        host.scrollTop = openingTop();
+        openingScroll = missing < 0 ? undefined : host.scrollTop;
+      } else host.scrollTop = y + heights.top(anchor) - before;
       // Follow the same anchor unless the reader has already scrolled away.
       if (hintTop === y) hintTop = host.scrollTop;
       // Remeasuring wrapped rows can change the top row without scrolling.
@@ -556,6 +563,7 @@ export function renderCode(
     announce();
   }
   function selectLines(anchor: Point, end: number) {
+    openingScroll = undefined;
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
     let pendingSide = selection?.pendingSide;
@@ -598,6 +606,7 @@ export function renderCode(
     mode?: "marker" | "extend" | "line",
     lastColumn?: number,
   ) {
+    openingScroll = undefined;
     afterJump = options.beginJump();
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
@@ -867,6 +876,7 @@ export function renderCode(
     if (direction < 0) cols.reverse();
     const found = cols.find((n) => (n - column) * direction > 0);
     if (found !== undefined) {
+      openingScroll = undefined;
       afterJump = options.beginJump();
       destination = undefined;
       column = found;
@@ -1011,10 +1021,11 @@ export function renderCode(
     return start - Math.max(0, host.clientHeight / 3 - span / 2);
   }
   host.scrollTop = openingTop();
+  if (wrap && options.snippet) openingScroll = host.scrollTop;
   host.scrollLeft = options.position?.left ?? 0;
   draw();
-  if (options.snippet) {
-    // The first draw measures wrapped rows and the horizontal scrollbar.
+  if (!wrap && options.snippet) {
+    // The first draw can add a horizontal scrollbar.
     const before = host.scrollTop;
     host.scrollTop = openingTop();
     if (host.scrollTop !== before) draw();
