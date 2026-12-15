@@ -280,11 +280,12 @@ header {
 /* Keep the revision visible if the reader switches revisions during Undo. */
 :where(.top .hold) > .cut {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(4.25rem, 1fr) auto;
   min-width: min-content;
   gap: 0.25em;
 }
 .top .heldLabel {
+  text-align: end;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1022,6 +1023,15 @@ textarea {
   }
 }
 @media (max-width: 34rem) {
+  /* Keep the answer above Undo when both would crowd out the title. */
+  .top .hold {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+  .top .hold > .cut {
+    max-width: 100%;
+  }
   .summaryToggle span {
     display: none;
   }
