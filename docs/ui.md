@@ -62,9 +62,14 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   A policy that requires blocking appears here in place of the button. The control
   stays hidden while an answer is held. A change from here or from an agent updates
   the header, summary and launcher filters without moving you or changing the choices.
-- **Note bar.** One line above the code carries the note for the open item, and a control that
-  expands it to the whole note and collapses it again. It carries nothing else: no priority and
-  no "1 of 5".
+- **Note bar.** The open item's note has one line above the code. If the rendered Markdown
+  fits across the whole bar, there's no button. When a line wraps or more content follows,
+  click anywhere on the bar to expand or collapse it, or focus the button and press Enter or
+  Space. A click on text waits briefly so you can double-click to select a word. Clicking empty
+  space or the button works immediately. Selecting text and clicking links leave the bar alone.
+  The first line stays in place and a long note scrolls separately from the code.
+  The bar checks the fit again when you resize, toggle a panel or zoom. Opening another item
+  starts with its note folded.
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
@@ -274,8 +279,8 @@ leaving out what the ignore files leave out.
 
 ### Filters
 
-A *Filter* button at the top of the explorer drops a small panel over the tree. It holds four
-filters, and each is off until you use it
+A *Filter* button at the top of the explorer opens a small panel over the tree. It
+shows Include, Exclude and Contains. A comparison adds Changed only. Each filter is off until you use it
 ([D30](decisions.md#d30-four-file-filters-in-the-explorer)):
 
 ```
@@ -308,7 +313,9 @@ The details below are proposed:
   narrows the tree, where the search lists the matching lines. It looks in the snapshot you are
   looking at, so a deleted file never matches, and the tree fills in as files are found.
   It finds literal text without regard to case, independently of the search bar options.
-- With no comparison, Changed only is greyed out.
+- With no comparison, Changed only is hidden and has no effect on the files or the filter count.
+  Its previous choice returns with the comparison. The *Clear* button resets all four filters,
+  including any hidden choice.
 - The filters narrow the explorer only. The reading list and the file finder are not affected.
 - The filters stay as they are when you open another file or change either picker.
 
