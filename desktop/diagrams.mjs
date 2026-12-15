@@ -69,6 +69,15 @@ export async function diagrams(page, root, { agent, path: plain }) {
     repo,
     mode: "non_blocking",
     head: "WORKTREE",
+    options: [
+      {
+        id: "go",
+        label: "Continue",
+        detail:
+          "~~~mermaid\nflowchart LR\nStart --> Open --> Read --> Review --> Reply --> Done\n~~~",
+      },
+      { id: "wait", label: "Wait", detail: "Check the **remaining** steps." },
+    ],
     summary: [
       "~~~mermaid\nstateDiagram-v2\n[*] --> Ready\n~~~",
       "~~~mermaid\nerDiagram\nREVIEW ||--o{ ITEM : contains\n~~~",
@@ -167,7 +176,26 @@ export async function diagrams(page, root, { agent, path: plain }) {
     await doc.locator("pre span").filter({ hasText: "answer" }).first().waitFor();
     assert.equal(await doc.locator("svg,iframe,a,img,script").count(), 0);
     await page.getByRole("button", { name: "Summary", exact: true }).click();
-    await page.locator(".summary .md-diagram canvas").nth(1).waitFor();
+    // Summary also renders the response option. Closing it mid-draw
+    // cancels the renderer before the dialog can reuse it.
+    const summary = page.locator(".summary");
+    await summary.locator(".option").first().scrollIntoViewIfNeeded();
+    await summary.locator(".md-diagram canvas").nth(2).waitFor();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("r");
+    const answer = page.locator("dialog .option").filter({ hasText: "Continue" });
+    const view = answer.locator(".diagram-view");
+    await view.locator("canvas").waitFor();
+    assert.ok(
+      await view.evaluate((el) => {
+        const contents = el.closest(".contents");
+        el.scrollLeft = el.scrollWidth;
+        return el.scrollLeft > 0 && contents.scrollWidth <= contents.clientWidth + 1;
+      }),
+      "only the diagram should scroll sideways in a response option",
+    );
+    await page.keyboard.press("1");
+    assert.equal(await answer.getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Escape");
     await page.keyboard.press("m");
     await page

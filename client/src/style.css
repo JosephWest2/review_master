@@ -978,6 +978,9 @@ textarea {
 .option span:where(:first-of-type) {
   flex: 1;
 }
+.option > span {
+  min-width: 0;
+}
 .option[aria-pressed="true"] {
   box-shadow: inset 2px 0 var(--blue);
 }
