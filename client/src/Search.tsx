@@ -26,7 +26,7 @@ function LocationPanel(props: {
   const source = createMemo(() => l.list()?.origin ?? l.list()?.snapshot);
   // Pick the other half of the code area on opening and after a jump.
   // Paging or moving the pointer over the list must not move its controls.
-  function place(opening: boolean) {
+  function place(opening: boolean, jumped: boolean) {
     if (!panel.isConnected) return;
     const viewer = props.viewer();
     const target = viewer?.target();
@@ -52,25 +52,23 @@ function LocationPanel(props: {
     // One 28px result and the list's two borders. In a tight gap the
     // list insets shrink before any part of a fitting match is covered.
     const minList = 30;
-    const limit =
-      card && l.index() >= 0
-        ? Infinity
-        : spare >= minList
-          ? area?.height
-          : undefined;
-    let line = viewer && target && viewer.rect(target.row, columns, limit);
-    if (
-      card &&
+    let line =
       viewer &&
       target &&
-      area &&
-      line &&
-      spare < minList &&
-      Math.max(line.top - area.top, area.bottom - line.bottom) < minList
-    ) {
-      // No room on either side for even one complete row. Keep
-      // the first fragment clear, as for an oversized destination.
-      line = viewer.rect(target.row, columns, 0);
+      viewer.rect(target.row, columns, card ? Infinity : undefined);
+    if (card && viewer && target && area && line && spare < minList) {
+      const above = line.top - area.top;
+      const below = area.bottom - line.bottom;
+      if (Math.max(above, below) < minList) {
+        // Only an explicit jump may move the source. Combine two small
+        // gaps before falling back to the first wrap of a tall match.
+        if (jumped && above + below >= minList) {
+          viewer.makeRoom(above, below, minList);
+          line = viewer.rect(target.row, columns, Infinity);
+        }
+        if (Math.max(line.top - area.top, area.bottom - line.bottom) < minList)
+          line = viewer.rect(target.row, columns, 0);
+      }
     }
     const above = line && area ? line.top - area.top : 0;
     const below = line && area ? area.bottom - line.bottom : 0;
@@ -85,14 +83,16 @@ function LocationPanel(props: {
     if (line && area)
       panel.style.setProperty("--room", `${Math.max(above, below)}px`);
     else panel.style.removeProperty("--room");
-    if (opening || l.index() >= 0) reveal(l.index());
+    if (card && jumped && l.index() < 0) reveal(0);
+    else if (opening || l.index() >= 0) reveal(l.index());
   }
   // The banner resizes the code before a same-file jump. Measure once
   // the jump has painted its target and the list has its final height.
   createEffect(
-    on([props.viewer, source, l.landed], ([, origin], previous) => {
+    on([props.viewer, source, l.landed], ([, origin, landed], previous) => {
       const opening = !previous || previous[1] !== origin;
-      queueMicrotask(() => place(opening));
+      const jumped = !!previous && previous[2] !== landed;
+      queueMicrotask(() => place(opening, jumped));
     }),
   );
   const [offset, setOffset] = createSignal(0);

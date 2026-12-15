@@ -1064,6 +1064,19 @@ export function renderCode(
   return {
     rows,
     rect,
+    makeRoom(above, below, height) {
+      if (!wrap || !pinned) return;
+      const down = Math.ceil(height - below);
+      const up = Math.ceil(height - above);
+      if (
+        down <= above &&
+        host.scrollTop + down <= host.scrollHeight - host.clientHeight
+      )
+        host.scrollTop += down;
+      else if (up <= below && host.scrollTop >= up) host.scrollTop -= up;
+      else return;
+      draw();
+    },
     commands,
     signatureDelay: hint.setDelay,
     markers: markers.update,

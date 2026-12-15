@@ -1253,6 +1253,38 @@ export async function visibleDestinations(page, review, window) {
       );
     }
 
+    // The retained results of an all-files search also share the pane with
+    // in-file Find. They have no selected row until a result is followed.
+    for (const scope of ["file", "all"]) {
+      await openFile(640, scope === "file" ? 345 : 320, true, "tall.ts");
+      await press("Control+Shift+f");
+      await page.getByLabel("Regular expression", { exact: true }).click();
+      await all.fill(scope === "file" ? "^const item2 = .*" : '(hello ){36}";$');
+      const first = results.locator("button").first();
+      await first.waitFor();
+      if (scope === "file") {
+        await press("Control+f");
+        await page.getByLabel("Search in the file", { exact: true }).press("Enter");
+        await visibleMatch(1, "hello ".repeat(40).trimEnd());
+      } else {
+        // Neither gap fits one result, but shifting the source a few pixels
+        // joins the two gaps and leaves all the matching wraps in view.
+        await first.click();
+        await results.locator(".chosen").waitFor();
+        await visibleMatch(1, `${"hello ".repeat(36)}"`);
+      }
+      assert.ok(
+        await first.evaluate((button) => {
+          const row = button.getBoundingClientRect();
+          return [row.top + 1, row.bottom - 1].every(
+            (y) =>
+              document.elementFromPoint(row.left + row.width / 2, y)?.closest("button") === button,
+          );
+        }),
+        "a whole result must be clickable beside a fitting match",
+      );
+    }
+
     // A change can resolve to the base side only after its row is loaded.
     await openFile(520, 385, true, "dropped.ts");
     await page.mouse.click(...(await point(page, "function dropped3", "dropped3")));
