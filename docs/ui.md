@@ -419,7 +419,8 @@ A Markdown file can be shown two ways, and `m` switches between them:
   because a diff is about exact lines.
 
 Rendered Markdown draws fenced `mermaid` blocks locally, including flowcharts,
-sequences, state diagrams and entity relationships. Open **Diagram source** to
+sequences, state diagrams, entity relationships and user journeys. Journey
+boxes widen to fit longer task and section names. Open **Diagram source** to
 read or copy the text. Wide diagrams use the margins beside the document.
 Scroll sideways to read the labels, or choose **Fit width** for an overview and
 **Enlarge** to return. The text remains readable while a diagram loads and if

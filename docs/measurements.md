@@ -694,6 +694,17 @@ the corresponding figures were 299 ms, 360.5 MiB, 113 ms and 46 ms. The shell's
 memory cost is substantial. Keeping indexing in the daemon lets a browser use
 the same client without starting Electron.
 
+**Markdown journeys (#228).** On Linux, the initial JavaScript stayed at
+65,537 bytes before and after this change (gzip level 9). The separately
+loaded drawing frame grew from 1,660,546 to 1,661,656 compressed bytes.
+In five fresh frames per reader, the median time from frame navigation to
+the first drawing request was 232 ms in both Chrome and installed Electron.
+Drawing the two-task working day from #228 took 34 ms in Chrome and 29 ms
+in Electron at the median. A second journey with a long title, two sections
+and two actors took 14 and 15 ms respectively. Drawing times run from the
+frame receiving the source to posting the bitmap. They exclude Markdown
+paint, queueing and frame startup.
+
 **D2, custom renderer.** Keep the renderer. The first page uses a bounded number
 of mounted rows. Tests copied the exact source across 20,000 lines in unified
 view and on both split sides, including delayed pages, tabs, mixed line endings
