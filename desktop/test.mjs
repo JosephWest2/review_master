@@ -537,6 +537,12 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   // scroll. A vertical wheel must not move their text into the resize edge.
   const top = page.locator(".top");
   await window.evaluate((w) => w.setContentSize(916, 520));
+  // On resize the content can reach 916px one frame before the overlay
+  // reports its new safe area. Wait for both to leave the 600px layout.
+  await page.waitForFunction(
+    () => innerWidth === 916 && navigator.windowControlsOverlay.getTitlebarAreaRect().width > 600,
+  );
+  await titleBar(".top");
   await top.locator(".answers").waitFor();
   assert.ok(
     await top.evaluate((el) => {
