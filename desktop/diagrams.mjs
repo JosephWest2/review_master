@@ -61,6 +61,47 @@ function traceDiagram() {
   };
 }
 
+// Inspect the paths inside the test frame before they become pixels. A
+// nonempty bitmap alone cannot tell us whether the last arrow disappeared.
+async function checkGroupEdges(page) {
+  const result = await page
+    .frameLocator(".diagram-frame")
+    .locator("body")
+    .evaluate(async () => {
+      const serialize = XMLSerializer.prototype.serializeToString;
+      let connected = false;
+      try {
+        XMLSerializer.prototype.serializeToString = function (node) {
+          if (
+            node.tagName === "svg" &&
+            Array.from(node.querySelectorAll(".edgeLabel")).some(
+              (label) => label.textContent === "notify",
+            )
+          ) {
+            const edges = node.querySelectorAll("path.flowchart-link");
+            connected =
+              edges.length === 2 && Array.from(edges).every((edge) => edge.getTotalLength() > 0);
+          }
+          return serialize.call(this, node);
+        };
+        const grouped = await window.draw(
+          "flowchart LR\nsubgraph P[Parent]\na --> b\nend\na -->|notify| P",
+        );
+        grouped.bitmap.close();
+        const flat = await window.draw("flowchart LR\na --> b");
+        flat.bitmap.close();
+        const layout = window.mermaid.mermaidAPI.getConfig().layout;
+        // Mind maps select their own layout when no override is supplied.
+        const tree = await window.draw("mindmap\n root\n  Name\n  Second");
+        tree.bitmap.close();
+        return { connected, layout };
+      } finally {
+        XMLSerializer.prototype.serializeToString = serialize;
+      }
+    });
+  assert.deepEqual(result, { connected: true, layout: "dagre" });
+}
+
 export async function diagrams(page, root, { agent, path: plain }) {
   const repo = join(root, "thread-test");
   const path = "diagrams.md";
@@ -148,13 +189,6 @@ export async function diagrams(page, root, { agent, path: plain }) {
     assert.match(policy, /sandbox allow-scripts;/);
     assert.match(policy, /script-src 'sha256-/);
     assert.equal(await page.locator(".diagram-frame").getAttribute("sandbox"), "allow-scripts");
-    // Starting the ELK engine on the first flowchart can consume the
-    // entire drawing allowance on a slow machine.
-    const layout = await page
-      .frameLocator(".diagram-frame")
-      .locator("body")
-      .evaluate(() => window.mermaid.mermaidAPI.getConfig().layout);
-    assert.equal(layout, "dagre");
     const diagram = doc.locator(".md-diagram").first();
     assert.equal(await diagram.getAttribute("data-lines"), "3-8");
     assert.ok(
@@ -176,6 +210,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     await page.getByRole("button", { name: "Summary", exact: true }).click();
     await page.locator(".summary .md-diagram canvas").nth(1).waitFor();
     await page.keyboard.press("Escape");
+    await checkGroupEdges(page);
     await page.keyboard.press("m");
     await page
       .locator(".code .source")

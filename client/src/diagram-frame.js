@@ -1,13 +1,12 @@
 // Runs only inside the sandboxed drawing frame. The parent receives pixels,
 // never generated markup, active links or Mermaid event handlers.
 const renderer = globalThis.mermaid;
-renderer.initialize({
+renderer.startOnLoad = false;
+const options = {
   startOnLoad: false,
   securityLevel: "strict",
   secure: Object.keys(renderer.mermaidAPI.defaultConfig),
   suppressErrorRendering: true,
-  // Dagre avoids starting the much larger ELK engine for the first graph.
-  layout: "dagre",
   look: "classic",
   theme: "base",
   themeVariables: {
@@ -33,9 +32,15 @@ renderer.initialize({
   fontFamily: "system-ui, sans-serif",
   maxEdges: 256,
   maxTextSize: 16_384,
-});
+};
 
 async function draw(source) {
+  // Dagre starts quickly but can collapse an edge between a group and its
+  // own child to a point. Keep Mermaid's own defaults for grouped
+  // graphs and other types. Choose again for every drawing in this frame.
+  const flat =
+    /^\s*(?:flowchart|graph)\b/i.test(source) && !/subgraph/i.test(source);
+  renderer.initialize(flat ? { ...options, layout: "dagre" } : { ...options });
   const { svg } = await renderer.render("chart", source);
   // Mermaid emits xlink references for some nodes without declaring that
   // prefix. Supply the namespace while parsing the self-contained image.
