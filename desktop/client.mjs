@@ -488,7 +488,8 @@ Count all three.`,
   const changedFiles = find(".filters").getByLabel("Changed only");
   const clearFiles = find(".filters").getByRole("button", { name: "Clear" });
   const toggleDiff = async () => {
-    await find(".code").focus();
+    // Toggling a comparison can reopen the guide as rendered Markdown.
+    await find(".code:visible, .document:visible").focus();
     await press("d");
   };
   await include.fill("^(extra|keep)$");
