@@ -17,7 +17,7 @@ import {
   viewerWindows,
 } from "./actions.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
-import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { browserComments, desktopComment, fixture, zoomComments } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
@@ -27,6 +27,7 @@ import {
   followExploration,
   followNames,
   lateAnswers,
+  point,
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
@@ -256,6 +257,33 @@ async function installed(t, phase) {
     });
   assert.deepEqual(await history(), ["/"]);
   assert.equal(await page.goBack(), null);
+  await page.locator(".launcher .queue h2").waitFor();
+  phase("whole-window zoom");
+  const ratio = await page.evaluate(() => devicePixelRatio);
+  // Send the keys through Electron. Page-level input bypasses before-input-event.
+  const zoom = async (keyCode, factor, modifiers = [mac ? "meta" : "control"]) => {
+    await app.evaluate(
+      ({ BrowserWindow }, { keyCode, modifiers }) => {
+        const contents = BrowserWindow.getAllWindows()[0].webContents;
+        for (const type of ["keyDown", "keyUp"]) {
+          contents.sendInputEvent({ type, keyCode, modifiers });
+        }
+      },
+      { keyCode, modifiers },
+    );
+    await page.waitForFunction(
+      (wanted) => Math.abs(devicePixelRatio - wanted) < 0.015,
+      ratio * factor,
+    );
+  };
+  await zoom("=", 1.1);
+  await zoom("+", 1.25);
+  await zoom("-", 1.1);
+  await zoom("0", 1);
+  await zoom("-", 0.9, ["control", "isKeyPad"]);
+  await zoom("+", 1, ["control", "isKeyPad"]);
+  await zoom("-", 0.9, ["control"]);
+  await zoom("0", 1, ["control"]);
   await page.locator(".launcher .queue h2").waitFor();
   await titleBar(".launcher header");
   const launcher = await app.browserWindow(page);
@@ -595,6 +623,262 @@ async function installed(t, phase) {
   await visibleDestinations(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
+  phase("zoom with a filter or a source target");
+  const oldSize = await window.evaluate((w) => w.getContentSize());
+  // Closing a list after zooming must leave the command on its source
+  // instead of the line behind the Close button.
+  await window.evaluate((w) => w.setContentSize(1280, 440));
+  await page.goto(code.review.items[0].url);
+  await point(page, "obj.find", "find");
+  await page.keyboard.press("g");
+  const closeLocations = page.getByRole("button", { name: "Close locations" });
+  await closeLocations.hover();
+  await zoom("=", 1.1);
+  await zoom("-", 1);
+  await page.keyboard.press("Escape");
+  await closeLocations.waitFor({ state: "hidden" });
+  await page.keyboard.press("c");
+  const draft = page.locator(".blurb");
+  await draft.locator("textarea").waitFor();
+  assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 6\b/);
+  await page.keyboard.press("Escape");
+
+  // A keyboard step opens a new file. It remains a destination, including
+  // when Forward restores the item before it has a saved scroll position.
+  await window.evaluate((w) => w.setContentSize(1280, 840));
+  await page.goto(code.review.items[2].url);
+  const range = page.locator('.code[aria-label="range.ts"] .row').first();
+  const late = page.locator('.code[aria-label="late.ts"] .row').first();
+  await range.waitFor();
+  await page.mouse.move(690, 420);
+  await page.keyboard.press("j");
+  await late.waitFor();
+  for (const restore of [false, true]) {
+    if (restore) {
+      await page.keyboard.press("Alt+ArrowLeft");
+      await range.waitFor();
+      await page.keyboard.press("Alt+ArrowRight");
+      await late.waitFor();
+    }
+    await zoom("=", 1.1);
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
+    await page.keyboard.press("Escape");
+    await zoom("0", 1);
+  }
+  // The line before the destination wraps several times. Rebuilding row
+  // heights on each zoom must keep the keyboard target above the mouse.
+  await page.goto(code.review.items[2].url);
+  await range.waitFor();
+  const wrapped = page.locator('.code[aria-label="range.ts"]');
+  if (!(await wrapped.evaluate((el) => el.classList.contains("wrap"))))
+    await page.keyboard.press("y");
+  await page.locator(".code.wrap").waitFor();
+  const zoomAndLayout = async (key, scale) => {
+    await zoom(key, scale);
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  };
+  for (const maximum of [1.25, 5, 2]) {
+    const compact = maximum > 1.25;
+    if (compact) {
+      // At extreme zoom the controls can take up the entire window.
+      await window.evaluate((w) => w.setContentSize(960, 720));
+      await page.waitForFunction(() => innerWidth <= 960);
+    }
+    await page.mouse.move(...(compact ? [660, 390] : [790, 450]));
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Control+g");
+    await page.getByLabel("Line number").fill("201");
+    await page.keyboard.press("Enter");
+    await wrapped.locator('.row.active[data-row="200"]').waitFor();
+    await zoomAndLayout("=", 1.1);
+    await zoomAndLayout("=", 1.25);
+    if (compact) {
+      for (const scale of [1.5, 1.75, 2, 2.5, 3, 4, 5]) {
+        await zoomAndLayout("=", scale);
+        if (scale === maximum) break;
+      }
+      if (maximum === 2) {
+        // Leave the keyboard destination visible, partway through its wraps.
+        await wrapped.evaluate((el) => {
+          const row = el.querySelector('.row.active[data-row="200"]');
+          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 35;
+        });
+        await page.waitForFunction(() => {
+          const el = document.querySelector('.code[aria-label="range.ts"]');
+          const row = el.querySelector('.row.active[data-row="200"]')?.getBoundingClientRect();
+          const top = el.getBoundingClientRect().top;
+          return row && row.top < top - 30 && row.bottom > top;
+        });
+      }
+      await zoomAndLayout("0", 1);
+    }
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
+    await page.keyboard.press("Escape");
+    if (!compact) await zoomAndLayout("0", 1);
+  }
+  await page.keyboard.press("y");
+  await page.goto(code.review.items[4].url);
+  const pane = page.locator('.code[aria-label="scroll.ts"]');
+  await pane.locator(".row").first().waitFor();
+  await page.keyboard.press("Shift+e");
+  const include = page.getByLabel("Include", { exact: true });
+  await include.fill("t");
+  await zoom("+", 1.1);
+  await page.waitForFunction(() => matchMedia("(max-width: 57rem)").matches);
+  await page.keyboard.type("x");
+  assert.equal(await include.inputValue(), "tx", "the filter should keep its focus across zoom");
+  await include.fill("");
+  await zoom("0", 1);
+  await window.evaluate((w) => w.setContentSize(1280, 760));
+  await page.waitForFunction(() => innerWidth >= 1200);
+  await pane.focus();
+  if (!(await pane.evaluate((el) => el.classList.contains("split"))))
+    await page.keyboard.press("s");
+  await page.locator(".code.split .row").first().waitFor();
+  const [x, y] = await pane.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return [Math.ceil(box.left + el.clientWidth / 2) + 6, Math.floor(box.top + box.height / 2)];
+  });
+  await page.mouse.move(x, y);
+  await pane.locator('.active[data-active="head"]').waitFor();
+  await zoom("=", 1.1);
+  const expected = await page.evaluate(
+    async ([x, y, initial]) => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const at = document.elementFromPoint(
+        (x * initial) / devicePixelRatio,
+        (y * initial) / devicePixelRatio,
+      );
+      const cell = at.closest("[data-side]");
+      return { side: cell.dataset.side, line: cell.querySelector(".number").textContent };
+    },
+    [x, y, ratio],
+  );
+  assert.equal(expected.side, "base");
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`base line ${expected.line}\\b`),
+    "wrong comment target after zoom",
+  );
+  await page.keyboard.press("Escape");
+  // At 125% the sidebar covers the mouse. Returning to 150% may
+  // send neither pointerenter nor pointermove. The comment must follow the cell.
+  await zoom("=", 1.25);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+  await page.mouse.move(200, 280);
+  const underMouse = () =>
+    page.evaluate(() => {
+      const cell = document.elementFromPoint(200, 280)?.closest("[data-side]");
+      return cell && [cell.dataset.side, cell.querySelector(".number").textContent];
+    });
+  const target = await underMouse();
+  assert.equal(target?.[0], "base");
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".row.active"));
+  const acrossSidebar = async () => {
+    const active = () =>
+      pane.locator(".row.active").evaluate((row) => [row.dataset.active, row.dataset.row]);
+    const last = await active();
+    // A modifier may reach the reader at the new scale before Chromium
+    // dispatches the sidebar's media query change. Force that event order.
+    await page.evaluate(() => {
+      window.addEventListener(
+        "resize",
+        () => {
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, bubbles: true }),
+          );
+        },
+        { once: true },
+      );
+    });
+    await zoom("-", 1.25);
+    await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+    assert.deepEqual(
+      await active(),
+      last,
+      "keep the last code target while the mouse is over Files",
+    );
+    await zoom("=", 1.5);
+    await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+    assert.deepEqual(await underMouse(), target);
+  };
+  await acrossSidebar();
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".row.active"));
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`base line ${target[1]}\\b`),
+  );
+  await page.keyboard.press("Escape");
+  // A mouse that moved from the head onto the sidebar did not leave
+  // the viewer at the position where zoom will uncover the base.
+  await zoom("-", 1.25);
+  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.mouse.move(720, 216);
+  await pane.locator('.active[data-active="head"]').waitFor();
+  await page.mouse.move(240, 336);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+  assert.deepEqual(await underMouse(), target);
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp("base line " + target[1] + "\\b"),
+    "stale head target when zoom reveals the base under a stationary mouse",
+  );
+  await page.keyboard.press("Escape");
+  await pane.focus();
+  await page.keyboard.press("Home");
+  await acrossSidebar();
+  assert.equal(await pane.locator(".row.active").getAttribute("data-row"), "0");
+  // On first open no mouse movement over source has cleared the opening row.
+  // Coming from the sidebar must still identify the newly uncovered cell.
+  await zoom("-", 1.25);
+  await page.goto(code.review.items[0].url);
+  await page.locator('.code[aria-label="main.ts"] .row').first().waitFor();
+  await page.goto(code.review.items[4].url);
+  await pane.locator(".row").first().waitFor();
+  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.mouse.move(140, 300);
+  await page.mouse.move(240, 336);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest("[data-side]"));
+  const firstCell = await underMouse();
+  assert.ok(firstCell && Number(firstCell[1]) > 1);
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`${firstCell[0]} line ${firstCell[1]}\\b`),
+    "first zoom over code retained the default opening row",
+  );
+  await page.keyboard.press("Escape");
+  await zoom("0", 1);
+  phase("zoom after changing layout or file");
+  const zoomRoot = join(root, "zoom");
+  mkdirSync(zoomRoot);
+  const sample = fixture(zoomRoot, env, rvw);
+  await window.evaluate((w) => w.setContentSize(1280, 840));
+  await zoom("=", 1.1);
+  await zoom("=", 1.25);
+  await zoomComments(page, sample, zoom);
+  await zoom("0", 1);
+  await page.goto(code.review.items[4].url);
+  await pane.locator(".row").first().waitFor();
+  sample.agent("withdraw", { review_id: sample.review.review_id });
+  await window.evaluate((w, size) => w.setContentSize(...size), oldSize);
+  phase("desktop actions");
   phase("desktop opening context");
   const submission = fixture(root, env, rvw);
   cli("open");

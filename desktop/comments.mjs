@@ -323,3 +323,162 @@ export async function browserComments(page, { agent, review, path, common, remov
   }
   assert.deepEqual(errors, []);
 }
+
+// Each case replaces the renderer before zoom uncovers a stationary mouse.
+// Compare the author's stored anchor with the painted cell, not the active row.
+export async function zoomComments(page, { agent, review, path }, zoom) {
+  const press = (key) => page.keyboard.press(key);
+  const labels = page.locator('.code[aria-label^="labels"]');
+  const open = async () => {
+    // A reload of the same URL would restore the previous history entry.
+    await page.goto(review.items[1].url);
+    await page.locator('.code[aria-label="selection-changes.txt"] .row').first().waitFor();
+    await page.goto(review.items[0].url);
+    await labels.locator(".row").first().waitFor();
+    await page.mouse.move(140, 300);
+  };
+  async function uncover(x, y, side, file, body) {
+    await zoom("=", 1.5);
+    const point = [x / 1.2, y / 1.2];
+    await page.waitForFunction(
+      ([x, y]) => document.elementFromPoint(x, y)?.closest(".cell"),
+      point,
+    );
+    return postUnderPointer(point, side, file, body);
+  }
+  async function postUnderPointer(point, side, file, body) {
+    const { line, quote } = await page.evaluate(
+      ([x, y, side]) => {
+        const cell = document.elementFromPoint(x, y).closest(".cell");
+        if (cell.dataset.side !== side) throw Error("Unexpected side under mouse");
+        return {
+          line: Number([...cell.querySelectorAll(".number")].at(-1).textContent),
+          quote: cell.querySelector(".source").textContent,
+        };
+      },
+      [...point, side],
+    );
+    assert.ok(line > 1);
+    await press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(body);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+    const { threads } = agent("status", { review_id: review.review_id });
+    const { original } = threads.find((t) => t.comments[0].body === body);
+    assert.deepEqual(original.data, { path: file, side, lines: [line, line], columns: null }, body);
+    assert.equal(original.quote, quote);
+    return line;
+  }
+  for (const split of [true, false]) {
+    await open();
+    await press("s");
+    await page.locator(".code.split .row").first().waitFor();
+    if (!split) {
+      await press("s");
+      await page.locator(".code:not(.split) .row").first().waitFor();
+    }
+    await page.mouse.move(240, 336);
+    await uncover(240, 336, split ? "base" : "head", path, split ? "Split" : "Unified");
+    await zoom("-", 1.25);
+  }
+  await open();
+  // A deliberate jump must survive the same layout change.
+  await press("Home");
+  await press("ArrowDown");
+  await press("s");
+  await labels.locator(".active[data-row='1']").waitFor();
+  await page.mouse.move(240, 336);
+  await zoom("=", 1.5);
+  await press("c");
+  await page.locator(".blurb textarea").waitFor();
+  assert.match(await page.locator(".blurbTitle b").textContent(), /head line 2\b/);
+  await press("Escape");
+  await zoom("-", 1.25);
+  await open();
+  // This hover is only a fallback until Back makes it a destination.
+  await labels.locator("#row-15 .source").hover();
+  const file = "selection-offset.txt";
+  const item = page.locator(".itemLink").filter({ hasText: file });
+  const box = await item.boundingBox();
+  const x = Math.floor(box.x + box.width / 2);
+  const y = Math.floor(box.y + box.height / 2);
+  await page.mouse.click(x, y);
+  await page.locator(`.code[aria-label="${file}"] .row`).first().waitFor();
+  const line = await uncover(x, y, "head", file, "Sidebar");
+  const captureCopy = () =>
+    page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          async write([item]) {
+            window.copied = await (await item.getType("text/plain")).text();
+          },
+        },
+      });
+    });
+  await captureCopy();
+  await press("Shift+ArrowDown");
+  await zoom("-", 1.25);
+  await zoom("=", 1.5);
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  await page.waitForFunction(() => window.copied);
+  assert.equal(await page.evaluate(() => window.copied), `stable ${line}\nstable ${line + 1}\n`);
+
+  await zoom("-", 1.25);
+  await page.goBack();
+  await labels.locator("#row-15.active").waitFor();
+  await zoom("=", 1.5);
+  await press("c");
+  await page.locator(".blurb textarea").waitFor();
+  assert.match(await page.locator(".blurbTitle b").textContent(), /head line 15\b/);
+  await press("Escape");
+  // At 125% this destination fits above the bottom edge. At 150% it
+  // would drop out of view and expose a different line under the mouse.
+  await zoom("-", 1.25);
+  await open();
+  await page.mouse.move(240, 336);
+  await press("Control+g");
+  await page.getByLabel("Line number", { exact: true }).fill("23");
+  await press("Enter");
+  const destination = labels.locator(".active").filter({ hasText: "label 19" });
+  await destination.waitFor();
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".cell"));
+  await zoom("-", 1.25);
+  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await press("c");
+  const editor = page.locator(".blurb textarea");
+  await editor.fill("Keyboard destination after zoom");
+  await editor.press("Control+Enter");
+  await editor.waitFor({ state: "detached" });
+  const { threads } = agent("status", { review_id: review.review_id });
+  const saved = threads.find((t) => t.comments[0].body === "Keyboard destination after zoom");
+  assert.deepEqual(saved.original.data, { path, side: "head", lines: [23, 23], columns: null });
+  assert.equal(saved.original.quote, "label 19");
+  await captureCopy();
+  await press("Shift+ArrowDown");
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  await page.waitForFunction(() => window.copied);
+  assert.equal(await page.evaluate(() => window.copied), "label 19\nlabel 20\n");
+  // Once a wheel scroll takes the pinned row out of view, commands
+  // should follow the stationary pointer as they did before zooming.
+  await zoom("0", 1);
+  await open();
+  await captureCopy();
+  await page.mouse.move(690, 420);
+  await press("Home");
+  await press("ArrowDown");
+  await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
+  await zoom("=", 1.1);
+  await zoom("-", 1);
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
+  const hovered = await postUnderPointer([690, 420], "head", path, "Scrolled after zoom");
+  await press("Shift+ArrowDown");
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  await page.waitForFunction(() => window.copied);
+  assert.equal(
+    await page.evaluate(() => window.copied),
+    `label ${hovered - 4}\nlabel ${hovered - 3}\n`,
+  );
+}
