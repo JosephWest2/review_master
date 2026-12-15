@@ -325,13 +325,15 @@ impl Index {
         let class = f.class_lookup(n, name);
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
-        // The scope index can omit initializer declarations entirely.
-        // Apply the same checks as for a visible value we skip below.
-        let mut skipped_java_binding = n.role == Role::Call
+        // The scope index can omit a narrowed declaration entirely.
+        // Check the remaining target even if we never see its namesake.
+        let narrowed = n.kind == OccurrenceKind::Reference
             && f.symbols
                 .java
                 .as_ref()
-                .is_some_and(|java| java.has_initializer_name(n));
+                .is_some_and(|java| java.has_narrowed_name(n));
+        let mut check_java_binding =
+            narrowed && matches!(n.role, Role::Call | Role::Read | Role::Qualifier);
         let mut depth = usize::MAX;
         for d in f.scoped(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
@@ -362,8 +364,7 @@ impl Index {
                 continue;
             }
             if !self.accepts_binding(g, n, d) {
-                skipped_java_binding |=
-                    g == Java && n.role == Role::Call && accepts(n.role, d.kind);
+                check_java_binding |= g == Java && n.role == Role::Call && accepts(n.role, d.kind);
                 continue;
             }
             if !d.local
@@ -466,6 +467,14 @@ impl Index {
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
             }
         }
+        // A newly exposed type import may still be hidden by an
+        // inherited member. A qualifier may also denote a value.
+        if narrowed
+            && (n.role == Role::Qualifier && scoped.is_empty()
+                || n.role == Role::Type && self.java_type_may_be_hidden(f, n))
+        {
+            return None;
+        }
         // A single-type import binds the simple name even if its target is
         // missing. Neither a sibling nor a wildcard can fill in for it.
         if matches!(g, Java | Php)
@@ -504,7 +513,7 @@ impl Index {
                 // Java has no package functions. A method outside an
                 // explicit class belongs to that file's implicit class.
                 if g == Java && n.role == Role::Call && !self.incomplete {
-                    skipped_java_binding = true;
+                    check_java_binding = true;
                     continue;
                 }
 
@@ -514,18 +523,19 @@ impl Index {
                 }
             }
         }
-        // Check a newly exposed singleton only after accounting for
-        // siblings. With no lexical method, keep the ranked alternatives
-        // instead of promoting a static import past a possible inherited call.
-        if skipped_java_binding && scoped.is_empty() {
-            return None;
-        }
-        if skipped_java_binding
-            && let [(_, d)] = scoped.as_slice()
-            && (d.local || !self.incomplete)
-            && f.check_java_bare_call(n, d).is_none()
-        {
-            return None;
+        // Check after collecting package siblings. Neither an import nor
+        // an enclosing declaration settles a possible inherited member.
+        if check_java_binding {
+            if scoped.is_empty() {
+                return None;
+            }
+            if let [(file, d)] = scoped.as_slice()
+                && (d.local || !self.incomplete)
+                && (!std::ptr::eq(*file, f) || f.check_java_binding(n, d).is_none())
+            {
+                // Local anonymous members have no global index entry.
+                return (!known).then(|| answer(scoped, Badge::BestMatches));
+            }
         }
         if !scoped.is_empty() && (local || known) {
             let badge = if conditional || !local && self.incomplete {
@@ -556,19 +566,21 @@ impl Index {
     ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
-        // Local method replacements aren't in the snapshot name index.
-        // Offer them alongside the module's exports only in their scope.
-        let mut replacements = (family(g) == Grammar::Typescript && n.receiver.is_some())
-            .then(|| f.named(name))
-            .into_iter()
-            .flatten()
-            .filter(|d| {
-                d.local
-                    && d.js_member
-                    && d.scope.contains(&n.byte)
-                    && f.symbols.names[d.pos as usize].receiver == n.receiver
-            })
-            .peekable();
+        // Neither local Java methods nor JS member replacements appear
+        // in the snapshot index. Keep visible ones in the ranked list.
+        let bare_java = g == Grammar::Java && n.role == Role::Call && n.receiver.is_none();
+        let mut replacements = (bare_java
+            || family(g) == Grammar::Typescript && n.receiver.is_some())
+        .then(|| f.named(name))
+        .into_iter()
+        .flatten()
+        .filter(|d| {
+            d.local
+                && d.scope.contains(&n.byte)
+                && (bare_java && d.kind == Kind::Function
+                    || d.js_member && f.symbols.names[d.pos as usize].receiver == n.receiver)
+        })
+        .peekable();
         if !known && replacements.peek().is_none() {
             return if !self.incomplete
                 && let Some(key) = builtin(f, n)

@@ -2171,3 +2171,239 @@ fn initializer_locals_cannot_hide_implicit_zero_argument_methods() {
         list(&idx, source, site);
     }
 }
+
+fn ranked_lines(idx: &Index, source: &str, site: &str, lines: &[u32]) {
+    let [link, lookup] = answers(idx, source, site);
+    assert!(matches!(link, Answer::NameOnly), "{site}: {link:?}");
+    let Answer::Matches {
+        badge: Badge::BestMatches,
+        targets,
+        truncated: false,
+    } = lookup
+    else {
+        panic!("{site}: {lookup:?}");
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+        lines,
+        "{site}"
+    );
+}
+
+#[test]
+fn narrowing_an_initializer_does_not_turn_a_read_into_a_method_or_type() {
+    for other in [
+        "{ int read = 0; }",
+        "static { class read {} }",
+        "{ Object x = new Object() { int read; }; }",
+        "static { Object x = new Object() { int read() { return 1; } }; }",
+    ] {
+        for member in ["int read() { return 2; }", "class read {}"] {
+            let source = format!(
+                "class Base {{ String read; }}
+                class Use extends Base {{
+                    {member}
+                    String before() {{ return read /* first */; }}
+                    {other}
+                    String after() {{ return read /* later */; }}
+                }}"
+            );
+            let idx = index(&source, &[]);
+            for site in ["read /* first", "read /* later"] {
+                ranked_lines(&idx, &source, site, &[1, 3]);
+            }
+        }
+    }
+    for source in [
+        "record Use(String read) {
+            int read(int i) { return i; }
+            static { int read = 0; }
+            String get() { return read; }
+        }",
+        "class Outer { String read;
+            class Use { int read() { return 1; }
+                { int read = 0; }
+                String get() { return read; }
+            }
+        }",
+    ] {
+        let lines: &[u32] = if source.starts_with("record") {
+            &[2]
+        } else {
+            &[1, 2]
+        };
+        ranked_lines(&index(source, &[]), source, "read; }", lines);
+    }
+}
+
+#[test]
+fn anonymous_objects_in_each_initializer_keep_their_own_value_bindings() {
+    for (open, close) in [
+        ("{", "}"),
+        ("static {", "}"),
+        ("void run() {", "}"),
+        ("Use() {", "}"),
+        ("", ""),
+    ] {
+        let source = format!(
+            "class Base {{ String read; }}
+            class Use {{
+                static int read;
+                {open}
+                Object a = new Base() {{
+                    {{ int read = 1; }}
+                    String get() {{ return read /* inherited */; }}
+                }};
+                Object b = new Object() {{
+                    int get() {{ return read /* own */; }}
+                    int read;
+                }};
+                {close}
+            }}"
+        );
+        let idx = index(&source, &[]);
+        list(&idx, &source, "read /* inherited");
+        for answer in answers(&idx, &source, "read /* own") {
+            assert!(
+                matches!(&answer, Answer::Jump { target, .. } if target.span.line == 11),
+                "{answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_read_in_an_anonymous_body_cannot_assume_the_initializing_variable() {
+    for statement in [
+        "Base read = new Base() { BODY };",
+        "try (Base read = new Base() { BODY }) {}",
+    ] {
+        let source = format!(
+            "class Base implements AutoCloseable {{ String read; public void close() {{}} }}
+            class Use {{ void run() {{
+                {}
+            }} }}",
+            statement.replace("BODY", "String get() { return read; }")
+        );
+        ranked_lines(&index(&source, &[]), &source, "read; }", &[1]);
+    }
+}
+
+#[test]
+fn anonymous_members_inside_methods_do_not_escape_or_expose_an_overload() {
+    for arg in ["", "int i"] {
+        let source = format!(
+            "class Use {{
+            String read() {{ return null; }}
+            String run() {{
+                Object a = new Object() {{ class read {{}} int read({arg}) {{ return 1; }} }};
+                return read();
+            }}
+        }}"
+        );
+        jump(&index(&source, &[]), &source, "read();", CALLER, 2);
+    }
+    let source = "class Base { String read(String s) { return s; } }
+        class Use extends Base {
+            int read(Object o) { return 1; }
+            String run() {
+                Object a = new Object() { class read {} };
+                Object b = new Base() { class read {}
+                    int read(Object o) { return 2; }
+                    String get() { return read(\"inner\"); }
+                };
+                return read(\"outer\");
+            }
+        }";
+    let idx = index(source, &[]);
+    ranked_lines(&idx, source, "read(\"inner\")", &[1, 3, 7, 5, 6]);
+    ranked_lines(&idx, source, "read(\"outer\")", &[1, 3, 5, 6]);
+}
+
+#[test]
+fn switch_groups_cannot_expose_an_inherited_overload_as_a_direct_call() {
+    let source = "class Base { String read(String s) { return s; } }
+        class Use extends Base {
+            int read(Object o) { return 1; }
+            String run(int i) {
+                switch (i) {
+                    case 0: class read {} break;
+                    case 1: class read {} break;
+                    default: return read(\"ok\");
+                }
+                return null;
+            }
+        }";
+    ranked_lines(&index(source, &[]), source, "read(\"ok\")", &[1, 3]);
+}
+
+#[test]
+fn anonymous_types_cannot_expose_a_hidden_type_or_value_qualifier() {
+    let source = "class Base { class Item {} String read; }
+        class Item {}
+        class Use extends Base {
+            class read {}
+            void run() {
+                Object a = new Object() { class Item {} int read; };
+                Object b = new Object() { class Item {} int read; };
+                Item value = null;
+                int n = read /* qualifier */.length();
+            }
+        }";
+    let idx = index(source, &[]);
+    ranked_lines(&idx, source, "Item value", &[1, 2, 6, 7]);
+    ranked_lines(&idx, source, "read /* qualifier", &[1, 4]);
+}
+
+#[test]
+fn an_uncertain_local_method_remains_a_candidate_without_a_global_namesake() {
+    let source = "class Use { void run() {
+        Object a = new Missing() {
+            int read(Object o) { return 1; }
+            int get() { return read(\"x\"); }
+        };
+    } }";
+    let idx = index(source, &[]);
+    for answer in answers(&idx, source, "read(\"x\")") {
+        assert!(
+            matches!(&answer, Answer::Matches { badge: Badge::BestMatches, targets, .. }
+            if targets.len() == 1 && targets[0].span.line == 3),
+            "{answer:?}"
+        );
+    }
+}
+
+#[test]
+fn an_initializer_in_a_local_object_cannot_expose_enclosing_members() {
+    let source = "class Base { String read; String load() { return read; } }
+        class Use {
+            int read;
+            int load() { return 1; }
+            void run() {
+                Object a = new Base() {
+                    { int read = 1, load = 2; }
+                    String get() { return read + load(); }
+                };
+            }
+        }";
+    let idx = index(source, &[]);
+    ranked_lines(&idx, source, "read +", &[1, 3]);
+    ranked_lines(&idx, source, "load();", &[1, 4]);
+}
+
+#[test]
+fn an_unrelated_parse_error_does_not_hide_a_same_body_local_value() {
+    let source = "class Use {
+        { int read = 0; }
+        int get(int read) { return read; }
+        void broken() { int n = ; }
+    }";
+    let idx = index(source, &[]);
+    for answer in answers(&idx, source, "read; }") {
+        assert!(
+            matches!(&answer, Answer::Jump { target, .. }
+            if target.kind == Some(Kind::Parameter) && target.span.line == 3),
+            "{answer:?}"
+        );
+    }
+}

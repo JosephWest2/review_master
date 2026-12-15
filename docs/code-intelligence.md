@@ -562,9 +562,18 @@ when control falls through. A variable used under a later label keeps the
 type it had at its declaration. A case pattern binds in its guard and its
 own arm. A Java lambda parameter belongs to that lambda,
 with or without parentheses. A local declared in a Java instance or static
-initializer belongs to that block. If the initializer creates an anonymous
-object, its fields and methods belong to the anonymous body. A method
-there can read a field declared later in the same body.
+initializer belongs to that block. An anonymous object’s fields, methods
+and member types belong to its own body, whether it appears in a method,
+a constructor, a field declaration or an initializer block. A method there
+can read a field declared later in the same body.
+
+When one declaration remains after applying those scopes, a value read
+such as `return count;` needs a value declared in the same class body.
+A method named `count` or a type named `count` cannot supply that value.
+An anonymous class can inherit a field that hides an enclosing variable,
+even the variable being initialized. The viewer keeps candidates when it
+can’t establish which body owns the value or when an inherited member
+type could hide the remaining type.
 
 For Java `instanceof`, navigation follows the match through parentheses, `!`,
 short-circuit conditions and the matching branch. For example, in
@@ -594,8 +603,8 @@ the call looks for a method even though the local is already in scope.
 When setting aside a value or a type leaves one method, the viewer
 checks that it belongs to the calling class and accepts that many
 arguments. This check also applies when the other declaration belongs
-to an initializer outside the call’s scope or is a type in another file
-of the same package.
+to another initializer, an anonymous object, a different switch group
+or another file in the same package.
 If an inherited overload could win, the viewer keeps candidates.
 This includes calls in an enum constant’s own class body, which
 inherits methods from the enum. A record component such as `label`

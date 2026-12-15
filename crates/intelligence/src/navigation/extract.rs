@@ -369,10 +369,25 @@ impl Grammar {
             }
             let field = cursor.field_name().unwrap_or("");
             if let Some(java) = &mut out.java
-                && matches!(kind, "class_body" | "interface_body" | "enum_body")
+                && matches!(
+                    kind,
+                    "class_body" | "interface_body" | "enum_body" | "annotation_type_body"
+                )
                 && let Some(Edge { node: parent, .. }) = stack.last()
             {
                 java.record_bases(node, *parent, source, |s| intern(&mut pool, s));
+                // An initializing variable is already visible here, but an
+                // inherited field can take precedence inside the object.
+                if parent.kind() == "object_creation_expression" {
+                    for edge in stack.iter().rev() {
+                        if matches!(edge.node.kind(), "variable_declarator" | "resource")
+                            && let Some(name) = field_text(edge.node, "name", source)
+                        {
+                            java.narrowed_names
+                                .push((intern(&mut pool, name), range(node)));
+                        }
+                    }
+                }
             }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;

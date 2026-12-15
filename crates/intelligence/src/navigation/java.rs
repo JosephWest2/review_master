@@ -256,9 +256,9 @@ pub(super) struct Facts {
     calls: Vec<Call>,
     // Type parameters and implicit inherited types can hide imports.
     type_shadows: Vec<(Name, Range<u32>)>,
-    // A local in an initializer can leave a bare call elsewhere in
-    // the enclosing type with just one apparent method.
-    pub(super) initializer_names: Vec<(Name, Range<u32>)>,
+    // Initializer locals and anonymous members can leave a single
+    // apparent match outside their actual scope.
+    pub(super) narrowed_names: Vec<(Name, Range<u32>)>,
     disjoint: Vec<(u32, u32)>,
     bases: Vec<Bases>,
     // Sorted by alias. The file limit is 1024 imports.
@@ -526,7 +526,7 @@ impl Facts {
             + self.bindings.capacity() * size_of::<Binding>()
             + self.calls.capacity() * size_of::<Call>()
             + self.type_shadows.capacity() * size_of::<(Name, Range<u32>)>()
-            + self.initializer_names.capacity() * size_of::<(Name, Range<u32>)>()
+            + self.narrowed_names.capacity() * size_of::<(Name, Range<u32>)>()
             + self.disjoint.capacity() * size_of::<(u32, u32)>()
             + self.imports.capacity() * size_of::<(u16, bool)>()
     }
@@ -552,12 +552,20 @@ impl Facts {
             .take_while(move |(i, _)| i.alias == name)
     }
 
-    fn base_at(&self, byte: u32) -> Option<usize> {
+    fn body_at(&self, byte: u32) -> Option<usize> {
         let mut i = self
             .bases
             .partition_point(|base| base.scope.start <= byte)
             .checked_sub(1)?;
         while byte >= self.bases[i].scope.end {
+            i = self.bases[i].outer?;
+        }
+        Some(i)
+    }
+
+    fn base_at(&self, byte: u32) -> Option<usize> {
+        let mut i = self.body_at(byte)?;
+        while self.bases[i].names.is_empty() {
             i = self.bases[i].outer?;
         }
         Some(i)
@@ -609,13 +617,13 @@ impl Facts {
                 }
             }
         }
-        if !names.is_empty() {
-            self.bases.push(Bases {
-                outer: self.base_at(scope.start),
-                scope,
-                names: names.into_boxed_slice(),
-            });
-        }
+        // Even a body without explicit bases separates an outer value
+        // from a read that could refer to a member of the inner class.
+        self.bases.push(Bases {
+            outer: self.body_at(scope.start),
+            scope,
+            names: names.into_boxed_slice(),
+        });
     }
 
     pub(super) fn record<'s, 't>(
@@ -729,11 +737,11 @@ impl Facts {
         self.imports
             .sort_unstable_by_key(|&(i, _)| &imports[i as usize].alias);
         self.type_shadows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        self.initializer_names
+        self.narrowed_names
             .sort_unstable_by(|(a, x), (b, y)| (a, x.start).cmp(&(b, y.start)));
-        // Enclosing type ranges are nested or disjoint. Keep the outermost
+        // Enclosing regions are nested or disjoint. Keep the outermost
         // for each name so a lookup needs only one predecessor.
-        self.initializer_names
+        self.narrowed_names
             .dedup_by(|(b, y), (a, x)| a == b && x.contains(&y.start));
         // A name repeated in thousands of methods can also be a field.
         // Keep up to two runs of disjoint scopes, searched independently.
@@ -751,11 +759,11 @@ impl Facts {
         self.disjoint.sort_unstable();
     }
 
-    pub(super) fn has_initializer_name(&self, site: &Occurrence) -> bool {
+    pub(super) fn has_narrowed_name(&self, site: &Occurrence) -> bool {
         let end = self
-            .initializer_names
+            .narrowed_names
             .partition_point(|(name, scope)| (name, scope.start) <= (&site.name, site.byte));
-        self.initializer_names[..end]
+        self.narrowed_names[..end]
             .last()
             .is_some_and(|(name, scope)| name == &site.name && scope.contains(&site.byte))
     }
@@ -782,7 +790,7 @@ impl Facts {
     fn derived(&self, body: u32) -> bool {
         self.bases
             .binary_search_by_key(&body, |b| b.scope.start)
-            .is_ok()
+            .is_ok_and(|i| !self.bases[i].names.is_empty())
     }
 
     fn call(&self, byte: u32) -> Option<&Call> {
@@ -822,16 +830,30 @@ impl File {
         })
     }
 
-    // Ignoring a same-named value or type can expose a method in this
-    // class even when the call selects an inherited overload.
-    pub(super) fn check_java_bare_call(&self, site: &Occurrence, d: &Definition) -> Option<()> {
+    // A single name left after scope or namespace filtering is evidence
+    // only in the body that declares it. An inner class may inherit a
+    // field or a more specific overload from a different owner.
+    pub(super) fn check_java_binding(&self, site: &Occurrence, d: &Definition) -> Option<()> {
         let facts = self.symbols.java.as_ref()?;
-        let call = facts.call(site.byte)?;
-        let method = facts.method(self.symbols.names[d.pos as usize].byte)?;
-        (!self.symbols.uncertain_bindings
-            && facts.uncertain_source.is_none()
-            && method.body == call.body
-            && method.accepts(&site.name, call.arity, facts.derived(call.body)))
+        // A parse error elsewhere can hide an overload. A visible local
+        // value in this body still binds independently of other methods.
+        if facts.uncertain_source.is_some()
+            || self.symbols.uncertain_bindings && (site.role == Role::Call || !d.local)
+        {
+            return None;
+        }
+        let byte = self.symbols.names[d.pos as usize].byte;
+        if site.role == Role::Call {
+            let call = facts.call(site.byte)?;
+            let method = facts.method(byte)?;
+            return (method.body == call.body
+                && method.accepts(&site.name, call.arity, facts.derived(call.body)))
+            .then_some(());
+        }
+        (matches!(
+            d.kind,
+            Kind::Variable | Kind::Parameter | Kind::Field | Kind::Constant
+        ) && facts.body_at(site.byte)? == facts.body_at(byte)?)
         .then_some(())
     }
 
@@ -1003,6 +1025,13 @@ impl Index {
             path = package;
         }
         false
+    }
+
+    pub(super) fn java_type_may_be_hidden(&self, from: &File, site: &Occurrence) -> bool {
+        from.symbols
+            .java
+            .as_ref()
+            .is_some_and(|facts| self.java_type_shadowed(facts, site.byte, &site.name))
     }
 
     fn java_type_shadowed(&self, facts: &Facts, byte: u32, first: &str) -> bool {
