@@ -9,14 +9,16 @@ import { _electron, chromium } from "playwright-core";
 import {
   checkedRanges,
   desktopOverlap,
+  initialFeedback,
   openingShow,
   publishedDiscussions,
   viewerActions,
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
-import { exerciseClient } from "./client.mjs";
-import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { exerciseClient, reviewSettings } from "./client.mjs";
+import { browserComments, desktopComment, fixture, zoomComments } from "./comments.mjs";
+import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
@@ -25,40 +27,100 @@ import {
   followExploration,
   followNames,
   lateAnswers,
+  point,
   startupDocumentation,
+  visibleDestinations,
 } from "./navigation.mjs";
+import { fileNotes, noteReview } from "./notes.mjs";
 import { browserSelections } from "./selections.mjs";
 
-// The combined workflows share this watchdog. Each action keeps its own deadline.
-test("installed Review Master", { timeout: 300000 }, async (t) => {
+// Keep one installation and paired session. Only a workflow boundary resets
+// the watchdog. Playwright operations still have their own shorter deadlines.
+const phaseLimit = 90_000;
+
+async function runPhases(report, run) {
+  const expired = Promise.withResolvers();
+  let current, since, timer;
+  let timeout;
+  const record = (status) => {
+    report(`${current} ${status} ${Math.round(performance.now() - since)} ms`);
+  };
+  function phase(name) {
+    // Closing the browser during teardown can unblock an outstanding await.
+    if (timeout) throw timeout;
+    if (current) record("completed");
+    current = name;
+    since = performance.now();
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timeout = Error(`${name} timed out`);
+      expired.reject(timeout);
+    }, phaseLimit);
+  }
+  phase("installation");
+  try {
+    await Promise.race([run(phase), expired.promise]);
+    record("completed");
+  } catch (error) {
+    record("failed");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test("a stalled phase fails even after several long successful workflows", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reports = [];
+  const result = runPhases(
+    (message) => reports.push(message),
+    async (phase) => {
+      for (const name of ["review", "exploration", "client", "stalled"]) {
+        t.mock.timers.tick(phaseLimit - 1);
+        phase(name);
+      }
+      await new Promise(() => {});
+    },
+  );
+  t.mock.timers.tick(phaseLimit);
+  await assert.rejects(result, /stalled timed out/);
+  assert.equal(reports.length, 5);
+  assert.match(reports.at(-1), /^stalled failed \d+ ms$/);
+});
+
+test("installed Review Master", async (t) => {
+  await runPhases(
+    (message) => t.diagnostic(message),
+    (phase) => installed(t, phase),
+  );
+});
+
+async function installed(t, phase) {
   const { root, prefix, env, runtime, executablePath, resources, rvw } = installation();
   const plain = join(root, "plain");
   mkdirSync(plain);
   writeFileSync(join(plain, "example.txt"), "Plain directory");
   const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: plain });
   let app, browser;
-  let current = "installation";
-  let since = performance.now();
-  const phase = (next) => {
-    const now = performance.now();
-    t.diagnostic(`${current} ${Math.round(now - since)} ms`);
-    current = next;
-    since = now;
-  };
   t.after(async () => {
-    phase("cleanup");
+    const started = performance.now();
     try {
       await Promise.all([browser?.close(), app?.close()]);
     } finally {
-      if (existsSync(rvw)) cli("stop");
-      rmSync(root, { recursive: true, force: true });
-      phase();
+      try {
+        if (existsSync(rvw)) cli("stop");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        t.diagnostic(`cleanup ${Math.round(performance.now() - started)} ms`);
+      }
     }
   });
 
   execFileSync(process.execPath, ["desktop/package.mjs", prefix]);
   assert.equal(readFileSync(rvw).equals(readFileSync("target/release/rvw")), true);
-  assert.match(readFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), "utf8"), /Electron 45.7.0/);
+  const notices = readFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), "utf8");
+  assert.match(notices, /Electron 45.7.0/);
+  assert.ok(notices.includes(readFileSync("scripts/licenses/symbols", "utf8").trim()));
   if (mac) {
     const plist = join(runtime, "Info.plist");
     const field = (name) =>
@@ -80,6 +142,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     );
   }
 
+  const actionTimeout = 5000;
   const launch = async (startup = false) => {
     app = await _electron.launch({
       executablePath,
@@ -91,7 +154,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     assert.ok(!app.process().spawnargs.includes("--no-sandbox"));
     assert.ok(!app.process().spawnargs.some((arg) => /rvwt_|rvwb_/.test(arg)));
     const page = await app.firstWindow({ timeout: 10000 });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(actionTimeout);
     if (!startup) await page.locator("#root > *").first().waitFor();
     assert.equal(app.windows().length, 1);
     return page;
@@ -135,6 +198,131 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
+  async function titleBar(selector, compact = false) {
+    const ready = ({ selector, compact }) => {
+      if (compact && Math.abs(innerWidth - 320) > 1) return false;
+      const el = document.querySelector(selector);
+      if (!el) return false;
+      const overlay = navigator.windowControlsOverlay;
+      const area = overlay?.getTitlebarAreaRect();
+      const rect = el.getBoundingClientRect();
+      const launcher = el.closest(".launcher");
+      const controls = [...el.querySelectorAll("input,button,select,a")].filter(
+        (node) => node.getClientRects().length,
+      );
+      return (
+        overlay?.visible &&
+        area.width > 0 &&
+        area.width < innerWidth &&
+        rect.top === 0 &&
+        (launcher
+          ? rect.left === 0 &&
+            rect.right >= launcher.clientWidth - 1 &&
+            controls.every((node) => {
+              const box = node.getBoundingClientRect();
+              return (
+                box.bottom <= innerHeight &&
+                box.left >= -1 &&
+                box.right <= innerWidth + 1 &&
+                (box.top >= area.bottom - 1 ||
+                  (box.left >= area.left - 1 && box.right <= area.right + 1))
+              );
+            })
+          : rect.left >= area.left - 1 && rect.right <= area.right + 1) &&
+        rect.bottom >= area.bottom - 1 &&
+        el.scrollWidth <= el.clientWidth + 1 &&
+        (launcher || getComputedStyle(el).getPropertyValue("app-region") !== "drag") &&
+        getComputedStyle(el, launcher ? null : "::before").getPropertyValue("app-region") ===
+          "drag" &&
+        controls.length > 0 &&
+        controls.every(
+          (node) => getComputedStyle(node).getPropertyValue("app-region") === "no-drag",
+        )
+      );
+    };
+    // Size, zoom and the native overlay can arrive in different frames.
+    // Share the two existing waits so all geometry must agree at once.
+    await page.waitForFunction(
+      ready,
+      { selector, compact },
+      {
+        timeout: compact ? 2 * actionTimeout : actionTimeout,
+      },
+    );
+  }
+  const history = () =>
+    app.evaluate(({ BrowserWindow }) => {
+      const nav = BrowserWindow.getAllWindows()[0].webContents.navigationHistory;
+      return nav.getAllEntries().map((entry) => new URL(entry.url).pathname);
+    });
+  assert.deepEqual(await history(), ["/"]);
+  assert.equal(await page.goBack(), null);
+  await page.locator(".launcher .queue h2").waitFor();
+  phase("whole-window zoom");
+  const ratio = await page.evaluate(() => devicePixelRatio);
+  // Send the keys through Electron. Page-level input bypasses before-input-event.
+  const zoom = async (keyCode, factor, modifiers = [mac ? "meta" : "control"]) => {
+    await app.evaluate(
+      ({ BrowserWindow }, { keyCode, modifiers }) => {
+        const contents = BrowserWindow.getAllWindows()[0].webContents;
+        for (const type of ["keyDown", "keyUp"]) {
+          contents.sendInputEvent({ type, keyCode, modifiers });
+        }
+      },
+      { keyCode, modifiers },
+    );
+    await page.waitForFunction(
+      (wanted) => Math.abs(devicePixelRatio - wanted) < 0.015,
+      ratio * factor,
+    );
+  };
+  await zoom("=", 1.1);
+  await zoom("+", 1.25);
+  await zoom("-", 1.1);
+  await zoom("0", 1);
+  await zoom("-", 0.9, ["control", "isKeyPad"]);
+  await zoom("+", 1, ["control", "isKeyPad"]);
+  await zoom("-", 0.9, ["control"]);
+  await zoom("0", 1, ["control"]);
+  await page.locator(".launcher .queue h2").waitFor();
+  await titleBar(".launcher header");
+  const launcher = await app.browserWindow(page);
+  await launcher.evaluate((w) => {
+    w.setSize(640, 520);
+    w.webContents.setZoomFactor(2);
+  });
+  const nativeGeometry = () =>
+    launcher.evaluate((w) => ({ size: w.getSize(), zoom: w.webContents.getZoomFactor() }));
+  try {
+    await titleBar(".launcher header", true);
+    const { size, zoom } = await nativeGeometry();
+    assert.deepEqual(size, [640, 520]);
+    assert.ok(Math.abs(zoom - 2) < 0.01);
+  } catch (error) {
+    // The main process may report the requested size and zoom before
+    // Chromium applies them. Capture each independently, even on a stall.
+    const state = { native: null, page: null };
+    await Promise.race([
+      Promise.allSettled([
+        nativeGeometry().then((value) => {
+          state.native = value;
+        }),
+        page
+          .evaluate(() => ({
+            size: [innerWidth, innerHeight],
+            scale: devicePixelRatio,
+            overlay: navigator.windowControlsOverlay?.getTitlebarAreaRect().toJSON(),
+          }))
+          .then((value) => {
+            state.page = value;
+          }),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 500).unref()),
+    ]);
+    t.diagnostic(`Compact launcher ${JSON.stringify(state)}`);
+    throw error;
+  }
+  await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
   await app.close();
   app = null;
 
@@ -169,8 +357,33 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     state.visibleMs = elapsed();
     // A fragment change can succeed on the old build. Require two documents.
     assert.equal(state.documents, 2);
+    // Starting the reader with no search must not draw the Find overview.
+    // Use the recorded milestones. A stalled renderer cannot answer another query.
+    assert.ok(state.stages?.overview !== undefined);
+    assert.ok(state.stages.inserted !== undefined);
+    assert.equal(state.stages.emptyFind, undefined);
+    // Removing the init script also needs a responsive renderer. Use the
+    // remainder of the source deadline and report the same milestones.
+    const remaining = actionTimeout - (elapsed() - state.cliMs);
+    await Promise.race([
+      startupTiming.dispose(),
+      new Promise((_, reject) =>
+        setTimeout(
+          reject,
+          Math.max(0, remaining),
+          new DOMException("Startup cleanup", "TimeoutError"),
+        ).unref(),
+      ),
+    ]);
   });
-  await startupTiming.dispose();
+  await titleBar(".top");
+  const opened = new URL(page.url()).pathname;
+  assert.deepEqual(await history(), ["/", opened]);
+  await page.goBack();
+  await page.locator(".launcher .queue h2").waitFor();
+  assert.equal(await page.goBack(), null);
+  await page.goForward();
+  await source("Plain directory");
   phase("directory setup");
   const other = join(root, "other");
   mkdirSync(other);
@@ -406,8 +619,267 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
   await followNames(page);
+  phase("desktop destinations");
+  await visibleDestinations(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
+  phase("zoom with a filter or a source target");
+  const oldSize = await window.evaluate((w) => w.getContentSize());
+  // Closing a list after zooming must leave the command on its source
+  // instead of the line behind the Close button.
+  await window.evaluate((w) => w.setContentSize(1280, 440));
+  await page.goto(code.review.items[0].url);
+  await point(page, "obj.find", "find");
+  await page.keyboard.press("g");
+  const closeLocations = page.getByRole("button", { name: "Close locations" });
+  await closeLocations.hover();
+  await zoom("=", 1.1);
+  await zoom("-", 1);
+  await page.keyboard.press("Escape");
+  await closeLocations.waitFor({ state: "hidden" });
+  await page.keyboard.press("c");
+  const draft = page.locator(".blurb");
+  await draft.locator("textarea").waitFor();
+  assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 6\b/);
+  await page.keyboard.press("Escape");
+
+  // A keyboard step opens a new file. It remains a destination, including
+  // when Forward restores the item before it has a saved scroll position.
+  await window.evaluate((w) => w.setContentSize(1280, 840));
+  await page.goto(code.review.items[2].url);
+  const range = page.locator('.code[aria-label="range.ts"] .row').first();
+  const late = page.locator('.code[aria-label="late.ts"] .row').first();
+  await range.waitFor();
+  await page.mouse.move(690, 420);
+  await page.keyboard.press("j");
+  await late.waitFor();
+  for (const restore of [false, true]) {
+    if (restore) {
+      await page.keyboard.press("Alt+ArrowLeft");
+      await range.waitFor();
+      await page.keyboard.press("Alt+ArrowRight");
+      await late.waitFor();
+    }
+    await zoom("=", 1.1);
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
+    await page.keyboard.press("Escape");
+    await zoom("0", 1);
+  }
+  // The line before the destination wraps several times. Rebuilding row
+  // heights on each zoom must keep the keyboard target above the mouse.
+  await page.goto(code.review.items[2].url);
+  await range.waitFor();
+  const wrapped = page.locator('.code[aria-label="range.ts"]');
+  if (!(await wrapped.evaluate((el) => el.classList.contains("wrap"))))
+    await page.keyboard.press("y");
+  await page.locator(".code.wrap").waitFor();
+  const zoomAndLayout = async (key, scale) => {
+    await zoom(key, scale);
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  };
+  for (const maximum of [1.25, 5, 2]) {
+    const compact = maximum > 1.25;
+    if (compact) {
+      // At extreme zoom the controls can take up the entire window.
+      await window.evaluate((w) => w.setContentSize(960, 720));
+      await page.waitForFunction(() => innerWidth <= 960);
+    }
+    await page.mouse.move(...(compact ? [660, 390] : [790, 450]));
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Control+g");
+    await page.getByLabel("Line number").fill("201");
+    await page.keyboard.press("Enter");
+    await wrapped.locator('.row.active[data-row="200"]').waitFor();
+    await zoomAndLayout("=", 1.1);
+    await zoomAndLayout("=", 1.25);
+    if (compact) {
+      for (const scale of [1.5, 1.75, 2, 2.5, 3, 4, 5]) {
+        await zoomAndLayout("=", scale);
+        if (scale === maximum) break;
+      }
+      if (maximum === 2) {
+        // Leave the keyboard destination visible, partway through its wraps.
+        await wrapped.evaluate((el) => {
+          const row = el.querySelector('.row.active[data-row="200"]');
+          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 35;
+        });
+        await page.waitForFunction(() => {
+          const el = document.querySelector('.code[aria-label="range.ts"]');
+          const row = el.querySelector('.row.active[data-row="200"]')?.getBoundingClientRect();
+          const top = el.getBoundingClientRect().top;
+          return row && row.top < top - 30 && row.bottom > top;
+        });
+      }
+      await zoomAndLayout("0", 1);
+    }
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
+    await page.keyboard.press("Escape");
+    if (!compact) await zoomAndLayout("0", 1);
+  }
+  await page.keyboard.press("y");
+  await page.goto(code.review.items[4].url);
+  const pane = page.locator('.code[aria-label="scroll.ts"]');
+  await pane.locator(".row").first().waitFor();
+  await page.keyboard.press("Shift+e");
+  const include = page.getByLabel("Include", { exact: true });
+  await include.fill("t");
+  await zoom("+", 1.1);
+  await page.waitForFunction(() => matchMedia("(max-width: 57rem)").matches);
+  await page.keyboard.type("x");
+  assert.equal(await include.inputValue(), "tx", "the filter should keep its focus across zoom");
+  await include.fill("");
+  await zoom("0", 1);
+  await window.evaluate((w) => w.setContentSize(1280, 760));
+  await page.waitForFunction(() => innerWidth >= 1200);
+  await pane.focus();
+  if (!(await pane.evaluate((el) => el.classList.contains("split"))))
+    await page.keyboard.press("s");
+  await page.locator(".code.split .row").first().waitFor();
+  const [x, y] = await pane.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return [Math.ceil(box.left + el.clientWidth / 2) + 6, Math.floor(box.top + box.height / 2)];
+  });
+  await page.mouse.move(x, y);
+  await pane.locator('.active[data-active="head"]').waitFor();
+  await zoom("=", 1.1);
+  const expected = await page.evaluate(
+    async ([x, y, initial]) => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const at = document.elementFromPoint(
+        (x * initial) / devicePixelRatio,
+        (y * initial) / devicePixelRatio,
+      );
+      const cell = at.closest("[data-side]");
+      return { side: cell.dataset.side, line: cell.querySelector(".number").textContent };
+    },
+    [x, y, ratio],
+  );
+  assert.equal(expected.side, "base");
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`base line ${expected.line}\\b`),
+    "wrong comment target after zoom",
+  );
+  await page.keyboard.press("Escape");
+  // At 125% the sidebar covers the mouse. Returning to 150% may
+  // send neither pointerenter nor pointermove. The comment must follow the cell.
+  await zoom("=", 1.25);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+  await page.mouse.move(200, 280);
+  const underMouse = () =>
+    page.evaluate(() => {
+      const cell = document.elementFromPoint(200, 280)?.closest("[data-side]");
+      return cell && [cell.dataset.side, cell.querySelector(".number").textContent];
+    });
+  const target = await underMouse();
+  assert.equal(target?.[0], "base");
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".row.active"));
+  const acrossSidebar = async () => {
+    const active = () =>
+      pane.locator(".row.active").evaluate((row) => [row.dataset.active, row.dataset.row]);
+    const last = await active();
+    // A modifier may reach the reader at the new scale before Chromium
+    // dispatches the sidebar's media query change. Force that event order.
+    await page.evaluate(() => {
+      window.addEventListener(
+        "resize",
+        () => {
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, bubbles: true }),
+          );
+        },
+        { once: true },
+      );
+    });
+    await zoom("-", 1.25);
+    await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+    assert.deepEqual(
+      await active(),
+      last,
+      "keep the last code target while the mouse is over Files",
+    );
+    await zoom("=", 1.5);
+    await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+    assert.deepEqual(await underMouse(), target);
+  };
+  await acrossSidebar();
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".row.active"));
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`base line ${target[1]}\\b`),
+  );
+  await page.keyboard.press("Escape");
+  // A mouse that moved from the head onto the sidebar did not leave
+  // the viewer at the position where zoom will uncover the base.
+  await zoom("-", 1.25);
+  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.mouse.move(720, 216);
+  await pane.locator('.active[data-active="head"]').waitFor();
+  await page.mouse.move(240, 336);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+  assert.deepEqual(await underMouse(), target);
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp("base line " + target[1] + "\\b"),
+    "stale head target when zoom reveals the base under a stationary mouse",
+  );
+  await page.keyboard.press("Escape");
+  await pane.focus();
+  await page.keyboard.press("Home");
+  await acrossSidebar();
+  assert.equal(await pane.locator(".row.active").getAttribute("data-row"), "0");
+  // On first open no mouse movement over source has cleared the opening row.
+  // Coming from the sidebar must still identify the newly uncovered cell.
+  await zoom("-", 1.25);
+  await page.goto(code.review.items[0].url);
+  await page.locator('.code[aria-label="main.ts"] .row').first().waitFor();
+  await page.goto(code.review.items[4].url);
+  await pane.locator(".row").first().waitFor();
+  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.mouse.move(140, 300);
+  await page.mouse.move(240, 336);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest("[data-side]"));
+  const firstCell = await underMouse();
+  assert.ok(firstCell && Number(firstCell[1]) > 1);
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`${firstCell[0]} line ${firstCell[1]}\\b`),
+    "first zoom over code retained the default opening row",
+  );
+  await page.keyboard.press("Escape");
+  await zoom("0", 1);
+  phase("zoom after changing layout or file");
+  const zoomRoot = join(root, "zoom");
+  mkdirSync(zoomRoot);
+  const sample = fixture(zoomRoot, env, rvw);
+  await window.evaluate((w) => w.setContentSize(1280, 840));
+  await zoom("=", 1.1);
+  await zoom("=", 1.25);
+  await zoomComments(page, sample, zoom);
+  await zoom("0", 1);
+  await page.goto(code.review.items[4].url);
+  await pane.locator(".row").first().waitFor();
+  sample.agent("withdraw", { review_id: sample.review.review_id });
+  await window.evaluate((w, size) => w.setContentSize(...size), oldSize);
+  phase("desktop actions");
+  phase("desktop opening context");
   const submission = fixture(root, env, rvw);
   cli("open");
   await page.waitForURL(`${origin}/`);
@@ -427,10 +899,185 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.equal(shown.view, opening.view);
   assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
+  await page.locator(".top h1").filter({ hasText: "Read labels" }).waitFor();
+  await reviewSettings(page);
+  phase("desktop comment");
   await desktopComment(page);
+  phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
+  phase("desktop overlap");
   await desktopOverlap(page, root, env, rvw, submission);
+  phase("installed file notes");
+  const notes = noteReview(submission, code.repo);
+  await fileNotes(page, notes, window);
+  phase("desktop feedback before file selection");
+  await initialFeedback(page, root, submission);
   await checkWindow();
+  phase("installed diagrams");
+  await diagrams(page, root, submission);
+  phase("compact desktop title bar");
+  const queued = submission.agent("submit", {
+    repo: join(root, "thread-test"),
+    head: "HEAD",
+    title: "Fix queue",
+    mode: "blocking",
+    options: [
+      { id: "ok", label: "Ship after accounting approval" },
+      { id: "schedule", label: "Schedule for next sprint" },
+      { id: "changes", label: "Request clarification" },
+    ],
+    items: [{ path: submission.path }],
+  });
+  await window.evaluate((w) => w.setContentSize(600, 520));
+  await page.goto(queued.items[0].url);
+  await page.locator(".top h1").filter({ hasText: "Fix queue" }).waitFor();
+  submission.agent("revise", {
+    review_id: queued.review_id,
+    head: "HEAD",
+    notes: "Second pass",
+  });
+  const newer = page.locator(".top .link").filter({ hasText: "newer revision 2" });
+  await newer.waitFor();
+  // A label that spills outside its button can activate a neighboring action.
+  assert.ok(
+    await newer.evaluate((el) => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const text = r.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return text.left >= box.left - 1 && text.right <= box.right + 1;
+    }),
+  );
+  // With a newer revision and long answers, only the answers should
+  // scroll. A vertical wheel must not move their text into the resize edge.
+  const top = page.locator(".top");
+  await window.evaluate((w) => w.setContentSize(916, 520));
+  // On resize the content can reach 916px one frame before the overlay
+  // reports its new safe area. Wait for both to leave the 600px layout.
+  await page.waitForFunction(
+    () => innerWidth === 916 && navigator.windowControlsOverlay.getTitlebarAreaRect().width > 600,
+  );
+  await titleBar(".top");
+  await top.locator(".answers").waitFor();
+  assert.ok(
+    await top.evaluate((el) => {
+      const answers = el.querySelector(".answers");
+      el.scrollTop = 120;
+      const label = answers.querySelector("bdi").getBoundingClientRect();
+      return (
+        answers.scrollWidth > answers.clientWidth &&
+        el.scrollWidth <= el.clientWidth + 1 &&
+        el.scrollTop === 0 &&
+        label.top >= 5
+      );
+    }),
+    "answer labels must stay clear of the resize edge",
+  );
+  // At 70% zoom the window buttons occupy more CSS pixels. Leave as
+  // much room for actions as when Back to repository is also present.
+  await window.evaluate((w) => {
+    w.setContentSize(640, 520);
+    w.webContents.setZoomFactor(0.7);
+  });
+  await page.waitForFunction(() => innerWidth > 912 && innerWidth < 916);
+  await top.locator(".answers").waitFor();
+  assert.ok(
+    await top.evaluate((el) => {
+      el.style.maxWidth = "42rem";
+      const answers = el.querySelector(".answers");
+      el.scrollTop = 120;
+      const label = answers.querySelector("bdi").getBoundingClientRect();
+      const clear =
+        el.scrollWidth > el.clientWidth &&
+        answers.scrollWidth > answers.clientWidth &&
+        el.scrollTop === 0 &&
+        label.top * 0.7 >= 5;
+      el.style.removeProperty("max-width");
+      return clear;
+    }),
+    "nested scrollbars must leave the answer text clear of the top edge",
+  );
+  await window.evaluate((w) => w.setContentSize(600, 520));
+  await window.evaluate((w) => w.webContents.setZoomFactor(2));
+  await page.waitForFunction(() => innerWidth <= 310);
+  // Only the content area is draggable, including when the action row scrolls.
+  assert.ok(
+    await top.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+      const style = getComputedStyle(el, "::before");
+      return (
+        el.scrollLeft > 0 &&
+        style.position === "fixed" &&
+        parseFloat(style.width) >= el.clientWidth - 1 &&
+        getComputedStyle(el).getPropertyValue("app-region") !== "drag" &&
+        style.getPropertyValue("app-region") === "drag" &&
+        parseFloat(style.height) <= el.clientHeight + 1
+      );
+    }),
+  );
+  await newer.click();
+  await newer.waitFor({ state: "hidden" });
+  await window.evaluate((w) => w.webContents.setZoomFactor(1));
+  // Tab backwards from search while the queue is tall. Its focused
+  // buttons must stay in view, clear of the draggable title bar.
+  await window.evaluate((w) => w.setContentSize(640, 520));
+  await page.locator(".top .brand").click();
+  const search = page.locator(".launcher input");
+  await search.waitFor();
+  await page
+    .locator(".launcher .queue .entry")
+    .first()
+    .evaluate((row) => {
+      // Fill just the disposable launcher without submitting more reviews.
+      for (let i = 0; i < 20; i++) row.after(row.cloneNode(true));
+    });
+  await search.focus();
+  let closers = 0;
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.press("Shift+Tab");
+    if (!(await page.locator(".launcher .resolve:focus").count())) continue;
+    closers++;
+    assert.ok(
+      await page.locator(".launcher .resolve:focus").evaluate((node) => {
+        const bounds = node.getBoundingClientRect();
+        const header = node.closest(".launcher").querySelector("header");
+        return (
+          header.getBoundingClientRect().top === 0 &&
+          bounds.top >= header.getBoundingClientRect().bottom - 1 &&
+          node.contains(
+            document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
+          )
+        );
+      }),
+    );
+  }
+  assert.ok(closers > 1);
+  await page
+    .locator(".launcher .queue")
+    .evaluate((queue) => {
+      const list = queue.parentElement;
+      list.scrollTop = 200;
+      return list.scrollTop;
+    })
+    .then((top) => assert.ok(top > 0));
+  await titleBar(".launcher header");
+  await window.evaluate((w) => {
+    w.setContentSize(400, 520);
+    w.webContents.setZoomFactor(2);
+  });
+  await page.waitForFunction(() => innerWidth <= 205);
+  await search.fill("test");
+  assert.ok(
+    await search.evaluate((el) => {
+      const css = getComputedStyle(el);
+      return el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) >= 50;
+    }),
+  );
+  await titleBar(".launcher header");
+  await page.locator(".launcher header button").click();
+  await search.waitFor({ state: "hidden" });
+  await window.evaluate((w) => w.webContents.setZoomFactor(1));
+  submission.agent("withdraw", { review_id: queued.review_id });
   await app.close();
   app = null;
 
@@ -439,20 +1086,33 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   // With the window closed the link and the CLI work in the browser alone.
   await tab.goto(code.review.items[0].url);
   await followNames(tab);
+  phase("browser exploration navigation");
   await followExploration(tab, code);
   phase("browser reference");
   await bundledReferences(tab, code);
+  phase("browser startup documentation");
   await startupDocumentation(tab, code.review);
+  phase("browser destinations");
+  await visibleDestinations(tab, code.review);
+  phase("browser late answers");
   await lateAnswers(tab, code.review);
+  phase("browser file notes");
+  await fileNotes(tab, notes);
+  submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
-  await browserSelections(tab, submission);
+  await browserSelections(tab, submission, phase);
+  phase("browser comments");
   await browserComments(tab, submission);
+  phase("browser actions");
   cli(join(root, "thread-test"));
   await pairBrowser();
   await tab.waitForURL((url) => url.hash.startsWith("#explore="));
   await viewerActions(tab, root, env, rvw, submission, t, true);
-  await viewerWindows(browser, tab, root, env, rvw, submission);
+  phase("browser windows");
+  await viewerWindows(browser, tab, root, env, rvw, submission, phase);
+  phase("browser opening show");
   await openingShow(browser, root, env, rvw, submission);
+  phase("browser link");
   const browserStart = performance.now();
   await tab.goto(review);
   await tab.locator("#root > *").first().waitFor();
@@ -469,12 +1129,18 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   });
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
   phase("exploration");
-  await exploration(tab, root, env, rvw, pairBrowser, submission);
+  await exploration(tab, root, env, rvw, pairBrowser, submission, phase);
+  phase("viewer comparison");
   await viewerComparison(tab, root, env, rvw, submission);
+  phase("checked ranges");
   await checkedRanges(tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
+  phase("browser feedback before file selection");
+  await initialFeedback(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
+  phase("browser diagrams");
+  await diagrams(tab, root, submission);
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
@@ -489,17 +1155,44 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   app = null;
   env.RVW_PORT = "0";
   phase("client");
-  await exerciseClient(tab, rvw, root, env);
-});
+  await exerciseClient(tab, rvw, root, env, phase);
+}
 
 // Only instrument the disposable startup document. A row stream can be
 // cancelled after its first record has already been decoded and painted.
 function traceStartup() {
   if (!location.hash.startsWith("#explore=")) return;
-  performance.mark("startup");
+  // Forward just the first occurrence of each fixed milestone. The test
+  // process can still report the last one if the page stops responding.
+  const sent = new Set();
+  function mark(stage) {
+    if (sent.has(stage)) return;
+    sent.add(stage);
+    performance.mark(stage);
+    console.debug(`handoff:${stage}`);
+  }
+  mark("startup");
+  const replace = Element.prototype.replaceChildren;
+  Element.prototype.replaceChildren = function (...nodes) {
+    const result = replace.apply(this, nodes);
+    if (nodes[0]?.classList?.contains("block")) mark("mount");
+    return result;
+  };
+  const context = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (...args) {
+    // The overview asks for a context after measuring the rail.
+    mark(this.classList.contains("findMarks") ? "emptyFind" : "overview");
+    return context.apply(this, args);
+  };
+  const insert = Node.prototype.insertBefore;
+  Node.prototype.insertBefore = function (...args) {
+    const result = insert.apply(this, args);
+    if (this.classList?.contains("block")) mark("inserted");
+    return result;
+  };
   const decoded = (value) => {
     if (value?.path === "example.txt" && value.rows?.[0]?.head?.text === "Plain directory") {
-      performance.mark("decoded");
+      mark("decoded");
     }
     return value;
   };
@@ -516,7 +1209,10 @@ function traceStartup() {
   const observer = new MutationObserver(() => {
     const source = document.querySelector(".source");
     if (source?.textContent !== "Plain directory") return;
-    performance.mark("source");
+    mark("source");
+    Element.prototype.replaceChildren = replace;
+    HTMLCanvasElement.prototype.getContext = context;
+    Node.prototype.insertBefore = insert;
     source.setAttribute("elementtiming", "startup");
     observer.disconnect();
   });
@@ -550,6 +1246,16 @@ async function checkHandoff(t, page, window, run) {
     if (counts) counts[event] = (counts[event] ?? 0) + 1;
   };
   const listeners = {
+    console: (message) => {
+      if (message.type() !== "debug") return;
+      const stage = /^handoff:(startup|decoded|mount|overview|inserted|emptyFind|source)$/.exec(
+        message.text(),
+      )?.[1];
+      if (stage) {
+        state.stages ??= {};
+        state.stages[stage] ??= elapsed();
+      }
+    },
     request: (request) => {
       if (request.isNavigationRequest()) {
         const url = new URL(request.url());

@@ -5,6 +5,7 @@ export interface Position {
   line: number;
   offset?: number;
   left?: number;
+  passive?: boolean;
   baseId?: string;
   headAnchor?: number;
   headOffset?: number;
@@ -12,6 +13,7 @@ export interface Position {
     side: Side;
     line: number;
     column: number;
+    lastColumn?: number;
     offset: number;
     headLine?: number;
     marker?: boolean;
@@ -19,6 +21,7 @@ export interface Position {
 }
 export interface Place extends Comparison {
   item?: string;
+  itemJump?: boolean;
   target?: Target;
   position?: Position;
   reading?: Pick<Item, "id" | "target">;
@@ -41,6 +44,9 @@ export function link(): Partial<Place> {
 }
 
 export function remember(place: Place, replace = false) {
+  // Back and Forward deliberately return to the saved target.
+  if (place.position?.passive)
+    place = { ...place, position: { ...place.position, passive: false } };
   const url = !place.review_id
     ? `/#explore=${place.exploration_id}`
     : `/r/${place.review_id}${place.item ? `/${place.item}` : ""}`;

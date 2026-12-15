@@ -11,7 +11,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { AnswerButtons, Hold, Policy, Respond, Summary } from "./Answers";
+import { AnswerButtons, Hold, Respond, Settings, Summary } from "./Answers";
 import { agents } from "./agents";
 import {
   type Choice,
@@ -40,15 +40,14 @@ import { Selectors } from "./Selectors";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Launcher } from "./Launcher";
-import { Markdown } from "./Markdown";
 import { itemPlace, link, type Place, remember } from "./navigation";
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
-import { AddItem, Reading } from "./Reading";
+import { AddItem, Note, Reading } from "./Reading";
 import { type FileInfo, query } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
-type Panel = "finder" | "policy" | "add" | "respond" | "commands" | "line";
+type Panel = "finder" | "settings" | "add" | "respond" | "commands" | "line";
 interface Message {
   text: string;
   action?: string;
@@ -83,8 +82,19 @@ export function App() {
     !link().review_id && !link().exploration_id,
   );
   const narrow = window.matchMedia("(max-width: 57rem)");
-  const [sidebar, setSidebar] = createSignal(!narrow.matches);
-  const resize = () => setSidebar(!narrow.matches);
+  let compact = narrow.matches;
+  const [sidebar, setSidebar] = createSignal(!compact);
+  const resize = () => {
+    // A key can arrive at the new zoom before the media query change
+    // event. Apply the breakpoint before the viewer tests the pointer.
+    if (narrow.matches === compact) return;
+    compact = narrow.matches;
+    // Keep a focused filter visible when zoom turns the sidebar into
+    // an overlay. Hiding it would send the next letter to the reader.
+    if (compact && document.activeElement?.closest(".workspace > aside"))
+      return;
+    setSidebar(!compact);
+  };
   const dismissSidebar = () => {
     if (narrow.matches) setSidebar(false);
   };
@@ -175,8 +185,11 @@ export function App() {
     (!!view() && !review()) ||
     (active() && rev()?.revision === review()?.latest_revision);
   const canAnswer = () => active() && !view()?.response;
-  const policyWarning = () =>
-    !!(rev()?.payload.policy_notice || rev()?.warnings.length);
+  const policyWarning = () => {
+    const revision = reviewing()?.revision;
+    if (revision?.payload.policy_notice) return "Policy files changed";
+    if (revision?.warnings.length) return "Review warnings";
+  };
   function notify(text: string, action?: string, run?: () => void) {
     setMessages((messages) => [...messages, { text, action, run }]);
   }
@@ -346,8 +359,8 @@ export function App() {
     });
     remember(next, initial);
   }
-  function go(item: Item) {
-    move(itemPlace(snapshot(), item));
+  function go(item: Item, itemJump = true) {
+    move({ ...itemPlace(snapshot(), item), itemJump });
   }
   function file(path: string) {
     move({ ...snapshot(), target: { path } });
@@ -492,6 +505,7 @@ export function App() {
               ...snapshot,
               target: initial,
               item: route.item,
+              itemJump: route.itemJump,
               position: route.position,
               reading: route.reading,
               badge: route.badge,
@@ -698,13 +712,13 @@ export function App() {
     });
   });
   function visit(at: Comparison, location: Location, from?: Place) {
-    const { target, column = 1, badge } = location;
+    const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
     const line = (target.base_lines ?? target.lines)?.[0]?.[0] ?? 1;
     const position = {
       side,
       line,
-      active: { side, line, column, offset: 0 },
+      active: { side, line, column, lastColumn, offset: 0 },
     } as const;
     const next: Place = {
       ...at,
@@ -733,8 +747,10 @@ export function App() {
       if (row !== undefined) {
         navigation++;
         save(from);
+        // The first arrival banner takes height from the code viewport.
+        // Scroll against the space the destination will actually have.
         setArrival(next);
-        v.jump(row, side, column);
+        v.jump(row, side, column, lastColumn);
         remember(state(here));
         return;
       }
@@ -890,9 +906,15 @@ export function App() {
         run: () => setSummary(!summary()),
       },
       {
+        name: "Settings",
+        key: "Ctrl-,",
+        enabled: !!review(),
+        run: () => modal("settings"),
+      },
+      {
         name: "Rubric and policy",
         enabled: !!review(),
-        run: () => modal("policy"),
+        run: () => modal("settings"),
       },
       { name: "Respond", key: "r", run: () => answer(), enabled: canAnswer() },
       { name: "Add item", run: () => modal("add"), enabled: editable() },
@@ -1034,6 +1056,8 @@ export function App() {
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
     narrow.addEventListener("change", resize);
+    window.addEventListener("resize", resize);
+    window.addEventListener("keydown", resize, true);
     follow.settings().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
@@ -1044,6 +1068,8 @@ export function App() {
       navigation++;
       controller.abort();
       narrow.removeEventListener("change", resize);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("keydown", resize, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
     });
@@ -1111,6 +1137,18 @@ export function App() {
               <Show when={reviewing()}>
                 {(reviewData) => (
                   <>
+                    <button
+                      type="button"
+                      class="settingsButton"
+                      classList={{ warning: !!policyWarning() }}
+                      aria-label="Settings"
+                      aria-haspopup="dialog"
+                      aria-description={policyWarning()}
+                      title="Settings · Rubric and policy"
+                      onClick={() => modal("settings")}
+                    >
+                      <Icon name="settings" />
+                    </button>
                     <button
                       type="button"
                       class="btn"
@@ -1195,7 +1233,6 @@ export function App() {
                 >
                   <Reading
                     title={!review() ? shot()?.list_title : undefined}
-                    repository={!review()}
                     items={items()}
                     checks={data().checks}
                     changed={data().revision.changed}
@@ -1208,20 +1245,15 @@ export function App() {
                     check={check}
                     remove={remove}
                     add={() => modal("add")}
-                    rubric={() => modal("policy")}
-                    warning={policyWarning()}
                   />
                 </Show>
                 <Show when={policyWarning()}>
                   <button
                     type="button"
                     class="policy warning"
-                    onClick={() => modal("policy")}
+                    onClick={() => modal("settings")}
                   >
-                    {rev()?.payload.policy_notice
-                      ? "Policy files changed"
-                      : "Review warnings"}{" "}
-                    <Icon name="right" />
+                    {policyWarning()} <Icon name="right" />
                   </button>
                 </Show>
                 <Explorer
@@ -1356,17 +1388,11 @@ export function App() {
                   <div class="banner">The submitted base also changed.</div>
                 </Show>
                 <Show when={current()?.note}>
-                  <div class="note" classList={{ expanded: expanded() }}>
-                    <Markdown text={current()?.note ?? ""} />
-                    <button
-                      type="button"
-                      aria-expanded={expanded()}
-                      onClick={() => setExpanded(!expanded())}
-                    >
-                      <Icon name="down" />
-                      {expanded() ? "Collapse" : "Expand"}
-                    </button>
-                  </div>
+                  <Note
+                    text={current()?.note ?? ""}
+                    expanded={expanded()}
+                    expand={setExpanded}
+                  />
                 </Show>
                 <Show when={watchError()}>
                   <div class="banner">{watchError()}</div>
@@ -1398,10 +1424,14 @@ export function App() {
                   rendered={rendered()}
                   source={setSource}
                   viewer={(v) => {
+                    // Leaving a file dismisses its comments. Arriving in the
+                    // same file must leave an already open Feedback menu alone.
+                    if (!v) comments.close(false);
                     setViewer(v);
                     if (
                       v &&
                       focusNext &&
+                      !comments.visible() &&
                       !panel() &&
                       !launcher() &&
                       !document.activeElement?.matches("input,textarea")
@@ -1419,9 +1449,11 @@ export function App() {
                   }}
                   follow={() => follow.follow()}
                   moved={follow.moved}
-                />
+                  beginJump={locations.beginJump}
+                >
+                  <search.Panel />
+                </Code>
                 <follow.Panel />
-                <search.Panel />
               </main>
               <Show when={summary()}>
                 <Summary
@@ -1469,8 +1501,13 @@ export function App() {
             <comments.Popup />
             <session.Popup />
             <Switch>
-              <Match when={panel() === "policy"}>
-                <Policy view={data() as View} close={closePanel} />
+              <Match when={panel() === "settings" && reviewing()}>
+                {(reviewData) => (
+                  <Settings
+                    revision={reviewData().revision}
+                    close={closePanel}
+                  />
+                )}
               </Match>
               <Match when={panel() === "respond"}>
                 <Respond
@@ -1519,7 +1556,7 @@ export function App() {
                       // being located. Escape or a new view cancels the jump.
                       dialog.inert = true;
                       v.rows
-                        .locate(side, line)
+                        .destination(side, line)
                         .then((i) => {
                           if (!dialog.isConnected || viewer() !== v) return;
                           closePanel();

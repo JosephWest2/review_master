@@ -54,7 +54,11 @@ impl File {
             span: self.symbols.names[d.pos as usize].span,
             kind: Some(d.kind),
             signature: Some(&d.signature),
-            documentation: d.documentation.as_deref(),
+            documentation: d.documentation.as_ref().map(|doc| &*doc.plain),
+            documentation_lines: d
+                .documentation
+                .as_ref()
+                .and_then(|doc| doc.lines.as_deref()),
             container: d.owner.as_deref(),
             changed: self.changed,
         }
@@ -668,6 +672,17 @@ impl Index {
             .chain(members)
             .peekable();
         if !known && replacements.peek().is_none() {
+            if g == Grammar::Rust
+                && !self.incomplete
+                && let Some(key) = self.rust_method(f, n)
+            {
+                return Answer::Outside {
+                    path: None,
+                    line: None,
+                    statement: "Rust standard library",
+                    reference: Some(key),
+                };
+            }
             return if !self.incomplete
                 && let Some(key) = builtin(f, n)
             {
@@ -899,6 +914,7 @@ impl Index {
                     kind: None,
                     signature: None,
                     documentation: None,
+                    documentation_lines: None,
                     container: None,
                     changed,
                 });

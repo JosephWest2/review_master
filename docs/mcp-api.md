@@ -312,9 +312,13 @@ For `WORKTREE`, `head.commit` is null. The result lists `head.untracked` and giv
 captured tree id, or null when a file exceeded the content budget. Omitted entries are
 reported by `omitted_count` and the first 32 paths in `omitted` on the affected side.
 The caller gets `paths_omitted` with the side, count and sample (proposed). For a comparison, `base.requested_commit` is the resolved
-request and `base.commit` is the effective comparison point (proposed). Revision names
-starting with a dash, revision sets and path expressions are refused. A shallow repository
-or missing local object needs a complete local copy. The daemon never fetches.
+request and `base.commit` is the effective comparison point (proposed). On either side,
+`requested` keeps the original input. When Git resolves a short branch or tag name,
+`requested_ref` records its full name, such as `refs/heads/main`. Older snapshots can
+omit this field.
+
+Revision names starting with a dash, revision sets and path expressions are refused.
+A shallow repository or missing local object needs a complete local copy. The daemon never fetches.
 
 The code kind accepts a path and optional arrays of inclusive pairs in `lines` and
 `base_lines`. It normalises a leading `./`, either side of a rename and repeated ranges
@@ -937,18 +941,20 @@ original view. Changing `compare` alone leaves `at` in place.
 ```json
 {
   "repo": "/work/app",
-  "files": { "include": "^src/", "exclude": "test|\\.lock$", "contains": "SessionStore", "changed": true }
+  "files": { "include": "^src/", "exclude": "test|\\.lock$", "contains": "SessionStore", "lacks": "deprecated", "changed": true }
 }
 ```
 
 Each field is one filter. A field left out stays as it is, `null` turns that filter off, and
-`"files": null` turns all four off. On the command line these are `--include`, `--exclude`,
-`--contains`, `--changed` and `--no-filters`. The panel then reads as if the owner had typed it,
+`"files": null` turns all five off. The `lacks` field keeps searchable files without the given
+literal text. Like `contains`, it ignores case and accepts up to 4096 bytes. The command-line
+flags are `--include`, `--exclude`, `--contains`, `--lacks`, `--changed` and `--no-filters`.
+The panel then reads as if the owner had typed it,
 and the owner can change it again.
 
 The rule behind `at`, `compare` and `files`: whatever the owner can set about what the window
 shows, an agent can set while the owner is looking at it
-([D30](decisions.md#d30-four-file-filters-in-the-explorer)). `get_context` reports all three.
+([D30](decisions.md#d30-file-filters-in-the-explorer)). `get_context` reports all three.
 
 `view` is the handle `get_context` returned, and is optional. One location with no title opens
 that place. Adding `narration` to each location and `"tour": true` makes the list a tour. The

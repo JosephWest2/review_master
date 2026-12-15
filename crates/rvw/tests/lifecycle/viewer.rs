@@ -292,6 +292,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(files[5]["previous"], "old.rs");
     let filtered=h.owner("file_tree",json!({"review_id":id,"revision":1,"changed_only":true,"include":"old|lines|binary|^f$","exclude":"binary","limit":1}));
     assert_eq!(filtered["total"], 2);
+    assert_eq!(filtered["unfiltered_total"], files.len());
     assert_eq!(filtered["next"], 1);
     assert_eq!(filtered["files"][0]["path"], "lines");
     let page = |p: &str| h.owner("file_rows", json!({"review_id":id,"revision":1,"path":p}));
@@ -534,12 +535,14 @@ fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
     for (side, line) in [("base", 1), ("head", 3)] {
         let query = json!({"review_id":id,"revision":1,"side":side,"path":"a.py","action":"definition","line":2,"column":2});
         let data = fetch(query);
+        assert_eq!(data["columns"], json!([1, 5]));
         assert_eq!(data["answer"]["target"]["path"], "dep.py", "{data}");
         assert_eq!(data["answer"]["target"]["line"], line);
         assert_eq!(data["incomplete"], false);
         let refs = fetch(
             json!({"review_id":id,"revision":1,"side":side,"path":"dep.py","action":"references","line":line,"column":6}),
         );
+        assert_eq!(refs["columns"], json!([5, 9]));
         assert_eq!(refs["answer"]["badge"], "syntactic");
         assert!(
             refs["answer"]["targets"]

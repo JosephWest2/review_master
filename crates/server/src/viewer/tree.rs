@@ -68,9 +68,16 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
     }
     let mut files = vec![];
     let mut total = 0;
+    // The unfiltered tree contains the head plus base-only deletions.
+    // Renames already appear at the new path. Count before path matching,
+    // including when the caller asked for changed paths only.
+    let mut unfiltered_total = view.at.files().len();
     let mut path_bytes = 0;
     for path in paths {
         let change = changes.and_then(|c| c.get(path));
+        if change.is_some_and(|c| c.status == Status::Deleted) {
+            unfiltered_total += 1;
+        }
         let previous = change.and_then(|c| c.previous.as_deref());
         let matches = |re: &Regex| re.is_match(path) || previous.is_some_and(|p| re.is_match(p));
         if include.as_ref().is_some_and(|re| !matches(re)) || exclude.as_ref().is_some_and(matches)
@@ -99,6 +106,7 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         offset: usize,
         next: Option<usize>,
         total: usize,
+        unfiltered_total: usize,
         files: Vec<File<'a>>,
         omitted: Value,
         notices: &'a [rvw_git::Notice],
@@ -108,6 +116,7 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         offset,
         next: (next < total).then_some(next),
         total,
+        unfiltered_total,
         files,
         omitted: json!({"head":omitted(Some(view.at)),"base":omitted(view.base)}),
         notices: &view.notices,

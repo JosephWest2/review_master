@@ -12,7 +12,7 @@ function notice(dir, name, version, license, source) {
     .filter(
       (f) =>
         f.isFile() &&
-        /^(?:(?:un|third-party-)?licen[cs]e|notices?|copying|copyright)(?:\b|_)/i.test(f.name),
+        /^(?:(?:un|third-party-)?licen[cs]e|(?:third_party_)?notices?|copying|copyright)(?:\b|_)/i.test(f.name),
     )
     .map((f) => join(dir, f.name))
     .sort();
@@ -140,6 +140,12 @@ const metadata = JSON.parse(
 for (const pkg of metadata.packages) {
   if (pkg.source) crate(pkg);
 }
+
+console.log("\n=== Symbols 0.0.25 (MIT, file and folder icons) ===\n");
+console.log(
+  "https://github.com/miguelsolorio/vscode-symbols/tree/a405d32cca082d838ad7739b6d0044dea9dbbb79",
+);
+console.log(read("scripts/licenses/symbols"));
 
 console.log("\nProduction client packages and the Vite/Rolldown modulepreload polyfill");
 const { packages } = JSON.parse(read("client/package-lock.json"));

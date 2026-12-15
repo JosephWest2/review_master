@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     Limit,
-    tree_sitter::{Query, QueryCursor, QueryCursorOptions, StreamingIterator, Tree},
+    tree_sitter::{Node, Query, QueryCursor, QueryCursorOptions, StreamingIterator, Tree},
 };
 use std::{sync::OnceLock, time::Instant};
 
@@ -222,6 +222,32 @@ impl Symbols {
                     let Some(path) = field("argument") else {
                         continue;
                     };
+                    // A trait can add a method without importing its name,
+                    // even in a nested use list or with an anonymous alias.
+                    let root = path.trim_start_matches("::").split("::").next();
+                    let library_root = RUST_LIBRARIES
+                        .into_iter()
+                        .position(|name| Some(name) == root);
+                    if node.parent().is_some_and(|p| p.kind() == "source_file") {
+                        self.rust_exports.trait_import(library_root);
+                    }
+                    if let Some(methods) = &mut self.rust_methods {
+                        // Keep the root until lookup. A module or extern crate
+                        // declared later can shadow the standard library.
+                        let import = RustTraitImport {
+                            scope: node
+                                .parent()
+                                .filter(|p| p.kind() == "declaration_list")
+                                .map_or_else(
+                                    || scope.clone(),
+                                    |module| extract::scope_range(Rust, module),
+                                ),
+                            library_root,
+                        };
+                        if methods.trait_imports.last() != Some(&import) {
+                            methods.trait_imports.push(import);
+                        }
+                    }
                     let (prefix, items) = path
                         .split_once("::{")
                         .map_or(("", path), |(p, r)| (p, r.trim_end_matches('}')));
@@ -416,6 +442,30 @@ fn alias(s: &str) -> (&str, &str) {
         .map_or((s, s), |(a, b)| (a.trim(), b.trim()))
 }
 
+// Look only at macro tokens, including nested groups. Punctuation in a
+// comment or string must not turn a literal include! into an ordinary call.
+fn closure_tokens(args: Node<'_>) -> bool {
+    let mut cursor = args.walk();
+    let mut pipe = false;
+    let mut block = false;
+    loop {
+        match cursor.node().kind() {
+            "token_tree" if cursor.goto_first_child() => continue,
+            "|" | "||" => pipe = true,
+            "{" => block = true,
+            _ => {}
+        }
+        if pipe && block {
+            return true;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+        }
+    }
+}
+
 pub(super) fn closure_arguments(src: &str, tree: &Tree, deadline: Instant) -> Option<Tree> {
     static QUERY: OnceLock<Query> = OnceLock::new();
     let q = QUERY.get_or_init(|| {
@@ -435,8 +485,10 @@ pub(super) fn closure_arguments(src: &str, tree: &Tree, deadline: Instant) -> Op
     );
     let mut rewritten = None;
     while let Some(m) = matches.next() {
-        let args = &src[m.captures[1].node.byte_range()];
-        if args.starts_with('(') && args.contains('|') && args.contains('{') {
+        let args = m.captures[1].node;
+        let text = &src[args.byte_range()];
+        if text.starts_with('(') && text.contains('|') && text.contains('{') && closure_tokens(args)
+        {
             rewritten
                 .get_or_insert_with(|| src.to_owned())
                 .replace_range(m.captures[0].node.byte_range(), " ");

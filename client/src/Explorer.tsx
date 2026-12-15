@@ -18,6 +18,7 @@ interface File extends FileInfo {
 }
 interface Page {
   total: number;
+  unfiltered_total: number;
   next: number | null;
   files: File[];
   omitted: { head: { count: number }; base: { count: number } };
@@ -51,10 +52,70 @@ function append(root: Branch, file: File) {
   parent.file = file;
 }
 
+// Keep the mappings next to the bundled Symbols subset. Try exact filenames
+// before extensions so Cargo.lock and package-lock.json can share a glyph.
+const icons = new Map<string, string>();
+for (const [icon, patterns] of Object.entries({
+  rust: ".rs",
+  gear: ".toml .ini .cfg .conf .env",
+  lock: ".lock package-lock.json",
+  git: ".gitignore .gitattributes .gitmodules .gitconfig",
+  license: "license license-apache license-mit license.md license.txt",
+  editorconfig: ".editorconfig",
+  markdown: ".md .mdx .markdown",
+  "brackets-yellow": ".json .jsonc .jsonl",
+  yaml: ".yaml .yml",
+  text: ".txt",
+  node: "package.json",
+  tsconfig: "tsconfig.json",
+  ts: ".ts .mts .cts",
+  js: ".js .mjs .cjs",
+  react: ".jsx",
+  "react-ts": ".tsx",
+  vue: ".vue",
+  svelte: ".svelte",
+  "code-orange": ".html .htm",
+  "brackets-purple": ".css .scss .less",
+  xml: ".xml",
+  python: ".py .pyi .pyw",
+  java: ".java",
+  kotlin: ".kt .kts",
+  go: ".go",
+  c: ".c",
+  h: ".h",
+  cplus: ".cpp .cc .cxx .hpp .hxx .hh",
+  csharp: ".cs",
+  php: ".php",
+  ruby: ".rb",
+  swift: ".swift",
+  zig: ".zig",
+  lua: ".lua",
+  shell: ".sh .bash .zsh .fish",
+  docker: "dockerfile .dockerfile",
+  database: ".sql .sqlite .db",
+  svg: ".svg",
+  image: ".png .jpg .jpeg .gif .ico .webp .bmp .avif",
+  compressed: ".zip .gz .tar .xz .bz2 .7z",
+})) {
+  for (const pattern of patterns.split(" ")) icons.set(pattern, icon);
+}
+
+function treeIcon(node: Branch) {
+  const name = node.name.toLowerCase();
+  if (!node.file) return name === "src" ? "folder-orange-code" : "folder";
+  const dot = name.lastIndexOf(".");
+  return (
+    icons.get(name) ??
+    (dot > 0 ? icons.get(name.slice(dot)) : undefined) ??
+    "document"
+  );
+}
+
 export interface Filters {
   include?: string | null;
   exclude?: string | null;
   contains?: string | null;
+  lacks?: string | null;
   changed?: boolean | null;
 }
 export interface ExplorerActions {
@@ -79,10 +140,12 @@ export function Explorer(props: {
   const [panel, setPanel] = createSignal(false);
   const [include, setInclude] = createSignal("");
   const [contains, setContains] = createSignal("");
+  const [lacks, setLacks] = createSignal("");
   const [exclude, setExclude] = createSignal("");
   const [changed, setChanged] = createSignal(false);
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [failure, setFailure] = createSignal("");
+  const [scanNotice, setScanNotice] = createSignal("");
   const [count, setCount] = createSignal(0);
   const [total, setTotal] = createSignal(0);
   const [loaded, setLoaded] = createSignal(0);
@@ -165,12 +228,14 @@ export function Explorer(props: {
         include: include() || undefined,
         exclude: exclude() || undefined,
         contains: contains() || undefined,
+        lacks: lacks() || undefined,
         changed: changed() || undefined,
       }),
       patch: (f) => {
         if (!f || "include" in f) setInclude(f?.include ?? "");
         if (!f || "exclude" in f) setExclude(f?.exclude ?? "");
         if (!f || "contains" in f) setContains(f?.contains ?? "");
+        if (!f || "lacks" in f) setLacks(f?.lacks ?? "");
         if (!f || "changed" in f) setChanged(f?.changed ?? false);
       },
       reveal: () => {
@@ -199,6 +264,8 @@ export function Explorer(props: {
     // Membership is independent of check-offs and notes.
     const membership = props.membership;
     const needle = contains();
+    const absent = lacks();
+    const contentFilters = Number(!!needle) + Number(!!absent);
     const stop = new AbortController();
     const { signal } = stop;
     async function read() {
@@ -208,7 +275,7 @@ export function Explorer(props: {
       let offset: number | null = 0;
       const files = new Map<string, File>();
       const matches = new Set<string>();
-      let scanning = !!needle,
+      let scanning = !!contentFilters,
         paging = true,
         started = false,
         shown = 0;
@@ -222,11 +289,12 @@ export function Explorer(props: {
         append(rootNode, file);
         shown++;
       }
-      if (needle)
+      if (contentFilters)
         search<string>(
           {
             ...snapshot,
             text: needle,
+            lacks: absent || undefined,
             files_only: true,
             changed_only: filters.changed_only,
           },
@@ -243,7 +311,7 @@ export function Explorer(props: {
           .then((warning) => {
             scanning = false;
             publish();
-            if (warning && !signal.aborted) setFailure(warning);
+            if (!signal.aborted) setScanNotice(warning);
           })
           .catch((error) => {
             if (!signal.aborted) {
@@ -281,11 +349,11 @@ export function Explorer(props: {
           tree.scrollTop = 0;
           setStart(0);
           const active =
-            Object.values(filters).filter(Boolean).length + Number(!!needle);
+            Object.values(filters).filter(Boolean).length + contentFilters;
           setErrors(invalid);
           setCount(active);
           started = true;
-          if (!active) setTotal(page.total);
+          setTotal(page.unfiltered_total);
           const omitted = page.omitted.head.count + page.omitted.base.count;
           setWarning(
             [omitted ? `${omitted} paths omitted` : "", ...page.notices]
@@ -294,7 +362,7 @@ export function Explorer(props: {
           );
         }
         paging = page.next !== null;
-        if (needle) {
+        if (contentFilters) {
           for (const file of page.files) {
             files.set(file.path, file);
             if (matches.has(file.path)) add(file);
@@ -316,12 +384,13 @@ export function Explorer(props: {
       }
     }
     setFailure("");
+    setScanNotice("");
     const delay = setTimeout(
       () =>
         read().catch((e) => {
           if (!signal.aborted) setFailure(String(e));
         }),
-      filters.include || filters.exclude || needle ? 100 : 0,
+      filters.include || filters.exclude || contentFilters ? 100 : 0,
     );
     onCleanup(() => {
       clearTimeout(delay);
@@ -429,20 +498,31 @@ export function Explorer(props: {
             onInput={(e) => setContains(e.currentTarget.value)}
           />
         </label>
+        <label title="Doesn’t contain this text">
+          Lacks
+          <input
+            aria-description="Show files that don’t contain this text"
+            value={lacks()}
+            onInput={(e) => setLacks(e.currentTarget.value)}
+          />
+        </label>
         <div>
-          <label>
-            <input
-              type="checkbox"
-              checked={changed() && props.comparison}
-              disabled={!props.comparison}
-              onChange={(e) => setChanged(e.currentTarget.checked)}
-            />
-            Changed only
-          </label>
+          <Show when={props.comparison}>
+            <label>
+              <input
+                type="checkbox"
+                checked={changed()}
+                onChange={(e) => setChanged(e.currentTarget.checked)}
+              />
+              Changed only
+            </label>
+          </Show>
           <button
             type="button"
+            class="btn"
             onClick={() => {
               setContains("");
+              setLacks("");
               setInclude("");
               setExclude("");
               setChanged(false);
@@ -457,7 +537,14 @@ export function Explorer(props: {
       >
         <div class="hint">
           {failure() ||
-            `${loaded()}${filtered() && total() ? ` of ${total()}` : ""} files${more() ? " · Loading…" : ""} ${warning()}`}
+            [
+              `${loaded()}${filtered() && total() ? ` of ${total()}` : ""} files`,
+              more() && "Loading…",
+              warning(),
+              scanNotice(),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
         </div>
       </Show>
       <div
@@ -507,9 +594,12 @@ export function Explorer(props: {
                     toggle(node);
                   }}
                 >
-                  <Show when={!node.file} fallback={<span class="spacer" />}>
+                  <Show when={!node.file}>
                     <Icon name={opened(node) ? "down" : "right"} />
                   </Show>
+                  <svg class="treeIcon" aria-hidden="true">
+                    <use href={`#file-icon-${treeIcon(node)}`} />
+                  </svg>
                   <span class="cut">{node.name}</span>
                   <Show when={node.file?.items.length}>
                     <span role="img" class="dot" aria-label="On reading list" />

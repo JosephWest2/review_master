@@ -1,4 +1,10 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  type JSX,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { request } from "./api";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
@@ -28,6 +34,7 @@ export function markdown(path?: string) {
 }
 
 export function Code(props: {
+  children: JSX.Element;
   place: Place;
   badge?: string;
   input: Query | undefined;
@@ -41,6 +48,7 @@ export function Code(props: {
   ready: () => void;
   follow: () => void;
   moved: () => void;
+  beginJump: () => () => void;
 }) {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   const [message, setMessage] = createSignal("");
@@ -54,12 +62,15 @@ export function Code(props: {
       place = props.place,
       wrap = props.wrap,
       rendered = props.rendered;
+    // Zoom can change while the new file or layout is loading.
+    const openingScale = devicePixelRatio;
     const abort = new AbortController();
     let viewer: Viewer | undefined;
     onCleanup(() => {
       abort.abort();
       viewer?.destroy();
-      props.viewer();
+      // The first tree selection replaces a placeholder, not an open file.
+      if (input) props.viewer();
       props.source();
     });
     setDoc(undefined);
@@ -186,12 +197,15 @@ export function Code(props: {
       setVisible(true);
       viewer = renderCode(host, marks, file, page, {
         wrap,
+        openingScale,
         start,
         position: pos,
+        itemJump: !pos && place.itemJump,
         active: row,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
+        beginJump: props.beginJump,
         fail: props.fail,
         report: (line, side) =>
           props.report(`${language} · ${side} line ${line}`),
@@ -232,23 +246,26 @@ export function Code(props: {
       <Show when={banner()}>
         <div class="banner">{banner()}</div>
       </Show>
-      <Show when={message()}>
-        <div class="empty" role="status">
-          {message()}
+      <div class="readingSurface">
+        <Show when={message()}>
+          <div class="empty" role="status">
+            {message()}
+          </div>
+        </Show>
+        <Show when={doc()}>
+          {(events) => <Markdown document events={events()} line={line()} />}
+        </Show>
+        <div class="canvas" hidden={!visible()}>
+          <div
+            class="code"
+            role="listbox"
+            aria-label="Source"
+            tabindex="0"
+            ref={host}
+          />
+          <div class="marks" ref={marks} aria-hidden="true" />
         </div>
-      </Show>
-      <Show when={doc()}>
-        {(events) => <Markdown document events={events()} line={line()} />}
-      </Show>
-      <div class="canvas" hidden={!visible()}>
-        <div
-          class="code"
-          role="listbox"
-          aria-label="Source"
-          tabindex="0"
-          ref={host}
-        />
-        <div class="marks" ref={marks} aria-hidden="true" />
+        {props.children}
       </div>
     </>
   );

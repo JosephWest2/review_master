@@ -66,7 +66,7 @@ python.sum|sum(iterable, /, start=0)|Add the items to start and return the total
 python.super|super([type[, object_or_type]])|Look up inherited methods after a class in the method resolution order.
 python.tuple|tuple(iterable=(), /)|Build an immutable sequence in iteration order.
 python.type|type(obj) or type(name, bases, namespace, **kwargs)|Return an object’s class or construct a class from its name, bases and attributes.
-python.vars|vars([obj])|Read the object’s __dict__ or return the current local names.
+python.vars|vars([obj])|Read the object’s `__dict__` or return the current local names.
 python.zip|zip(*iterables, strict=False)|Yield tuples of corresponding items until the shortest input ends. Strict mode requires equal lengths.
 python.__import__|__import__(name, globals=None, locals=None, fromlist=(), level=0)|Load a module for an import statement. The fromlist influences which module is returned.
 python.AttributeError|AttributeError(*args, name=None, obj=None)|Indicate that an attribute lookup or assignment failed.
@@ -133,6 +133,8 @@ rust.i64|i64|Signed 64-bit integer.
 rust.i128|i128|Signed 128-bit integer.
 rust.isize|isize|Pointer-sized signed integer used for offsets.
 rust.str|str|A UTF-8 string slice, usually borrowed as &str.
+rust.str::chars|str::chars(&self) -> Chars<'_>|Returns an iterator over the string’s Unicode scalar values.
+rust.Iterator::count|Iterator::count(self) -> usize where Self: Sized|Consumes the iterator and counts its items, here Unicode scalar values.
 rust.bool|bool|A logical value, either true or false.
 rust.char|char|One Unicode scalar value. A displayed character may span several scalars.
 rust.f32|f32|Single-precision IEEE 754 floating-point number.

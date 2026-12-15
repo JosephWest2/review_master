@@ -4,9 +4,45 @@ import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { latePage, stableWrap } from "./scroll.mjs";
 
+// Exercise the same review commands in the browser and installed desktop.
+export async function reviewSettings(page) {
+  const gear = page.locator(".top").getByRole("button", { name: "Settings", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await gear.waitFor();
+  assert.deepEqual(
+    await page
+      .locator(".reading .cap button")
+      .evaluateAll((buttons) => buttons.map((b) => b.ariaLabel ?? b.textContent)),
+    ["Reading list", "Hide read items", "Add item"],
+  );
+  const check = async () => {
+    await dialog.getByRole("heading", { name: "Rubric and policy", exact: true }).waitFor();
+    await dialog.getByText("Revision 1 · Read-only", { exact: true }).waitFor();
+    assert.equal(await dialog.locator("input,select,textarea").count(), 0);
+    assert.match(await dialog.textContent(), /require_read/);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+  };
+  await gear.click();
+  await check();
+  assert.ok(await gear.evaluate((button) => button === document.activeElement));
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+," : "Control+,");
+  await check();
+  for (const name of ["Settings", "Rubric and policy"]) {
+    await page.keyboard.press("p");
+    const search = page.getByRole("searchbox", { name: "Find a command" });
+    await search.fill(name);
+    const result = page.locator("dialog .option").filter({ hasText: name });
+    assert.equal(await result.count(), 1);
+    if (name === "Settings") assert.equal(await result.locator("kbd").textContent(), "Ctrl-,");
+    await search.press("Enter");
+    await check();
+  }
+}
+
 // A real paired Chromium page, the packaged binary and an isolated repository.
 // The desktop test owns the disposable home and tears down the daemon.
-export async function exerciseClient(page, rvw, root, env) {
+export async function exerciseClient(page, rvw, root, env, phase) {
   const repo = join(root, "fruit");
   mkdirSync(join(repo, "src"), { recursive: true });
   mkdirSync(join(repo, ".review-master"));
@@ -52,8 +88,10 @@ export async function exerciseClient(page, rvw, root, env) {
       .replace("Original line 400\n", "New content on line 400\n")
       .replace("Original line 1200\n", "");
   put("src/compare.txt", oldSide);
+  put("retired", "No longer in the tree.\n");
   const base = commit();
   git("switch", "-qc", "change");
+  unlinkSync(join(repo, "retired"));
   put("src/plan.rs", 'fn pick() { count("🍐", 200); }\n');
   const extra = `After\n${context}After\n`;
   put("extra", extra);
@@ -132,8 +170,12 @@ Count all three.`,
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(receipt.url);
   await find(".code:focus").waitFor();
-  await button("Rubric and policy").click();
-  await find("dialog").filter({ hasText: "require_read" }).waitFor();
+  await reviewSettings(page);
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await button("Policy files changed").click();
+  await settings.locator(".warning").filter({ hasText: ".review-master/rubric.md" }).waitFor();
+  await settings.getByRole("heading", { name: "Repository rubric" }).waitFor();
+  assert.ok((await settings.textContent()).includes(base));
   await find("dialog .markdown strong").filter({ hasText: "quantity" }).first().waitFor();
   const advice = find("dialog .markdown").filter({ hasText: "Check the limit." });
   await advice.waitFor();
@@ -141,6 +183,18 @@ Count all three.`,
   assert.equal(await find("dialog").getByText("tour", { exact: true }).count(), 1);
   await press("Escape");
   await find('.file.current[data-path="src/plan.rs"]').waitFor();
+  for (const [path, icon] of [
+    ["src", "folder-orange-code"],
+    ["src/plan.rs", "rust"],
+    ["extra", "document"],
+  ]) {
+    const glyph = find(
+      `.file[data-path="${path}"] svg[aria-hidden=true] use[href="#file-icon-${icon}"]`,
+    );
+    // The reference can exist even when the packaged drawing is missing.
+    await glyph.waitFor({ state: "visible" });
+    assert.ok(await glyph.evaluate((el) => el.getBBox().width > 0));
+  }
   assert.deepEqual(await find(".items h3").allTextContents(), ["Δ → fruit", "Read second"]);
   assert.deepEqual(await find(".itemLink .cut:first-child").allTextContents(), [
     "plan.rs",
@@ -174,9 +228,16 @@ Count all three.`,
   // A label, id or position cannot give one choice a different meaning or emphasis.
   const labels = submission.options.map((option) => option.label);
   const details = submission.options.map((option) => option.detail);
-  await find(".summary .option .markdown").last().waitFor();
-  assert.deepEqual(await find(".summary .option bdi").allTextContents(), labels);
-  assert.deepEqual(await find(".summary .option .markdown").allTextContents(), details);
+  async function checkOptions(container) {
+    // Each description renders independently. The last one present can
+    // still be the only one when the second Markdown reply is delayed.
+    const options = find(`${container} .option`);
+    const descriptions = options.locator(".markdown");
+    await descriptions.nth(details.length - 1).waitFor();
+    assert.deepEqual(await options.locator("bdi").allTextContents(), labels);
+    assert.deepEqual(await descriptions.allTextContents(), details);
+  }
+  await checkOptions(".summary");
   const choices = find(".answers button");
   assert.deepEqual(await choices.allTextContents(), labels);
   assert.deepEqual(await choices.evaluateAll((buttons) => buttons.map((b) => b.title)), details);
@@ -189,7 +250,7 @@ Count all three.`,
   await button("Make blocking").click();
   await badge.waitFor();
   assert.equal(read().mode, "blocking");
-  assert.deepEqual(await find(".summary .option .markdown").allTextContents(), details);
+  await checkOptions(".summary");
   // The agent completes the action while the reader is still pressing it.
   // Releasing must not activate the opposite action that has just appeared.
   const amendments = [];
@@ -219,19 +280,21 @@ Count all three.`,
   }
   page.off("request", recordMode);
   await page.mouse.move(0, 0);
-  const colors = await choices.evaluateAll((buttons) =>
-    buttons.map((button) => getComputedStyle(button).backgroundColor),
+  const emphasis = await choices.evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const { backgroundColor, borderColor, color, fontWeight } = getComputedStyle(button);
+      return { backgroundColor, borderColor, color, fontWeight };
+    }),
   );
-  assert.equal(new Set(colors).size, 1);
+  assert.equal(emphasis.length, labels.length);
+  assert.deepEqual(emphasis[0], emphasis[1]);
   await press("Escape");
   await find(".answers button").first().click();
-  assert.equal(await button("Send response").isDisabled(), true);
-  await find("dialog .option .markdown").last().waitFor();
-  assert.deepEqual(await find("dialog .option bdi").allTextContents(), labels);
-  assert.deepEqual(await find("dialog .option .markdown").allTextContents(), details);
+  assert.equal(await button("Record response").isDisabled(), true);
+  await checkOptions("dialog");
   assert.deepEqual(await find("dialog .option kbd").allTextContents(), ["1", "2"]);
   await find("dialog .option").last().click();
-  assert.equal(await button("Send response").isDisabled(), true);
+  assert.equal(await button("Record response").isDisabled(), true);
   await press("Escape");
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
@@ -252,6 +315,7 @@ Count all three.`,
   await find(".code.split:not(.wrap) .word").first().waitFor();
   await press("s");
   await find(".code:focus:not(.split) .row").first().waitFor();
+  phase("client check-offs and ranges");
   // Playwright can miss the route and response after a layout change. Hold
   // the viewer's next check at fetch until the CLI has replaced its target.
   const check = await page.evaluateHandle(() => {
@@ -321,6 +385,19 @@ Count all three.`,
   await code.focus();
   await press("Home");
   await active(0);
+  // Keyboard focus stays on the source list and follows its active line.
+  await code.locator(".active [data-side=head] .sign").waitFor();
+  assert.deepEqual(
+    await code.evaluate((el) => {
+      const sign = el.querySelector(".active [data-side=head] .sign");
+      return [
+        el.matches(":focus-visible"),
+        getComputedStyle(el).outlineStyle,
+        getComputedStyle(sign).borderLeftStyle,
+      ];
+    }),
+    [true, "none", "solid"],
+  );
   await press("y");
   await find(".code.wrap #row-1").waitFor();
   assert.ok(
@@ -366,6 +443,7 @@ Count all three.`,
   await press("x");
   await find(".document h1").waitFor();
   assert.equal(await find(".document h2").textContent(), "End");
+  phase("client document loading");
   // Opening a long document cold only needs the first source page.
   const requests = [];
   const record = (req) => {
@@ -414,11 +492,65 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3 of 3" }).waitFor();
   await press("Shift+e");
   const include = page.getByLabel("Include");
+  const lacks = page.getByLabel("Lacks", { exact: true });
+  const contains = page.getByLabel("Contains", { exact: true });
+  const changedFiles = find(".filters").getByLabel("Changed only");
+  const clearFiles = find(".filters").getByRole("button", { name: "Clear" });
+  const toggleDiff = async () => {
+    // Toggling a comparison can reopen the guide as rendered Markdown.
+    await find(".code:visible, .document:visible").focus();
+    await press("d");
+  };
+  await include.fill("^(extra|keep)$");
+  await contains.fill("E");
+  await lacks.fill("aFtEr");
+  await find(".filter b").filter({ hasText: "3" }).waitFor();
+  await find('.file[data-path="keep"]').waitFor();
+  assert.equal(await find('.file[data-path="extra"]').count(), 0);
+  await contains.fill("");
+  await lacks.fill("KeEp");
+  await find(".filter b").filter({ hasText: "2" }).waitFor();
+  await find('.file[data-path="extra"]').waitFor();
+  assert.equal(await find('.file[data-path="keep"]').count(), 0);
+  // Keep both filters active as the comparison adds or removes a base-only file.
+  const countLabel = find(".files .hint");
+  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await toggleDiff();
+  await countLabel.filter({ hasText: "1 of 8 files" }).waitFor();
+  await toggleDiff();
+  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await clearFiles.click();
+  assert.equal(await lacks.inputValue(), "");
+  await find(".filter b").waitFor({ state: "detached" });
+  await changedFiles.check();
+  await find(".filter b").filter({ hasText: "1" }).waitFor();
+  await toggleDiff();
+  await changedFiles.waitFor({ state: "detached" });
+  await find(".filter b").waitFor({ state: "detached" });
+  await find('.file[data-path="keep"]').waitFor();
+  assert.ok(
+    await clearFiles.evaluate((button) => {
+      const row = button.parentElement.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return (
+        getComputedStyle(button).borderStyle === "solid" && Math.abs(box.right - row.right) < 1
+      );
+    }),
+  );
+  await toggleDiff();
+  await changedFiles.waitFor();
+  assert.ok(await changedFiles.isChecked());
+  await toggleDiff();
+  await changedFiles.waitFor({ state: "detached" });
+  await clearFiles.click();
+  await toggleDiff();
+  await changedFiles.waitFor();
+  assert.equal(await changedFiles.isChecked(), false);
   await include.fill("[");
   await find(".filters [role=alert]").waitFor();
   await include.fill("extra|keep");
   await page.getByLabel("Exclude").fill("keep");
-  await page.getByLabel("Changed only").check();
+  await changedFiles.check();
   await find(".files .hint").filter({ hasText: "1 of" }).waitFor();
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
@@ -450,8 +582,20 @@ Count all three.`,
   assert.equal(await note.inputValue(), "Ready to land.");
   assert.equal(await note.evaluate((el) => el === document.activeElement), true);
   assert.equal(await code.evaluate((el) => el.scrollTop), before);
-  await button("Send response").click();
+  assert.equal(
+    await find("dialog")
+      .getByText(/Agents can read your/)
+      .count(),
+    0,
+  );
+  await button("Record response").press("Enter");
   assert.equal(await find(".top .hold .cut").textContent(), "Request changes · r1");
+  await code.focus();
+  await press("r");
+  await find("dialog")
+    .getByText("Recording this response replaces your held answer to revision 1.")
+    .waitFor();
+  await press("Escape");
   await button("Summary").click();
   assert.equal(await find(".summary .reviewMode").count(), 0);
   await press("Escape");
@@ -460,6 +604,7 @@ Count all three.`,
   assert.equal(read().status, "pending");
   agent("amend", { review_id, revision: 1, mode: "blocking" });
   await badge.waitFor();
+  phase("client reconnect and settings");
   // Drop a live poll with a settings change in flight, verify the cursor
   // and the actor survive reconnection, and undo it from the notice.
   let interrupted, resumed;
@@ -487,7 +632,7 @@ Count all three.`,
   await press("r");
   await press("1");
   await note.fill("Ready.");
-  await button("Send response").click();
+  await button("Record response").click();
   assert.equal(await find(".top .response").textContent(), "Request changes · r1");
   assert.equal(read().response.note, "Ready.");
   assert.deepEqual(read().response.option, submission.options[0]);
@@ -509,7 +654,10 @@ Count all three.`,
   await find(".top .response").waitFor();
   unlinkSync(join(repo, "extra"));
   const revision = commit();
+  // Only revision two has a local override. Remove it before reading either record.
+  run(rvw, ["config", "set", "--repo", ".", 'review.rubric={"local":"Check **storage**."}']);
   agent("revise", { review_id, head: revision, base: null, notes: "No extras" });
+  run(rvw, ["config", "unset", "--repo", ".", "review.rubric"]);
   await find(".top .link").filter({ hasText: "newer revision 2" }).click();
   const missing = find(".item").filter({ hasText: "Missing" });
   await missing.locator(".itemLink").click();
@@ -524,7 +672,7 @@ Count all three.`,
   }
   await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
   await find(".answers button").first().click();
-  assert.equal(await button("Send response").isDisabled(), true);
+  assert.equal(await button("Record response").isDisabled(), true);
   await press("Escape");
   assert.equal(
     await page.evaluate(async (review_id) => {
@@ -551,6 +699,29 @@ Count all three.`,
   await page.reload();
   await find(".code:focus").waitFor();
   await find("aside").waitFor({ state: "hidden" });
+  await button("Settings").click();
+  await settings.getByText("Revision 2 · Read-only").waitFor();
+  await settings.getByRole("heading", { name: "Rubric at submission" }).waitFor();
+  await settings.locator(".markdown strong").filter({ hasText: "storage" }).waitFor();
+  await settings.getByRole("heading", { name: "Repository rubric" }).waitFor();
+  await advice.waitFor();
+  assert.doesNotMatch(await settings.textContent(), /Repository policy files changed/);
+  await settings.getByRole("button", { name: /Close/ }).click();
+  await page.setViewportSize({ width: 360, height: 480 });
+  const selectRevision = page.getByLabel("Revision", { exact: true });
+  await selectRevision.selectOption("1");
+  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  assert.ok(await find(".top").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  assert.equal(await button("Settings").getAttribute("aria-description"), "Policy files changed");
+  await button("Settings").click();
+  await settings.getByText("Revision 1 · Read-only").waitFor();
+  await advice.waitFor();
+  assert.doesNotMatch(await settings.textContent(), /storage/);
+  assert.ok(await settings.locator(".contents").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await press("Escape");
+  await selectRevision.selectOption("2");
+  await button("Previous revision").waitFor();
+  await page.setViewportSize({ width: 560, height: 550 });
   await button("Toggle left panel").click();
   await find("aside").waitFor();
   await press("Escape");
@@ -571,6 +742,7 @@ Count all three.`,
   await search.fill("autumn");
   await button("Close review Autumn harvest").click();
   await find(".resolved").filter({ hasText: "1" }).waitFor();
+  phase("client revisions and queue");
   const empty = agent("submit", {
     repo,
     head: revision,
@@ -701,9 +873,14 @@ Count all three.`,
   assert.equal(await find(".top h1").textContent(), "Amended selections");
   await page.goto(required.url);
   await badge.waitFor();
+  await button("Review warnings").click();
+  await settings.getByRole("heading", { name: "Review warnings" }).waitFor();
+  await settings.locator(".warning").filter({ hasText: "unknown.key" }).waitFor();
+  await press("Escape");
   await button("Summary").click();
   await find(".reviewMode").filter({ hasText: "Policy requires a blocking review" }).waitFor();
   assert.equal(await button("Make informational").count(), 0);
+  phase("client large documents");
   // A changed Markdown file opens as paged source. Only ask the parser on M,
   // and keep the source readable when the event limit prevents rendering.
   put("guide.md", `# Revised\n\n${"# Example\n\n".repeat(11000)}`);
@@ -726,6 +903,7 @@ Count all three.`,
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
+  phase("client responses");
   // The reader asks the submitting agent to record the answer and finish.
   const delegated = agent("submit", {
     repo,
@@ -773,11 +951,12 @@ Count all three.`,
   try {
     await page.goto(legacy.url);
     await button("Keep left").waitFor();
-    await button("Rubric and policy").click();
-    await find("dialog").getByText("No rules were saved with this revision.").waitFor();
+    await button("Settings").click();
+    await settings.getByText("No rules were saved with this revision.").waitFor();
+    assert.doesNotMatch(await settings.textContent(), /require_read|Rules at submission/);
     await press("Escape");
     await button("Keep left").click();
-    await button("Send response").click();
+    await button("Record response").click();
     await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();
@@ -785,6 +964,36 @@ Count all three.`,
   } finally {
     await page.unroute(reviewRoute, beforeSettings);
   }
+  const crowded = agent("submit", {
+    repo,
+    head: revision,
+    title: "Cache TTL",
+    mode: "blocking",
+    options: ["Request changes", "Approve for staging", "Approve for production", "Discuss"].map(
+      (label, i) => ({ id: "choice" + i, label }),
+    ),
+    items: [{ path: "src/plan.rs" }],
+  });
+  await page.setViewportSize({ width: 1024, height: 650 });
+  await page.goto(crowded.items[0].url);
+  await find(".answers .answer").first().waitFor();
+  agent("revise", { review_id: crowded.review_id, head: revision, notes: "Second pass" });
+  const revisionLink = find(".top .link").filter({ hasText: "newer revision 2" });
+  await revisionLink.waitFor();
+  // A shrinking button used to paint the revision number over Settings.
+  const digit = await revisionLink.evaluate((link) => {
+    const text = link.lastChild;
+    const range = document.createRange();
+    range.setStart(text, text.length - 1);
+    range.setEnd(text, text.length);
+    const box = range.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  });
+  await page.mouse.click(digit.x, digit.y);
+  await revisionLink.waitFor({ state: "hidden" });
+  assert.equal(await picker.inputValue(), "2");
+  assert.equal(await settings.count(), 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });

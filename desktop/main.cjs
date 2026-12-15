@@ -53,6 +53,7 @@ function restrict(contents, origin) {
   contents.on("will-frame-navigate", (event) => {
     const url = webURL(event.url);
     if (event.isMainFrame && url?.origin === origin) return;
+    if (!event.isMainFrame && url?.href === `${origin}/diagram.html`) return;
     event.preventDefault();
     if (event.isMainFrame) external(url);
   });
@@ -81,6 +82,28 @@ async function pair(contents, origin, ticket) {
       else reject();
     });
     contents.send("pair", ticket);
+  });
+}
+
+// The installed reader has no application menu. Use native page zoom so
+// the whole window, including text fields and dialogs, scales together.
+function zoomShortcuts(contents) {
+  const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.isComposing || input.alt) return;
+    const command = process.platform === "darwin" && input.meta;
+    if (!(input.control || command) || (input.meta && input.control)) return;
+    const plus = input.key === "+" || input.key === "=" || input.code === "NumpadAdd";
+    const minus = input.key === "-" || input.code === "NumpadSubtract";
+    if (!plus && !minus && input.key !== "0") return;
+    event.preventDefault();
+    const current = Math.round(contents.getZoomFactor() * 100);
+    const next = plus
+      ? levels.find((level) => level > current)
+      : minus
+        ? levels.findLast((level) => level < current)
+        : 100;
+    if (next !== undefined) contents.setZoomFactor(next / 100);
   });
 }
 
@@ -119,6 +142,11 @@ async function run() {
       if (path) {
         if (!path.startsWith("/") || webURL(origin + path)?.origin !== origin) throw Error();
         await window.loadURL(origin + path);
+        // The hidden pairing page precedes the reader's own jump history.
+        if (first) {
+          const history = window.webContents.navigationHistory;
+          if (history.getEntryAtIndex(0)?.url === `${origin}/health`) history.removeEntryAtIndex(0);
+        }
       }
       raise(window);
       return { window, origin };
@@ -144,6 +172,13 @@ async function run() {
   const window = new BrowserWindow({
     width: 1280,
     height: 840,
+    titleBarStyle: "hidden",
+    titleBarOverlay:
+      process.platform === "darwin"
+        ? { height: 48 }
+        : { height: 48, color: "#00000000", symbolColor: "#c3cbda" },
+    ...(process.platform === "darwin" && { trafficLightPosition: { x: 14, y: 17 } }),
+    backgroundColor: "#14171e",
     show: false,
     icon: join(__dirname, "review-master.png"),
     webPreferences: {
@@ -155,6 +190,7 @@ async function run() {
     },
   });
   restrict(window.webContents, origin);
+  zoomShortcuts(window.webContents);
   await pair(window.webContents, origin, ticket);
   initialized.resolve({ window, origin });
   await first;

@@ -1,4 +1,4 @@
-import type { Side } from "../api";
+import type { Interval, Side } from "../api";
 import type { Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
@@ -6,7 +6,7 @@ import { hover } from "./hover";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import { type Page, Rows } from "./rows";
-import { copy, shade, word } from "./selection";
+import { copy, shade, sourceRange, word } from "./selection";
 import {
   type Point,
   type Selection,
@@ -15,14 +15,44 @@ import {
   type Viewer,
 } from "./target";
 
+// The pointer stays in the same physical spot when the page zoom changes.
+// Read its current CSS coordinates even if there was no new pointer event.
+function pointerAt(e: PointerEvent) {
+  const x = e.clientX * devicePixelRatio;
+  const y = e.clientY * devicePixelRatio;
+  return {
+    get x() {
+      return x / devicePixelRatio;
+    },
+    get y() {
+      return y / devicePixelRatio;
+    },
+  };
+}
+
+// A sidebar click can replace the viewer without another mouse event.
+// Only the physical position outlives a renderer, never its code target.
+let mouse: ReturnType<typeof pointerAt> | undefined;
+function trackMouse(e: PointerEvent) {
+  if (e.pointerType === "mouse") mouse = pointerAt(e);
+}
+document.addEventListener("pointermove", trackMouse, true);
+document.addEventListener("pointerdown", trackMouse, true);
+document.addEventListener("pointerleave", () => {
+  mouse = undefined;
+});
+
 interface Options {
+  openingScale: number;
   wrap: boolean;
   start: number;
+  itemJump?: boolean;
   position?: Position;
   active?: number;
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
+  beginJump: () => () => void;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
 }
@@ -66,17 +96,26 @@ export function renderCode(
       (page.after ? "head" : "base"),
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
-  let pointer: { x: number; y: number } | undefined;
+  let pointer: ReturnType<typeof pointerAt> | undefined;
+  let scale = options.openingScale;
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
   let travel = 0,
     lastMove = 0;
-  let pinned: "jump" | "marker" | "change" | false = restored?.marker
-    ? "marker"
-    : "jump";
+  // An opening row supplies a keyboard starting point. Only an explicit
+  // destination has priority when a zoom uncovers the mouse over code.
+  let pinned: "opening" | "jump" | "marker" | "change" | false =
+    restored?.marker
+      ? "marker"
+      : options.itemJump ||
+          (options.position && !options.position.passive) ||
+          options.checkedSide
+        ? "jump"
+        : "opening";
   let blank = false;
   let nameTarget = false;
+  let afterJump: (() => void) | undefined;
   let origin: typeof pointer;
   let dismissed = false;
   let hintScroller = host;
@@ -87,7 +126,7 @@ export function renderCode(
   function stripJump(row: number, side?: Side) {
     jump(row, side, 1, side ? "marker" : undefined);
   }
-  const rail = strip(marks, page, stripJump);
+  const rail = strip(marks, host, page, stripJump, signal);
   const find = findLayer(marks, rows, lines);
   const markers = markerLayer(
     marks,
@@ -98,11 +137,78 @@ export function renderCode(
     options.fail,
     signal,
   );
-  function rect(row: number) {
+  // The result supplies its full span. The file's links can arrive after
+  // the first paint, so place the panel using the text already on screen.
+  let destination = restored && {
+    row: active,
+    side,
+    column,
+    lastColumn: restored.lastColumn,
+    whole: false,
+  };
+  function destinationBounds(columns?: Interval) {
+    const line = lines.get(active);
+    const cell = rows.data.get(active)?.[side];
+    if (!line || !cell) return;
+    const bounds = (first: number, end?: number) => {
+      const ink = sourceRange(
+        line,
+        side,
+        cell.text,
+        first,
+        end,
+      )?.getBoundingClientRect();
+      // A match, name or entire line can fill the viewport. Keep its
+      // beginning visible and leave room to use the list.
+      if (!ink || ink.height <= host.clientHeight / 2) return ink;
+      return sourceRange(
+        line,
+        side,
+        cell.text,
+        first,
+        first + 1,
+      )?.getBoundingClientRect();
+    };
+    // A selected name wins even if the pointer has moved to a different
+    // visual line of this row. Use the same choice as the lookup.
+    const point = selection && target();
+    let span = columns ?? (point && rows.links.name(point).selected);
+    if (
+      !span &&
+      pinned &&
+      destination?.side === side &&
+      destination.row === active &&
+      destination.column === column
+    ) {
+      if (destination.whole) {
+        // Go to Line has no name or match. Measure the addressed side's
+        // text, skipping indentation that can wrap onto lines of its own.
+        const first = cell.text.search(/\S/) + 1;
+        return first ? bounds(first) : undefined;
+      } else if (destination.lastColumn !== undefined)
+        span = [column, destination.lastColumn];
+    }
+    // Unresolved names still have a span. Before links arrive, measure
+    // the word under the pointer or keyboard cursor directly.
+    span ??= rows.links.at(side, cell.line, column)?.columns;
+    if (!span) {
+      const { anchor, focus } = word({ row: active, side, column }, cell.text);
+      span = [anchor.column, focus.column - 1];
+    }
+    return bounds(span[0], span[1] + 1);
+  }
+  function rect(row: number, columns?: Interval) {
+    // A followed name can be several visual lines into a wrapped row.
+    if (row === active && wrap) {
+      const ink = destinationBounds(columns);
+      if (ink?.height) return ink;
+    }
     const box = host.getBoundingClientRect();
     const top = box.top + heights.top(row) - host.scrollTop;
     const y =
-      pointer && !pinned && row === active ? pointer.y : Math.max(box.top, top);
+      wrap && pointer && !pinned && row === active
+        ? pointer.y
+        : Math.max(box.top, top);
     return new DOMRect(pointer?.x ?? box.left + 80, y, 0, heights.line);
   }
   function visible(row: number) {
@@ -144,6 +250,9 @@ export function renderCode(
       return {
         line: cell.line,
         side: data?.head ? ("head" as const) : ("base" as const),
+        // Carry the viewport through layout changes without turning a
+        // default row or a hover into a deliberate keyboard destination.
+        passive: followsMouse(),
         baseId: page.before?.id,
         headAnchor,
         headOffset,
@@ -280,7 +389,10 @@ export function renderCode(
     // Wait for its row, preserving explicit split choices and Shift anchors.
     if (data && !selection && inferSide()) {
       side = data.head ? "head" : "base";
-      if (pinned === "change") pinned = "jump";
+      if (pinned === "change") {
+        pinned = "jump";
+        if (destination) destination.side = side;
+      }
     }
     const node = lines.get(active);
     const spoken = data?.[side] ? side : data?.head ? "head" : "base";
@@ -298,6 +410,13 @@ export function renderCode(
       }
       if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
+      // A distant row can take a second draw to arrive. Only the jump
+      // that still owns the active row should reposition an open list.
+      if (afterJump && pinned && !selection?.pendingSide) {
+        const landed = afterJump;
+        afterJump = undefined;
+        landed();
+      }
     } else host.removeAttribute("aria-activedescendant");
     markName();
   }
@@ -332,7 +451,24 @@ export function renderCode(
       return;
     }
   }
-  function draw() {
+  let height = host.clientHeight;
+  function draw(pinnedOffset = 0) {
+    // A zoom can redraw the source before the sidebar takes its new
+    // position. Keep the last target until we can hit-test that layout.
+    if (scale !== devicePixelRatio && !drag) pointer = undefined;
+    const viewport = host.clientHeight;
+    if (height !== viewport) {
+      hint.clear();
+      // Zoom can shrink the pane before the resize observer runs. Keep
+      // an explicit destination visible without fighting ordinary scrolling.
+      if (viewport && viewport < height && pinned && !followsMouse()) {
+        const bottom = heights.top(active) + heights.line;
+        if (bottom > host.scrollTop + viewport)
+          host.scrollTop = Math.ceil(bottom - viewport);
+      }
+      if (viewport) height = viewport;
+    }
+    const atEnd = rail.atEnd();
     const y = host.scrollTop;
     const top = heights.row(y);
     const bottom = heights.row(y + host.clientHeight);
@@ -379,7 +515,9 @@ export function renderCode(
     }
     if (wrap && dirty) {
       const anchor =
-        pinned && visible(active)
+        // There is no visible row when zoom temporarily hides all code.
+        // Keep the keyboard destination as the anchor until the pane returns.
+        pinned && (!viewport || visible(active))
           ? active
           : pointer
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
@@ -387,7 +525,15 @@ export function renderCode(
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
-      host.scrollTop = y + heights.top(anchor) - before;
+      const start = heights.top(anchor);
+      host.scrollTop =
+        pinnedOffset && anchor === active
+          ? start +
+            Math.min(
+              pinnedOffset,
+              Math.max(0, heights.top(anchor + 1) - start - heights.line),
+            )
+          : y + start - before;
       // Follow the same anchor unless the reader has already scrolled away.
       if (hintTop === y) hintTop = host.scrollTop;
       // Remeasuring wrapped rows can change the top row without scrolling.
@@ -395,12 +541,14 @@ export function renderCode(
     } else previousTop = top;
     if (dirty) {
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
+      if (atEnd) host.scrollTop = host.scrollHeight;
       if (selection) shade(rows, lines, selection);
       find.paint();
       hint.layoutChanged();
     }
-    rail.move(top, bottom);
-    if (pinned && !visible(active)) pinned = false;
+    rail.move();
+    if (pinned && viewport && !visible(active)) pinned = false;
+    if (!pinned) afterJump = undefined;
     if (pointer && !pinned) point(pointer.x, pointer.y);
     else announce();
     if (fetching || signal.aborted) return;
@@ -511,8 +659,10 @@ export function renderCode(
     row: number,
     which?: Side,
     col = 1,
-    mode?: "marker" | "extend",
+    mode?: "marker" | "extend" | "line",
+    lastColumn?: number,
   ) {
+    afterJump = options.beginJump();
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
     if (mode === "extend") {
@@ -525,6 +675,13 @@ export function renderCode(
     pinned = mode === "marker" ? "marker" : which ? "jump" : "change";
     side = selection?.anchor.side ?? which ?? "head";
     column = col;
+    destination = {
+      row: active,
+      side,
+      column,
+      lastColumn,
+      whole: mode === "line" || mode === "extend",
+    };
     nameTarget = false;
     const start = heights.top(active);
     if (
@@ -534,13 +691,33 @@ export function renderCode(
       host.scrollTop = Math.max(0, start - host.clientHeight * 0.25);
     focus();
     draw();
+    if (mode === "line" || (which && !mode)) revealDestination();
     shade(rows, lines, selection);
+  }
+  function revealDestination() {
+    if (wrap) {
+      // The logical row can start in view but wrap past the bottom.
+      const ink = destinationBounds();
+      const box = host.getBoundingClientRect();
+      if (
+        ink &&
+        (ink.top < box.top || ink.bottom > box.top + host.clientHeight)
+      ) {
+        host.scrollTop += ink.top - box.top - host.clientHeight * 0.25;
+        draw();
+      }
+    }
   }
   function change(direction: number) {
     const places = page.marks?.changes.map((r) => r[0]);
     if (!places?.length) return;
     if (direction < 0) places.reverse();
-    jump(places.find((n) => (n - active) * direction > 0) ?? places[0]);
+    jump(
+      places.find((n) => (n - active) * direction > 0) ?? places[0],
+      undefined,
+      1,
+      "line",
+    );
   }
   function autoscroll() {
     if (!drag || !pointer) return;
@@ -573,9 +750,10 @@ export function renderCode(
     hintTop = top;
     hintLeft = left;
   }
-  function dismiss() {
+  function dismiss(keepMark = false) {
     dismissed = true;
-    hint.clear();
+    if (keepMark) hint.hide();
+    else hint.clear();
   }
   // A redraw or a late link must not reopen a dismissed card.
   document.addEventListener(
@@ -583,6 +761,8 @@ export function renderCode(
     () => {
       dismissed = true;
       hint.hide();
+      // A command can arrive before the first frame at the new zoom.
+      refreshPointer();
     },
     { capture: true, signal },
   );
@@ -608,12 +788,33 @@ export function renderCode(
     },
     { signal },
   );
+  function followsMouse() {
+    return !pinned || (pinned === "opening" && !selection && !nameTarget);
+  }
+  function refreshPointer() {
+    if (signal.aborted || scale === devicePixelRatio) return;
+    scale = devicePixelRatio;
+    if (drag) return;
+    pointer = undefined;
+    // Keep a validated pointer even when a keyboard jump has priority.
+    // Scrolling the jump out of view should resume tracking the mouse.
+    // A covered position stays inactive when a panel later closes.
+    if (!mouse || !host.contains(document.elementFromPoint(mouse.x, mouse.y)))
+      return;
+    pointer = mouse;
+    if (followsMouse()) {
+      pinned = false;
+      point(pointer.x, pointer.y);
+    }
+  }
   host.addEventListener(
     "pointerleave",
     () => {
       if (!drag && !document.querySelector("dialog[open]")) {
         pointer = undefined;
-        dismiss();
+        // A floating panel can move under a stationary pointer during F8.
+        // The keyboard destination is still the active name.
+        dismiss(!!pinned);
         options.moved();
       }
     },
@@ -627,7 +828,7 @@ export function renderCode(
       if (e.metaKey || e.ctrlKey) {
         pinned = false;
         e.preventDefault();
-        pointer = { x: e.clientX, y: e.clientY };
+        pointer = pointerAt(e);
         point(e.clientX, e.clientY);
         if (at(e.clientX, e.clientY)) options.follow();
         return;
@@ -644,7 +845,7 @@ export function renderCode(
       active = p.row;
       side = p.side;
       column = p.column;
-      pointer = { x: e.clientX, y: e.clientY };
+      pointer = pointerAt(e);
       if (e.detail >= 2) {
         selection =
           e.detail === 2
@@ -677,7 +878,7 @@ export function renderCode(
   host.addEventListener(
     "pointermove",
     (e) => {
-      pointer = { x: e.clientX, y: e.clientY };
+      pointer = e.pointerType === "mouse" && mouse ? mouse : pointerAt(e);
       if (
         pinned &&
         origin &&
@@ -701,7 +902,7 @@ export function renderCode(
   // Moving by row keeps the pane in split view. In unified view the new
   // row chooses its side, even after a marker pinned a particular copy.
   function moveToRow(row: number) {
-    jump(row, split ? side : undefined);
+    jump(row, split ? side : undefined, 1, "line");
   }
   function moveLine(direction: number, extend: boolean) {
     if (!pinned && !extend) {
@@ -751,6 +952,8 @@ export function renderCode(
     if (direction < 0) cols.reverse();
     const found = cols.find((n) => (n - column) * direction > 0);
     if (found !== undefined) {
+      afterJump = options.beginJump();
+      destination = undefined;
       column = found;
       const start = { row: active, side, column };
       allowHint(start);
@@ -770,6 +973,12 @@ export function renderCode(
   function commands() {
     const pageSize = () =>
       Math.max(1, Math.floor(host.clientHeight / heights.line) - 1);
+    function pageBy(direction: number) {
+      const rows = direction * pageSize();
+      // A drag can leave the active row far behind the visible page.
+      if (!visible(active)) host.scrollBy(0, rows * heights.line);
+      else moveToRow(active + rows);
+    }
     return [
       { name: "Move up", key: "ArrowUp", run: () => moveLine(-1, false) },
       { name: "Move down", key: "ArrowDown", run: () => moveLine(1, false) },
@@ -818,12 +1027,12 @@ export function renderCode(
       {
         name: "Page up",
         key: "PageUp",
-        run: () => moveToRow(active - pageSize()),
+        run: () => pageBy(-1),
       },
       {
         name: "Page down",
         key: "PageDown",
-        run: () => moveToRow(active + pageSize()),
+        run: () => pageBy(1),
       },
       {
         name: "Select all source",
@@ -882,6 +1091,11 @@ export function renderCode(
     : heights.top(options.start) + (options.position?.offset ?? 0);
   host.scrollLeft = options.position?.left ?? 0;
   draw();
+  if (
+    restored?.lastColumn !== undefined &&
+    options.position?.offset === undefined
+  )
+    revealDestination();
   rows.links.watch(rows.input, page, markName, signal, options.fail);
   window.addEventListener(
     "blur",
@@ -905,28 +1119,35 @@ export function renderCode(
     { signal },
   );
   let width = host.clientWidth;
-  let height = host.clientHeight;
   const observer = new ResizeObserver(() => {
-    if (height !== host.clientHeight) {
-      height = host.clientHeight;
-      hint.clear();
-    }
+    if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = parseFloat(getComputedStyle(host).lineHeight);
+    let pinnedOffset = 0;
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
-      const anchor = pointer?.y ?? host.getBoundingClientRect().top;
-      const delta = anchor - host.getBoundingClientRect().top;
-      const index = heights.row(host.scrollTop + delta);
-      const offset = host.scrollTop + delta - heights.top(index);
+      // Use the same anchor as draw while wrapped rows still have their
+      // old heights. Otherwise a tall row under the pointer can push a
+      // keyboard destination off screen before it is measured again.
+      const index = !followsMouse()
+        ? active
+        : pointer
+          ? heights.row(
+              host.scrollTop + pointer.y - host.getBoundingClientRect().top,
+            )
+          : heights.row(host.scrollTop);
+      const offset = host.scrollTop - heights.top(index);
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
       hits.clear();
       size();
-      host.scrollTop = heights.top(index) + offset - delta;
+      // A partly scrolled keyboard target may be many lines tall. Until
+      // draw measures it, any offset past the first line hits another row.
+      if (wrap && !followsMouse() && offset > 0) pinnedOffset = offset;
+      host.scrollTop = heights.top(index) + offset - pinnedOffset;
     }
     rail.draw();
-    draw();
+    draw(pinnedOffset);
   });
   observer.observe(host);
   return {
@@ -936,7 +1157,14 @@ export function renderCode(
     signatureDelay: hint.setDelay,
     markers: markers.update,
     matches: find.show,
-    jump,
+    jump: (row, side, column, lastColumn) =>
+      jump(
+        row,
+        side,
+        column,
+        column === undefined ? "line" : undefined,
+        lastColumn,
+      ),
     focus,
     target,
     selected,
@@ -952,7 +1180,6 @@ export function renderCode(
       CSS.highlights.delete("selection");
       host.removeAttribute("aria-activedescendant");
       host.replaceChildren();
-      marks.onclick = null;
       marks.replaceChildren();
     },
   };

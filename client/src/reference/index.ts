@@ -1,4 +1,5 @@
 import { element } from "../viewer/paint";
+import { signatureCode } from "../viewer/signature";
 import catalog from "./catalog.txt?raw";
 import "./reference.css";
 
@@ -46,10 +47,11 @@ const entries = new Map(
         key,
         {
           form,
+          language: family,
           help,
           tag: versions.get(family),
           origin:
-            family === "statistics"
+            family === "statistics" || key.includes("::")
               ? "Library · Reference"
               : "Built-in · Reference",
           source: sources.get(key),
@@ -101,7 +103,7 @@ export async function openReference(
     return b;
   };
   const box = add(modal, "section", "refIntro");
-  add(box, "code", "", card.form);
+  box.append(signatureCode(card.form, "python"));
   add(box, "div", "", card.help);
   const pre = add(modal, "div", "refSource");
   pre.tabIndex = 0;

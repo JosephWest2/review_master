@@ -297,6 +297,35 @@ The two pages of navigation data for 20,004 uses in the unified view grew
 from 4,699,651 to 4,859,907 bytes. The viewer reuses the text for repeated
 names on the same page.
 
+**Formatted documentation (#192).** We alternated between two calls with
+different Markdown and JSDoc comments in a TypeScript file with 4,986 calls.
+In each Linux reader and width, all 120 moves had the right underline,
+colored function name and documentation by the next animation frame.
+The readers made no hover requests. These times in milliseconds cover
+pointer dispatch through synchronous layout, excluding presentation.
+
+| Reader | Width | Previous p95 | Formatted p95 | Formatted maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Chrome | 1,440 px | 4.4 | 5.1 | 9.9 |
+| Chrome | 560 px | 3.3 | 7.4 | 14.4 |
+| Packaged Electron | 1,440 px | 3.5 | 6.2 | 8.6 |
+| Packaged Electron | 560 px | 4.1 | 3.8 | 7.8 |
+
+After clipping an overflowing fenced example we repeated the 480 moves.
+All cards were ready at the next frame, again without requests. The four
+p95 times ranged from 1.9 to 5.5 ms. The slowest move took 18.2 ms in
+wide Chrome, longer than one 60 Hz refresh interval.
+
+The single navigation page for 4,995 links grew from 1,135,462 to
+1,135,470 bytes. The two shared excerpts account for all eight extra bytes.
+The startup JavaScript bundle grew from 59,374 to 61,443 bytes with gzip
+level 9. The separate session script added 796 bytes in both builds.
+Across five alternating launches per build with fresh profiles, median time
+from launching Electron to the first visible client element went from
+421 to 440 ms. Other builds and tests shared the machine. Individual
+launches ranged from 352 to 920 ms, so these runs cannot establish the
+startup cost of formatting.
+
 For 5,000 small TypeScript files containing an exported class with one or
 two decorators, we measured parsing and insertion into an empty index.
 We alternated four placements of a comment or blank line. Before checking
@@ -525,6 +554,83 @@ its own activity. Test whether combining activity updates can avoid
 synchronous writes while preserving expiry and the order of feedback.
 [Issue #47](https://github.com/JosephWest2/review_master/issues/47)
 has the timing distributions and controls.
+
+### Offline Rust method cards
+
+We compared Linux release builds before and after adding the
+[`chars()` and `count()` cards](offline-reference.md) in 20 pairs of fresh
+processes, alternating which build ran first. All 5,000 Rust files indexed.
+Each of 4,999 files had a distinct function calling `name.chars().count()`
+on an `&str` parameter. The last file had 4,998 such calls in one function,
+for 5,000 lines and 14,997 identifiers.
+
+| Operation | Budget | Before, median / p95 / max in ms | With cards, median / p95 / max in ms |
+| --- | ---: | ---: | ---: |
+| Cold index | 10 s | 160.40 / 172.90 / 180.05 | 158.65 / 167.68 / 169.84 |
+| Resolve all identifiers | 20 ms | 1.18 / 1.33 / 1.36 | 3.04 / 3.15 / 3.15 |
+| Resolve and encode links | — | 3.06 / 3.24 / 3.34 | 5.79 / 5.91 / 6.07 |
+
+In five fresh runs on each upstream fixture above, median cold indexing
+took 1.06 s on Git and 5.54 s on Rust. Median whole-file resolution took
+5.50 and 3.78 ms respectively. Both builds reported 20 skipped Rust files,
+so the large Rust snapshot withholds offline cards. The estimated index
+size rose by 386,540 bytes to 1,060,011,419 bytes, below the 1 GiB limit.
+
+In Chrome we alternated between the two methods in the 5,000-line Rust
+example, with the card delay set to zero. We made 120 moves in each view
+at a height of 900 pixels. The unified review was 1,440 pixels wide, the
+split reviews were 2,120 and 1,440 pixels wide and the exploration was
+610 pixels wide. All 480 underlines and cards were in place on the first
+animation frame, including 240 compact cards. Element Timing measured
+2.1 / 4.2 / 6.0 ms to paint and 9.3 / 22.1 / 28.5 ms to presentation.
+No pointer move fetched data. Event polling continued, and the live
+exploration refreshed every 2.5 seconds both at rest and during movement.
+The viewer reported its location after movement stopped.
+
+We checked 47 synthetic pairs covering included modules, linked targets
+and inherited Cargo settings. Each pair changed one saved path outside
+the file with the calls. Of 188 calls, 101 used the standard methods.
+Checking these paths and settings reduced incorrect cards from 50 to zero.
+The reader also withheld 55 genuine cards, up from 25. An uncertain
+prelude can hide `chars` even when only `count` differs.
+
+In 20 alternating pairs of Linux release runs per 5,000-file snapshot,
+median cold indexing went from 192 to 198 ms with 4,995 candidate binaries
+under a linked directory and from 235 to 228 ms with 4,997 modules declared
+by an included file. Neither snapshot had skipped files.
+
+We checked both methods on both sides of 102 comparisons covering
+declared targets, included files and inner attributes. Rust 1.95 ran the
+fixtures separately from the reader. Of 408 calls, 196 used the standard
+methods. Checking the target layouts and recovering spaced attributes
+reduced incorrect cards from 98 to zero and missed standard cards from
+six to zero. On 39 earlier comparisons the results stayed the same.
+The reader showed 31 of 81 genuine cards and none for the 75 other calls.
+
+Four more comparisons used a binary named after its package with the
+edition set to 2015 or left out. The reader withheld all eight genuine
+cards on the sides where an ignored `src/main.rs` could take precedence
+over the saved binary. With an explicit path it showed all eight.
+
+We alternated Linux release builds in 20 fresh process pairs for each
+of two 5,000-file snapshots. One declared 4,998 binaries split evenly
+between the two layouts, each with a nested comment between `#!` and
+`[`. Median cold indexing rose from 145.7 to 171.0 ms, with a p95 of
+199.5 ms. The estimated index grew by 239,904 bytes. On ordinary Rust
+files the median went from 132.2 to 129.3 ms, with a p95 of 152.0 ms.
+In five pairs at 50,000 files the new median was 812.0 ms and the
+maximum was 864.1 ms. All runs of the updated reader resolved 14,997
+links in the 5,000-line file in under 6 ms and returned all 9,996
+method cards. No files were skipped.
+
+We ran the four pointer tests twice in each reader. All 1,920
+moves showed the right underline and card at the next animation frame,
+including 960 compact placements. Only event polling and scheduled
+exploration refreshes sent requests. Element Timing reported all 960
+moves in Chrome and 926 in Electron. At p95, paint took 3.3 ms in
+Chrome and 2.5 ms in Electron. Presentation took 22.5 and 14.4 ms
+respectively. A 390 ms delay took 390.9 to 391.2 ms, including after
+moving from one method to the other.
 
 ### Declared Java receiver types
 
@@ -755,6 +861,31 @@ respective budgets.
 - **Desktop handoff.** One macOS CI shell run measured 849 ms through tab
   acknowledgement. That endpoint includes more than the 500 ms link-to-paint
   measurement. Repeat with separate paint and focus timestamps on macOS hardware.
+
+### Opening a folder with no search
+
+On Linux under Xvfb, the installed reader opened the plain directory during
+startup with a second document load. We measured from the CLI request to
+visible source and, inside the page, from decoding the first row to observing
+its text in the DOM. Times below are medians. The first build used four
+fresh profiles per mode, the second ten. The accelerated canvas path used
+SwiftShader on the same private display.
+
+| Graphics mode | Visible before / after | Decode to source before / after |
+| --- | --- | --- |
+| Software | 146 / 153.5 ms | 5.6 / 4.9 ms |
+| Accelerated canvas | 232 / 147 ms | 84.5 / 6.8 ms |
+
+The first clear of the empty Find canvas took 77.2 ms in the accelerated
+case. To isolate that dependency we paused only the test application's
+graphics process at the start of the second document, with a 5.68 s safety
+release. All four accelerated trials stopped in the clear and missed the
+five-second source deadline. Leaving an empty canvas alone let all four
+trials reach the source before release, in at most 172 ms. Both software
+controls passed on each build. These checks include two accelerated trials
+per build with the separate 2D acceleration switch disabled. They reproduce
+the observed timeout locally. Earlier hosted logs lacked the milestones
+needed to identify the blocking call on those particular runs.
 
 ## Navigation regression cases
 

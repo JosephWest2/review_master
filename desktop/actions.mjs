@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -35,6 +35,74 @@ function tools(root, env, rvw, session = "author") {
   return { repo, run, mcp };
 }
 
+// With no reading list, the tree picks the first changed file. There is
+// no old file to leave when the tree arrives.
+export async function initialFeedback(page, root, { agent }) {
+  const repo = join(root, "thread-test");
+  const path = join(repo, "added-empty.txt");
+  writeFileSync(path, "");
+
+  const tree = "**/owner/file_tree";
+  const feedback = page.getByRole("button", { name: /^Feedback/ });
+  const hold = page.getByLabel("Hold until I publish");
+  const field = page.locator(".blurb textarea");
+  for (const typing of [false, true]) {
+    // Reopening the same review would restore its selected file.
+    const review = agent("submit", {
+      repo,
+      base: "HEAD",
+      head: "WORKTREE",
+      mode: "non_blocking",
+      items: [],
+    });
+    const release = Promise.withResolvers();
+    const pause = async (route) => {
+      await release.promise;
+      await route.continue();
+    };
+    await page.route(tree, pause);
+    try {
+      await page.goto(review.url);
+      await feedback.click();
+      await hold.waitFor();
+      await feedback.focus();
+      const text = "Draft before file selection";
+      if (typing) {
+        await page.getByText("Comment on review", { exact: true }).click();
+        await field.fill(text);
+        await field.evaluate((el) => el.setSelectionRange(3, 9, "backward"));
+      }
+      assert.ok(
+        await page.getByText("Select a file to start reading.", { exact: true }).isVisible(),
+      );
+      release.resolve();
+      await page.getByText("Empty file", { exact: true }).waitFor();
+      if (typing) {
+        assert.ok(await field.isVisible());
+        assert.deepEqual(
+          await field.evaluate((el) => [
+            document.activeElement === el,
+            el.value,
+            el.selectionStart,
+            el.selectionEnd,
+            el.selectionDirection,
+          ]),
+          [true, text, 3, 9, "backward"],
+        );
+      } else {
+        assert.ok(await hold.isVisible());
+        assert.ok(await feedback.evaluate((el) => document.activeElement === el));
+      }
+      await page.keyboard.press("Escape");
+    } finally {
+      release.resolve();
+      await page.unroute(tree, pause);
+      agent("withdraw", { review_id: review.review_id });
+    }
+  }
+  unlinkSync(path);
+}
+
 export async function publishedDiscussions(page, root, env, rvw, pair, { agent }) {
   const { repo, run, mcp } = tools(root, env, rvw, "reader-helper");
   const path = "selection-changes.txt";
@@ -56,10 +124,32 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
   for (const side of ["base", "head"]) {
     const reviewing = side === "base";
     if (reviewing) {
-      await page.goto(review.items[0].url);
+      // The footer is usable before the first rows arrive. Loading them
+      // must leave the menu open and the focus on the chosen control.
+      const rows = "**/owner/file_rows";
+      const release = Promise.withResolvers();
+      const pause = async (route) => {
+        await release.promise;
+        await route.continue();
+      };
       const feedback = page.getByRole("button", { name: /^Feedback/ });
-      await feedback.click();
-      await page.getByLabel("Hold until I publish").click();
+      const hold = page.getByLabel("Hold until I publish");
+      await page.route(rows, pause);
+      try {
+        await page.goto(review.items[0].url);
+        await feedback.click();
+        await hold.waitFor();
+        await feedback.focus();
+        assert.equal(await page.locator(".code .source").count(), 0);
+        release.resolve();
+        await page.locator(".code .source").first().waitFor();
+        assert.ok(await hold.isVisible());
+        assert.ok(await feedback.evaluate((el) => el === document.activeElement));
+      } finally {
+        release.resolve();
+        await page.unroute(rows, pause);
+      }
+      await hold.click();
       await feedback.filter({ hasText: "Holding" }).waitFor();
       await page.getByText("Comment on review", { exact: true }).click();
       const field = page.locator(".blurb textarea");
@@ -123,6 +213,83 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
     if (reviewing) await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
   }
   agent("withdraw", { review_id });
+}
+
+// The 5,000-line file is a comparison on desktop and a snapshot in the
+// browser. Its first two annotations share a marker over the thumb.
+async function scrollStrip(page, code, marker) {
+  const strip = page.locator(".marks");
+  const thumb = strip.locator(".viewport");
+  const box = await strip.boundingBox();
+  const x = box.x + box.width / 2;
+  assert.equal(await code.evaluate((el) => el.offsetWidth - el.clientWidth), 0);
+  assert.ok((await thumb.boundingBox()).height >= 20);
+  await marker.hover();
+  await page.mouse.down();
+  await page.mouse.move(x - 120, box.y + box.height / 2, { steps: 4 });
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".code");
+    return Math.abs(el.scrollTop / (el.scrollHeight - el.clientHeight) - 0.5) < 0.05;
+  });
+  await page.mouse.move(x, box.y + box.height + 4);
+  await page.mouse.up();
+  await code.locator(".source").filter({ hasText: "label 4999" }).first().waitFor();
+  assert.equal(await page.locator(".annotationBox").count(), 0);
+  const end = await thumb.boundingBox();
+  assert.ok(Math.abs(end.y + end.height - box.y - box.height) < 2);
+  await page.mouse.move(x, end.y + end.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y - 5, { steps: 4 });
+  await page.mouse.up();
+  await code.locator(".source").filter({ hasText: "new value" }).first().waitFor();
+  assert.equal(await code.evaluate((el) => el.scrollTop), 0);
+
+  // Moving sideways cancels the click without scrolling to that position.
+  const top = () => code.evaluate((el) => el.scrollTop);
+  await marker.hover();
+  const pressed = await marker.boundingBox();
+  await page.mouse.down();
+  await page.mouse.move(x - 150, pressed.y + pressed.height / 2 + 1);
+  await page.mouse.up();
+  await page.mouse.move(x, box.y + box.height * 0.6);
+  await page.mouse.down();
+  await page.mouse.move(x - 150, box.y + box.height * 0.6 + 1);
+  await page.mouse.up();
+  assert.equal(await top(), 0);
+  assert.equal(await page.locator(".annotationBox").count(), 0);
+
+  // A resize replaces the pressed marker. Keep dragging outside the strip
+  // and release over the source. Moving back without a button must do nothing.
+  await marker.hover();
+  await page.mouse.down();
+  await page.mouse.move(x - 80, box.y + box.height * 0.2);
+  const old = await marker.elementHandle();
+  await strip.evaluate((el) => (el.style.height = "90%"));
+  await old.waitForElementState("hidden");
+  await page.mouse.move(x - 80, box.y + box.height * 0.45);
+  await page.mouse.up();
+  const middle = await top();
+  const limit = await code.evaluate((el) => el.scrollHeight - el.clientHeight);
+  assert.ok(Math.abs(middle / limit - 0.5) < 0.06);
+  await page.mouse.move(x, box.y + box.height * 0.7);
+  assert.equal(await top(), middle);
+  assert.equal(await strip.evaluate((el) => el.classList.contains("dragging")), false);
+  await strip.evaluate((el) => el.style.removeProperty("height"));
+  await code.focus();
+  await page.keyboard.press("PageDown");
+  assert.ok((await top()) > middle);
+  await page.keyboard.press("End");
+  await code.locator(".source").filter({ hasText: "label 4999" }).first().waitFor();
+  const last = await thumb.boundingBox();
+  await page.mouse.move(x, last.y + last.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height / 2);
+  await page.mouse.up();
+  const halfway = await top();
+  await page.keyboard.press("PageUp");
+  assert.ok((await top()) < halfway);
+  await page.keyboard.press("Home");
+  await code.locator(".source").filter({ hasText: "new value" }).first().waitFor();
 }
 
 async function report(page, action, ready = () => true) {
@@ -309,15 +476,26 @@ export async function viewerActions(
     view: context.view,
     title: "Tour",
     tour: true,
-    locations: list.locations.map((p, i) => ({ ...p, narration: `Stop **story ${i}**` })),
+    locations: Array.from({ length: 24 }, (_, i) => ({
+      ...list.locations[i % list.locations.length],
+      narration: `Stop **story ${i}**`,
+    })),
   };
   assert.deepEqual(
     mcp("show", tour).locations.map((p) => p.status),
-    result.locations.map((p) => p.status),
+    tour.locations.map((_, i) => result.locations[i % result.locations.length].status),
   );
   await panel.getByText("Tour", { exact: true }).first().waitFor();
   await press("F8");
   await page.locator(".narration strong").filter({ hasText: "story 0" }).waitFor();
+  assert.ok(
+    await page.locator(".narration").evaluate((node) => {
+      const line = node.querySelector("strong").getBoundingClientRect();
+      const box = node.getBoundingClientRect();
+      return line.top >= box.top && line.bottom <= box.bottom;
+    }),
+    "a long list of stops must leave room for the current caption",
+  );
   await panel.getByRole("button", { name: "Close locations" }).click();
   const base = { path, side: "base", quote: "old column", lines: [3, 3] };
   const single = mcp("show", { ...target, locations: [base] });
@@ -358,6 +536,7 @@ export async function viewerActions(
   const shared = page.locator('.threadMarks .annotation[aria-label*="Updated value"]');
   await shared.waitFor();
   assert.match(await shared.getAttribute("aria-label"), /Read/);
+  await scrollStrip(page, code, shared);
   for (const body of ["Read together", "Updated value"]) {
     await shared.click();
     await page.locator(".annotationBox").filter({ hasText: body }).waitFor();
@@ -452,10 +631,12 @@ export async function viewerActions(
     "test",
     "--contains",
     "new value",
+    "--lacks",
+    "old column",
     "--changed",
   ];
   run(flags);
-  await page.locator(".filter b").filter({ hasText: "4" }).waitFor();
+  await page.locator(".filter b").filter({ hasText: "5" }).waitFor();
   const filters = mcp("get_context", target);
   assert.equal(filters.at, "HEAD");
   assert.equal(filters.compare, "HEAD~1");
@@ -463,9 +644,10 @@ export async function viewerActions(
     include: "labels",
     exclude: "test",
     contains: "new value",
+    lacks: "old column",
     changed: true,
   });
-  mcp("show", { ...target, files: { exclude: null }, compare: "none" });
+  mcp("show", { ...target, files: { exclude: null, lacks: null }, compare: "none" });
   await page.locator(".filter b").filter({ hasText: "2" }).waitFor();
   assert.deepEqual(agent("context", target).files, {
     include: "labels",
@@ -482,6 +664,42 @@ export async function viewerActions(
   await page.locator(".filter b").waitFor({ state: "hidden" });
   await row("old column").waitFor();
   assert.deepEqual(agent("context", target).files, {});
+
+  // This whole file fits. A drag is still a drag even without a thumb.
+  const small = "selection-additions.txt";
+  await page.getByRole("treeitem").filter({ hasText: small }).click();
+  await row("row 1").waitFor();
+  agent("annotate", {
+    ...notes,
+    notes: [{ path: small, lines: [2, 2], quote: "row 2", body: "Read two" }],
+  });
+  await strip.waitFor();
+  const track = page.locator(".marks");
+  assert.ok(await track.locator(".viewport").isHidden());
+  const marker = await strip.boundingBox();
+  const x = marker.x + marker.width / 2;
+  const y = marker.y + marker.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 160, y + 2);
+  await page.mouse.move(x, y);
+  await page.mouse.up();
+  assert.equal(await page.locator(".annotationBox").count(), 0);
+  await strip.click();
+  await page.locator(".annotationBox").getByText("Read two").waitFor();
+  await press("Escape");
+  await code.focus();
+  await press("Home");
+  const box = await track.boundingBox();
+  await page.mouse.move(x, box.y + box.height * 0.26);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height * 0.89);
+  await page.mouse.up();
+  assert.equal(await code.locator(".row.active").getAttribute("data-row"), "0");
+  agent("annotate", clear);
+  await strip.waitFor({ state: "detached" });
+  await page.getByRole("treeitem").filter({ hasText: path }).click();
+  await row("new value").waitFor();
 }
 
 async function viewerVisits(page, agent, url, review_id, path) {
@@ -1325,7 +1543,15 @@ async function inFlightShows(page, agent, mcp, review, path, scenario) {
 
 // Start a second, independently paired browser. Drop a response carrying a
 // command to exercise delivery from the last acknowledgement on reconnect.
-export async function viewerWindows(browser, first, root, env, rvw, { agent, path, review }) {
+export async function viewerWindows(
+  browser,
+  first,
+  root,
+  env,
+  rvw,
+  { agent, path, review },
+  phase,
+) {
   const { repo, run, mcp } = tools(root, env, rvw);
   const current = agent("context", { repo });
   const second = await browser.newPage();
@@ -1402,13 +1628,16 @@ export async function viewerWindows(browser, first, root, env, rvw, { agent, pat
     await lostReport(second, agent, mcp, repo, pending.view);
     agent("annotate", { review_id, set: "Separate", clear: true });
     await second.locator(".code .annotation").waitFor({ state: "hidden" });
+    phase("browser in-flight shows");
     for (const scenario of ["cancel", "retry", "cancel on reconnect", "unavailable"]) {
       await inFlightShows(second, agent, mcp, review, path, scenario);
     }
   } finally {
     await second.close();
   }
+  phase("browser startup recovery");
   await startupRecovery(browser, env, agent, mcp, repo, path);
+  phase("browser opening comparison");
   await openingComparison(browser, env, agent, mcp, repo, path);
 }
 

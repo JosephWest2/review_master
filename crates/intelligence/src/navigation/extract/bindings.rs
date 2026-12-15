@@ -1025,6 +1025,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 && outer.last().is_some_and(|e| {
                     e.node.kind() == "field_declaration" && !java::modifier(e.node, "static")
                 }),
+            rust_string: if out.rust_methods.is_some() {
+                rust::string_binding(p, self.node, self.source)
+            } else {
+                None
+            },
             js_value_name: private_name
                 || js
                     && matches!(
