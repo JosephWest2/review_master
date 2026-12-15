@@ -360,6 +360,9 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await find(".resolved").filter({ hasText: "Resolved · 1" }).click();
   await find(".entry button").filter({ hasText: submission.title }).click();
   await page.getByLabel("Revision", { exact: true }).selectOption("1");
+  // Both revisions have an offset item. The old list remains clickable
+  // while the reader is loading the selected revision.
+  await find(".top .response").filter({ hasText: "Request changes · r1" }).waitFor();
   await item("offset").locator(".itemLink").click();
   await source(line.trim()).waitFor();
   await progress(3);

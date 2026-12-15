@@ -80,6 +80,8 @@ fn main() { println!("{}", width("ab".into())); }
       state.splice(596, 0, "// old A", "// old B", "// old C", "// old D");
     }
     file("global_state.rs", state.join("\n"));
+    const price = n === 1 ? "itemPrice" : "unitPrice";
+    file("contrast.ts", `const cost = order.${price};\nconst sum = order.${price};\n`);
     counts[6] = `            countCalls(${n === 1 ? 0 : 7});`;
     file(
       "dropped.ts",
@@ -966,6 +968,53 @@ async function refreshedDocumentation(tab, review) {
   }
 }
 
+function wordContrast() {
+  // Resolve the browser's color mixes, including the translucent Find
+  // highlight on top of an already highlighted changed word.
+  const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  function luminance(css) {
+    ctx.fillStyle = css;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, (byte) => {
+      const x = byte / 255;
+      return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  const root = document.documentElement;
+  const original = root.getAttribute("data-theme");
+  const readings = [];
+  try {
+    for (const theme of [
+      "One Dark",
+      "GitHub Dark",
+      "Dracula",
+      "Nord",
+      "GitHub Light",
+      "Solarized Light",
+    ]) {
+      root.dataset.theme = theme;
+      for (const side of ["head", "base"]) {
+        const token = document.querySelector(`.${side} .t-property.word`);
+        const word = getComputedStyle(token).backgroundColor;
+        for (const highlight of ["", "::highlight(found)", "::highlight(current-match)"]) {
+          const style = getComputedStyle(token, highlight);
+          luminance(word);
+          const background = luminance(style.backgroundColor);
+          const ink = luminance(style.color);
+          const contrast = (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
+          readings.push({ theme, side, highlight, contrast, background });
+        }
+      }
+    }
+  } finally {
+    if (original === null) root.removeAttribute("data-theme");
+    else root.dataset.theme = original;
+  }
+  return readings;
+}
+
 // Check the destination ink and the selected result separately. A logical
 // row can be active even when the followed name is hidden by the panel.
 export async function visibleDestinations(page, review, window) {
@@ -1192,6 +1241,21 @@ export async function visibleDestinations(page, review, window) {
         );
       }
     }
+
+    await openFile(1280, 840, false, "contrast.ts");
+    await press("Control+f");
+    const price = page.getByLabel("Search in the file", { exact: true });
+    await price.fill("Price");
+    await page.waitForFunction(() => CSS.highlights.get("found")?.size >= 2);
+    await price.press("Enter");
+    await page.waitForFunction(() => CSS.highlights.get("current-match")?.size === 1);
+    const colors = await page.evaluate(wordContrast);
+    for (const sample of colors) assert.ok(sample.contrast >= 4.5, JSON.stringify(sample));
+    // Each side retains separate changed-word, Find and current-match backgrounds.
+    for (let i = 0; i < colors.length; i += 3) {
+      assert.equal(new Set(colors.slice(i, i + 3).map((c) => c.background)).size, 3);
+    }
+    await press("Escape");
 
     // A draft in the head gutter sits directly beneath the first result.
     await openFile(520, 385, false, "counts.ts");
