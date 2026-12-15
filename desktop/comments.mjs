@@ -336,6 +336,9 @@ export async function zoomComments(page, { agent, review, path }, zoom) {
       ([x, y]) => document.elementFromPoint(x, y)?.closest(".cell"),
       point,
     );
+    return postUnderPointer(point, side, file, body);
+  }
+  async function postUnderPointer(point, side, file, body) {
     const { line, quote } = await page.evaluate(
       ([x, y, side]) => {
         const cell = document.elementFromPoint(x, y).closest(".cell");
@@ -449,4 +452,25 @@ export async function zoomComments(page, { agent, review, path }, zoom) {
   await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
   await page.waitForFunction(() => window.copied);
   assert.equal(await page.evaluate(() => window.copied), "label 19\nlabel 20\n");
+  // Once a wheel scroll takes the pinned row out of view, commands
+  // should follow the stationary pointer as they did before zooming.
+  await zoom("0", 1);
+  await open();
+  await captureCopy();
+  await page.mouse.move(690, 420);
+  await press("Home");
+  await press("ArrowDown");
+  await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
+  await zoom("=", 1.1);
+  await zoom("-", 1);
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
+  const hovered = await postUnderPointer([690, 420], "head", path, "Scrolled after zoom");
+  await press("Shift+ArrowDown");
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  await page.waitForFunction(() => window.copied);
+  assert.equal(
+    await page.evaluate(() => window.copied),
+    `label ${hovered - 4}\nlabel ${hovered - 3}\n`,
+  );
 }

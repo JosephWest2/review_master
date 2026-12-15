@@ -783,15 +783,14 @@ export function renderCode(
     scale = devicePixelRatio;
     if (drag) return;
     pointer = undefined;
-    // Check once per zoom, after the responsive sidebar updates. A covered
-    // position keeps the last target, even when a panel later closes.
-    if (
-      followsMouse() &&
-      mouse &&
-      host.contains(document.elementFromPoint(mouse.x, mouse.y))
-    ) {
+    // Keep a validated pointer even when a keyboard jump has priority.
+    // Scrolling the jump out of view should resume tracking the mouse.
+    // A covered position stays inactive when a panel later closes.
+    if (!mouse || !host.contains(document.elementFromPoint(mouse.x, mouse.y)))
+      return;
+    pointer = mouse;
+    if (followsMouse()) {
       pinned = false;
-      pointer = mouse;
       point(pointer.x, pointer.y);
     }
   }
