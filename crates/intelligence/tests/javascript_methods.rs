@@ -2068,3 +2068,136 @@ d.start();",
         );
     }
 }
+
+#[test]
+fn prototype_setters_on_this_can_replace_any_instance_method() {
+    for path in PATHS {
+        for write in [
+            "Reflect.set(this, '__proto__', replacement)",
+            "Reflect.set({}, '__proto__', replacement, this)",
+            "const put = Reflect.set; put.call(null, this, '__proto__', replacement)",
+            "Object.assign(this, {['__proto__']: replacement})",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{\n start() {{}}\n constructor() {{ const replacement = {{ start() {{}} }}; {write}; }}\n}}\nnew Device().start();"
+                ),
+                &[2, 3],
+            );
+        }
+    }
+}
+
+#[test]
+fn builtins_can_install_a_computed_accessor_as_an_instance_method() {
+    for path in PATHS {
+        for write in [
+            "Object.assign(d, {install: ({})[key]})",
+            "const put = Object.assign; put(d, {...{install}})",
+            "Reflect.defineProperty(d, 'install', {value: install})",
+            "Object.assign(Device.prototype, {install})",
+            "Object.defineProperty(d, 'install', {value: install})",
+            "Object.defineProperties(d, {install: {value: ({})[key]}})",
+            "Reflect.set(d, 'install', install)",
+            "Reflect.set({}, 'install', Object.freeze(install), d)",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device(), key = '__defineGetter__', install = ({{}})[key];\n{write}; d.install('start', getter);\nd.start();"
+                ),
+                &[1],
+            );
+        }
+        replacement(
+            path,
+            "class Device { start() {}\n constructor() { Object.assign(this, {install: ({})[key]}); this.install('start', getter); } }\nnew Device().start();",
+            &[1],
+        );
+        check(
+            path,
+            "class Device { start() {} }\nconst d = new Device(); Object.assign(d, {install: helpers['configure']}); Reflect.set(d, 'other', a[0]);
+Object.assign(d, {options: {theme: themes[key]}});
+Reflect.set(d, 'options', {theme: themes[key]});
+Object.assign(other, {install: ({})[key]});
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn invocation_helpers_preserve_the_receiver_without_inventing_declarations() {
+    for path in PATHS {
+        for invoke in [
+            "const {apply} = Reflect; apply",
+            "const invoke = Reflect.apply; invoke",
+            "const k = 'apply'; Reflect[k]",
+            "const {apply: invoke} = Object(Reflect); invoke",
+            "const invoke = Object.freeze(Reflect.apply); invoke",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{invoke}(Object.prototype.__defineGetter__, d, ['start', getter]);\nd.start();"
+                ),
+                &[1],
+            );
+        }
+        for call in [
+            "Object.assign[k](null, d, {start(){}})",
+            "const patch = Object.assign; patch[k](null, [d, {start(){}}])",
+            "Object.assign[k](null, d)({start(){}})",
+            "const patch = Object.assign[k](null, d); patch({start(){}})",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{call};\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        check(
+            path,
+            "class Device { start() {} }\nconst d = new Device(); const {apply} = Reflect; apply(Object.prototype.__defineGetter__, d, ['other', getter]); d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn identity_calls_preserve_builtin_owners_of_direct_and_saved_helpers() {
+    for path in PATHS {
+        for invoke in [
+            "Object(Object).assign",
+            "Object.freeze(Object).assign",
+            "Object.assign(Object, {}).assign",
+            "const seal = Object.seal; seal(Object).assign",
+            "const patch = Object(Object).assign; patch",
+            "const {assign: patch} = Object(Object); patch",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{invoke}(d, {{start(){{}}}});\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        replacement(
+            path,
+            "class Device { start() {} }\nconst d = new Device(); Object(Reflect).set(d, 'start', fn); d.start();",
+            &[1],
+        );
+        check(
+            path,
+            "class Device { start() {} }\nconst d = new Device(); Object(Object).assign(other, {start(){}}); Object(Reflect).set(d, 'end', fn);
+const {assign: patch} = Object(Object);
+patch(d, {end(){}});
+d.§start();",
+            &[1],
+        );
+    }
+}

@@ -864,7 +864,9 @@ save one of these functions under any name. If navigation cannot tell
 which property the pattern selects, it keeps the list even when the key
 may be unrelated to the call. Copying a possible accessor such as
 `obj[key]` into an object or array and using `call`, `apply` or `bind`
-in the same file can also rule out jumps. A plain array copy such as
+in the same file can also rule out jumps. Installing the function on an
+instance or its prototype with a write helper such as `Object.assign`
+lets it act on the instance directly. A plain array copy such as
 `dst[i] = src[i]` alone does not affect unrelated instances.
 
 The checks use the source in the caller and the declaring file. They
@@ -915,7 +917,8 @@ parenthesized targets such as `({fn: (api.read)} = source)` and
 For both modules and classes, navigation also checks the target and keys of
 `Object.assign`, `Object.defineProperty`, `Object.defineProperties`,
 `Reflect.defineProperty`, `Reflect.deleteProperty` and `Reflect.set`.
-For `Reflect.set`, this includes the optional receiver.
+For `Reflect.set`, this includes the optional receiver. Writing `__proto__`
+can change every instance method, including when the receiver is `this`.
 The legacy `__defineGetter__` and `__defineSetter__` methods can replace
 the named property on their receiver.
 
@@ -924,7 +927,8 @@ Saving a write helper under a local name also counts. For example,
 can hide an instance method in a constructor. With `const put = Reflect.set`,
 `put(item, "read", fn)` affects `item.read` and leaves `item.close` alone.
 A second local can also copy an earlier helper directly. A call that
-returns its target preserves the helper too. For example,
+returns its target preserves the helper or its owner. For example,
+`Object(Object).assign` still refers to the writer, and
 `const patch = Object.freeze(Object.assign)` still lets
 `patch(item, overrides)` replace an instance method. TypeScript type
 arguments leave the helper unchanged, including when it is saved as
@@ -948,7 +952,10 @@ Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.
 This includes arrays built with `Array.of` and `concat` on a visible array.
-It follows `call`, `apply` and `Reflect.apply`. An applied object literal
+It follows `call`, `apply` and `Reflect.apply`, including a local copy of
+`Reflect.apply`. A computed invocation like `Object.assign[key](null, item, patch)`
+can hide a call with `item` as the target. Such a possibility can rule out a
+jump without adding a declaration. An applied object literal
 supplies arguments by index, even when the properties are written out of
 order. Numeric keys and lengths include forms such as `0x0` and `2e0`.
 Fractional lengths round down to a whole number of slots. When a computed

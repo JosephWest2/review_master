@@ -738,6 +738,9 @@ impl<'s> Collector<'s> {
                 && (!self.interfaces.contains(&id) || self.modules.is_module)
                 && !symbols.js_dynamic_methods.contains(&instance)
                 && !symbols.js_writes.contains(&(instance, None))
+                && !symbols
+                    .js_writes
+                    .contains(&(instance, Some("__proto__".into())))
                 && !symbols.js_writes.contains(&(instance, Some(name.clone())))
         };
         let exports = self.modules.exports(

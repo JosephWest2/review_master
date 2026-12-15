@@ -63,12 +63,19 @@ impl<'s> SavedWriters<'s> {
     }
 
     fn pattern(&mut self, decl: Node<'_>, pattern: Node<'_>, value: Node<'_>, source: &'s str) {
-        let Some(builtin) = builtin(value, source) else {
+        let mut budget = JAVASCRIPT_CALL_BUDGET;
+        let mut choices = JavascriptChoices::default();
+        let owner = self.owner(value, source, &mut choices, &mut budget);
+        self.uncertain |= budget == 0;
+        if choices.advance() {
+            return;
+        }
+        let Some(builtin) = builtin(owner, source) else {
             return;
         };
         let global = matches!(builtin, "globalThis" | "global" | "self" | "window");
         if matches!(builtin, "Object" | "Reflect") {
-            self.sources.insert((value.id(), value.id()));
+            self.sources.insert((value.id(), owner.id()));
         } else if !global {
             return;
         }
@@ -132,7 +139,7 @@ impl<'s> SavedWriters<'s> {
         while budget > 0 {
             budget -= 1;
             let node = self.returned_value(value, source, &mut choices, &mut budget);
-            if let Some(writer) = self.writer(node, source) {
+            if let Some(writer) = self.writer(node, source, &mut choices, &mut budget) {
                 self.record(decl, local, Some(writer));
                 self.sources.insert((value.id(), node.id()));
             } else if self.possible_accessor(node, source) {
@@ -166,7 +173,7 @@ impl<'s> SavedWriters<'s> {
         self.find(node, source).is_some_and(|l| l.writer.is_none())
     }
 
-    fn possible_accessor(&self, node: Node<'_>, source: &str) -> bool {
+    pub(super) fn possible_accessor(&self, node: Node<'_>, source: &str) -> bool {
         self.computed(node, source)
             || node
                 .child_by_field_name("index")
@@ -174,14 +181,89 @@ impl<'s> SavedWriters<'s> {
                 && javascript_member_name(node, source).is_none()
     }
 
-    fn writer(&self, node: Node<'_>, source: &str) -> Option<Writer> {
+    fn writer(
+        &self,
+        node: Node<'_>,
+        source: &str,
+        choices: &mut JavascriptChoices,
+        budget: &mut usize,
+    ) -> Option<Writer> {
         self.get(node, source).or_else(|| {
-            let object = javascript_value(node.child_by_field_name("object")?);
+            let object = self.owner(node.child_by_field_name("object")?, source, choices, budget);
             javascript_writer(
                 builtin(object, source)?,
                 javascript_member_name(node, source)?,
             )
         })
+    }
+
+    // Decoding a method owner can in turn decode another call. Bound
+    // that stack separately from the work shared by all alternatives.
+    pub(super) fn owner<'t>(
+        &self,
+        node: Node<'t>,
+        source: &str,
+        choices: &mut JavascriptChoices,
+        budget: &mut usize,
+    ) -> Node<'t> {
+        let node = choices.value(node);
+        if !matches!(node.kind(), "call_expression" | "new_expression") {
+            return node;
+        }
+        if choices.owner_depth == 16 {
+            *budget = 0;
+            return node;
+        }
+        choices.owner_depth += 1;
+        let owner = self.returned_value(node, source, choices, budget);
+        choices.owner_depth -= 1;
+        owner
+    }
+
+    // A writer can install a method directly on its target. Inspect
+    // literal sources and descriptors, including shorthand properties.
+    pub(super) fn installs_accessor(&self, call: &JavascriptCall<'_>, source: &str) -> bool {
+        use JavascriptMutator::*;
+        let args = &call.args.values;
+        let mut pending = match call.mutator {
+            // Read a source property, a descriptor's value, or both.
+            // Reflect.set supplies the value itself.
+            Assign => args.iter().skip(1).map(|&n| (n, 1)).collect::<Vec<_>>(),
+            Properties => args.get(1).map(|&n| vec![(n, 2)]).unwrap_or_default(),
+            Keyed => args.get(2).map(|&n| vec![(n, 1)]).unwrap_or_default(),
+            Set => args.get(2).map(|&n| vec![(n, 0)]).unwrap_or_default(),
+            _ => return false,
+        };
+        while let Some((value, depth)) = pending.pop() {
+            // Inspect each value independently. Choices in different
+            // properties must not multiply the number of call replays.
+            let mut choices = JavascriptChoices::default();
+            let mut budget = JAVASCRIPT_CALL_BUDGET;
+            loop {
+                let node = self.returned_value(value, source, &mut choices, &mut budget);
+                if budget == 0 || depth == 0 && self.possible_accessor(node, source) {
+                    return true;
+                }
+                budget -= 1;
+                if depth > 0 && node.kind() == "object" {
+                    for entry in node.named_children(&mut node.walk()) {
+                        match entry.kind() {
+                            "pair" => pending
+                                .extend(entry.child_by_field_name("value").map(|v| (v, depth - 1))),
+                            "shorthand_property_identifier" => pending.push((entry, depth - 1)),
+                            "spread_element" => {
+                                pending.extend(entry.named_child(0).map(|v| (v, depth)))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !choices.advance() {
+                    break;
+                }
+            }
+        }
+        false
     }
 
     // A helper can itself be the object returned by freeze, Object,
@@ -224,10 +306,10 @@ impl<'s> SavedWriters<'s> {
                 && let Some(callee) = node.child_by_field_name("function")
             {
                 let callee = choices.value(callee);
-                if choices
-                    .method(callee, source)
-                    .is_none_or(|n| &source[n.byte_range()] != "bind")
-                {
+                if !choices.method(callee, source).map_or_else(
+                    || self.possible_accessor(callee, source),
+                    |n| &source[n.byte_range()] == "bind",
+                ) {
                     break;
                 }
                 let Some(object) = callee.child_by_field_name("object") else {
@@ -254,6 +336,7 @@ impl<'s> SavedWriters<'s> {
                         source,
                         true,
                         &mut choices,
+                        &mut budget,
                     )
                 {
                     return true;
@@ -276,7 +359,9 @@ impl<'s> SavedWriters<'s> {
                 }
                 self.copied_accessor = true;
             }
-            if budget == 0 || !tracked && self.escaped_value(node, source, bound, &mut choices) {
+            if !tracked && self.escaped_value(node, source, bound, &mut choices, &mut budget)
+                || budget == 0
+            {
                 return true;
             }
             budget -= 1;
@@ -292,6 +377,7 @@ impl<'s> SavedWriters<'s> {
         source: &str,
         bound: bool,
         choices: &mut JavascriptChoices,
+        budget: &mut usize,
     ) -> bool {
         if self.get(node, source).is_some()
             || bound && self.computed(node, source)
@@ -302,14 +388,14 @@ impl<'s> SavedWriters<'s> {
         let Some(object) = node.child_by_field_name("object") else {
             return false;
         };
-        let object = choices.value(object);
+        let object = self.owner(object, source, choices, budget);
         let builtin = choices.builtin(object, source);
         if let Some(method) = choices.method(node, source) {
             let method = &source[method.byte_range()];
             return methods::legacy_accessor(method)
                 || builtin.is_some_and(|b| javascript_writer(b, method).is_some())
                 || matches!(method, "bind" | "call" | "apply")
-                    && (self.writer(object, source).is_some()
+                    && (self.writer(object, source, choices, budget).is_some()
                         || self.computed(object, source)
                         || javascript_member_name(object, source)
                             .is_some_and(methods::legacy_accessor));

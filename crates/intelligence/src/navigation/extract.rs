@@ -929,6 +929,7 @@ struct JavascriptChoices {
     next: Option<usize>,
     // Across all decoded alternatives, could a call supply an explicit this?
     explicit_receiver: bool,
+    owner_depth: usize,
 }
 
 impl JavascriptChoices {
@@ -1250,21 +1251,32 @@ fn javascript_value(mut node: Node<'_>) -> Node<'_> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JavascriptMutator {
+    Assign,
     Properties,
     Keyed,
     Set,
     Identity,
+    Apply,
     Unknown,
+}
+
+fn javascript_helper(name: &str) -> bool {
+    methods::legacy_accessor(name)
+        || matches!(name, "call" | "apply" | "bind")
+        || javascript_writer("Object", name).is_some()
+        || javascript_writer("Reflect", name).is_some()
 }
 
 // The bool says whether the helper returns the object it writes.
 fn javascript_writer(builtin: &str, method: &str) -> Option<(JavascriptMutator, bool)> {
     use JavascriptMutator::*;
     Some(match (builtin, method) {
-        ("Object", "assign" | "defineProperties") => (Properties, true),
+        ("Object", "assign") => (Assign, true),
+        ("Object", "defineProperties") => (Properties, true),
         ("Object", "defineProperty") => (Keyed, true),
         ("Object", "seal" | "freeze" | "preventExtensions" | "setPrototypeOf") => (Identity, true),
         ("Reflect", "defineProperty" | "deleteProperty") => (Keyed, false),
+        ("Reflect", "apply") => (Apply, false),
         ("Reflect", "set") => (Set, false),
         _ => return None,
     })
@@ -1337,6 +1349,8 @@ impl<'t> Invocation<'t> {
             if javascript_object_fields(object).is_empty()
                 && function.kind() != "subscript_expression"
                 && object.kind() != "subscript_expression"
+                && !(matches!(object.kind(), "call_expression" | "new_expression")
+                    && javascript_member_name(function, source).is_some_and(javascript_helper))
                 && !matches!(choices.builtin(object, source), Some("Object" | "Reflect"))
                 && !matches!(
                     javascript_member_name(function, source),
@@ -1361,6 +1375,13 @@ impl<'t> Invocation<'t> {
         })
     }
 
+    fn apply(&mut self, start: usize, source: &str, choices: &mut JavascriptChoices) {
+        let (receiver, next) = javascript_slot(&self.args.values, start, choices);
+        let (list, _) = javascript_slot(&self.args.values, next, choices);
+        self.this_arg = receiver;
+        self.args = JavascriptArgs::applied(list, source, choices);
+    }
+
     fn peel(
         mut self,
         source: &str,
@@ -1369,7 +1390,7 @@ impl<'t> Invocation<'t> {
         saved: &SavedWriters<'_>,
     ) -> Option<JavascriptCall<'t>> {
         use JavascriptMutator::*;
-        let mut returned_function = false;
+        let mut indirect = false;
         loop {
             *budget = budget.checked_sub(1)?;
             let callee = choices.value(self.function);
@@ -1394,11 +1415,43 @@ impl<'t> Invocation<'t> {
             } else if choices.builtin(callee, source) == Some("Object") {
                 (Identity, true)
             } else {
-                let object = choices.value(callee.child_by_field_name("object")?);
-                let method = choices
+                let raw = choices.value(callee.child_by_field_name("object")?);
+                let mut method = choices
                     .method(callee, source)
                     .map(|n| &source[n.byte_range()]);
+                // Leave the original target in place for call/apply/bind
+                // and accessors. Their receiver can itself carry writes.
+                let object = if method.is_none_or(|m| {
+                    javascript_writer("Object", m).is_some()
+                        || javascript_writer("Reflect", m).is_some()
+                }) {
+                    saved.owner(raw, source, choices, budget)
+                } else {
+                    raw
+                };
+                indirect |= raw != object;
                 let builtin = choices.builtin(object, source);
+                // A variable key on a helper can select an invocation
+                // method. Replay the ordinary subscript as well, without
+                // promoting any speculative argument to a declaration.
+                if method.is_none()
+                    && callee
+                        .child_by_field_name("index")
+                        .is_some_and(|k| !methods::scalar_key(k))
+                {
+                    let alternatives: &[_] = if builtin == Some("Reflect") {
+                        &[None, Some("apply")]
+                    } else if saved.get(object, source).is_some()
+                        || saved.possible_accessor(object, source)
+                        || javascript_member_name(object, source).is_some_and(javascript_helper)
+                    {
+                        &[None, Some("call"), Some("apply"), Some("bind")]
+                    } else {
+                        &[None]
+                    };
+                    method = alternatives[choices.pick(alternatives.len())];
+                    indirect |= method.is_some();
+                }
                 choices.explicit_receiver |= matches!(method, Some("call" | "apply" | "bind"))
                     || method.is_none()
                         && callee
@@ -1423,18 +1476,10 @@ impl<'t> Invocation<'t> {
                         self.args.opaque_tail |= suffix.opaque_tail;
                         continue;
                     }
+                    (Some("Reflect"), Some("apply")) => (Apply, false),
                     (_, Some("apply")) => {
-                        let (function, start) = if builtin == Some("Reflect") {
-                            let (target, start) = javascript_slot(args, 0, choices);
-                            (target?, start)
-                        } else {
-                            (function, 0)
-                        };
-                        let (this_arg, next) = javascript_slot(args, start, choices);
-                        let (list, _) = javascript_slot(args, next, choices);
                         self.function = function;
-                        self.this_arg = this_arg;
-                        self.args = JavascriptArgs::applied(list, source, choices);
+                        self.apply(0, source, choices);
                         continue;
                     }
                     // These accessors take their target from this, including
@@ -1479,6 +1524,14 @@ impl<'t> Invocation<'t> {
                     }
                 }
             };
+            if matches!(mutator, Apply) {
+                choices.explicit_receiver = true;
+                indirect |= !declare;
+                let (target, start) = javascript_slot(&self.args.values, 0, choices);
+                self.function = target?;
+                self.apply(start, source, choices);
+                continue;
+            }
             // A returned target can itself be a writer, e.g.
             // Object.freeze(Object.assign)(item, patch). Keep the outer
             // receiver for an accessor invoked through call or apply.
@@ -1489,13 +1542,13 @@ impl<'t> Invocation<'t> {
                 self.function = javascript_slot(&self.args.values, 0, choices).0?;
                 self.this_arg = receiver;
                 self.args = args;
-                returned_function = true;
+                indirect = true;
                 continue;
             }
             return Some(JavascriptCall {
                 mutator,
                 returns_target,
-                declare: declare && !returned_function,
+                declare: declare && !indirect,
                 args: self.args,
             });
         }
@@ -1626,8 +1679,8 @@ fn javascript_call_writes<'t>(
             javascript_record_call(
                 call,
                 site.source,
-                !outer.is_empty(),
-                &mut forwarded,
+                saved,
+                (!outer.is_empty()).then_some(&mut forwarded),
                 writes,
                 marked,
                 &mut budget,
@@ -1674,19 +1727,21 @@ fn javascript_call_writes<'t>(
 }
 
 fn javascript_record_call<'t>(
-    JavascriptCall {
-        mutator,
-        returns_target,
-        declare,
-        args,
-    }: JavascriptCall<'t>,
+    call: JavascriptCall<'t>,
     source: &str,
-    has_outer: bool,
-    forwarded: &mut HashMap<usize, (bool, bool)>,
+    saved: &SavedWriters<'_>,
+    mut forwarded: Option<&mut HashMap<usize, (bool, bool)>>,
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
     budget: &mut usize,
 ) -> Result<(), Limit> {
+    let installs_accessor = saved.installs_accessor(&call, source);
+    let JavascriptCall {
+        mutator,
+        returns_target,
+        declare,
+        args,
+    } = call;
     let JavascriptArgs {
         values: args,
         opaque_tail,
@@ -1717,13 +1772,16 @@ fn javascript_record_call<'t>(
         }
         // If a visible argument is the target, all spreads before it
         // were empty. Read the key or sources relative to that argument.
-        let keys = if (set && uncertain && spread.is_some_and(|i| i < 2))
+        let mut keys = if (set && uncertain && spread.is_some_and(|i| i < 2))
             || matches!(mutator, JavascriptMutator::Unknown)
         {
             vec![None]
         } else if matches!(mutator, JavascriptMutator::Identity) {
             Vec::new()
-        } else if matches!(mutator, JavascriptMutator::Properties) {
+        } else if matches!(
+            mutator,
+            JavascriptMutator::Assign | JavascriptMutator::Properties
+        ) {
             let mut keys = javascript_assign_keys(args[position + 1..].iter().copied(), source);
             if opaque_tail {
                 keys.push(None);
@@ -1733,6 +1791,9 @@ fn javascript_record_call<'t>(
             let key = if set { 1 } else { position + 1 };
             vec![args.get(key).copied().and_then(javascript_literal_key)]
         };
+        if installs_accessor {
+            keys.push(None);
+        }
         if receiver && declare {
             // The key precedes the explicit receiver in traversal order.
             mark_write_keys(marked, &keys);
@@ -1740,7 +1801,7 @@ fn javascript_record_call<'t>(
         // Every alternative shares the same (potentially large) source object.
         let keys: Arc<[_]> = keys.into();
         for (target, prototype) in targets {
-            if returns_target && has_outer {
+            if returns_target && let Some(forwarded) = forwarded.as_deref_mut() {
                 forwarded.entry(target.id()).or_insert((prototype, false)).1 |= declare;
             }
             if !keys.is_empty() {
