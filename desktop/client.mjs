@@ -54,6 +54,43 @@ async function successiveChoices(page, font) {
   }
 }
 
+// Capture a real response before the next write, but deliver it after
+// the newer font is already applied and no write is pending.
+async function reversedReads(page, font) {
+  const reads = "**/owner/find_settings";
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const hold = async (route) => {
+    const request = route.request();
+    if (request.postDataJSON().keys?.includes("viewer.code_font")) {
+      const response = await route.fetch();
+      const { settings } = await response.json();
+      if (settings.some((s) => s.key === "viewer.code_font" && s.value === "JetBrains Mono")) {
+        captured.resolve(request);
+        await release.promise;
+      }
+      return route.fulfill({ response });
+    }
+    return route.continue();
+  };
+  await page.route(reads, hold);
+  try {
+    await font.selectOption("JetBrains Mono");
+    const earlier = await captured.promise;
+    await font.selectOption("Fira Code");
+    await page.waitForFunction(() => document.documentElement.dataset.font === "Fira Code");
+    release.resolve();
+    await (await earlier.response()).finished();
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    assert.equal(await font.inputValue(), "Fira Code");
+  } finally {
+    release.resolve();
+    await page.unroute(reads, hold);
+  }
+}
+
 // Reset needs the new list of overrides, even when a previous choice
 // already enabled the button.
 async function resetAfterRead(page, scheme, reset) {
@@ -134,6 +171,7 @@ async function appearance(page, dialog) {
     "Solarized Light",
   ]);
   await successiveChoices(page, font);
+  await reversedReads(page, font);
   await resetAfterRead(page, scheme, reset);
   await defaults();
   // Verify the bundled glyphs actually change, with all source columns intact.
