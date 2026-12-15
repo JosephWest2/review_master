@@ -54,6 +54,35 @@ async function successiveChoices(page, font) {
   }
 }
 
+// Reset needs the new list of overrides, even when a previous choice
+// already enabled the button.
+async function resetAfterRead(page, scheme, reset) {
+  const reads = "**/owner/find_settings";
+  const appearanceRead = (request) =>
+    request.url().endsWith("/owner/find_settings") &&
+    request.postDataJSON().keys?.includes("viewer.color_scheme");
+  const release = Promise.withResolvers();
+  const hold = async (route) => {
+    if (appearanceRead(route.request())) await release.promise;
+    await route.continue();
+  };
+  await page.route(reads, hold);
+  let disabled;
+  try {
+    const pending = page.waitForRequest(appearanceRead);
+    await scheme.selectOption("Nord");
+    await pending;
+    disabled = await reset.isDisabled();
+    release.resolve();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "Nord");
+  } finally {
+    release.resolve();
+    await page.unroute(reads, hold);
+  }
+  assert.ok(disabled, "Reset still has the previous list of overrides");
+  await reset.click();
+}
+
 // Exercise the same packaged font files and preferences in both readers.
 async function appearance(page, dialog) {
   const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
@@ -104,10 +133,10 @@ async function appearance(page, dialog) {
     "GitHub Light",
     "Solarized Light",
   ]);
-  // Verify the bundled glyphs actually change, with all source columns intact.
   await successiveChoices(page, font);
-  await reset.click();
+  await resetAfterRead(page, scheme, reset);
   await defaults();
+  // Verify the bundled glyphs actually change, with all source columns intact.
   const operators = dialog.locator(".appearancePreview .t-operator");
   assert.deepEqual(await operators.allTextContents(), ["=>", "==="]);
   const glyphs = () => Promise.all([0, 1].map((i) => operators.nth(i).screenshot()));

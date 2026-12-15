@@ -26,6 +26,7 @@ export function appearance() {
   const [saving, setSaving] = createSignal(false);
   const setting = (key: string) => settings().find((s) => s.key === key);
   let version = 0;
+  let writes: Promise<void> | undefined;
   let font = "";
   let ligatures: boolean | undefined;
 
@@ -33,7 +34,7 @@ export function appearance() {
   async function load() {
     // A notice can arrive between two writes. The last write reads back
     // all three preferences, including changes from another reader.
-    if (saving()) return;
+    if (writes) return;
     const id = ++version;
     try {
       const data = await request<{ settings: Setting[]; file_error?: string }>(
@@ -42,6 +43,9 @@ export function appearance() {
       );
       if (id !== version) return;
       setSettings(data.settings);
+      // Reset builds its change list from these settings. Keep it disabled
+      // until the latest read includes every completed write.
+      setSaving(false);
       setError(data.file_error ?? "");
       const root = document.documentElement;
       const theme = setting(themeKey)?.value;
@@ -73,12 +77,11 @@ export function appearance() {
   }
 
   // Keep native selects focusable while arrow keys generate successive edits.
-  let writes = Promise.resolve();
   function save(changes: { key: string; value?: string | boolean }[]) {
     // Keep the native control's latest selection while older reads finish.
     ++version;
     setSaving(true);
-    const written = writes.then(async () => {
+    const written = (writes ?? Promise.resolve()).then(async () => {
       let failure = "";
       try {
         await request("change_settings", { changes });
@@ -86,7 +89,7 @@ export function appearance() {
         failure = e instanceof Error ? e.message : String(e);
       }
       if (written === writes) {
-        setSaving(false);
+        writes = undefined;
         await load();
       }
       if (failure) setError(failure);
