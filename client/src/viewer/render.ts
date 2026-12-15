@@ -745,10 +745,14 @@ export function renderCode(
   // check again before a command uses the active line. Keyboard jumps
   // stay pinned until the mouse actually moves over the code.
   let mouse: typeof pointer;
+  let zoomPending = false;
   document.addEventListener(
     "pointermove",
     (e) => {
-      if (e.pointerType === "mouse") mouse = pointerAt(e);
+      if (e.pointerType === "mouse") {
+        mouse = pointerAt(e);
+        zoomPending = false;
+      }
     },
     { capture: true, signal },
   );
@@ -760,12 +764,18 @@ export function renderCode(
     { signal },
   );
   function refreshPointer() {
-    if (scale !== devicePixelRatio && !drag) pointer = undefined;
+    if (scale !== devicePixelRatio && !drag) {
+      pointer = undefined;
+      zoomPending = true;
+    }
     scale = devicePixelRatio;
     uncover();
   }
   function uncover() {
+    // Closing a list also uncovers the source. Keep its previous target
+    // unless a zoom actually changed the pointer coordinates.
     if (
+      zoomPending &&
       !signal.aborted &&
       scale === devicePixelRatio &&
       !pointer &&
@@ -774,6 +784,7 @@ export function renderCode(
       mouse &&
       host.contains(document.elementFromPoint(mouse.x, mouse.y))
     ) {
+      zoomPending = false;
       pointer = mouse;
       point(pointer.x, pointer.y);
     }
