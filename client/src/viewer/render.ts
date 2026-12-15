@@ -428,7 +428,9 @@ export function renderCode(
     }
     const first = Math.max(0, top - 10),
       end = Math.min(total, bottom + 12);
-    let dirty = false;
+    // A font change can rewrap rows already mounted without changing
+    // the scroll container's size or the set of visible row indices.
+    let dirty = readingRow !== undefined;
     for (const [i, node] of lines) {
       if (i < first || i >= end) {
         node.remove();
@@ -1041,11 +1043,7 @@ export function renderCode(
       hint.clear();
     }
     const line = parseFloat(getComputedStyle(host).lineHeight);
-    if (
-      width !== host.clientWidth ||
-      line !== heights.line ||
-      (fontChanged && wrap)
-    ) {
+    if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
       // Ignore the sliver of the previous row left by fractional scroll
       // rounding. Reuse the same row when measuring the new wrapped heights.
@@ -1067,6 +1065,21 @@ export function renderCode(
       size();
       host.scrollTop = heights.top(index) + offset;
     } else if (fontChanged) {
+      // Keep measured heights as estimates until draw remeasures each
+      // wrapped row. Resetting to one line per row would clamp scrollTop
+      // before we could restore the reading position near the end.
+      if (wrap) {
+        const y = host.scrollTop;
+        const delta = pointer
+          ? pointer.y - host.getBoundingClientRect().top
+          : heights.line / 2;
+        readingRow =
+          y > 0 && y + height >= heights.top(total) - 1
+            ? total
+            : pinned && visible(active)
+              ? active
+              : heights.row(y + delta);
+      }
       // The scroll container may have the same dimensions even when
       // glyph advances change. Rebuild hit geometry without moving rows.
       for (const [i, node] of lines) {

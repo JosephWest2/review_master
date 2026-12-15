@@ -83,6 +83,49 @@ async function appearance(page, dialog) {
   await notice.getByRole("button", { name: "Dismiss" }).click();
 }
 
+// The unwrapped file fits on screen. Resetting its height index while
+// changing fonts would clamp the scroll position before measuring the wraps.
+async function wrappedAppearance(page, { repo, put, agent }) {
+  const path = "wrapped.js";
+  put(path, `const n = 1;\n${`// ${"word ".repeat(120)}\n`.repeat(11)}`);
+  const receipt = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  await page.goto(receipt.url);
+  const code = page.locator(`.code[aria-label="${path}"]`);
+  await code.locator("#row-11").waitFor();
+  const wasWrapped = await code.evaluate((el) => el.classList.contains("wrap"));
+  if (!wasWrapped) await page.keyboard.press("y");
+  await page.locator(".code.wrap #row-11").waitFor();
+  const bottom = await code.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(bottom > 100);
+  await page.locator(".top .settingsButton").click();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const joins = dialog.getByLabel("Ligatures and arrows");
+  await joins.uncheck();
+  await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
+  assert.equal(await code.evaluate((el) => el.scrollTop), bottom);
+  await dialog.getByLabel("Code font").selectOption({ label: "Source Code Pro" });
+  await page.waitForFunction(() => document.documentElement.dataset.font === "Source Code Pro");
+  assert.ok(
+    await code.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1),
+  );
+  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.font === "Commit Mono");
+  await page.keyboard.press("Escape");
+  assert.equal(await code.evaluate((el) => el.scrollTop), bottom);
+  if (!wasWrapped) {
+    await page.keyboard.press("y");
+    await page.locator(".code:not(.wrap) #row-11").waitFor();
+  }
+}
+
 // Exercise the same review commands in the browser and installed desktop.
 export async function reviewSettings(page) {
   const gear = page.locator(".top").getByRole("button", { name: "Settings", exact: true });
@@ -904,6 +947,7 @@ Count all three.`,
   await find(".code .source").filter({ hasText: "Revised" }).waitFor();
   page.off("request", record);
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
+  await wrappedAppearance(page, { repo, put, agent });
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
   phase("client responses");
