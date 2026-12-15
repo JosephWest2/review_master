@@ -48,9 +48,10 @@ pub(super) struct Collector<'s> {
     writes: Vec<(usize, Write<'s>)>,
     exposed: HashSet<u32>,
     computed_target: bool,
+    pub(super) explicit_receiver: bool,
     computed_copies: HashSet<u32>,
     unsupported: HashSet<&'s str>,
-    uncertain: bool,
+    pub(super) uncertain: bool,
 }
 
 enum Write<'s> {
@@ -477,26 +478,12 @@ impl<'s> Collector<'s> {
                 }
             }
             "member_expression" | "subscript_expression" => {
-                let object = || node.child_by_field_name("object").map(javascript_value);
-                match javascript_member_name(node, site.source) {
-                    Some("__proto__" | "getPrototypeOf" | "setPrototypeOf") => {
-                        self.uncertain = true
-                    }
-                    Some("get")
-                        if object().is_some_and(|o| {
-                            JavascriptChoices::default().builtin(o, site.source) == Some("Reflect")
-                        }) =>
-                    {
-                        self.uncertain = true
-                    }
-                    // An indirect prototype has no lexical class identity.
-                    Some("prototype")
-                        if object().is_some_and(|o| !matches!(o.kind(), "identifier" | "this")) =>
-                    {
-                        self.uncertain = true
-                    }
-                    None | Some("constructor") => self.computed(site, pending),
-                    _ => {}
+                self.observe_member(node, site.source);
+                if matches!(
+                    javascript_member_name(node, site.source),
+                    None | Some("constructor")
+                ) {
+                    self.computed(site, pending);
                 }
             }
             "method_signature" | "property_signature" | "index_signature"
@@ -603,6 +590,37 @@ impl<'s> Collector<'s> {
         }
     }
 
+    // A branch in the receiver or key can select a prototype helper.
+    // Include reads that save the helper for a later invocation.
+    fn observe_member(&mut self, node: Node<'_>, source: &str) {
+        let mut choices = JavascriptChoices::default();
+        for _ in 0..JAVASCRIPT_CALL_BUDGET {
+            match choices
+                .method(node, source)
+                .map(|n| &source[n.byte_range()])
+            {
+                Some("__proto__" | "getPrototypeOf" | "setPrototypeOf") => self.uncertain = true,
+                Some("get") if let Some(object) = node.child_by_field_name("object") => {
+                    let object = choices.value(object);
+                    self.uncertain |= choices.builtin(object, source) == Some("Reflect");
+                }
+                // An indirect prototype has no lexical class identity.
+                Some("prototype")
+                    if node.child_by_field_name("object").is_some_and(|o| {
+                        !matches!(javascript_value(o).kind(), "identifier" | "this")
+                    }) =>
+                {
+                    self.uncertain = true
+                }
+                _ => {}
+            }
+            if self.uncertain || !choices.advance() {
+                return;
+            }
+        }
+        self.uncertain = true;
+    }
+
     // A write to item[key] affects the item. A write through item[key]
     // can reach a shared prototype. Keep plain reads like const n = a[i]
     // local unless the new binding is itself written through or copied.
@@ -636,7 +654,6 @@ impl<'s> Collector<'s> {
         if self.uncertain {
             return;
         }
-        let value = javascript_value(value);
         if self.saved.escapes(value, source) {
             self.uncertain = true;
             return;
@@ -658,7 +675,13 @@ impl<'s> Collector<'s> {
         if !scopes.is_empty() {
             symbols.js_methods.get_or_insert_default().scopes = scopes;
         }
-        if self.uncertain || self.members.is_empty() && self.modules.specifiers.is_empty() {
+        // An accessor copied into a container can be invoked on an
+        // unrelated object via call, apply or bind. A plain slot copy
+        // (e.g. dst[i] = src[i]) alone says nothing about other objects.
+        if self.uncertain
+            || self.saved.copied_accessor && self.explicit_receiver
+            || self.members.is_empty() && self.modules.specifiers.is_empty()
+        {
             return Ok(());
         }
         let mut writes = HashSet::new();

@@ -17,6 +17,10 @@ pub(super) struct SavedWriters<'s> {
     locals: HashMap<&'s str, Vec<Local>>,
     // Reads accounted for by the local above or by an object pattern.
     sources: HashSet<(usize, usize)>,
+    // Unknown reads tracked as locals still need the more specific
+    // checks for built-ins, bound functions and escaped literal keys.
+    computed_sources: HashSet<(usize, usize)>,
+    pub(super) copied_accessor: bool,
     uncertain: bool,
 }
 
@@ -124,18 +128,16 @@ impl<'s> SavedWriters<'s> {
         // A fallback may supply the helper. Keep the copied expression
         // together with its leaf: "const b = (a = Object.assign)" also
         // saves it in a, outside the declaration handled here.
-        for _ in 0..JAVASCRIPT_CALL_BUDGET {
-            let node = choices.value(value);
+        let mut budget = JAVASCRIPT_CALL_BUDGET;
+        while budget > 0 {
+            budget -= 1;
+            let node = self.returned_value(value, source, &mut choices, &mut budget);
             if let Some(writer) = self.writer(node, source) {
                 self.record(decl, local, Some(writer));
                 self.sources.insert((value.id(), node.id()));
-            } else if self.computed(node, source)
-                || node
-                    .child_by_field_name("index")
-                    .is_some_and(|key| !methods::scalar_key(key))
-                    && javascript_member_name(node, source).is_none()
-            {
+            } else if self.possible_accessor(node, source) {
                 self.record(decl, local, None);
+                self.computed_sources.insert((value.id(), node.id()));
             }
             if !choices.advance() {
                 return;
@@ -164,6 +166,14 @@ impl<'s> SavedWriters<'s> {
         self.find(node, source).is_some_and(|l| l.writer.is_none())
     }
 
+    fn possible_accessor(&self, node: Node<'_>, source: &str) -> bool {
+        self.computed(node, source)
+            || node
+                .child_by_field_name("index")
+                .is_some_and(|key| !methods::scalar_key(key))
+                && javascript_member_name(node, source).is_none()
+    }
+
     fn writer(&self, node: Node<'_>, source: &str) -> Option<Writer> {
         self.get(node, source).or_else(|| {
             let object = javascript_value(node.child_by_field_name("object")?);
@@ -174,17 +184,41 @@ impl<'s> SavedWriters<'s> {
         })
     }
 
+    // A helper can itself be the object returned by freeze, Object,
+    // assign, etc. Use the normal call decoder for their argument slots,
+    // including saved helpers, explicit receivers, spreads and apply.
+    fn returned_value<'t>(
+        &self,
+        value: Node<'t>,
+        source: &str,
+        choices: &mut JavascriptChoices,
+        budget: &mut usize,
+    ) -> Node<'t> {
+        let mut node = choices.value(value);
+        while matches!(node.kind(), "call_expression" | "new_expression")
+            && let Some(invocation) = Invocation::new(node, source, choices, self)
+            && let Some(call) = invocation.peel(source, choices, budget, self)
+            && call.returns_target
+            && let (Some(target), _) = javascript_slot(&call.args.values, 0, choices)
+        {
+            node = choices.value(target);
+        }
+        node
+    }
+
     // A saved accessor can change an entirely different receiver, as can
     // a writer copied again or bound to arguments. Check all alternatives
     // of both the saved value and a bound function, within the call limit.
-    pub(super) fn escapes(&self, value: Node<'_>, source: &str) -> bool {
+    pub(super) fn escapes(&mut self, value: Node<'_>, source: &str) -> bool {
         if self.uncertain {
             return true;
         }
+        let expression = value;
+        let value = javascript_value(expression);
         let mut choices = JavascriptChoices::default();
         let mut budget = JAVASCRIPT_CALL_BUDGET;
         loop {
-            let mut node = choices.value(value);
+            let mut node = self.returned_value(value, source, &mut choices, &mut budget);
             let mut bound = false;
             while node.kind() == "call_expression"
                 && let Some(callee) = node.child_by_field_name("function")
@@ -204,7 +238,7 @@ impl<'s> SavedWriters<'s> {
                 }
                 budget -= 1;
                 bound = true;
-                let target = choices.value(object);
+                let target = self.returned_value(object, source, &mut choices, &mut budget);
                 // In Function.prototype.call.bind(f) it is f, the first
                 // argument, that will be invoked by the saved function.
                 if matches!(
@@ -215,16 +249,34 @@ impl<'s> SavedWriters<'s> {
                         args.named_children(&mut args.walk())
                             .find(|n| !n.is_extra())
                     })
-                    && self.escaped_value(choices.value(receiver), source, true, &mut choices)
+                    && self.escaped_value(
+                        self.returned_value(receiver, source, &mut choices, &mut budget),
+                        source,
+                        true,
+                        &mut choices,
+                    )
                 {
                     return true;
                 }
                 node = target;
             }
-            if budget == 0
-                || !self.sources.contains(&(value.id(), node.id()))
-                    && self.escaped_value(node, source, bound, &mut choices)
+            let tracked = self.sources.contains(&(value.id(), node.id()));
+            if self.possible_accessor(node, source)
+                && !self.computed_sources.contains(&(value.id(), node.id()))
             {
+                // A named store can install the accessor directly on the
+                // instance. A dynamic slot already blocks all its methods.
+                if expression.parent().is_some_and(|p| {
+                    matches!(p.kind(), "field_definition" | "public_field_definition")
+                        || p.child_by_field_name("left").is_some_and(|left| {
+                            javascript_member_name(javascript_ungroup(left), source).is_some()
+                        })
+                }) {
+                    return true;
+                }
+                self.copied_accessor = true;
+            }
+            if budget == 0 || !tracked && self.escaped_value(node, source, bound, &mut choices) {
                 return true;
             }
             budget -= 1;

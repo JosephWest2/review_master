@@ -525,8 +525,9 @@ fn replacement(path: &str, source: &str, expected: &[u32]) {
     let full = index.lookup(path, link.span.line, link.span.columns[0]);
     assert!(
         matches!(link.answer, Answer::NameOnly)
-            && matches!(&full, Answer::Matches { badge: Badge::BestMatches, targets, .. }
-                if targets.iter().map(|t| t.span.line).eq(expected.iter().copied())),
+            && matches!(&full, Answer::Matches { badge: Badge::BestMatches, targets, truncated: false }
+                if targets.iter().all(|t| t.path == path)
+                    && targets.iter().map(|t| t.span.line).eq(expected.iter().copied())),
         "{path} {source}: {:?} {full:?}",
         link.answer
     );
@@ -930,6 +931,7 @@ fn possible_computed_accessors_replace_only_the_selected_key() {
             "Device.prototype[method]('start', getter);",
             "Object.prototype[method].call(d, 'start', getter);",
             "Reflect[method].call(d, 'start', getter);",
+            "const result = Reflect[method].call(d, 'start', getter);",
             "Reflect.apply(Object.prototype[method], d, ['start', getter]);",
             "Object.prototype[method].bind(d, 'start')(getter);",
             "const f = ({})[method]; const put = f || other; put.call(d, 'start', getter);",
@@ -1836,4 +1838,233 @@ function scan(text: string, searcher: Searcher) {
             ..
         }
     ));
+}
+
+#[test]
+fn super_writes_change_the_enclosing_receiver_without_declaring_a_member() {
+    for path in PATHS {
+        for change in [
+            "super.start = () => 'new'",
+            "super['start'] = fn",
+            "super[key] = fn",
+            "super.__defineGetter__('start', getter)",
+            "super[method]('start', getter)",
+            "(() => { [super.start] = values; })()",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}}\nconstructor() {{ {change}; }} }}\nnew Device().start();"
+                ),
+                &[1],
+            );
+        }
+        check(
+            path,
+            "class Device {
+    start() {}
+    constructor() { super.other = fn; }
+    static replace() { super.start = fn; }
+}
+new Device().§start();",
+            &[2],
+        );
+    }
+}
+
+#[test]
+fn computed_prototype_helpers_can_change_a_different_instance() {
+    for path in PATHS {
+        for call in [
+            "Object[ok ? 'setPrototypeOf' : 'seal'](d, { start(){} })",
+            "Reflect[ok ? 'setPrototypeOf' : 'ownKeys'](d, { start(){} })",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{call};\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        for reader in [
+            "Object[ok ? 'getPrototypeOf' : 'keys'](TARGET)",
+            "Reflect[ok ? 'ownKeys' : 'getPrototypeOf'](TARGET)",
+            "(ok ? {} : Reflect).get(TARGET, '__proto__')",
+            "Object[key](TARGET)",
+            "Reflect[key](TARGET)",
+            "Reflect[key](TARGET, '__proto__')",
+            "globalThis.Reflect[key].call(null, TARGET)",
+            "Reflect.apply(Object[key], null, [TARGET])",
+            "(0, Object[key])(TARGET)",
+        ] {
+            for (target, other) in [("d", "new Device()"), ("new Device()", "d")] {
+                let call = reader.replace("TARGET", target);
+                replacement(
+                    path,
+                    &format!(
+                        "class Device {{ start() {{}} }}\nconst d = new Device();\n{call}.start = () => 'new';\n{other}.start();"
+                    ),
+                    &[1, 3],
+                );
+            }
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+Object[ok ? 'keys' : 'values'](d);
+helpers[key](other).start = fn;
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn writers_survive_calls_that_return_their_target() {
+    for path in PATHS {
+        for value in [
+            "Object.freeze(Object.assign)",
+            "Object(Object.assign)",
+            "new Object(Object.assign)",
+            "Object.seal(put)",
+            "Object.assign(Object.preventExtensions(put), {})",
+            "Object.freeze.call(null, put)",
+            "Reflect.apply(wrap, null, [put])",
+            "Object.freeze(...[ok ? other : put])",
+            "Object.freeze(put.bind(null))",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nconst {{assign: put, freeze: wrap}} = Object;\nconst patch = {value};\npatch(d, {{start(){{}}}});\nd.start();"
+                ),
+                &[1, 5],
+            );
+        }
+        for (value, call) in [
+            (
+                "Object.freeze(Object.prototype.__defineGetter__)",
+                "patch.call(d, 'start', getter)",
+            ),
+            ("Object.seal(({})[key])", "patch.call(d, 'start', getter)"),
+            (
+                "Object.freeze(Reflect.defineProperty)",
+                "patch(d, 'start', desc)",
+            ),
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nconst patch = {value};\n{call};\nd.start();"
+                ),
+                &[1],
+            );
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const patch = Object.freeze(Object.assign);
+patch(other, { start(){} });
+patch(d, { end(){} });
+const unrelated = Object.seal(helpers.assign);
+unrelated(d, other);
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn computed_accessors_can_escape_through_containers() {
+    for path in PATHS {
+        check(
+            path,
+            "class Device { start() {} }
+function copy(dst, src, i) { dst[i] = src[i]; }
+new Device().§start();",
+            &[1],
+        );
+        for change in [
+            "const api = {install: ({})[key]}; api.install",
+            "const install = ({})[key]; const api = {install}; api.install",
+            "const api = [({})[key]]; api[0]",
+            "const {install} = {install: ({})[key]}; install",
+            "const f = ({})[key]; const api = Array.of(f); api[0]",
+            "const api = {install: Object.freeze(({})[key])}; api.install",
+            "class Box { static install = ({})[key]; } Box.install",
+            "const api = {}; api.install = ({})[key]; api.install",
+            "const f = ({})[key]; const api = [f]; api[0]",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device(), key = '__defineGetter__';\n{change}.call(d, 'start', getter);\nd.start();"
+                ),
+                &[1],
+            );
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const api = {install: helpers['configure'], first: values[0]};
+api.install.call(d, 'start', getter);
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn a_returned_or_copied_writer_can_be_invoked_with_an_explicit_receiver() {
+    for path in PATHS {
+        for call in [
+            "const api = [({})[key]]; Reflect.apply(api[0], d, ['start', getter])",
+            "const api = {f:({})[key]}; api.f.bind(d)('start', getter)",
+            "Object.freeze(Object.assign)(d, patch)",
+            "new Object(Object.assign)(d, patch)",
+            "Object.freeze(({})[key]).call(d, 'start', getter)",
+            "Reflect.apply(Object.seal(Reflect.set), null, [d, 'start', fn])",
+            "Object.freeze(Object.prototype.__defineGetter__).call(d, 'start', getter)",
+            "d.install = ({})[key]; d.install('start', getter)",
+            "const api = [({})[key]]; api[0][ok ? 'call' : 'bind'](d, 'start', getter)",
+            "const api = [({})[key]]; api[0][invoke](d, 'start', getter)",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{call};\nd.start();"
+                ),
+                &[1],
+            );
+        }
+    }
+}
+
+#[test]
+fn wrapper_expressions_inside_markup_and_type_arguments_keep_the_write() {
+    for path in ["main.ts", "main.tsx"] {
+        replacement(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const write = Object.freeze((Object.assign<Device, Device>)!);
+write(d, { start() {} });
+d.start();",
+            &[1, 4],
+        );
+    }
+    for path in ["main.jsx", "main.tsx"] {
+        replacement(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const view = <span>{Object.freeze(Object.assign)(d, { start() {} })}</span>;
+d.start();",
+            &[1, 3],
+        );
+    }
 }

@@ -851,14 +851,22 @@ Parse errors, dynamic scope (including `(eval)(code)`) and indirect
 prototype access can disable instance method preloading for the whole
 file. This includes destructuring `getPrototypeOf` from Object or Reflect
 and `get` from Reflect, even under a different local name. Each can expose
-a shared prototype. Saving `__defineGetter__` or `__defineSetter__` for use
+a shared prototype. A conditional can select the helper or its receiver.
+A write through the result of a computed Object or Reflect call can also
+change what a fresh instance sees.
+
+Saving `__defineGetter__` or `__defineSetter__` for use
 on another receiver can have the same effect. The accessor can come from
 a fallback such as
 `Object.prototype.__defineGetter__ || other`, either branch of a
 conditional, or a bracketed string with escapes. An object pattern can
 save one of these functions under any name. If navigation cannot tell
 which property the pattern selects, it keeps the list even when the key
-may be unrelated to the call.
+may be unrelated to the call. Copying a possible accessor such as
+`obj[key]` into an object or array and using `call`, `apply` or `bind`
+in the same file can also rule out jumps. A plain array copy such as
+`dst[i] = src[i]` alone does not affect unrelated instances.
+
 The checks use the source in the caller and the declaring file. They
 cannot track arbitrary aliases or changes made by other modules. A lone
 candidate with the right spelling still needs receiver evidence.
@@ -872,6 +880,11 @@ because a base class may supply `get`. An arrow function keeps the surrounding
 surrounding `this`. Inside a class expression, an object method or an ordinary
 nested function, `this.get()` lists matches for `get`, including methods on
 the inner class or object.
+
+An assignment to `super.get` can write to the current instance, even in
+a constructor without an explicit base class. The same applies to a
+getter installed through `super.__defineGetter__`. These writes can rule
+out a jump without adding another declaration to the list.
 
 A write to `this.get` can replace a class method. Navigation lists matches
 for that property, including the replacement when its key is visible. A write
@@ -910,7 +923,10 @@ Saving a write helper under a local name also counts. For example,
 `const { assign: patch } = Object` followed by `patch(this, overrides)`
 can hide an instance method in a constructor. With `const put = Reflect.set`,
 `put(item, "read", fn)` affects `item.read` and leaves `item.close` alone.
-A second local can also copy an earlier helper directly. TypeScript type
+A second local can also copy an earlier helper directly. A call that
+returns its target preserves the helper too. For example,
+`const patch = Object.freeze(Object.assign)` still lets
+`patch(item, overrides)` replace an instance method. TypeScript type
 arguments leave the helper unchanged, including when it is saved as
 `const patch = Object.assign<Device, Device>` or grouped before a call.
 Navigation checks calls in the declaration's scope, including closures

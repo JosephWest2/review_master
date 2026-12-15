@@ -410,12 +410,7 @@ impl Grammar {
                     out.js_derived.insert(name.start_byte() as u32);
                 }
                 if matches!(kind, "call_expression" | "new_expression") {
-                    javascript_call_writes(
-                        &site,
-                        &mut call_writes,
-                        &mut write_keys,
-                        &methods.saved,
-                    )?;
+                    javascript_call_writes(&site, &mut call_writes, &mut write_keys, &mut methods)?;
                 }
                 // Quoted and computed class keys are not identifier nodes.
                 if matches!(field, "name" | "property")
@@ -442,7 +437,9 @@ impl Grammar {
                     }
                     mark_write_keys(&mut write_keys, &[key]);
                 }
-                if kind == "this"
+                // A super assignment or accessor uses the current receiver,
+                // but its key is not a new declaration in this class.
+                if matches!(kind, "this" | "super")
                     && let Some(receiver) = site.javascript_this()
                 {
                     for write in site.javascript_writes(&mut call_writes) {
@@ -459,7 +456,7 @@ impl Grammar {
                             let mut receiver = receiver;
                             receiver.is_static &= !prototype;
                             record_class_write(&mut out.js_writes, receiver, &keys, source);
-                            if declare {
+                            if declare && kind == "this" {
                                 mark_write_keys(&mut write_keys, &keys);
                             }
                         }
@@ -930,6 +927,8 @@ struct JavascriptChoices {
     path: Vec<usize>,
     depth: usize,
     next: Option<usize>,
+    // Across all decoded alternatives, could a call supply an explicit this?
+    explicit_receiver: bool,
 }
 
 impl JavascriptChoices {
@@ -1312,7 +1311,7 @@ struct Invocation<'t> {
     this_arg: Option<Node<'t>>,
     args: JavascriptArgs<'t>,
     // Arguments supplied to a function returned by this call, e.g. f.bind(x)(y).
-    later: Vec<JavascriptArgs<'t>>,
+    later: Vec<(Option<Node<'t>>, JavascriptArgs<'t>)>,
 }
 
 impl<'t> Invocation<'t> {
@@ -1330,7 +1329,7 @@ impl<'t> Invocation<'t> {
             choices.value(call.child_by_field_name("function")?)
         };
         // Avoid expanding arguments on ordinary calls.
-        if function.kind() != "call_expression"
+        if !matches!(function.kind(), "call_expression" | "new_expression")
             && choices.builtin(function, source) != Some("Object")
             && saved.get(function, source).is_none()
         {
@@ -1370,12 +1369,13 @@ impl<'t> Invocation<'t> {
         saved: &SavedWriters<'_>,
     ) -> Option<JavascriptCall<'t>> {
         use JavascriptMutator::*;
+        let mut returned_function = false;
         loop {
             *budget = budget.checked_sub(1)?;
             let callee = choices.value(self.function);
-            if callee.kind() == "call_expression" {
+            if matches!(callee.kind(), "call_expression" | "new_expression") {
                 let mut inner = Self::new(callee, source, choices, saved)?;
-                self.later.push(self.args);
+                self.later.push((self.this_arg, self.args));
                 inner.later = self.later;
                 self = inner;
                 continue;
@@ -1399,6 +1399,11 @@ impl<'t> Invocation<'t> {
                     .method(callee, source)
                     .map(|n| &source[n.byte_range()]);
                 let builtin = choices.builtin(object, source);
+                choices.explicit_receiver |= matches!(method, Some("call" | "apply" | "bind"))
+                    || method.is_none()
+                        && callee
+                            .child_by_field_name("index")
+                            .is_some_and(|k| !methods::scalar_key(k));
                 let function = self.this_arg.unwrap_or(object);
                 let args = &self.args.values;
                 match (builtin, method) {
@@ -1406,7 +1411,7 @@ impl<'t> Invocation<'t> {
                         // A bind by itself performs no write. Its arguments precede
                         // those of the invocation and its this overrides the caller's.
                         let suffix = if method == Some("bind") {
-                            self.later.pop()?
+                            self.later.pop()?.1
                         } else {
                             JavascriptArgs::default()
                         };
@@ -1474,11 +1479,23 @@ impl<'t> Invocation<'t> {
                     }
                 }
             };
-            // The inner call is visited separately. Only bind supplies a known callable.
-            return self.later.is_empty().then_some(JavascriptCall {
+            // A returned target can itself be a writer, e.g.
+            // Object.freeze(Object.assign)(item, patch). Keep the outer
+            // receiver for an accessor invoked through call or apply.
+            if let Some((receiver, args)) = self.later.pop() {
+                if !returns_target {
+                    return None;
+                }
+                self.function = javascript_slot(&self.args.values, 0, choices).0?;
+                self.this_arg = receiver;
+                self.args = args;
+                returned_function = true;
+                continue;
+            }
+            return Some(JavascriptCall {
                 mutator,
                 returns_target,
-                declare,
+                declare: declare && !returned_function,
                 args: self.args,
             });
         }
@@ -1540,6 +1557,7 @@ fn javascript_write_targets<'t>(
             "identifier"
             | "shorthand_property_identifier"
             | "this"
+            | "super"
             | "call_expression"
             | "new_expression" => {
                 targets.push((node, prototype));
@@ -1578,8 +1596,9 @@ fn javascript_call_writes<'t>(
     site: &Site<'_, 't, '_>,
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
-    saved: &SavedWriters<'_>,
+    methods: &mut methods::Collector<'_>,
 ) -> Result<(), Limit> {
+    let saved = &methods.saved;
     let mut choices = JavascriptChoices::default();
     let mut returned = None;
     let mut forwarded = HashMap::new();
@@ -1592,6 +1611,18 @@ fn javascript_call_writes<'t>(
             && let Some(call) = invocation.peel(site.source, &mut choices, &mut budget, saved)
         {
             let outer = returned.get_or_insert_with(|| site.javascript_writes(writes));
+            // An unknown Object or Reflect call can return a shared
+            // prototype. A write through that result can affect even a
+            // fresh instance. A standalone accessor call has no such use.
+            if !outer.is_empty()
+                && matches!(call.mutator, JavascriptMutator::Unknown)
+                && call.args.values.first().is_none_or(|arg| {
+                    let arg = javascript_value(*arg);
+                    !methods::scalar_key(arg) && !matches!(arg.kind(), "string" | "template_string")
+                })
+            {
+                methods.uncertain = true;
+            }
             javascript_record_call(
                 call,
                 site.source,
@@ -1606,6 +1637,7 @@ fn javascript_call_writes<'t>(
             return Err(Limit::Captures);
         }
         if !choices.advance() {
+            methods.explicit_receiver |= choices.explicit_receiver;
             // An opaque call has no known target to forward to.
             let Some(outer) = returned else {
                 writes.remove(&site.node.id());
