@@ -948,6 +948,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
+            rust_string: if out.rust_methods.is_some() {
+                rust::string_binding(p, self.node, self.source)
+            } else {
+                None
+            },
             js_value_name: private_name
                 || js
                     && matches!(
