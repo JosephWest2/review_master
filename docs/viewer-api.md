@@ -146,9 +146,17 @@ inclusive scalar coordinates as tokens. PHP variable names start after the dolla
 sign. Look up the pointed name locally, with no request on pointer movement.
 For a single jump, the target already includes the signature for hover.
 An optional `doc` on the link is a zero-based index into `docs`, an array of
-plain text excerpts. Each side and continuation page has its own array.
+plain text excerpts with line breaks. Each side and continuation page has its own array.
 Resolve these indices before appending links. Repeated references share an
-excerpt within a page. Its encoded size counts towards the page limit. To peek,
+excerpt within a page. Its encoded size counts towards the page limit.
+Use the target’s signature, optional container, path and line to build the card.
+Style the original text locally. The excerpt supports simple Markdown and
+JSDoc or Javadoc tags. Keep code spans and link destinations literal when
+matching emphasis. A fence closes with the same character repeated at least
+as many times as in the opener. Use the definition language or path to
+distinguish PHPDoc from parameter tags that put the name first.
+Create text nodes for all repository strings, including
+HTML and link destinations. Showing a card needs no request. To peek,
 open a separate row page at that target. History can retain the original review,
 revision, comparison, side, path, source line and scroll position.
 
@@ -179,9 +187,11 @@ without a comparison is an error.
 
 - `action:"links"` returns the side object above. Omit line and column. Optional
   `offset` starts at zero.
-- `action:"definition"` returns `{pending,incomplete,answer}` for any positive
-  source line and column inside the name. Use it for a name-only list or a
-  missing answer. A position between names gives `none`.
+- `action:"definition"` returns `{pending,incomplete,columns,answer}` for a
+  positive source line and column. Use it for a name-only list or a missing
+  answer. The inclusive scalar `columns` cover the queried name, so a floating
+  list can leave all its wrapped lines visible even before the file's links
+  arrive. A position between names gives `none` and null `columns`.
 - `action:"references"` takes the same point and returns the same envelope with
   syntactic uses, changed files first. When truncated, increase `offset` by the
   number received to page through uses. Reset paging when indexing finishes.

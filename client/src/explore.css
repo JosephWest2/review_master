@@ -105,20 +105,47 @@
 .findBar button[aria-pressed="true"] {
   color: var(--blue);
 }
+.readingSurface {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
 .locations {
+  position: absolute;
+  right: min(2rem, 3%);
+  bottom: 0.7rem;
+  width: min(94%, 62rem);
+  max-height: min(
+    32rem,
+    max(46%, 13rem),
+    min(100%, var(--room, 100%)) -
+    1.4rem
+  );
+  overflow: auto;
+  overscroll-behavior: contain;
   background: var(--panel);
-  border-top: 1px solid var(--edge);
+  border: 1px solid var(--edge);
+  border-radius: 0.65rem;
+  box-shadow: 0 6px 26px #0008;
   display: flex;
   flex-direction: column;
-  flex: none;
-  height: min(29vh, 24rem);
+}
+.locations.above {
+  top: 0.7rem;
+  bottom: auto;
 }
 .locationHeader strong {
   max-width: 40%;
 }
 .results {
   overflow: auto;
-  flex: 1;
+  overscroll-behavior: contain;
+}
+.results:has(button) {
+  min-height: 28px;
 }
 .results > div {
   position: relative;
@@ -141,6 +168,53 @@
 }
 .results code {
   font: 0.93rem var(--mono);
+}
+.navigationResults {
+  width: min(94%, clamp(33rem, 48%, 48rem));
+}
+.navigationResults .locationHeader {
+  padding: 0.5rem 0.75rem;
+  gap: 0.2rem 0.45rem;
+  background: var(--raised);
+}
+.navigationResults .locationHeader strong {
+  flex: 1;
+  max-width: none;
+}
+.navigationResults .locationHeader::after {
+  content: "";
+  flex-basis: 100%;
+  order: 1;
+}
+.navigationResults
+  .locationHeader
+  :is(.provenance, small, .link, .spacer, select) {
+  order: 2;
+}
+.navigationResults .locationHeader small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.navigationResults .locationHeader select {
+  max-width: 8rem;
+  padding-block: 0.16rem;
+}
+.navigationResults .locationCount {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.navigationResults .results button {
+  grid-template-columns: minmax(0, 1fr) 3.8rem minmax(0, 1.65fr) fit-content(
+      24%
+    );
+  padding-inline: 0.75rem;
+}
+.navigationResults .results button span:first-child {
+  direction: rtl;
+}
+.navigationResults .results button span:last-child {
+  color: var(--muted);
+  font-size: 0.9rem;
 }
 .findMarks {
   pointer-events: none;
