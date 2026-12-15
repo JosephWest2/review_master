@@ -518,6 +518,19 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     const active = () =>
       pane.locator(".row.active").evaluate((row) => [row.dataset.active, row.dataset.row]);
     const last = await active();
+    // A modifier may reach the reader at the new scale before Chromium
+    // dispatches the sidebar's media query change. Force that event order.
+    await page.evaluate(() => {
+      window.addEventListener(
+        "resize",
+        () => {
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, bubbles: true }),
+          );
+        },
+        { once: true },
+      );
+    });
     await zoom("-", 1.25);
     await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
     assert.deepEqual(
