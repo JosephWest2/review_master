@@ -1,4 +1,11 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import {
   type Choice,
   checked,
@@ -36,31 +43,41 @@ export function AnswerButtons(props: {
     </For>
   );
 }
-export function Hold(props: { entry: Entry; undo: () => void }) {
+export function Hold(props: {
+  entry: Entry;
+  undo: () => void;
+  children?: JSX.Element;
+}) {
   const [now, setNow] = createSignal(Date.now());
   const timer = setInterval(() => setNow(Date.now()), 250);
   onCleanup(() => clearInterval(timer));
   const held = () => props.entry.held;
   const left = () => Math.ceil(((held()?.due ?? 0) - now()) / 1000);
   return (
-    <div class="hold">
-      <span class="cut">
-        <Show when={held()}>
-          {(h) => (
-            <>
-              {h().response.option.label} · r{h().response.revision}
-            </>
-          )}
+    <>
+      <Show when={left() > 0}>{props.children}</Show>
+      <div class="hold">
+        <span class="cut">
+          <Show when={held()}>
+            {(h) => (
+              <>
+                <span class="heldLabel" title={h().response.option.label}>
+                  {h().response.option.label}
+                </span>
+                <span> · r{h().response.revision}</span>
+              </>
+            )}
+          </Show>
+        </span>
+        <Show when={held()?.due} fallback={<span>Unsent</span>}>
+          <Show when={left() > 0} fallback={<span>Awaiting delivery</span>}>
+            <button type="button" class="link" onClick={props.undo}>
+              Undo · {left()}s
+            </button>
+          </Show>
         </Show>
-      </span>
-      <Show when={held()?.due} fallback={<span>Unsent</span>}>
-        <Show when={left() > 0} fallback={<span>Awaiting delivery</span>}>
-          <button type="button" class="link" onClick={props.undo}>
-            Undo · {left()}s
-          </button>
-        </Show>
-      </Show>
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -328,12 +345,14 @@ function Advice(props: { title: string; rubric?: Rubric | null }) {
   );
 }
 
-export function Settings(props: { revision: Revision; close: () => void }) {
+export function ReviewPolicy(props: { revision: Revision; first: boolean }) {
   const rev = () => props.revision;
   const rules = () => rev().rules ?? {};
   return (
-    <Overlay title="Settings" class="reviewSettings" close={props.close}>
-      <h2>Rubric and policy</h2>
+    <section class="reviewPolicy">
+      <h2 tabindex="-1" data-first={props.first ? "" : undefined}>
+        Rubric and policy
+      </h2>
       <p>Revision {rev().revision} · Read-only</p>
       <Show when={!rev().rules}>
         <p>No rules were saved with this revision.</p>
@@ -379,6 +398,6 @@ export function Settings(props: { revision: Revision; close: () => void }) {
         <h3>Untracked files</h3>
         <pre>{JSON.stringify(rev().payload.head.untracked, null, 2)}</pre>
       </Show>
-    </Overlay>
+    </section>
   );
 }

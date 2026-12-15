@@ -47,8 +47,11 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   sets the options. The two in the picture are examples. See [Responding](#responding).
   The header has no counters or indication of whether an agent is listening. Only blocking
   reviews carry a mark, both here and in the launcher.
-- **Summary.** The *Summary* button, beside the response options, shows and hides the summary of
-  the whole review. It opens as a box at the top right, under the header and over everything
+- **Summary.** The document icon and *Summary* label show and hide the summary of the whole
+  review. They light up while it is open. A vertical divider separates this control from the
+  answers, *Respond* or *Undo*. It disappears when no response action is available.
+  When space is tight, the summary keeps its icon, the held label shortens to keep
+  *Undo* visible and the revision link keeps the new number. The summary opens at the top right, under the header and over everything
   else there, the assistant included. The box is big enough to read a real summary, with
   headings and lists, and scrolls if the summary is longer. It is not a card over the code
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
@@ -104,8 +107,11 @@ The desktop window uses the review header or launcher as its title bar. Drag the
 or empty space to move the window. The system window controls stay clear of the review
 actions and search field, including when you zoom. If the review actions scroll
 sideways, you can still drag the window by the text above the scrollbar.
-The launcher list scrolls below
-the header. In narrow windows its search field and Back to code move below the
+Background colors separate the sidebar, file toolbar, source and scrollbar. The
+scrollbar thumb darkens or lightens on hover and while dragging. Focus rings,
+the active line marker and the separator between comparison sides remain visible.
+
+The launcher list scrolls below the header. In narrow windows its search field and Back to code move below the
 window controls. Fullscreen and browser tabs use the regular header.
 
 `l` opens the launcher. The repositories column filters reviews. Use `rvw .` to explore a
@@ -221,7 +227,15 @@ step into from a repository you are already reading, as well as something you op
 
 Items grouped into sections, in the order their author gave them. Each row shows the file name,
 the line ranges, whether you have checked it off, and a count of open threads. Selecting a row
-opens the file at the first range. The header of the list says how many items you have read.
+opens the file with the first line of the first range active. The header of the list says how many items you have read.
+
+The reader leaves some code above a short range, placing its midpoint about a third of
+the way down the code pane. Wrapped lines and intervening rows from the other side of a
+comparison count towards its height. If that would hide the start, the first line sits
+at the top instead. Scrolling stops at the file edges. If the lines above arrive later,
+the reader adjusts for wrapping unless you've already scrolled, selected text or jumped
+elsewhere. Back and Forward restore where you were reading. Opening the file from
+the explorer starts at the top.
 
 The author names and orders the sections. A list might start with "Follow the request"
 and end with "Tests". There are no prescribed sections. Items sit a little indented under
@@ -840,8 +854,31 @@ no other key. A speech provider is chosen automatically for the platform. See
 
 ## Settings
 
-In a review, click the gear beside *Summary* or press `Ctrl-,` (`Cmd-,` on macOS).
-The palette offers both *Settings* and *Rubric and policy*. Press `Esc` to close.
+Click the gear in a review, a repository or the launcher, or press `Ctrl-,`
+(`Cmd-,` on macOS). Press `Esc` to close Settings.
+
+### Appearance
+
+The reader starts with **Commit Mono** and **One Dark**. The sample shows how
+code looks as you change the font and colors. Changes apply to open readers and
+are saved for the next time you open Review Master.
+
+- **Code font** offers Commit Mono, JetBrains Mono, Fira Code, Source Code Pro,
+  IBM Plex Mono and your system monospace font. The five named fonts come with
+  the app and work offline.
+- **Ligatures and arrows** is on by default. Commit Mono joins operators such
+  as `===` and `=>` where they appear in code. Other fonts use the features they
+  provide. You can still select and copy each character separately.
+- **Color scheme** offers One Dark, GitHub Dark, Dracula, Nord, GitHub Light
+  and Solarized Light. The palette covers code, panels and dialogs.
+
+Choose **Reset appearance** to restore all three defaults. The change notice
+offers **Undo**, including after a reset.
+
+### Review policy
+
+In a review, the command palette offers both *Settings* and a shortcut directly
+to *Rubric and policy*.
 
 *Rubric and policy* shows the read-only record for the selected revision. Choose an
 earlier revision to see the rubric and rules saved with it. Repository advice is
@@ -852,8 +889,8 @@ The gear turns amber for a change to repository policy files or a review warning
 The notice below the reading list opens the same record, including affected paths
 and warning details. The gear stays available when the left panel is hidden.
 
-To change the defaults, ask a coding agent or use `rvw config`. The viewer shows a
-notice with the change and an undo action. Use `rvw config log` to see the history.
+To change review defaults, ask a coding agent or use `rvw config`. Use
+`rvw config log` to see the history.
 A searchable settings page and the built-in assistant are planned. See
 [configuration.md](configuration.md).
 
@@ -903,7 +940,7 @@ The table also marks proposed shortcuts for future features.
 | Copy the selection | `Ctrl-c` |
 | Command palette | `p`, or `Ctrl-Shift-p`, or the button in the footer |
 | Dictate (hold or tap) | `Ctrl-Space` (planned) |
-| Review settings | `Ctrl-,` (`Cmd-,` on macOS) |
+| Settings | `Ctrl-,` (`Cmd-,` on macOS) |
 | Show all keys | `?` |
 
 Jump history is tied to the browser's history, so the browser's own back and forward buttons and

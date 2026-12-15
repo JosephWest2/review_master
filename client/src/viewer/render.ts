@@ -49,6 +49,7 @@ interface Options {
   itemJump?: boolean;
   position?: Position;
   active?: number;
+  snippet?: { side: Side; last: number };
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
@@ -93,14 +94,17 @@ export function renderCode(
       restored?.side ??
       options.position?.side ??
       options.checkedSide ??
+      options.snippet?.side ??
       (page.after ? "head" : "base"),
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: ReturnType<typeof pointerAt> | undefined;
+  let fontDialog: HTMLDialogElement | undefined;
   let scale: number | undefined = options.openingScale;
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
+  let openingScroll: number | undefined;
   let travel = 0,
     lastMove = 0;
   // An opening row supplies a keyboard starting point. Only an explicit
@@ -452,7 +456,7 @@ export function renderCode(
     }
   }
   let height = host.clientHeight;
-  function draw(pinnedOffset = 0) {
+  function draw(readingRow?: number, pinnedOffset = 0) {
     // A zoom can redraw the source before the sidebar takes its new
     // position. Keep the last target until we can hit-test that layout.
     if (scale !== devicePixelRatio && !drag) {
@@ -475,6 +479,7 @@ export function renderCode(
     }
     const atEnd = rail.atEnd();
     const y = host.scrollTop;
+    if (y !== openingScroll || !pinned) openingScroll = undefined;
     const top = heights.row(y);
     const bottom = heights.row(y + host.clientHeight);
     const movement = top - (previousTop ?? top);
@@ -489,7 +494,9 @@ export function renderCode(
     }
     const first = Math.max(0, top - 10),
       end = Math.min(total, bottom + 12);
-    let dirty = false;
+    // A font change can rewrap rows already mounted without changing
+    // the scroll container's size or the set of visible row indices.
+    let dirty = readingRow !== undefined;
     for (const [i, node] of lines) {
       if (i < first || i >= end) {
         node.remove();
@@ -522,23 +529,31 @@ export function renderCode(
       const anchor =
         // There is no visible row when zoom temporarily hides all code.
         // Keep the keyboard destination as the anchor until the pane returns.
-        pinned && (!viewport || visible(active))
+        readingRow ??
+        (pinned && (!viewport || visible(active))
           ? active
           : pointer
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
-            : top;
+            : top);
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
-      const start = heights.top(anchor);
-      host.scrollTop =
-        pinnedOffset && anchor === active
-          ? start +
-            Math.min(
-              pinnedOffset,
-              Math.max(0, heights.top(anchor + 1) - start - heights.line),
-            )
-          : y + start - before;
+      // The opening page can start at the snippet. Its estimated context
+      // may clamp at a file edge until the missing rows have wrapped.
+      if (openingScroll !== undefined) {
+        host.scrollTop = openingTop();
+        openingScroll = missing < 0 ? undefined : host.scrollTop;
+      } else {
+        const start = heights.top(anchor);
+        host.scrollTop =
+          pinnedOffset && anchor === active
+            ? start +
+              Math.min(
+                pinnedOffset,
+                Math.max(0, heights.top(anchor + 1) - start - heights.line),
+              )
+            : y + start - before;
+      }
       // Follow the same anchor unless the reader has already scrolled away.
       if (hintTop === y) hintTop = host.scrollTop;
       // Remeasuring wrapped rows can change the top row without scrolling.
@@ -554,7 +569,7 @@ export function renderCode(
     rail.move();
     if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) afterJump = undefined;
-    if (pointer && !pinned) point(pointer.x, pointer.y);
+    if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
     else announce();
     if (fetching || signal.aborted) return;
     if (missing >= 0) {
@@ -625,6 +640,7 @@ export function renderCode(
     announce();
   }
   function selectLines(anchor: Point, end: number) {
+    openingScroll = undefined;
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
     let pendingSide = selection?.pendingSide;
@@ -667,6 +683,7 @@ export function renderCode(
     mode?: "marker" | "extend" | "line",
     lastColumn?: number,
   ) {
+    openingScroll = undefined;
     afterJump = options.beginJump();
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
@@ -766,8 +783,10 @@ export function renderCode(
     () => {
       dismissed = true;
       hint.hide();
-      // A command can arrive before the first frame at the new zoom.
+      // A command can arrive before the first frame at the new zoom or
+      // before the browser dispatches a dismissed dialog’s close event.
       refreshPointer();
+      refreshFontTarget();
     },
     { capture: true, signal },
   );
@@ -957,6 +976,7 @@ export function renderCode(
     if (direction < 0) cols.reverse();
     const found = cols.find((n) => (n - column) * direction > 0);
     if (found !== undefined) {
+      openingScroll = undefined;
       afterJump = options.beginJump();
       destination = undefined;
       column = found;
@@ -1091,11 +1111,31 @@ export function renderCode(
   size();
   // A different base can insert or remove an entire hunk above the
   // visible target, even when both views show a comparison.
-  host.scrollTop = restored
-    ? heights.top(active) + restored.offset
-    : heights.top(options.start) + (options.position?.offset ?? 0);
+  function openingTop() {
+    if (restored) return heights.top(active) + restored.offset;
+    const start = heights.top(options.start);
+    if (!options.snippet) return start + (options.position?.offset ?? 0);
+    // Leave context above short ranges without hiding the start of tall
+    // ones. The scroller clamps at either file edge.
+    const span = heights.top(options.snippet.last + 1) - start;
+    return start - Math.max(0, host.clientHeight / 3 - span / 2);
+  }
+  host.scrollTop = openingTop();
+  // A saved offset can hit the same provisional file edge as a new
+  // snippet. Reapply it once the surrounding rows have been measured.
+  if (
+    wrap &&
+    (options.snippet || (restored && options.position?.offset !== undefined))
+  )
+    openingScroll = host.scrollTop;
   host.scrollLeft = options.position?.left ?? 0;
   draw();
+  if (!wrap && options.snippet) {
+    // The first draw can add a horizontal scrollbar.
+    const before = host.scrollTop;
+    host.scrollTop = openingTop();
+    if (host.scrollTop !== before) draw();
+  }
   if (
     restored?.lastColumn !== undefined &&
     options.position?.offset === undefined
@@ -1124,22 +1164,25 @@ export function renderCode(
     { signal },
   );
   let width = host.clientWidth;
-  const observer = new ResizeObserver(() => {
+  function layout(fontChanged = false) {
+    let readingRow: number | undefined;
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
-      // Use the same anchor as draw while wrapped rows still have their
-      // old heights. Otherwise a tall row under the pointer can push a
-      // keyboard destination off screen before it is measured again.
-      const index = !followsMouse()
-        ? active
-        : pointer
-          ? heights.row(
-              host.scrollTop + pointer.y - host.getBoundingClientRect().top,
-            )
-          : heights.row(host.scrollTop);
+      // Ignore the sliver of the previous row left by fractional scroll
+      // rounding. Reuse the same row when measuring the new wrapped heights.
+      const delta = pointer
+        ? pointer.y - host.getBoundingClientRect().top
+        : fontChanged
+          ? heights.line / 2
+          : 0;
+      const index =
+        !followsMouse() || (fontChanged && pinned && visible(active))
+          ? active
+          : heights.row(host.scrollTop + delta);
+      if (fontChanged) readingRow = index;
       const offset = host.scrollTop - heights.top(index);
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
@@ -1150,11 +1193,74 @@ export function renderCode(
       // draw measures it, any offset past the first line hits another row.
       if (wrap && !followsMouse() && offset > 0) pinnedOffset = offset;
       host.scrollTop = heights.top(index) + offset - pinnedOffset;
+    } else if (fontChanged) {
+      // Keep measured heights as estimates until draw remeasures each
+      // wrapped row. Resetting to one line per row would clamp scrollTop
+      // before we could restore the reading position near the end.
+      if (wrap) {
+        const y = host.scrollTop;
+        const delta = pointer
+          ? pointer.y - host.getBoundingClientRect().top
+          : heights.line / 2;
+        readingRow =
+          y > 0 && y + height >= heights.top(total) - 1
+            ? total
+            : pinned && visible(active)
+              ? active
+              : heights.row(y + delta);
+      }
+      // The scroll container may have the same dimensions even when
+      // glyph advances change. Rebuild hit geometry without moving rows.
+      for (const [i, node] of lines) {
+        const row = rows.data.get(i);
+        if (row) hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
+      }
+      hint.layoutChanged();
     }
     rail.draw();
-    draw(pinnedOffset);
-  });
+    draw(readingRow, pinnedOffset);
+  }
+  const observer = new ResizeObserver(() => layout());
   observer.observe(host);
+  // A modal makes the code inert. Measuring a caret now would read the
+  // dialog instead of the character under the pointer. Reflow immediately,
+  // then resolve the character as soon as the code is accessible again.
+  function refreshFontTarget() {
+    if (!fontDialog || fontDialog.open) return;
+    fontDialog = undefined;
+    if (
+      pointer &&
+      !pinned &&
+      !drag &&
+      host.contains(document.elementFromPoint(pointer.x, pointer.y))
+    ) {
+      point(pointer.x, pointer.y);
+    }
+  }
+  document.addEventListener(
+    "rvw-font",
+    () => {
+      if (pointer && !pinned) {
+        fontDialog =
+          document.querySelector<HTMLDialogElement>("dialog[open]") ??
+          undefined;
+        fontDialog?.addEventListener("close", refreshFontTarget, {
+          once: true,
+          signal,
+        });
+      }
+      layout(true);
+    },
+    { signal },
+  );
+  document.addEventListener(
+    "rvw-theme",
+    () => {
+      rail.draw();
+      find.recolor();
+    },
+    { signal },
+  );
   return {
     rows,
     rect,
