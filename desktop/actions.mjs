@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -35,6 +35,74 @@ function tools(root, env, rvw, session = "author") {
   return { repo, run, mcp };
 }
 
+// With no reading list, the tree picks the first changed file. There is
+// no old file to leave when the tree arrives.
+export async function initialFeedback(page, root, { agent }) {
+  const repo = join(root, "thread-test");
+  const path = join(repo, "added-empty.txt");
+  writeFileSync(path, "");
+
+  const tree = "**/owner/file_tree";
+  const feedback = page.getByRole("button", { name: /^Feedback/ });
+  const hold = page.getByLabel("Hold until I publish");
+  const field = page.locator(".blurb textarea");
+  for (const typing of [false, true]) {
+    // Reopening the same review would restore its selected file.
+    const review = agent("submit", {
+      repo,
+      base: "HEAD",
+      head: "WORKTREE",
+      mode: "non_blocking",
+      items: [],
+    });
+    const release = Promise.withResolvers();
+    const pause = async (route) => {
+      await release.promise;
+      await route.continue();
+    };
+    await page.route(tree, pause);
+    try {
+      await page.goto(review.url);
+      await feedback.click();
+      await hold.waitFor();
+      await feedback.focus();
+      const text = "Draft before file selection";
+      if (typing) {
+        await page.getByText("Comment on review", { exact: true }).click();
+        await field.fill(text);
+        await field.evaluate((el) => el.setSelectionRange(3, 9, "backward"));
+      }
+      assert.ok(
+        await page.getByText("Select a file to start reading.", { exact: true }).isVisible(),
+      );
+      release.resolve();
+      await page.getByText("Empty file", { exact: true }).waitFor();
+      if (typing) {
+        assert.ok(await field.isVisible());
+        assert.deepEqual(
+          await field.evaluate((el) => [
+            document.activeElement === el,
+            el.value,
+            el.selectionStart,
+            el.selectionEnd,
+            el.selectionDirection,
+          ]),
+          [true, text, 3, 9, "backward"],
+        );
+      } else {
+        assert.ok(await hold.isVisible());
+        assert.ok(await feedback.evaluate((el) => document.activeElement === el));
+      }
+      await page.keyboard.press("Escape");
+    } finally {
+      release.resolve();
+      await page.unroute(tree, pause);
+      agent("withdraw", { review_id: review.review_id });
+    }
+  }
+  unlinkSync(path);
+}
+
 export async function publishedDiscussions(page, root, env, rvw, pair, { agent }) {
   const { repo, run, mcp } = tools(root, env, rvw, "reader-helper");
   const path = "selection-changes.txt";
@@ -56,10 +124,32 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
   for (const side of ["base", "head"]) {
     const reviewing = side === "base";
     if (reviewing) {
-      await page.goto(review.items[0].url);
+      // The footer is usable before the first rows arrive. Loading them
+      // must leave the menu open and the focus on the chosen control.
+      const rows = "**/owner/file_rows";
+      const release = Promise.withResolvers();
+      const pause = async (route) => {
+        await release.promise;
+        await route.continue();
+      };
       const feedback = page.getByRole("button", { name: /^Feedback/ });
-      await feedback.click();
-      await page.getByLabel("Hold until I publish").click();
+      const hold = page.getByLabel("Hold until I publish");
+      await page.route(rows, pause);
+      try {
+        await page.goto(review.items[0].url);
+        await feedback.click();
+        await hold.waitFor();
+        await feedback.focus();
+        assert.equal(await page.locator(".code .source").count(), 0);
+        release.resolve();
+        await page.locator(".code .source").first().waitFor();
+        assert.ok(await hold.isVisible());
+        assert.ok(await feedback.evaluate((el) => el === document.activeElement));
+      } finally {
+        release.resolve();
+        await page.unroute(rows, pause);
+      }
+      await hold.click();
       await feedback.filter({ hasText: "Holding" }).waitFor();
       await page.getByText("Comment on review", { exact: true }).click();
       const field = page.locator(".blurb textarea");
@@ -541,10 +631,12 @@ export async function viewerActions(
     "test",
     "--contains",
     "new value",
+    "--lacks",
+    "old column",
     "--changed",
   ];
   run(flags);
-  await page.locator(".filter b").filter({ hasText: "4" }).waitFor();
+  await page.locator(".filter b").filter({ hasText: "5" }).waitFor();
   const filters = mcp("get_context", target);
   assert.equal(filters.at, "HEAD");
   assert.equal(filters.compare, "HEAD~1");
@@ -552,9 +644,10 @@ export async function viewerActions(
     include: "labels",
     exclude: "test",
     contains: "new value",
+    lacks: "old column",
     changed: true,
   });
-  mcp("show", { ...target, files: { exclude: null }, compare: "none" });
+  mcp("show", { ...target, files: { exclude: null, lacks: null }, compare: "none" });
   await page.locator(".filter b").filter({ hasText: "2" }).waitFor();
   assert.deepEqual(agent("context", target).files, {
     include: "labels",

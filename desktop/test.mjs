@@ -9,14 +9,16 @@ import { _electron, chromium } from "playwright-core";
 import {
   checkedRanges,
   desktopOverlap,
+  initialFeedback,
   openingShow,
   publishedDiscussions,
   viewerActions,
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
-import { exerciseClient } from "./client.mjs";
+import { exerciseClient, reviewSettings } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
@@ -28,6 +30,7 @@ import {
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
+import { fileNotes, noteReview } from "./notes.mjs";
 import { browserSelections } from "./selections.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
@@ -138,6 +141,7 @@ async function installed(t, phase) {
     );
   }
 
+  const actionTimeout = 5000;
   const launch = async (startup = false) => {
     app = await _electron.launch({
       executablePath,
@@ -149,7 +153,7 @@ async function installed(t, phase) {
     assert.ok(!app.process().spawnargs.includes("--no-sandbox"));
     assert.ok(!app.process().spawnargs.some((arg) => /rvwt_|rvwb_/.test(arg)));
     const page = await app.firstWindow({ timeout: 10000 });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(actionTimeout);
     if (!startup) await page.locator("#root > *").first().waitFor();
     assert.equal(app.windows().length, 1);
     return page;
@@ -193,8 +197,9 @@ async function installed(t, phase) {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
-  async function titleBar(selector) {
-    await page.waitForFunction((selector) => {
+  async function titleBar(selector, compact = false) {
+    const ready = ({ selector, compact }) => {
+      if (compact && Math.abs(innerWidth - 320) > 1) return false;
       const el = document.querySelector(selector);
       if (!el) return false;
       const overlay = navigator.windowControlsOverlay;
@@ -233,7 +238,16 @@ async function installed(t, phase) {
           (node) => getComputedStyle(node).getPropertyValue("app-region") === "no-drag",
         )
       );
-    }, selector);
+    };
+    // Size, zoom and the native overlay can arrive in different frames.
+    // Share the two existing waits so all geometry must agree at once.
+    await page.waitForFunction(
+      ready,
+      { selector, compact },
+      {
+        timeout: compact ? 2 * actionTimeout : actionTimeout,
+      },
+    );
   }
   const history = () =>
     app.evaluate(({ BrowserWindow }) => {
@@ -249,8 +263,37 @@ async function installed(t, phase) {
     w.setSize(640, 520);
     w.webContents.setZoomFactor(2);
   });
-  await page.waitForFunction(() => innerWidth < 330);
-  await titleBar(".launcher header");
+  const nativeGeometry = () =>
+    launcher.evaluate((w) => ({ size: w.getSize(), zoom: w.webContents.getZoomFactor() }));
+  try {
+    await titleBar(".launcher header", true);
+    const { size, zoom } = await nativeGeometry();
+    assert.deepEqual(size, [640, 520]);
+    assert.ok(Math.abs(zoom - 2) < 0.01);
+  } catch (error) {
+    // The main process may report the requested size and zoom before
+    // Chromium applies them. Capture each independently, even on a stall.
+    const state = { native: null, page: null };
+    await Promise.race([
+      Promise.allSettled([
+        nativeGeometry().then((value) => {
+          state.native = value;
+        }),
+        page
+          .evaluate(() => ({
+            size: [innerWidth, innerHeight],
+            scale: devicePixelRatio,
+            overlay: navigator.windowControlsOverlay?.getTitlebarAreaRect().toJSON(),
+          }))
+          .then((value) => {
+            state.page = value;
+          }),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 500).unref()),
+    ]);
+    t.diagnostic(`Compact launcher ${JSON.stringify(state)}`);
+    throw error;
+  }
   await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
   await app.close();
   app = null;
@@ -286,8 +329,25 @@ async function installed(t, phase) {
     state.visibleMs = elapsed();
     // A fragment change can succeed on the old build. Require two documents.
     assert.equal(state.documents, 2);
+    // Starting the reader with no search must not draw the Find overview.
+    // Use the recorded milestones. A stalled renderer cannot answer another query.
+    assert.ok(state.stages?.overview !== undefined);
+    assert.ok(state.stages.inserted !== undefined);
+    assert.equal(state.stages.emptyFind, undefined);
+    // Removing the init script also needs a responsive renderer. Use the
+    // remainder of the source deadline and report the same milestones.
+    const remaining = actionTimeout - (elapsed() - state.cliMs);
+    await Promise.race([
+      startupTiming.dispose(),
+      new Promise((_, reject) =>
+        setTimeout(
+          reject,
+          Math.max(0, remaining),
+          new DOMException("Startup cleanup", "TimeoutError"),
+        ).unref(),
+      ),
+    ]);
   });
-  await startupTiming.dispose();
   await titleBar(".top");
   const opened = new URL(page.url()).pathname;
   assert.deepEqual(await history(), ["/", opened]);
@@ -555,13 +615,22 @@ async function installed(t, phase) {
   assert.equal(shown.view, opening.view);
   assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
+  await page.locator(".top h1").filter({ hasText: "Read labels" }).waitFor();
+  await reviewSettings(page);
   phase("desktop comment");
   await desktopComment(page);
   phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");
   await desktopOverlap(page, root, env, rvw, submission);
+  phase("installed file notes");
+  const notes = noteReview(submission, code.repo);
+  await fileNotes(page, notes, window);
+  phase("desktop feedback before file selection");
+  await initialFeedback(page, root, submission);
   await checkWindow();
+  phase("installed diagrams");
+  await diagrams(page, root, submission);
   phase("compact desktop title bar");
   const queued = submission.agent("submit", {
     repo: join(root, "thread-test"),
@@ -743,6 +812,9 @@ async function installed(t, phase) {
   await visibleDestinations(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
+  phase("browser file notes");
+  await fileNotes(tab, notes);
+  submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
   await browserSelections(tab, submission, phase);
   phase("browser comments");
@@ -779,8 +851,12 @@ async function installed(t, phase) {
   phase("checked ranges");
   await checkedRanges(tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
+  phase("browser feedback before file selection");
+  await initialFeedback(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
+  phase("browser diagrams");
+  await diagrams(tab, root, submission);
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
@@ -802,10 +878,37 @@ async function installed(t, phase) {
 // cancelled after its first record has already been decoded and painted.
 function traceStartup() {
   if (!location.hash.startsWith("#explore=")) return;
-  performance.mark("startup");
+  // Forward just the first occurrence of each fixed milestone. The test
+  // process can still report the last one if the page stops responding.
+  const sent = new Set();
+  function mark(stage) {
+    if (sent.has(stage)) return;
+    sent.add(stage);
+    performance.mark(stage);
+    console.debug(`handoff:${stage}`);
+  }
+  mark("startup");
+  const replace = Element.prototype.replaceChildren;
+  Element.prototype.replaceChildren = function (...nodes) {
+    const result = replace.apply(this, nodes);
+    if (nodes[0]?.classList?.contains("block")) mark("mount");
+    return result;
+  };
+  const context = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (...args) {
+    // The overview asks for a context after measuring the rail.
+    mark(this.classList.contains("findMarks") ? "emptyFind" : "overview");
+    return context.apply(this, args);
+  };
+  const insert = Node.prototype.insertBefore;
+  Node.prototype.insertBefore = function (...args) {
+    const result = insert.apply(this, args);
+    if (this.classList?.contains("block")) mark("inserted");
+    return result;
+  };
   const decoded = (value) => {
     if (value?.path === "example.txt" && value.rows?.[0]?.head?.text === "Plain directory") {
-      performance.mark("decoded");
+      mark("decoded");
     }
     return value;
   };
@@ -822,7 +925,10 @@ function traceStartup() {
   const observer = new MutationObserver(() => {
     const source = document.querySelector(".source");
     if (source?.textContent !== "Plain directory") return;
-    performance.mark("source");
+    mark("source");
+    Element.prototype.replaceChildren = replace;
+    HTMLCanvasElement.prototype.getContext = context;
+    Node.prototype.insertBefore = insert;
     source.setAttribute("elementtiming", "startup");
     observer.disconnect();
   });
@@ -856,6 +962,16 @@ async function checkHandoff(t, page, window, run) {
     if (counts) counts[event] = (counts[event] ?? 0) + 1;
   };
   const listeners = {
+    console: (message) => {
+      if (message.type() !== "debug") return;
+      const stage = /^handoff:(startup|decoded|mount|overview|inserted|emptyFind|source)$/.exec(
+        message.text(),
+      )?.[1];
+      if (stage) {
+        state.stages ??= {};
+        state.stages[stage] ??= elapsed();
+      }
+    },
     request: (request) => {
       if (request.isNavigationRequest()) {
         const url = new URL(request.url());
