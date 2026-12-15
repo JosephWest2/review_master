@@ -82,6 +82,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     );
   }
 
+  const actionTimeout = 5000;
   const launch = async (startup = false) => {
     app = await _electron.launch({
       executablePath,
@@ -93,7 +94,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     assert.ok(!app.process().spawnargs.includes("--no-sandbox"));
     assert.ok(!app.process().spawnargs.some((arg) => /rvwt_|rvwb_/.test(arg)));
     const page = await app.firstWindow({ timeout: 10000 });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(actionTimeout);
     if (!startup) await page.locator("#root > *").first().waitFor();
     assert.equal(app.windows().length, 1);
     return page;
@@ -184,8 +185,20 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     assert.ok(state.stages?.overview !== undefined);
     assert.ok(state.stages.inserted !== undefined);
     assert.equal(state.stages.emptyFind, undefined);
+    // Removing the init script also needs a responsive renderer. Use the
+    // remainder of the source deadline and report the same milestones.
+    const remaining = actionTimeout - (elapsed() - state.cliMs);
+    await Promise.race([
+      startupTiming.dispose(),
+      new Promise((_, reject) =>
+        setTimeout(
+          reject,
+          Math.max(0, remaining),
+          new DOMException("Startup cleanup", "TimeoutError"),
+        ).unref(),
+      ),
+    ]);
   });
-  await startupTiming.dispose();
   const opened = new URL(page.url()).pathname;
   assert.deepEqual(await history(), ["/", opened]);
   await page.goBack();
