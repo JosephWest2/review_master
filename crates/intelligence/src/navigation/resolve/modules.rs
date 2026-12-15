@@ -198,7 +198,11 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
             }
         }
 
-        Typescript if m.starts_with('.') && d.exported && i.name != "default" => {
+        Typescript
+            if m.starts_with('.')
+                && d.visibility == Visibility::Exported
+                && i.name != "default" =>
+        {
             let Some(target) = relative(dir, m) else {
                 return false;
             };

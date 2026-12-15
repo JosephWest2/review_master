@@ -403,12 +403,17 @@ impl Grammar {
             if self == Grammar::Rust {
                 match kind {
                     "source_file" | "block" => rust_types.macros(&site, &mut pool, &mut out),
-                    "macro_invocation" => rust_types.pattern_macro(&site),
+                    "macro_invocation" => {
+                        rust_types.pattern_macro(&site);
+                        site.rust_include("macro", &mut out);
+                    }
+                    "use_as_clause" => site.rust_include("path", &mut out),
                     "identifier"
                         if alternate.is_some()
                             || stack.last().is_some_and(|e| e.node.kind() == "token_tree") =>
                     {
                         rust_types.statement_argument(&site, &out);
+                        site.rust_macro_redirect(&mut out);
                     }
                     "attribute" => rust_types.attribute(&site, &mut out),
                     _ => {}

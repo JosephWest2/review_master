@@ -551,7 +551,9 @@ impl Index {
                 // ahead of unrelated methods when the list is capped.
                 Reverse((
                     js_member && other.path == f.path,
-                    js_member && n.receiver.as_deref() != Some("this") && d.exported,
+                    js_member
+                        && n.receiver.as_deref() != Some("this")
+                        && d.visibility == Visibility::Exported,
                 )),
                 Reverse(hint.is_some() && d.owner.as_deref() == hint),
                 Reverse(

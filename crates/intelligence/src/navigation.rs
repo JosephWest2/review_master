@@ -166,6 +166,13 @@ struct RustPath {
     inline: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Local,
+    Parent,
+    Exported,
+}
+
 struct Definition {
     rust: RustDecl,
     pos: u32,
@@ -186,7 +193,7 @@ struct Definition {
     signature: Name,
     documentation: Option<Box<str>>,
     local: bool,
-    exported: bool,
+    visibility: Visibility,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
@@ -414,6 +421,8 @@ pub struct Index {
     // Known only after a full pass with no omitted paths.
     missing_rust_roots: Option<HashSet<String>>,
     redirected_rust_roots: HashSet<String>,
+    // Packages with modern use paths and their direct path dependencies.
+    rust_packages: HashMap<String, HashMap<String, String>>,
     unknown_rust_path: bool,
     rust_item_macros: HashSet<Name>,
     noncanonical_rust_names: HashSet<String>,

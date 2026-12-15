@@ -165,7 +165,10 @@ impl Imports {
             let name = expr
                 .child_by_field_name("macro")
                 .or_else(|| expr.child_by_field_name("function"))
-                .and_then(|m| site.source[m.byte_range()].rsplit("::").next())
+                // A qualified name can be a re-export under another name.
+                // Its final component alone tells us nothing about the rule.
+                .filter(|m| m.kind() == "identifier")
+                .map(|m| &site.source[m.byte_range()])
                 .unwrap_or_default()
                 .trim()
                 .trim_start_matches("r#");
@@ -323,6 +326,47 @@ fn conditional(item: Node<'_>, src: &str) -> bool {
     true
 }
 
+// Inner attributes at the start of a function body apply to the function
+// itself. The normal cursor walk hasn't reached them at the declaration.
+fn conditional_body(item: Node<'_>, src: &str) -> bool {
+    let Some(body) = item.child_by_field_name("body") else {
+        return false;
+    };
+    for node in body
+        .named_children(&mut body.walk())
+        .filter(|n| !n.is_extra())
+    {
+        if node.kind() != "inner_attribute_item" {
+            break;
+        }
+        let Some(attr) = node.named_child(0) else {
+            return true;
+        };
+        if matches!(attribute_name(attr, src), None | Some("cfg" | "cfg_attr"))
+            && &src[attr.byte_range()] != "cfg(all())"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// A more specific restriction still permits the defining module and its
+// descendants. Don't infer access elsewhere from an arbitrary path.
+fn visibility(item: Node<'_>, src: &str) -> Visibility {
+    let Some(vis) = item
+        .named_child(0)
+        .filter(|v| v.kind() == "visibility_modifier")
+    else {
+        return Visibility::Local;
+    };
+    match &src[vis.byte_range()] {
+        "pub" | "pub(crate)" | "pub(in crate)" => Visibility::Exported,
+        "pub(super)" | "pub(in super)" => Visibility::Parent,
+        _ => Visibility::Local,
+    }
+}
+
 fn simple_type(mut ty: Node<'_>) -> Option<Node<'_>> {
     if ty.kind() == "generic_type" {
         let args = ty.child_by_field_name("type_arguments")?;
@@ -377,7 +421,86 @@ fn instance_arguments(item: Node<'_>) -> Option<(RustReceiver, u8)> {
     Some((receiver(first), count))
 }
 
+fn literal_path<'a>(node: Node<'_>, src: &'a str) -> Option<&'a str> {
+    if !matches!(node.kind(), "string_literal" | "raw_string_literal") {
+        return None;
+    }
+    let (_, quoted) = src[node.byte_range()].split_once('"')?;
+    let (path, _) = quoted.rsplit_once('"')?;
+    (node.kind() == "raw_string_literal" || !path.contains('\\')).then_some(path)
+}
+
 impl<'s> Site<'_, '_, 's> {
+    // include! resolves relative to its invoking file, even in an inline
+    // module. An alias can be re-exported. Its use clause has no literal
+    // and cannot establish which file will invoke it.
+    pub(super) fn rust_include(&self, field: &str, symbols: &mut Symbols) {
+        let Some(name) = self.node.child_by_field_name(field) else {
+            return;
+        };
+        let name = name.child_by_field_name("name").unwrap_or(name);
+        if self.source[name.byte_range()].trim_start_matches("r#") != "include" {
+            return;
+        }
+        let literal = self
+            .node
+            .named_children(&mut self.node.walk())
+            .find(|n| n.kind() == "token_tree")
+            .and_then(|args| {
+                args.named_children(&mut args.walk())
+                    .find(|n| !n.is_extra())
+            })
+            .and_then(|n| literal_path(n, self.source))
+            .map(Box::from);
+        symbols.rust_paths.push(RustPath {
+            literal,
+            inline: false,
+        });
+    }
+
+    // Tokens in a macro rule or its arguments can become a source edge at
+    // the invocation site. The file containing the rule is no path base.
+    pub(super) fn rust_macro_redirect(&self, symbols: &mut Symbols) {
+        let token = self.source[self.node.byte_range()].trim_start_matches("r#");
+        if !matches!(token, "path" | "include")
+            || self
+                .ancestors
+                .last()
+                .is_none_or(|e| e.node.kind() != "token_tree")
+            || self.ancestors.iter().any(|e| e.node.kind() == "attribute")
+        {
+            return;
+        }
+        // A named argument such as format!("...", path = file) isn't an
+        // attribute. Look for the bracketed token tree in #[...].
+        if token == "path"
+            && !self
+                .ancestors
+                .iter()
+                .rev()
+                .take_while(|e| e.node.kind() == "token_tree")
+                .any(|e| {
+                    e.node.child(0).is_some_and(|n| n.kind() == "[")
+                        && e.node
+                            .parent()
+                            .is_some_and(|n| n.kind() != "macro_invocation")
+                })
+        {
+            return;
+        }
+        let next = std::iter::successors(self.node.next_sibling(), |n| n.next_sibling())
+            .find(|n| !n.is_extra());
+        if matches!(
+            (token, next.map(|n| n.kind())),
+            ("path", Some("=")) | ("include", Some("!" | "as"))
+        ) {
+            symbols.rust_paths.push(RustPath {
+                literal: None,
+                inline: false,
+            });
+        }
+    }
+
     // Keep literal targets with the shared parse until it has a file
     // path. A cfg_attr can contain several alternatives and other strings.
     fn rust_paths(&self, symbols: &mut Symbols) {
@@ -387,6 +510,15 @@ impl<'s> Site<'_, '_, 's> {
             .iter()
             .filter(|e| e.node.kind() == "mod_item")
         {
+            // The enclosing module can itself replace its directory. Its
+            // name no longer proves the base of the inner attribute.
+            if conditional(module.node, self.source) {
+                symbols.rust_paths.push(RustPath {
+                    literal: None,
+                    inline: true,
+                });
+                return;
+            }
             if let Some(name) = module.node.child_by_field_name("name") {
                 prefix.push_str(self.source[name.byte_range()].trim_start_matches("r#"));
                 prefix.push('/');
@@ -408,14 +540,8 @@ impl<'s> Site<'_, '_, 's> {
                 if !key.is_some_and(|n| matches!(&self.source[n.byte_range()], "path" | "r#path")) {
                     continue;
                 }
-                let text = &self.source[child.byte_range()];
-                let literal = text
-                    .split_once('"')
-                    .and_then(|(_, quoted)| quoted.rsplit_once('"'))
-                    .filter(|(path, _)| {
-                        child.kind() == "raw_string_literal" || !path.contains('\\')
-                    })
-                    .map(|(path, _)| format!("{prefix}{path}").into_boxed_str());
+                let literal = literal_path(child, self.source)
+                    .map(|path| format!("{prefix}{path}").into_boxed_str());
                 symbols.rust_paths.push(RustPath {
                     literal,
                     inline: !prefix.is_empty(),
@@ -504,6 +630,9 @@ impl<'s> Site<'_, '_, 's> {
                 let [_, imp, body, rest @ ..] = outer else {
                     return;
                 };
+                if def.kind == Kind::Method && conditional_body(item, self.source) {
+                    return;
+                }
                 if imp.node.kind() == "trait_item" {
                     // Only an unconditional trait declaration can establish
                     // that an imported method would tie or come later.
@@ -530,6 +659,7 @@ impl<'s> Site<'_, '_, 's> {
                     let Some((mode, count)) = instance_arguments(item) else {
                         return;
                     };
+                    def.visibility = visibility(item, self.source);
                     tag = if trait_impl {
                         RustDecl::Competitor
                     } else {

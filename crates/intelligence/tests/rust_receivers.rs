@@ -94,7 +94,7 @@ pub(crate) struct Dispatcher<'a> {
     global_state: &'a mut GlobalState,
 }
 impl Dispatcher<'_> {
-    fn handle<R>(&mut self, request: R) {
+    fn handle<R>(&mut self, request: R) { tracing::debug!(?request);
         if let Ok(response) = read(request) {
             self.global_state.respond(response);
         }
@@ -148,11 +148,85 @@ fn field_follows_the_import_at_its_declaration_and_shares_the_normal_link() {
     );
 }
 
+#[test]
+fn an_exact_receiver_still_needs_a_visible_method() {
+    let root = "mod handlers { pub(crate) mod dispatch; } mod global_state;";
+    let caller = format!("use support::Reply;\n{CALL}");
+    let dependency = "pub trait Reply { fn respond(&mut self, _: Response) {} }";
+    for visibility in [
+        "",
+        "pub(self)",
+        "pub(in crate::global_state)",
+        "pub(crate)",
+        "pub",
+    ] {
+        let state = IMPL.replace("pub(crate) fn", &format!("{visibility} fn"));
+        let expected =
+            matches!(visibility, "pub(crate)" | "pub").then_some((STATE, 4, "GlobalState"));
+        let mut idx = index(&[
+            ("crates/service/src/lib.rs", root),
+            (DISPATCH, &caller),
+            (STATE, &state),
+        ]);
+        let dep = "support/src/lib.rs";
+        idx.incomplete = true;
+        idx.finish_rust_sources(&[dep]);
+        check(&idx, DISPATCH, &caller, &[expected]);
+        idx.insert(dep.into(), parse(dependency), false);
+        idx.incomplete = false;
+        check(&idx, DISPATCH, &caller, &[expected]);
+    }
+}
+
+#[test]
+fn a_private_method_cannot_hide_a_derived_or_dereferenced_method() {
+    let model = "#[derive(Clone)] pub struct A;
+        impl A { fn clone(&self) -> u8 { 1 } fn respond(&self) -> u8 { 1 } }
+        pub struct B;
+        impl B { pub fn respond(&self) -> bool { true } }
+        impl std::ops::Deref for A { type Target = B; fn deref(&self) -> &B { &B } }
+        fn local(x: &A) { let _: u8 = x.respond(); }";
+    let src = "mod model; fn check(x: &model::A) { let _: model::A = x.clone(); let _: bool = x.respond(); }";
+    let idx = index(&[(LIB, src), ("src/model.rs", model)]);
+    check_method(&idx, LIB, src, "clone", &[None]);
+    check(&idx, LIB, src, &[None]);
+    check(
+        &idx,
+        "src/model.rs",
+        model,
+        &[Some(("src/model.rs", 2, "A"))],
+    );
+}
+
+#[test]
+fn visibility_uses_module_ancestors_not_a_shared_directory_prefix() {
+    let root = "mod state; mod statewide;";
+    let model = "mod child; mod detail;
+        pub struct A; impl A { fn respond(&self) {} }
+        fn parent(x: &detail::B) { x.respond(); }";
+    let child = "fn child(x: &super::A, y: &super::detail::B) { x.respond(); y.respond(); }";
+    let detail = "pub struct B; impl B { pub(super) fn respond(&self) {} }";
+    let other =
+        "fn other(x: &crate::state::A, y: &crate::state::detail::B) { x.respond(); y.respond(); }";
+    let idx = index(&[
+        (LIB, root),
+        ("src/state.rs", model),
+        ("src/state/child.rs", child),
+        ("src/state/detail/mod.rs", detail),
+        ("src/statewide.rs", other),
+    ]);
+    let parent = Some(("src/state.rs", 2, "A"));
+    let sibling = Some(("src/state/detail/mod.rs", 1, "B"));
+    check(&idx, "src/state.rs", model, &[sibling]);
+    check(&idx, "src/state/child.rs", child, &[parent, sibling]);
+    check(&idx, "src/statewide.rs", other, &[None, None]);
+}
+
 const LIB: &str = "src/lib.rs";
-const MODELS: &str = "struct A;
-impl A { fn respond(&self) {} }
-struct B;
-impl B { fn respond(&mut self) {} }
+const MODELS: &str = "pub struct A;
+impl A { pub fn respond(&self) {} }
+pub struct B;
+impl B { pub fn respond(&mut self) {} }
 fn respond() {}
 ";
 const A: Option<(&str, u32, &str)> = Some((LIB, 2, "A"));
@@ -384,6 +458,7 @@ fn ambiguous_owners_or_competing_impls_anywhere_in_the_same_crate_are_not_guesse
 fn field_owner_and_type_use_their_own_scopes() {
     let src = format!(
         "{MODELS}
+mod other;
 struct Local<'a> {{ value: &'a A }}
 struct Foreign {{ value: B }}
 impl Local<'_> {{
@@ -398,7 +473,8 @@ impl Local<'_> {{
 impl missing::Local<'_> {{ fn wrong(&self) {{ self.value.respond(); }} }}
 impl Foreign {{ fn wrong() {{ self.value.respond(); }} }}"
     );
-    check(&index(&[(LIB, &src)]), LIB, &src, &[A, B, None, None, None]);
+    let idx = index(&[(LIB, &src), ("src/other.rs", "pub struct B;")]);
+    check(&idx, LIB, &src, &[A, B, None, None, None]);
 }
 
 #[test]
@@ -833,10 +909,11 @@ fn a_statement_macro_can_rebind_a_passed_identifier_in_its_block() {
         "{MODELS}
 macro_rules! replace {{ ($id:ident $(, $value:expr)?) => {{ let $id: B = B; }} }}
 macro_rules! wrapped {{ (wrap!($id:ident), $value:expr) => {{ let $id: B = B; }} }}
+macro_rules! debug {{ ($($args:tt)*) => {{ () }} }}
 fn check(x: A) {{
     let _ = read!(x);
     let _ = read!(wrap!(x), || {{}});
-    tracing::debug!(?params);
+    debug!(?params);
     x.respond();
     {{ replace!(x); x.respond(); }}
     {{ replace! {{x}} x.respond(); }}
@@ -898,6 +975,18 @@ fn local_declarations_in_a_standalone_file_need_no_invented_module_edges() {
     );
 }
 
+fn with_support_dependency(src: &str, support: &str) -> Index {
+    let mut idx = index(&[("app/src/lib.rs", src), ("support/src/lib.rs", support)]);
+    idx.rust_package(
+        "app/Cargo.toml",
+        Some("2024"),
+        None,
+        std::iter::empty(),
+        [("support", "../support")].into_iter(),
+    );
+    idx
+}
+
 #[test]
 fn imported_traits_can_win_at_an_earlier_receiver_step() {
     let app = "app/src/lib.rs";
@@ -921,8 +1010,9 @@ fn imported_traits_can_win_at_an_earlier_receiver_step() {
 
     let shared = INHERENT.replace("&mut self", "&self");
     let src = format!("{shared} use support::T; {implementation} fn test(x: A) {{ x.respond(); }}");
+    check(&index(&[(app, &src), (dep, default)]), app, &src, &[None]);
     check(
-        &index(&[(app, &src), (dep, default)]),
+        &with_support_dependency(&src, default),
         app,
         &src,
         &[Some((app, 1, "A"))],
@@ -946,6 +1036,12 @@ fn imported_traits_can_win_at_an_earlier_receiver_step() {
         .replace("T {", "T: Sized {")
         .replace("&self", "self");
     uncertain(&[(app, &src), (dep, &consuming)], app, 2);
+    check(
+        &with_support_dependency(&src, &consuming),
+        app,
+        &src,
+        &[None],
+    );
     let alternate = format!(
         "#[cfg(any())] {default} {} pub use U as T;",
         consuming.replace("trait T", "trait U")
@@ -1020,6 +1116,100 @@ fn a_local_import_can_reexport_a_trait_from_outside_the_snapshot() {
         ("src/prelude.rs", "pub use std::borrow::Borrow;"),
     ]);
     check_method(&idx, LIB, src, "borrow", &[None]);
+}
+
+#[test]
+fn unresolved_imports_can_supply_earlier_traits_only_in_their_scope() {
+    let root = "mod prelude { pub use std::borrow::Borrow; } mod child;";
+    let path = "src/child.rs";
+    for import in [
+        "crate::prelude::Borrow",
+        "super::prelude::Borrow as _",
+        "crate::prelude /* source */ ::Borrow",
+    ] {
+        let src = format!(
+            "pub struct A; impl A {{ pub fn borrow(&mut self) -> u8 {{ 1 }} }}
+            fn test(mut x: A) {{
+                x.borrow();
+                {{ x.borrow(); use {import}; x.borrow(); }}
+                x.borrow();
+            }}"
+        );
+        let yes = Some((path, 1, "A"));
+        check_method(
+            &index(&[(LIB, root), (path, &src)]),
+            path,
+            &src,
+            "borrow",
+            &[yes, None, None, yes],
+        );
+    }
+    let app = "app/src/lib.rs";
+    let path = "app/src/caller.rs";
+    let lib = "pub mod prelude { pub use support::T; } pub mod caller;";
+    for mode in ["&self", "&mut self"] {
+        let src = format!(
+            "use crate::prelude::T; impl T for A {{}} {} {CHECK}",
+            INHERENT.replace("&mut self", mode)
+        );
+        let mut idx = index(&[(app, lib), (path, &src)]);
+        idx.incomplete = true;
+        idx.finish_rust_sources(&["support/src/lib.rs"]);
+        check(&idx, path, &src, &[None]);
+    }
+}
+
+#[test]
+fn reusing_import_evidence_preserves_receiver_order_and_block_boundaries() {
+    let src = "struct A; impl A { fn respond(&self) {} }
+        struct B; impl B { fn respond(&mut self) {} }
+        fn f(a: A, mut b: B) {
+            a.respond(); b.respond();
+            { use support::T; a.respond(); b.respond(); a.respond(); }
+            b.respond(); a.respond();
+        }";
+    let path = "app/src/lib.rs";
+    let dep = "pub trait T { fn respond(&self) {} } impl<V> T for V {}";
+    let a = Some((path, 1, "A"));
+    let b = Some((path, 2, "B"));
+    let idx = with_support_dependency(src, dep);
+    check(&idx, path, src, &[a, b, a, None, a, b, a]);
+    let all = idx.links(path).collect::<Vec<_>>();
+    for (i, link) in all.iter().enumerate() {
+        if link.span.line == 5 {
+            let resumed = idx.links_from(path, i).next().unwrap();
+            assert_eq!(
+                format!("{:?}", resumed.answer),
+                format!("{:?}", link.answer)
+            );
+        }
+    }
+}
+
+#[test]
+fn an_inner_attribute_can_disable_the_whole_method() {
+    for (attribute, enabled) in [
+        ("#![cfg(any())]", false),
+        (
+            "#![allow(dead_code)] /* still conditional */ #![cfg_attr(all(), cfg(any()))]",
+            false,
+        ),
+        ("#![cfg(all())]", true),
+        ("#![allow(dead_code)]", true),
+    ] {
+        let src = format!(
+            "struct A; impl A {{ fn respond(&self) -> u8 {{ {attribute} 1 }} }}
+            struct B; impl B {{ fn respond(&self) -> bool {{ true }} }}
+            impl std::ops::Deref for A {{ type Target = B; fn deref(&self) -> &B {{ &B }} }}
+            fn check(x: &A) {{ x.respond(); }}"
+        );
+        check(
+            &index(&[(LIB, &src)]),
+            LIB,
+            &src,
+            &[enabled.then_some((LIB, 1, "A"))],
+        );
+    }
 }
 
 #[test]
@@ -1161,6 +1351,39 @@ fn an_item_macro_can_hide_a_parameter_even_with_an_exact_borrow() {
 }
 
 #[test]
+fn a_qualified_alias_or_equivalent_macro_name_can_hide_the_receiver() {
+    let models = "pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }
+        pub struct B; impl B { pub fn respond(&self) -> bool { true } }";
+    let rule = "#[macro_export] macro_rules! give { () => { const x: crate::B = crate::B; } }
+        pub use crate::give as alias;";
+    for (declaration, file, invocation) in [
+        (
+            "mod helpers;",
+            "app/src/helpers.rs",
+            "crate::helpers::alias",
+        ),
+        ("", "support/src/lib.rs", "support::alias"),
+    ] {
+        let src =
+            format!("{models}{declaration} fn test(x: &A) {{ {invocation}!(); x.respond(); }}");
+        uncertain(
+            &[("app/src/lib.rs", &src), (file, rule)],
+            "app/src/lib.rs",
+            2,
+        );
+    }
+    for (name, invocation) in [("café", "cafe\u{301}"), ("cafe\u{301}", "café")] {
+        let src = format!(
+            "{models} fn test(x: &A) {{
+            macro_rules! {name} {{ () => {{ const x: B = B; }} }}
+            {invocation}!(); x.respond();
+        }}"
+        );
+        uncertain(&[(LIB, &src)], LIB, 2);
+    }
+}
+
+#[test]
 fn an_item_can_come_from_a_nested_macro_or_forwarded_tokens() {
     let src = "struct A; impl A { fn respond(&self) -> u8 { 1 } }
         struct B; impl B { fn respond(&self) -> bool { true } }
@@ -1221,7 +1444,17 @@ fn a_path_in_a_different_crate_can_share_the_callers_source() {
             r#"#[cfg_attr(unix, path = "../../app/src/caller.rs")] mod caller;"#,
             r#"#[path = "\x2e./../app/src/caller.rs"] mod caller;"#,
             r#"#[path = "../../app/src"] mod inner { mod caller; }"#,
+            r#"#[path = "../../app"] mod child { mod src { mod caller; } }"#,
             r#"mod inner { #[path = "../../../app/src/caller.rs"] mod caller; }"#,
+            r#"#[path = "../../app"] mod child { #[path = "src/caller.rs"] mod caller; }"#,
+            r#"#[path = "../../vendor/code"] mod child { #[path = "../../app/src/caller.rs"] mod caller; }"#,
+            r#"#[path = "../.."] mod child { #[path = "app/src/caller.rs"] mod caller; }"#,
+            r#"mod caller { include!("../../app/src/caller.rs"); }"#,
+            r#"include!("../../app/src/caller.rs");"#,
+            r#"use std::include as attach; attach!("../../app/src/caller.rs");"#,
+            r#"mod helpers { pub use std::include as attach; } helpers::attach!("../../app/src/caller.rs");"#,
+            r#"macro_rules! alias { () => { use std::include as attach; } } alias!(); attach!("../../app/src/caller.rs");"#,
+            r#"macro_rules! attach { () => { #[path="../../app/src/caller.rs"] mod caller; } } attach!();"#,
         ] {
             let lib = format!("{other} {declaration}");
             uncertain(
@@ -1234,7 +1467,10 @@ fn a_path_in_a_different_crate_can_share_the_callers_source() {
                 2,
             );
         }
-        let lib = format!("{other} #[path = \"own/caller.rs\"] pub mod caller;");
+        let lib = format!(
+            "{other} #[path = \"own/caller.rs\"] pub mod caller;
+            fn log(path: &str) {{ let _ = format![\"{{path}}\", path = path]; }}"
+        );
         let idx = index(&[
             ("support/src/lib.rs", &lib),
             (path, &caller),
@@ -1244,7 +1480,7 @@ fn a_path_in_a_different_crate_can_share_the_callers_source() {
     }
 }
 
-fn repeated_typed_calls(trials: usize, names: u32) -> Vec<Duration> {
+fn repeated_typed_calls(trials: usize, names: u32, imports: Option<u32>) -> Vec<Duration> {
     let name = |i: u32| {
         if names == 1 {
             "emit".to_owned()
@@ -1263,10 +1499,28 @@ fn repeated_typed_calls(trials: usize, names: u32) -> Vec<Duration> {
         }
         sinks.push_str("}\n\n");
     }
-    let mut src = String::from("mod sinks;\n\n");
+    let mut src = String::from("mod sinks;\n");
+    if let Some(n) = imports {
+        let group = (0..n)
+            .map(|i| format!("Sink{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        src.push_str(&format!("use crate::sinks::{{{group}}};"));
+    }
+    src.push('\n');
     for k in 0..98 {
+        let arg = if imports.is_some() {
+            "mut sink: "
+        } else {
+            "sink: &mut "
+        };
+        let prefix = if k % 64 < imports.unwrap_or(0) {
+            ""
+        } else {
+            "sinks::"
+        };
         src.push_str(&format!(
-            "pub fn submit_{k}(sink: &mut sinks::Sink{}) {{\n",
+            "pub fn submit_{k}({arg}{prefix}Sink{}) {{\n",
             k % 64
         ));
         for i in 0..48 {
@@ -1281,7 +1535,14 @@ fn repeated_typed_calls(trials: usize, names: u32) -> Vec<Duration> {
         let start = Instant::now();
         let links = std::hint::black_box(idx.links("lib.rs").collect::<Vec<_>>());
         times.push(start.elapsed());
-        assert_eq!(links.len(), 9801);
+        assert_eq!(
+            links.len(),
+            match imports {
+                Some(16) => 9786,
+                Some(64) => 9768,
+                _ => 9801,
+            }
+        );
         let mut methods = 0;
         for link in links {
             if let Answer::Jump { target, .. } = link.answer
@@ -1301,17 +1562,24 @@ fn repeated_typed_calls(trials: usize, names: u32) -> Vec<Duration> {
 
 #[test]
 fn repeated_calls_across_64_owners_keep_their_targets() {
-    repeated_typed_calls(1, 1);
-    repeated_typed_calls(1, 48);
+    for names in [1, 48] {
+        repeated_typed_calls(1, names, None);
+        repeated_typed_calls(1, names, Some(64));
+    }
 }
 
 #[test]
 #[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
 fn repeated_typed_calls_resolve_within_the_file_budget() {
     for names in [1, 48] {
-        let mut times = repeated_typed_calls(21, names);
-        times.sort_unstable();
-        eprintln!("{names} names: median {:?}, p95 {:?}", times[10], times[19]);
-        assert!(times[19] < Duration::from_millis(20), "{times:?}");
+        for imports in [None, Some(16), Some(64)] {
+            let mut times = repeated_typed_calls(21, names, imports);
+            times.sort_unstable();
+            eprintln!(
+                "{names} names, {imports:?} imports: median {:?}, p95 {:?}",
+                times[10], times[19]
+            );
+            assert!(times[19] < Duration::from_millis(20), "{times:?}");
+        }
     }
 }

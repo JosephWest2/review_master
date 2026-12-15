@@ -74,6 +74,48 @@ fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
     (!path.ends_with(".h")).then_some(grammar)
 }
 
+fn cargo_manifest(path: &str) -> bool {
+    path.rsplit('/').next() == Some("Cargo.toml")
+}
+
+// A target path or the edition can invalidate a conventional module walk.
+// Read only saved files, using the same size limit as the source parser.
+fn rust_package(index: &RwLock<Index>, path: &str, bytes: Option<&[u8]>) -> usize {
+    let Some(manifest) = bytes
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|s| s.parse::<toml::Table>().ok())
+    else {
+        index.write().unwrap().rust_source_gap(None);
+        return 0;
+    };
+    let package = |key: &str| manifest.get("package")?.get(key)?.as_str();
+    let build = package("build").filter(|p| *p != "build.rs");
+    let library = manifest
+        .get("lib")
+        .and_then(|l| l.get("path"))
+        .and_then(toml::Value::as_str)
+        .filter(|p| *p != "src/lib.rs");
+    let others = ["bin", "example", "test", "bench"]
+        .into_iter()
+        .filter_map(|kind| manifest.get(kind)?.as_array())
+        .flatten()
+        .filter_map(|target| target.get("path")?.as_str())
+        .filter(|p| *p != "src/main.rs" && (!p.starts_with("src/bin/") || p.contains("..")));
+    let dependencies = manifest
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, dep)| Some((name.as_str(), dep.get("path")?.as_str()?)));
+    index.write().unwrap().rust_package(
+        path,
+        package("edition"),
+        library,
+        build.into_iter().chain(others),
+        dependencies,
+    )
+}
+
 impl Blobs {
     /// Only one builder owns this weak cache. Publish one batch at a time,
     /// outside all Git and parsing work. Readers may inspect partial results.
@@ -123,6 +165,9 @@ impl Blobs {
             let limit = reader.budgets().bytes.min(4 << 20);
             while let Some(&(path, e)) = entries.peek() {
                 if e.unavailable() || e.size > 1 << 20 {
+                    if cargo_manifest(path) || Grammar::detect(path, "") == Some(Grammar::Rust) {
+                        index.write().unwrap().rust_source_gap(None);
+                    }
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
                     if Grammar::detect(path, "").is_some_and(Grammar::navigable) {
@@ -178,21 +223,29 @@ impl Blobs {
             parsed.sort_unstable_by_key(|x| x.0);
             for (i, result) in parsed {
                 let (path, id) = batch[i];
+                if cargo_manifest(path) {
+                    stats.estimated_bytes += rust_package(index, path, data[i].as_deref());
+                }
+                if let Ok(Some(symbols)) = &result {
+                    stats.estimated_bytes +=
+                        symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
+                }
+                if stats.estimated_bytes > MAX_COST {
+                    stats.limited = true;
+                    return Ok(stats);
+                }
                 let symbols = match result {
                     Ok(Some(s)) => s,
                     Ok(None) => continue,
                     Err(()) => {
+                        if Grammar::detect(path, "") == Some(Grammar::Rust) {
+                            index.write().unwrap().rust_source_gap(data[i].as_deref());
+                        }
                         stats.skipped += 1;
                         skipped_sources.push(path);
                         continue;
                     }
                 };
-                stats.estimated_bytes +=
-                    symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
-                if stats.estimated_bytes > MAX_COST {
-                    stats.limited = true;
-                    return Ok(stats);
-                }
                 self.parsed.insert(
                     (id.into(), cache_language(path, symbols.grammar())),
                     Arc::downgrade(&symbols),
@@ -218,6 +271,193 @@ mod tests {
     use rvw_git::{Budgets, DirectoryStore};
     use rvw_intelligence::navigation::{Answer, Badge};
     use std::fs;
+
+    fn rust_answer(files: &[(&str, &str)], path: &str, expected: Option<&str>) {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        for (file, src) in files {
+            let name = root.path().join(file);
+            fs::create_dir_all(name.parent().unwrap()).unwrap();
+            fs::write(name, src).unwrap();
+        }
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        let index = RwLock::new(Index::default());
+        let stats = Blobs::default()
+            .build(
+                &reader,
+                &reader.snapshot("WORKTREE").unwrap(),
+                &HashSet::new(),
+                &index,
+                || false,
+            )
+            .unwrap();
+        assert!(!stats.limited);
+        assert_eq!(
+            stats.skipped,
+            files.iter().filter(|(_, src)| src.contains('\0')).count()
+        );
+        let index = index.into_inner().unwrap();
+        let call = files.iter().find(|(p, _)| *p == path).unwrap().1;
+        let column = call.find(".respond").unwrap() as u32 + 2;
+        let link = index
+            .links(path)
+            .find(|l| l.span.columns[0] == column)
+            .unwrap();
+        let lookup = index.lookup(path, 1, column);
+        if let Some(expected) = expected {
+            for answer in [link.answer, lookup] {
+                assert!(
+                    matches!(answer, Answer::Jump { ref target, .. } if target.path == expected),
+                    "{answer:?}"
+                );
+            }
+        } else {
+            assert!(matches!(link.answer, Answer::NameOnly), "{:?}", link.answer);
+            assert!(
+                matches!(
+                    lookup,
+                    Answer::Matches {
+                        badge: Badge::BestMatches,
+                        ..
+                    }
+                ),
+                "{lookup:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_targets_can_change_which_crate_owns_a_module() {
+        let caller = "src/caller.rs";
+        for (target, expected) in [
+            ("[lib]\npath='src/root.rs'", None),
+            ("[[bin]]\nname='second'\npath='src/root.rs'", None),
+            ("build='src/root.rs'", None),
+            (
+                "[[example]]\nname='tool'\npath='examples/tool.rs'",
+                Some("src/lib.rs"),
+            ),
+        ] {
+            let manifest =
+                format!("[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n{target}");
+            rust_answer(
+                &[
+                    ("Cargo.toml", &manifest),
+                    (
+                        "src/lib.rs",
+                        "mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    (
+                        "src/root.rs",
+                        "mod caller; pub struct A; impl A { pub fn respond(&self) -> bool { true } }",
+                    ),
+                    ("examples/tool.rs", "fn main() {}"),
+                    (caller, "fn call(x: &crate::A) { x.respond(); }"),
+                ],
+                caller,
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_use_in_a_child_needs_evidence_of_its_edition() {
+        let caller = "src/child.rs";
+        for edition in ["2015", "2018", "2021", "2024"] {
+            let manifest = format!("[package]\nname='app'\nversion='0.1.0'\nedition='{edition}'");
+            rust_answer(
+                &[
+                    ("Cargo.toml", &manifest),
+                    ("src/lib.rs", "mod model; mod child;"),
+                    (
+                        "src/model.rs",
+                        "pub struct A; impl A { pub fn respond(&self) -> bool { true } }",
+                    ),
+                    (
+                        "src/child/model.rs",
+                        "pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    (
+                        caller,
+                        "mod model; use model::A; fn call(x: &A) { x.respond(); }",
+                    ),
+                ],
+                caller,
+                (edition != "2015").then_some("src/child/model.rs"),
+            );
+        }
+    }
+
+    #[test]
+    fn an_unrelated_directory_cannot_rule_out_an_imported_trait() {
+        let caller = "app/src/child.rs";
+        for (edition, dependency, expected) in [
+            ("2024", "support={path='../support'}", Some(caller)),
+            (
+                "2024",
+                "support={path='../earlier',package='earlier'}",
+                None,
+            ),
+            ("2024", "support='1'", None),
+            ("2015", "earlier={path='../earlier'}", None),
+        ] {
+            let manifest = format!(
+                "[package]\nname='app'\nversion='0.1.0'\nedition='{edition}'\n[dependencies]\n{dependency}"
+            );
+            let root = if edition == "2015" {
+                "extern crate earlier; mod support { pub use earlier::T; } mod child;"
+            } else {
+                "mod child;"
+            };
+            rust_answer(
+                &[
+                    ("app/Cargo.toml", &manifest),
+                    ("app/src/lib.rs", root),
+                    (
+                        caller,
+                        "use support::T; struct A; impl A { fn respond(&self) {} } impl T for A {} fn f(x: A) { x.respond(); }",
+                    ),
+                    ("support/src/lib.rs", "pub trait T { fn respond(&self) {} }"),
+                    (
+                        "earlier/src/lib.rs",
+                        "// skipped \0\npub trait T: Sized { fn respond(self) {} }",
+                    ),
+                ],
+                caller,
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn a_skipped_source_can_still_attach_a_file_from_another_crate() {
+        let caller = "app/src/caller.rs";
+        for redirect in [
+            "",
+            "#[path = \"../../app/src/caller.rs\"] mod caller;",
+            "include!(\"../../app/src/caller.rs\");",
+        ] {
+            let other = format!(
+                "// skipped \0\npub struct A; impl A {{ pub fn respond(&self) -> bool {{ true }} }} {redirect}"
+            );
+            rust_answer(
+                &[
+                    (
+                        "app/src/lib.rs",
+                        "mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    (caller, "fn call(x: &crate::A) { x.respond(); }"),
+                    ("support/src/lib.rs", &other),
+                ],
+                caller,
+                redirect.is_empty().then_some("app/src/lib.rs"),
+            );
+        }
+    }
 
     #[test]
     fn skipped_nested_and_redirected_modules_can_hide_rust_methods() {

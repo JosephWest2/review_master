@@ -947,7 +947,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             signature,
             documentation: self.documentation(i, kind),
             local,
-            exported,
+            visibility: if exported {
+                Visibility::Exported
+            } else {
+                Visibility::Local
+            },
             js_member,
             js_value_name: private_name
                 || js

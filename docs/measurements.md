@@ -537,47 +537,55 @@ agreed on both trees. The 986 names in the file included 408 jumps, up from
 and 150,525 bytes of uncompressed JSON respectively.
 
 All 3,726 earlier method jumps kept their destinations on each tree.
-Receiver lookup added 251 across 59 files, including all eight calls
-to `respond` in `dispatch.rs`. The stricter check returned 111 of the
-previous version’s jumps to lists, including two calls to `snapshot`.
-Each list kept the same locations in the same order as before receiver
-lookup. The original tree still had zero built-in references and the
-complete tree kept all 667. We compared file links with explicit lookup
-across the trees and verified individual examples.
+Receiver lookup added 249 across 58 files, including all eight calls
+to `respond` in `dispatch.rs`. Checking qualified macros returned two
+calls to `builder` to their original ranked lists. The original tree
+still had zero built-in references and the complete tree kept all 667.
+Explicit lookup agreed with the file links at every method jump. We
+checked individual examples against the source.
 
-We compiled 64 small Rust examples to check method selection, shadowing,
-imports, macros, shared files and missing sources. The stricter check
-replaced 22 incorrect jumps with lists. Two calls in shared files with
-two valid destinations also returned to lists. The nine correct jumps and
-31 earlier lists were unchanged. Chrome and installed Electron each
-exercised both sides of all 64 comparisons. Each hover used the file links.
-All 36 jumps reused the declaration. Each of the 220 list actions fetched
-one answer.
+We compiled 136 small Rust examples covering method access, receiver
+order, imports, shadowing, macros, conditional methods, shared files,
+Cargo targets, editions and missing sources. Of the 38 calls returned to
+lists, 31 had jumped to the wrong method and seven had two valid owners.
+All 115 lists had the same locations in the same order as before receiver
+lookup. The other 21 calls identified the expected declaration. Another
+15 examples checked aliases for `include!`, misleading directory names
+and alternative crate roots. Those kept 13 lists and two direct answers.
 
-In the real example each reader ran 25 hovers per side at eight widths from
-600 to 2,160 pixels, another 25 per side at 1,440 pixels, 20 per exploration
-tree and 24 in unified view. Once the file links were ready, all 1,028
-hovers showed the highlight and card by the next frame with zero row or
-navigation requests. In unified view the card appeared in the DOM in
-1.0 and 1.1 ms at p95 in Chrome and Electron respectively.
-All 50 cached `g` actions started by the next frame without a definition
-request. Key to DOM change took 2.3 and 3.0 ms at p95.
+Chrome and installed Electron each exercised `g` and `v` on both sides of
+all 151 comparisons. Per reader, 46 jumps and 46 previews reused the
+declaration. Each of the 512 list actions fetched one answer. No hover
+requested rows or navigation.
 
-We waited 75 seconds on each comparison side and in each exploration.
-In the first comparison tests, daemon memory fell from 146.78 to 25.69 MB
-with Chrome and from 145.97 to 26.17 MB with Electron. It stayed below
-29 MB at the end of each idle period. Both readers still showed the
-declaration and followed it on the correct side without fetching the
-answer again.
+In the real example each reader ran 25 timed hovers per comparison side
+and 20 in unified view, repeated on a second revision, plus 25 in each
+exploration. All 380 hovers showed the highlight and card by the next
+animation frame with zero row or navigation requests. The card appeared
+in the DOM in 1.0 ms at p95 in both readers.
+All 96 cached `g` actions started on the selected side by the next frame
+without a request. Key to DOM change took 2.4 ms in Chrome and 2.5 ms
+in Electron at p95.
+Adding a doc comment in the second revision moved only the head to line
+593 and showed the new text. The base still linked to line 592.
 
+We waited 75 seconds in each exploration and in two fresh comparisons per
+reader, following the head first in one and the base first in the other.
+In the first comparison, daemon memory fell from 161.88 to 25.65 MB with
+Chrome and from 158.67 to 24.67 MB with Electron. It stayed below 31 MB
+at the end of each idle period. Both readers still showed the declaration
+and followed it on the selected side without fetching the answer again.
+
+An earlier comparison of two builds measured the fetched-list path for
+[issue #47](https://github.com/JosephWest2/review_master/issues/47).
 An inferred receiver with one candidate needed one definition request per
 `g`. For each build and reader we measured 36 actions after the cached
 jumps and 108 more across three fresh sessions. We reversed the order of
 the builds between the last two sessions. The table gives p95 milliseconds
 from keydown to list insertion in the DOM and to the second animation
 frame after insertion, a proxy for presentation. The fetched-list path
-missed its 50 ms budget in both versions. See
-[issue #47](https://github.com/JosephWest2/review_master/issues/47).
+missed its 50 ms budget in both versions. The labels in this table refer
+to the two builds from that comparison.
 
 | Inferred receiver | Chrome, DOM / frame | Electron, DOM / frame |
 | --- | ---: | ---: |
@@ -602,27 +610,42 @@ encoding. The table gives the median cold time, the median of the three file
 medians and the highest of the three p95s. Git and Rust use the 5,000-line
 excerpts above. Neither index reached the 1 GiB limit.
 
-| Snapshot | Files | Skipped | Cold, s | File links, ms | Worst p95, ms | Estimated index bytes |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| rust-analyzer, original | 2,098 | 1 | 1.043 | 0.102 | 0.117 | 161,632,057 |
-| rust-analyzer, complete | 2,097 | 0 | 1.003 | 0.104 | 0.117 | 161,632,057 |
-| Git | 4,882 | 0 | 1.315 | 5.361 | 13.951 | 184,999,746 |
-| Rust 1.82 | 49,315 | 20 | 6.979 | 3.932 | 6.231 | 1,064,772,199 |
+| Snapshot | Files | Skipped | Cold, s | File links, ms | Worst p95, ms | Ready JSON bytes | Estimated index bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| rust-analyzer, original | 2,098 | 1 | 0.872 | 0.103 | 0.140 | 150,524 | 161,633,071 |
+| rust-analyzer, complete | 2,097 | 0 | 0.892 | 0.106 | 0.177 | 150,525 | 161,633,071 |
+| Git | 4,882 | 0 | 1.103 | 4.961 | 5.324 | 1,222,281 | 185,000,191 |
+| Rust 1.82 | 49,315 | 20 | 6.435 | 3.328 | 6.102 | 1,403,309 | 1,064,892,447 |
 
-Two 5,000-line Rust callers each have 9,801 identifiers and 4,704 calls on
-64 types. One calls `emit` throughout. The other calls `emit_0` through
-`emit_47` on each type. Grouping declarations once per method name kept all
-4,704 destinations correct in both files. Their bare file links still took
-2,229,321 and 2,247,875 bytes respectively.
+Each 5,000-line Rust caller makes 4,704 calls on 64 types in 98 functions.
+One variant calls `emit` throughout. The other calls `emit_0` through
+`emit_47` on each type. The original files use explicitly borrowed
+parameters and qualified types. The grouped imports bring 16 or 64 types
+into scope for calls on owned values. These files have 9,801, 9,786 and
+9,768 identifiers respectively.
 
-We alternated the previous per-owner cache and the new grouping on one CPU.
-Each cell gives median / p95 milliseconds before JSON encoding over five
-fresh processes with 21 resolutions each.
+We alternated builds on one CPU, five fresh release processes per build
+and 21 resolutions per process. Both grouped methods by owner. The change
+reuses an import check while its scope and receiver order stay the same.
+Times are median / p95 milliseconds before JSON encoding. Every variant
+kept all 4,704 owners and destination lines and the same bare JSON size.
 
-| Names | Previous wall | Previous thread CPU | Grouped wall | Grouped thread CPU |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 4.51 / 5.93 | 4.50 / 5.90 | 4.23 / 4.91 | 4.22 / 4.89 |
-| 48 | 35.28 / 44.19 | 35.19 / 44.07 | 5.64 / 7.18 | 5.62 / 7.16 |
+| Imported types | Names | Before, wall | After, wall | After, thread CPU | JSON bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 1 | 4.23 / 8.17 | 4.35 / 8.21 | 4.35 / 8.18 | 2,229,321 |
+| Original | 48 | 5.65 / 13.35 | 5.84 / 13.40 | 5.82 / 11.46 | 2,247,875 |
+| 16 | 1 | 28.67 / 55.41 | 4.68 / 6.84 | 4.67 / 6.81 | 2,215,227 |
+| 16 | 48 | 31.42 / 47.46 | 6.28 / 8.29 | 6.26 / 8.24 | 2,233,853 |
+| 64 | 1 | 94.20 / 177.47 | 5.42 / 10.78 | 5.40 / 10.72 | 2,199,397 |
+| 64 | 48 | 94.25 / 111.30 | 7.53 / 10.30 | 7.51 / 10.25 | 2,218,137 |
+
+The matched controls used borrowed parameters with the grouped imports or
+owned values with no imports. The highest wall p95 for those six files was
+12.23 ms. All twelve files passed the 20 ms budget at p95.
+
+We also fetched the originals and six variants with owned receivers four
+times per reader from the running service. All 64 reads fit in one ready
+batch each, with the correct owner and source line at every call.
 
 To repeat the 20 ms budget check after `make client`, run
 
