@@ -2928,3 +2928,83 @@ fn indirect_bind_without_a_replacement_keeps_the_method() {
         }
     }
 }
+
+#[test]
+fn object_value_of_returns_the_explicit_receiver() {
+    for path in PATHS {
+        let source = |write: &str| {
+            format!(
+                "class Device {{\n  /** Original device. */\n  start() {{}}\n}}\nconst d = new Device();\n{write};\nd.start();"
+            )
+        };
+        // An identifier assignment has no second declaration to add.
+        replacement(
+            path,
+            &source("Object.prototype.valueOf.call(d).start = replacement"),
+            &[3],
+        );
+        for write in [
+            "Object.prototype.valueOf.call(d).start = () => 1",
+            "Object.prototype.valueOf.call(...[d], other).start = () => 1",
+            "Object.prototype.valueOf.apply(d, [other]).start = () => 1",
+            "Object.valueOf.call(d).start = () => 1",
+            "Reflect.valueOf.call(d).start = () => 1",
+            "({}).valueOf.call(d).start = () => 1",
+            "Function.prototype.valueOf.call(d).start = () => 1",
+            "Array.prototype.valueOf.call(d).start = () => 1",
+            "Object.prototype[v][b](d)().start = () => 1",
+            "Object[v].call(d, 'unused').start = () => 1",
+            "Reflect[v].call(d, 'unused').start = () => 1",
+            "const f = Object.prototype.valueOf.bind(d); f().start = () => 1",
+            "const f = Object.prototype[ok?'valueOf':'foo']; f.call(d).start = () => 1",
+            "const {valueOf:f} = ok ? other : Object.prototype; f.call(d).start = () => 1",
+            "Object.prototype.valueOf.call(Device.prototype).start = () => 1",
+            "Reflect.apply(Object.prototype.valueOf, d, []).start = () => 1",
+            "Object.assign(Object.prototype.valueOf.call(d), {start(){}})",
+            "globalThis['Object'][`prototype`]['valueOf'].apply(d, args).start = () => 1",
+            "Object.prototype.valueOf.bind(d).call(other).start = () => 1",
+            "Function.prototype.call.call(Object.prototype.valueOf, d).start = () => 1",
+            "Object.prototype.valueOf[k](d).start = () => 1",
+            "Object.prototype[v].call(d).start = () => 1",
+            "Object[p][v][k](d).start = () => 1",
+            "Object.prototype.valueOf.bind(d)[k]().start = () => 1",
+            "Object(Object.prototype).valueOf.call(d).start = () => 1",
+            "Object.prototype.valueOf.call(Object.assign)(d, {start(){}})",
+            "const identity = Object.prototype.valueOf; identity.call(d).start = () => 1",
+            "const {valueOf: identity} = Object.prototype; identity.apply(d, []).start = () => 1",
+        ] {
+            replacement(path, &source(write), &[3, 6]);
+        }
+        for write in [
+            "Object.prototype.valueOf.call(d).other = () => 1",
+            "Object.prototype.valueOf.call(other, d).start = () => 1",
+            "Object.prototype.valueOf.bind(other).call(d).start = () => 1",
+            "Object.prototype.valueOf.bind(d).start = () => 1",
+            "custom.valueOf.call(d).start = () => 1",
+            "({valueOf(){return {}}}).valueOf.call(d).start = () => 1",
+            "Object.prototype[0].call(d).start = () => 1",
+            "Object.prototype[v].call(d).other = () => 1",
+            "Object.prototype.valueOf[k](d).other = () => 1",
+            "Custom.prototype.valueOf.call(d).start = () => 1",
+            "Object.prototype.toString.call(d).start = () => 1",
+            "const identity = Object.prototype.valueOf; identity.call(d).other = () => 1",
+        ] {
+            let mut index = Index::default();
+            let source = source(write);
+            add(&mut index, path, &source);
+            for incomplete in [false, true] {
+                index.incomplete = incomplete;
+                let link = index.links(path).last().unwrap();
+                for answer in [link.answer, index.lookup(path, 7, 3)] {
+                    assert!(
+                        matches!(&answer, Answer::Jump { badge: Badge::Scoped, target }
+                            if target.path == path && target.span.line == 3
+                                && target.signature == Some("start() {}")
+                                && target.documentation == Some("Original device.")),
+                        "{path} {source}: {answer:?}"
+                    );
+                }
+            }
+        }
+    }
+}

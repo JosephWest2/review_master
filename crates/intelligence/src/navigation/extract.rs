@@ -1350,6 +1350,7 @@ enum JavascriptMutator {
     Keyed,
     Set,
     Identity,
+    ReceiverIdentity { computed: bool },
     Apply,
     Unknown,
 }
@@ -1365,6 +1366,9 @@ fn javascript_helper(name: &str) -> bool {
 fn javascript_writer(builtin: &str, method: &str) -> Option<(JavascriptMutator, bool)> {
     use JavascriptMutator::*;
     Some(match (builtin, method) {
+        ("Object.prototype" | "Object" | "Reflect", "valueOf") => {
+            (ReceiverIdentity { computed: false }, true)
+        }
         ("Object", "assign") => (Assign, true),
         ("Object", "defineProperties") => (Properties, true),
         ("Object", "defineProperty") => (Keyed, true),
@@ -1562,15 +1566,31 @@ impl<'t> Invocation<'t> {
                             indirect |= wrapped;
                             name
                         });
+                // Resolve the prototype only for a possible valueOf with
+                // an explicit receiver. Ordinary method calls stay opaque.
+                let computed = method.is_none()
+                    && callee
+                        .child_by_field_name("index")
+                        .is_some_and(|key| !methods::scalar_key(key));
+                let value_of = self.this_arg.is_some()
+                    && (method == Some("valueOf") || computed)
+                    && (matches!(builtin, Some("Object" | "Reflect"))
+                        || saved.inherits_value_of(object, source, choices, budget));
                 // A variable key on a helper can select an invocation
                 // method. Replay the ordinary subscript as well, without
                 // promoting any speculative argument to a declaration.
-                if method.is_none()
-                    && callee
-                        .child_by_field_name("index")
-                        .is_some_and(|k| !methods::scalar_key(k))
-                {
-                    let alternatives: &[_] = if builtin == Some("Reflect") {
+                if computed {
+                    let alternatives: &[_] = if value_of && builtin == Some("Reflect") {
+                        &[None, Some("apply"), Some("valueOf")]
+                    } else if value_of {
+                        &[
+                            None,
+                            Some("call"),
+                            Some("apply"),
+                            Some("bind"),
+                            Some("valueOf"),
+                        ]
+                    } else if builtin == Some("Reflect") {
                         &[None, Some("apply")]
                     } else if builtin == Some("Object")
                         // After peeling call or apply, the supplied function
@@ -1600,14 +1620,12 @@ impl<'t> Invocation<'t> {
                     };
                     indirect |= method.is_some();
                 }
-                choices.explicit_receiver |= matches!(method, Some("call" | "apply" | "bind"))
-                    || method.is_none()
-                        && callee
-                            .child_by_field_name("index")
-                            .is_some_and(|k| !methods::scalar_key(k));
+                choices.explicit_receiver |=
+                    matches!(method, Some("call" | "apply" | "bind")) || computed;
                 let function = self.this_arg.unwrap_or(object);
                 let args = &self.args.values;
                 match (builtin, method) {
+                    (_, Some("valueOf")) if value_of => (ReceiverIdentity { computed }, true),
                     (_, Some("call" | "bind")) => {
                         // A bind by itself performs no write. Its arguments precede
                         // those of the invocation and its this overrides the caller's.
@@ -1678,6 +1696,12 @@ impl<'t> Invocation<'t> {
                     }
                 }
             };
+            // Unlike Object(x), valueOf ignores every argument. Normalize
+            // the receiver before following returned helpers or writes.
+            if matches!(mutator, ReceiverIdentity { .. }) {
+                self.args.values.clear();
+                self.args.values.push(self.this_arg?);
+            }
             if matches!(mutator, Apply) {
                 choices.explicit_receiver = true;
                 indirect |= !declare;
@@ -1832,11 +1856,22 @@ fn javascript_call_writes<'t>(
             {
                 methods.uncertain = true;
             }
+            // A dynamic method may return its receiver. Forward visible
+            // writes, but a saved result alone need not alias the receiver
+            // (e.g. the result of a computed legacy accessor call).
+            let forward = if matches!(
+                call.mutator,
+                JavascriptMutator::ReceiverIdentity { computed: true }
+            ) {
+                outer.iter().any(|w| !matches!(w, JavascriptWrite::Alias))
+            } else {
+                !outer.is_empty()
+            };
             if let Err(limit) = javascript_record_call(
                 call,
                 site.source,
                 saved,
-                (!outer.is_empty()).then_some(&mut forwarded),
+                forward.then_some(&mut forwarded),
                 writes,
                 marked,
                 &mut budget,
@@ -1938,7 +1973,10 @@ fn javascript_record_call<'t>(
             || matches!(mutator, JavascriptMutator::Unknown)
         {
             vec![None]
-        } else if matches!(mutator, JavascriptMutator::Identity) {
+        } else if matches!(
+            mutator,
+            JavascriptMutator::Identity | JavascriptMutator::ReceiverIdentity { .. }
+        ) {
             Vec::new()
         } else if matches!(
             mutator,

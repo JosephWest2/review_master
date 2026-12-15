@@ -87,16 +87,32 @@ impl<'s> SavedWriters<'s> {
     fn pattern(&mut self, decl: Node<'_>, pattern: Node<'_>, value: Node<'_>, source: &'s str) {
         let mut budget = JAVASCRIPT_CALL_BUDGET;
         let mut choices = JavascriptChoices::default();
-        let owner = self.owner(value, source, &mut choices, &mut budget);
-        self.uncertain |= budget == 0;
-        if choices.advance() {
-            return;
-        }
-        let Some(builtin) = builtin(owner, source) else {
-            return;
+        // A conditional can supply Object.prototype on either branch.
+        // Other ambiguous namespaces remain subject to escapes().
+        let (owner, builtin) = loop {
+            let owner = self.owner(value, source, &mut choices, &mut budget);
+            let prototype = self.inherits_value_of(owner, source, &mut choices, &mut budget);
+            if budget == 0 {
+                self.uncertain = true;
+                return;
+            }
+            budget -= 1;
+            if prototype {
+                break (owner, "Object.prototype");
+            }
+            if choices.advance() {
+                continue;
+            }
+            if !choices.path.is_empty() {
+                return;
+            }
+            let Some(name) = builtin(owner, source) else {
+                return;
+            };
+            break (owner, name);
         };
         let global = matches!(builtin, "globalThis" | "global" | "self" | "window");
-        if matches!(builtin, "Object" | "Reflect") {
+        if matches!(builtin, "Object" | "Reflect" | "Object.prototype") {
             self.sources.insert((value.id(), owner.id()));
         } else if !global {
             return;
@@ -228,6 +244,38 @@ impl<'s> SavedWriters<'s> {
         false
     }
 
+    pub(super) fn inherits_value_of(
+        &self,
+        node: Node<'_>,
+        source: &str,
+        choices: &mut JavascriptChoices,
+        budget: &mut usize,
+    ) -> bool {
+        // An empty object literal and these standard prototypes expose
+        // Object.prototype.valueOf. A user-defined method can return anything.
+        if node.kind() == "object" && node.named_child_count() == 0 {
+            return true;
+        }
+        let Some(parent) = node.child_by_field_name("object") else {
+            return false;
+        };
+        if let Some(key) = choices.method(node, source) {
+            if &source[key.byte_range()] != "prototype" {
+                return false;
+            }
+        } else if node
+            .child_by_field_name("index")
+            .is_some_and(methods::scalar_key)
+        {
+            return false;
+        }
+        let parent = self.owner(parent, source, choices, budget);
+        matches!(
+            self.helper_owner(parent, source, choices, budget),
+            Some(("Object" | "Function" | "Array", _))
+        )
+    }
+
     fn writer(
         &self,
         node: Node<'_>,
@@ -237,10 +285,15 @@ impl<'s> SavedWriters<'s> {
     ) -> Option<Writer> {
         self.get(node, source).or_else(|| {
             let object = self.owner(node.child_by_field_name("object")?, source, choices, budget);
-            javascript_writer(
-                builtin(object, source)?,
-                javascript_member_name(node, source)?,
-            )
+            let method = javascript_member_name(node, source);
+            if choices
+                .method(node, source)
+                .is_some_and(|n| &source[n.byte_range()] == "valueOf")
+                && self.inherits_value_of(object, source, choices, budget)
+            {
+                return javascript_writer("Object.prototype", "valueOf");
+            }
+            javascript_writer(builtin(object, source)?, method?)
         })
     }
 
@@ -651,6 +704,7 @@ impl<'s> SavedWriters<'s> {
         if let Some(method) = choices.method(node, source) {
             let method = &source[method.byte_range()];
             return methods::legacy_accessor(method)
+                || method == "valueOf" && self.inherits_value_of(object, source, choices, budget)
                 || builtin.is_some_and(|b| javascript_writer(b, method).is_some())
                 || matches!(method, "bind" | "call" | "apply")
                     && (self.writer(object, source, choices, budget).is_some()

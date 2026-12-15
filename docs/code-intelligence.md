@@ -1052,6 +1052,13 @@ descriptor methods, `Object(obj)`, `new Object(obj)`, `seal`, `freeze`, `prevent
 as in `new (new Object(Object))(item)`. A computed call such as
 `Object[key](null, item)` can select `call`, `apply` or `bind`, so navigation
 also checks the target supplied through those invocation methods.
+For `Object.prototype.valueOf`, the explicit receiver is the returned object.
+For example, `Object.prototype.valueOf.call(api, other).read = fn` changes
+`api.read`. This also covers `apply`, invoked bound functions, computed keys
+and local copies of the helper. Navigation recognizes the same built-in on
+Object, Reflect, empty object literals and the Array and Function prototypes.
+It does not assume that an arbitrary `item.valueOf()` returns `item`.
+
 Saving a helper keeps that behavior. For example, after
 `const { seal } = Object`, a write to `seal(Device.prototype).start` can
 replace the existing method. The Reflect methods that return booleans end the chain.
