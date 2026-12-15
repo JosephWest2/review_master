@@ -15,7 +15,7 @@ import {
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
-import { exerciseClient } from "./client.mjs";
+import { exerciseClient, reviewSettings } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
@@ -446,6 +446,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.equal(shown.view, opening.view);
   assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
+  await page.locator(".top h1").filter({ hasText: "Read labels" }).waitFor();
+  await reviewSettings(page);
   await desktopComment(page);
   await viewerActions(page, root, env, rvw, submission, t);
   await desktopOverlap(page, root, env, rvw, submission);

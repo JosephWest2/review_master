@@ -16,7 +16,6 @@ function ranges(lines?: Interval[]) {
   return lines?.map(([a, b]) => (a === b ? a : `${a}–${b}`)).join(", ");
 }
 export function Reading(props: {
-  repository?: boolean;
   title?: string;
   items: Item[];
   checks: Checks;
@@ -30,8 +29,6 @@ export function Reading(props: {
   check: (item: Item, read: boolean) => void;
   remove: (item: Item) => void;
   add: () => void;
-  rubric: () => void;
-  warning: boolean;
 }) {
   const [expanded, setExpanded] = createSignal(true);
   const list = createMemo(() => {
@@ -75,17 +72,6 @@ export function Reading(props: {
         >
           <Icon name={props.hidden ? "hidden" : "eye"} />
         </button>
-        <Show when={!props.repository}>
-          <button
-            type="button"
-            aria-label="Rubric and policy"
-            title="Rubric and policy"
-            classList={{ warning: props.warning }}
-            onClick={props.rubric}
-          >
-            <Icon name="book" />
-          </button>
-        </Show>
         <Show when={props.editable}>
           <button
             type="button"

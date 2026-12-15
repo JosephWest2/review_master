@@ -6,7 +6,8 @@ people differ in small ways, so everything that could reasonably be a preference
 Ask a coding agent to open files in split view, stop notifying you about non-blocking
 reviews or make the undo window 30 seconds. It can find settings by description and
 change them through the CLI or MCP. You can also use `rvw config` directly. The viewer
-shows changes as they happen and offers undo. A small settings page and the built-in
+shows changes as they happen and offers undo. In a review, [Settings](ui.md#settings)
+shows the rules saved with the selected revision. A settings editor and the built-in
 assistant are planned.
 
 ## One registry
@@ -149,10 +150,10 @@ What stands in for a confirmation is that nothing changes out of sight:
 
 - Every change raises a notice in the UI saying what changed and who changed it, with an undo.
 - Every change is in the log, and `rvw config undo` reverts it.
-- A review records the policy and rubric it was submitted under. Its header says so when they
-  differ from the defaults, from the repository's own policy or from what they are now, and names
-  who changed them and when. So rules loosened just before a submission show on that review, and
-  you can always see what rules a given response was given under.
+- A review records the policy and rubric saved with each revision. Open *Settings* in the
+  header to inspect differences from the built-in and repository values. Use the saved
+  change ids with `rvw config log` to see who made a change and when. A comparison with
+  current settings in the header is planned.
 
 **Keys are write-only.** A provider key is a setting like any other and an agent can set it. But
 its value is never returned, by any path: not by `find_settings`, not by `rvw config get`, not by
@@ -411,7 +412,10 @@ share, and they change by version, not by setting. The line between the two is i
 
 ## The settings page
 
-The proposed settings page has five parts.
+The review header opens the read-only *Rubric and policy* record. Changes to defaults
+apply to future submissions and leave earlier records intact.
+
+The proposed settings editor has five parts.
 
 - A search box at the top, using the same search as the CLI.
 - The handful of settings most people change, grouped under a few headings.

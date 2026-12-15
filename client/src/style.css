@@ -223,6 +223,18 @@ header {
   padding: 0.12rem;
   flex: none;
 }
+.settingsButton {
+  color: var(--muted);
+  flex: none;
+  width: 2.35rem;
+  height: 2.35rem;
+}
+.settingsButton.warning {
+  color: var(--amber);
+}
+.settingsButton:hover {
+  color: #fff;
+}
 .panelButton svg {
   width: 1.7rem;
   height: 1.7rem;
@@ -868,6 +880,10 @@ dialog {
   padding: 0;
   max-height: 90vh;
 }
+.reviewSettings[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
 dialog::backdrop {
   background: #0007;
 }
@@ -1044,14 +1060,24 @@ textarea {
   .compact {
     display: block;
   }
+  .app {
+    grid-template-rows: minmax(3.7rem, auto) minmax(0, 1fr) 2rem;
+  }
   .top h1 {
-    flex: 1;
+    flex: 1 0 5rem;
   }
   .top .spacer {
     display: none;
   }
   .top {
-    padding: 0 0.5rem;
+    flex-wrap: wrap;
+    padding: 0.35rem 0.5rem;
+  }
+  .top .link {
+    flex: none;
+  }
+  .top .hold {
+    min-width: 0;
   }
   .top .btn {
     padding: 0 0.6rem;
