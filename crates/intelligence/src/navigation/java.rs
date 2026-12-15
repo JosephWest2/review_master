@@ -347,7 +347,9 @@ pub(super) enum FieldVisibility<'a> {
     Absent,
     Found(&'a Definition),
     UnknownStatic { single: bool },
-    UnknownBase(Option<usize>),
+    // Bits identify bases whose own identity was unresolved in the
+    // bounded walk. A known owner can itself have unknown ancestors.
+    UnknownBase(Option<(usize, u16)>),
 }
 
 #[derive(Clone, Copy)]
@@ -652,6 +654,7 @@ impl Facts {
     // candidate order intact.
     pub(super) fn candidate_owners<'a>(
         &'a self,
+        index: &Index,
         file: &'a File,
         site: &'a Occurrence,
         visibility: FieldVisibility<'_>,
@@ -676,20 +679,36 @@ impl Facts {
             }
             return Some(owners);
         }
-        let FieldVisibility::UnknownBase(Some(i)) = visibility else {
+        let FieldVisibility::UnknownBase(Some((i, unresolved))) = visibility else {
             return None;
         };
-        for name in &self.bases[i].names {
+        let bases = &self.bases[i];
+        let header = bases.scope.start.checked_sub(1)?;
+        for (slot, name) in bases.names.iter().enumerate() {
             let name = name.as_deref()?;
+            if unresolved & (1 << slot) == 0 {
+                continue;
+            }
             if let Some((path, owner)) = name.rsplit_once('.') {
                 add(path, owner)?;
-            } else {
-                add(&file.symbols.package, name)?;
-                for (import, _) in self
-                    .imports(imports, name)
-                    .chain(self.imports(imports, "*"))
-                {
+            } else if index.java_type_shadowed(self, header, name)
+                || file.java_nested(name, header).next().is_some()
+            {
+                // A lexical or inherited member can hide even a single import.
+                continue;
+            } else if self.imports(imports, name).next().is_some() {
+                for (import, _) in self.imports(imports, name) {
                     add(&import.module, name)?;
+                }
+            } else if index.java_types.package(file)?.contains_key(name) {
+                add(&file.symbols.package, name)?;
+            } else {
+                for (import, is_static) in self.imports(imports, "*") {
+                    // A public field does not make its package-private
+                    // declaring class available through a wildcard.
+                    if index.java_wildcard_type(file, import, is_static, name) != Some(false) {
+                        add(&import.module, name)?;
+                    }
                 }
             }
         }
@@ -1512,6 +1531,58 @@ impl Index {
         }
     }
 
+    // A wildcard may name a package or a class. Only search member
+    // paths for names actually declared as members in this snapshot.
+    fn java_wildcard_type(
+        &self,
+        from: &File,
+        import: &Import,
+        is_static: bool,
+        name: &str,
+    ) -> Option<bool> {
+        if !is_static
+            && let Some(hit) = self
+                .java_types
+                .named
+                .get(&import.module)
+                .and_then(|p| p.get(name))
+        {
+            let (id, byte) = (*hit)?;
+            let file = &self.files[id];
+            let types = &file.symbols.java.as_ref()?.types;
+            let ty = &types[types.binary_search_by_key(&byte, |t| t.byte).ok()?];
+            return Some(ty.public || file.symbols.package == from.symbols.package);
+        }
+        if !self.java_types.members.contains(name) {
+            return None;
+        }
+        let (file, owner) =
+            self.java_field_owner(from, import.byte, &import.module, TypeUse::StaticImport)?;
+        let member = Self::java_member(file, owner, name)?;
+        Some(
+            member.public
+                || matches!(owner.kind, OwnerKind::Interface)
+                || file.symbols.package == from.symbols.package,
+        )
+    }
+
+    // A type at the start of Outer.Child rules out a package named
+    // Outer, even on a partial index. An unchecked wildcard alone does
+    // not establish that a type with this name exists.
+    fn java_base_prefix_is_type(&self, from: &File, facts: &Facts, byte: u32, first: &str) -> bool {
+        let imports = &from.symbols.imports;
+        self.java_type_shadowed(facts, byte, first)
+            || from.java_nested(first, byte).next().is_some()
+            || facts.imports(imports, first).next().is_some()
+            || self
+                .java_types
+                .package(from)
+                .is_some_and(|p| p.contains_key(first))
+            || facts.imports(imports, "*").any(|(import, is_static)| {
+                self.java_wildcard_type(from, import, is_static, first) == Some(true)
+            })
+    }
+
     // For a field candidate we can also follow a path of member classes.
     // Resolve each step in its declaring body. A sibling with the same
     // simple name is not evidence about this owner.
@@ -1529,6 +1600,11 @@ impl Index {
         let facts = from.symbols.java.as_ref()?;
         let imported;
         let path = if usage == TypeUse::FieldBase && !text.contains('.') {
+            if self.java_type_shadowed(facts, byte, text)
+                || from.java_nested(text, byte).next().is_some()
+            {
+                return None;
+            }
             let (import, false) = unique(facts.imports(imports, text))? else {
                 return None;
             };
@@ -1542,27 +1618,43 @@ impl Index {
             if usage == TypeUse::StaticImport && !prefix.contains('.') {
                 continue;
             }
-            let Some(Type::Source(file, mut owner)) = self.java_type(from, byte, prefix, usage)
-            else {
+            let Some(Type::Source(file, owner)) = self.java_type(from, byte, prefix, usage) else {
                 continue;
             };
-            let facts = file.symbols.java.as_ref()?;
-            for part in path[dot + 1..].split('.') {
-                let body = facts.body_at(owner.body)?;
-                let member = unique(file.named(part).filter(|d| {
-                    d.kind == Kind::Type
-                        && !d.local
-                        && facts.body_at(file.symbols.names[d.pos as usize].byte) == Some(body)
-                }))?;
-                let at = file.symbols.names[member.pos as usize].byte;
-                owner = &facts.types[facts.types.binary_search_by_key(&at, |t| t.byte).ok()?];
-                if !owner.public && file.symbols.package != from.symbols.package {
-                    return None;
-                }
-            }
-            return Some((file, owner));
+            return Self::java_member_owner(from, file, owner, &path[dot + 1..]);
         }
         None
+    }
+
+    fn java_member_owner<'a>(
+        from: &File,
+        file: &'a File,
+        mut owner: &'a Owner,
+        members: &str,
+    ) -> Option<(&'a File, &'a Owner)> {
+        for part in members.split('.') {
+            owner = Self::java_member(file, owner, part)?;
+            if !owner.public && file.symbols.package != from.symbols.package {
+                return None;
+            }
+        }
+        Some((file, owner))
+    }
+
+    fn java_member<'a>(file: &'a File, owner: &Owner, part: &str) -> Option<&'a Owner> {
+        let facts = file.symbols.java.as_ref()?;
+        let body = facts.body_at(owner.body)?;
+        let member = unique(file.named(part).filter(|d| {
+            d.kind == Kind::Type
+                && !d.local
+                && facts.body_at(file.symbols.names[d.pos as usize].byte) == Some(body)
+        }))?;
+        let at = file.symbols.names[member.pos as usize].byte;
+        facts
+            .types
+            .binary_search_by_key(&at, |t| t.byte)
+            .ok()
+            .map(|i| &facts.types[i])
     }
 
     // Only a base or a matching static import can supply an unbound field.
@@ -1576,7 +1668,8 @@ impl Index {
         let Some(facts) = &from.symbols.java else {
             return Absent;
         };
-        let mut remaining = 16;
+        // One bit per base in UnknownBase.
+        let mut remaining = u16::BITS as usize;
         let name = &site.name;
         let imports = &from.symbols.imports;
         // Inherited members precede static imports.
@@ -1684,18 +1777,32 @@ impl Index {
         let mut result = Some(Absent);
         while let Some(i) = next {
             let bases = &facts.bases[i];
-            for name in &bases.names {
+            let mut unresolved = 0;
+            for (slot, name) in bases.names.iter().enumerate() {
                 *remaining = remaining.checked_sub(1)?;
                 // Resolve in the header, outside the body that inherits the name.
+                let mut member_path = false;
                 let ty = name.as_deref().and_then(|name| {
                     let header = bases.scope.start.checked_sub(1)?;
                     if field.is_some() {
-                        self.java_field_owner(from, header, name, TypeUse::FieldBase)
-                            .map(|(file, owner)| Type::Source(file, owner))
+                        if let Some((first, rest)) = name.split_once('.')
+                            && self.java_base_prefix_is_type(from, facts, header, first)
+                        {
+                            member_path = true;
+                            let (file, owner) =
+                                self.java_field_owner(from, header, first, TypeUse::FieldBase)?;
+                            Self::java_member_owner(from, file, owner, rest)
+                        } else {
+                            self.java_field_owner(from, header, name, TypeUse::FieldBase)
+                        }
+                        .map(|(file, owner)| Type::Source(file, owner))
                     } else {
                         self.java_type(from, header, name, TypeUse::Base)
                     }
                 });
+                if ty.is_none() && !member_path {
+                    unresolved |= 1 << slot;
+                }
                 let branch = match ty {
                     Some(Type::Source(file, owner)) => {
                         self.check_java_bases(file, owner.body, remaining, field)
@@ -1703,7 +1810,8 @@ impl Index {
                     // A wildcard may shadow the package prefix of a
                     // qualified base. Its canonical spelling can still
                     // supply a field candidate, never evidence of absence.
-                    None if let Some(field) = field
+                    None if !member_path
+                        && let Some(field) = field
                         && let Some(path) = name.as_deref().filter(|p| p.contains('.'))
                         && let Some((file, owner)) = self.java_field_owner(
                             from,
@@ -1731,7 +1839,7 @@ impl Index {
             // An unresolved inner base may hide an enclosing field.
             // Only peers in this body can still claim the field slot.
             if result.is_none() {
-                return Some(UnknownBase(Some(i)));
+                return Some(UnknownBase(Some((i, unresolved))));
             }
             next = bases.outer;
         }

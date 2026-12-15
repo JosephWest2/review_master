@@ -813,7 +813,7 @@ impl Index {
                             && d.owner.is_none()
                             && explicit.contains(other.symbols.package.as_str())
                     });
-                    let Some(owners) = facts.candidate_owners(f, n, visibility) else {
+                    let Some(owners) = facts.candidate_owners(self, f, n, visibility) else {
                         return answer(hits, Badge::BestMatches);
                     };
                     let static_only = matches!(visibility, UnknownStatic { .. });

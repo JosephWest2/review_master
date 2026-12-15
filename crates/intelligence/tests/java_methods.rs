@@ -3723,6 +3723,147 @@ fn a_written_owner_does_not_match_a_different_enclosing_class() {
     }
 }
 
+const CHILD: (&str, &str) = (
+    "zzz/Child.java",
+    "package zzz; public class Child { public static Object View; }",
+);
+const BOX_CHILD: (&str, &str) = (
+    "zzz/Box.java",
+    "package zzz; public class Box { public static class Child { public static Object View; } }",
+);
+
+#[test]
+fn a_shadowed_base_name_cannot_reserve_an_inherited_field_slot() {
+    let imports = "import lib.*; import java.util.*;";
+    let child = "class Child implements Base {}";
+    let member = "class Box { public static class Child implements Base {} }";
+    for (wildcard, decoy) in [
+        ("import zzz.*;", CHILD),
+        ("import static zzz.Box.*;", BOX_CHILD),
+    ] {
+        for (header, base, path, declaration) in [
+            ("import pkg.Child;", "Child", "pkg/Child.java", child),
+            ("", "Child", "app/Child.java", child),
+            // CR-only lines leave the sibling's name known but its bases opaque.
+            (
+                "",
+                "Child",
+                "app/Child.java",
+                "class Child // note\rimplements Base {}",
+            ),
+            ("import pkg.Box.Child;", "Child", "pkg/Box.java", member),
+            (
+                "import static pkg.Box.Child;",
+                "Child",
+                "pkg/Box.java",
+                member,
+            ),
+            ("import pkg.Box;", "Box.Child", "pkg/Box.java", member),
+            ("", "pkg.Child", "pkg/Child.java", child),
+            (
+                "import pkg.Child;",
+                "Child",
+                "pkg/Child.java",
+                "class Child implements lib . Base {}",
+            ),
+        ] {
+            let package = path.split_once('/').unwrap().0;
+            check_inherited_cutoff(
+                &format!("{header} {wildcard} class Use extends {base}"),
+                "",
+                (
+                    path,
+                    &format!("package {package}; {imports} public {declaration}"),
+                ),
+                decoy,
+            );
+        }
+    }
+    check_inherited_cutoff(
+        "import pkg.*; import zzz.*; class Use extends Child",
+        "",
+        (
+            "pkg/Child.java",
+            &format!("package pkg; {imports} public {child}"),
+        ),
+        (
+            "zzz/Child.java",
+            "package zzz; class Child { public static Object View; }",
+        ),
+    );
+}
+
+#[test]
+fn a_member_class_hides_imported_bases_and_package_prefixes() {
+    let imports = "import lib.*; import java.util.*;";
+    for (import, decoy) in [("zzz.Child", CHILD), ("zzz.Box.Child", BOX_CHILD)] {
+        for (outer, parent) in [
+            ("{ static class Child implements Base {}", "class Parent {}"),
+            (
+                "extends pkg.Parent {",
+                "class Parent { public static class Child implements Base {} }",
+            ),
+        ] {
+            check_inherited_cutoff(
+                &format!(
+                    "import {import}; {imports} class Outer {outer} static class Use extends Child"
+                ),
+                "}",
+                (
+                    "pkg/Parent.java",
+                    &format!("package pkg; {imports} public {parent}"),
+                ),
+                decoy,
+            );
+        }
+    }
+    for header in ["import pkg.zzz;", "import pkg.*;"] {
+        check_inherited_cutoff(
+            &format!("{header} class Use extends zzz.Child"),
+            "",
+            (
+                "pkg/zzz.java",
+                "package pkg; import lib.*; import java.util.*; public class zzz { public static class Child implements Base {} }",
+            ),
+            CHILD,
+        );
+    }
+}
+
+#[test]
+fn wildcard_member_types_respect_visibility_at_the_cutoff() {
+    for prefix in ["import", "import static"] {
+        for outer in [
+            "class Box { public static class zzz",
+            "interface Box { class zzz",
+        ] {
+            check_inherited_cutoff(
+                &format!("{prefix} pkg.Box.*; class Use extends zzz.Child"),
+                "",
+                (
+                    "pkg/Box.java",
+                    &format!(
+                        "package pkg; import lib.*; import java.util.*; public {outer} {{ public static class Child implements Base {{}} }} }}"
+                    ),
+                ),
+                CHILD,
+            );
+        }
+        check_inherited_cutoff(
+            &format!("import pkg.*; {prefix} zzz.Box.*; class Use extends Child"),
+            "",
+            (
+                "pkg/Child.java",
+                "package pkg; import lib.*; import java.util.*; public class Child implements Base {}",
+            ),
+            (
+                "zzz/Box.java",
+                "package zzz; public class Box { static class Child { public static Object View; } }",
+            ),
+        );
+    }
+}
+
 fn check_inherited_cutoff(
     header: &str,
     end: &str,

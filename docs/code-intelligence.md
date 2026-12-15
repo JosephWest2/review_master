@@ -707,6 +707,13 @@ can’t reserve a slot by spelling alone or through a resolved field.
 Owner names include every enclosing class, so a static import from
 `lib.Child` doesn’t favor a field declared in `lib.Z.Child`.
 
+If the viewer identifies `Child` in `extends Child` but can’t follow its
+ancestors, it doesn’t give another `Child` a slot in the list. When only
+the name is available, a member class can hide a single import, and a
+single import or a same-package class takes precedence over wildcards.
+A wildcard can’t supply a package-private class from another package.
+In `Outer.Child`, a visible type `Outer` hides a package of that name.
+
 Inherited fields take precedence over single static imports, which take
 precedence over static wildcards. If the viewer can’t check a base or an
 imported owner, a lower-priority field can’t claim the last slot, even
