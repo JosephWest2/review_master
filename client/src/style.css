@@ -754,38 +754,49 @@ main {
   color: var(--strong);
 }
 .t-operator {
-  color: var(--operator);
+  --syntax: var(--operator);
+  color: var(--syntax);
 }
 .t-keyword,
 .t-conditional,
 .t-repeat {
-  color: var(--keyword);
+  --syntax: var(--keyword);
+  color: var(--syntax);
 }
 .t-type,
 .t-namespace,
 .t-constructor {
-  color: var(--type);
+  --syntax: var(--type);
+  color: var(--syntax);
 }
 .t-property {
-  color: var(--property);
+  --syntax: var(--property);
+  color: var(--syntax);
 }
 .t-function,
 .t-method {
-  color: var(--function);
+  --syntax: var(--function);
+  color: var(--syntax);
 }
 .t-string,
 .t-character {
-  color: var(--string);
+  --syntax: var(--string);
+  color: var(--syntax);
 }
 .t-comment {
-  color: var(--comment);
+  --syntax: var(--comment);
+  color: var(--syntax);
   font-style: italic;
 }
 .t-number,
 .t-constant,
 .t-boolean,
 .t-float {
-  color: var(--number);
+  --syntax: var(--number);
+  color: var(--syntax);
+}
+:is(.head, .base) .word {
+  color: color-mix(in srgb, var(--syntax, var(--ink)) 35%, var(--strong));
 }
 .marks {
   position: relative;

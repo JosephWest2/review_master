@@ -225,7 +225,8 @@
   width: 4px;
 }
 ::highlight(found) {
-  background-color: color-mix(in srgb, var(--amber) 30%, transparent);
+  color: var(--strong);
+  background-color: color-mix(in srgb, var(--amber) 20%, transparent);
 }
 ::highlight(current-match) {
   background-color: var(--amber);
