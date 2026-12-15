@@ -5,9 +5,7 @@
   z-index: 1;
   color: var(--paper);
   background: var(--amber);
-  font:
-    700 0.78rem / 1 system-ui,
-    sans-serif;
+  font: 700 0.78rem / 1 var(--sans);
 }
 .code .marker {
   left: 0.14rem;

@@ -863,9 +863,13 @@ Click the gear in a review, a repository or the launcher, or press `Ctrl-,`
 
 ### Appearance
 
-The reader starts with **Commit Mono** and **One Dark**. The sample shows how
-code looks as you change the font and colors. Changes apply to open readers and
-are saved for the next time you open Review Master.
+The reader uses **Inter** for file and folder names, controls, comments and
+other prose. Inter comes with the app and works offline. Changing the code
+font leaves this text in Inter.
+
+Code starts in **Commit Mono** with **One Dark** colors. The sample shows how
+code looks as you change the font and colors. Changes apply to open readers
+and are saved for the next time you open Review Master.
 
 - **Code font** offers Commit Mono, JetBrains Mono, Fira Code, Source Code Pro,
   IBM Plex Mono and your system monospace font. The five named fonts come with
