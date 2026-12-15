@@ -379,6 +379,7 @@ export function followCode(
       const resizing = placePeek(pane, props.main, props.wrap, line);
       const context = Math.min(2, Math.floor(host.clientHeight / (4 * line)));
       const code = renderCode(host, marks, rows, page, {
+        openingScale: devicePixelRatio,
         wrap: props.wrap,
         position,
         // Only the chosen side is present, so each row is one source line.

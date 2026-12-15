@@ -82,8 +82,19 @@ export function App() {
     !link().review_id && !link().exploration_id,
   );
   const narrow = window.matchMedia("(max-width: 57rem)");
-  const [sidebar, setSidebar] = createSignal(!narrow.matches);
-  const resize = () => setSidebar(!narrow.matches);
+  let compact = narrow.matches;
+  const [sidebar, setSidebar] = createSignal(!compact);
+  const resize = () => {
+    // A key can arrive at the new zoom before the media query change
+    // event. Apply the breakpoint before the viewer tests the pointer.
+    if (narrow.matches === compact) return;
+    compact = narrow.matches;
+    // Keep a focused filter visible when zoom turns the sidebar into
+    // an overlay. Hiding it would send the next letter to the reader.
+    if (compact && document.activeElement?.closest(".workspace > aside"))
+      return;
+    setSidebar(!compact);
+  };
   const dismissSidebar = () => {
     if (narrow.matches) setSidebar(false);
   };
@@ -350,8 +361,8 @@ export function App() {
     });
     remember(next, initial);
   }
-  function go(item: Item) {
-    move(itemPlace(snapshot(), item));
+  function go(item: Item, itemJump = true) {
+    move({ ...itemPlace(snapshot(), item), itemJump });
   }
   function file(path: string) {
     move({ ...snapshot(), target: { path } });
@@ -498,6 +509,7 @@ export function App() {
               ...snapshot,
               target: initial,
               item: route.item,
+              itemJump: route.itemJump,
               position: route.position,
               reading: route.reading,
               badge: route.badge,
@@ -1063,6 +1075,8 @@ export function App() {
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
     narrow.addEventListener("change", resize);
+    window.addEventListener("resize", resize);
+    window.addEventListener("keydown", resize, true);
     follow.settings().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
@@ -1073,6 +1087,8 @@ export function App() {
       navigation++;
       controller.abort();
       narrow.removeEventListener("change", resize);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("keydown", resize, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
     });

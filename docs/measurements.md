@@ -555,6 +555,83 @@ synchronous writes while preserving expiry and the order of feedback.
 [Issue #47](https://github.com/JosephWest2/review_master/issues/47)
 has the timing distributions and controls.
 
+### Offline Rust method cards
+
+We compared Linux release builds before and after adding the
+[`chars()` and `count()` cards](offline-reference.md) in 20 pairs of fresh
+processes, alternating which build ran first. All 5,000 Rust files indexed.
+Each of 4,999 files had a distinct function calling `name.chars().count()`
+on an `&str` parameter. The last file had 4,998 such calls in one function,
+for 5,000 lines and 14,997 identifiers.
+
+| Operation | Budget | Before, median / p95 / max in ms | With cards, median / p95 / max in ms |
+| --- | ---: | ---: | ---: |
+| Cold index | 10 s | 160.40 / 172.90 / 180.05 | 158.65 / 167.68 / 169.84 |
+| Resolve all identifiers | 20 ms | 1.18 / 1.33 / 1.36 | 3.04 / 3.15 / 3.15 |
+| Resolve and encode links | — | 3.06 / 3.24 / 3.34 | 5.79 / 5.91 / 6.07 |
+
+In five fresh runs on each upstream fixture above, median cold indexing
+took 1.06 s on Git and 5.54 s on Rust. Median whole-file resolution took
+5.50 and 3.78 ms respectively. Both builds reported 20 skipped Rust files,
+so the large Rust snapshot withholds offline cards. The estimated index
+size rose by 386,540 bytes to 1,060,011,419 bytes, below the 1 GiB limit.
+
+In Chrome we alternated between the two methods in the 5,000-line Rust
+example, with the card delay set to zero. We made 120 moves in each view
+at a height of 900 pixels. The unified review was 1,440 pixels wide, the
+split reviews were 2,120 and 1,440 pixels wide and the exploration was
+610 pixels wide. All 480 underlines and cards were in place on the first
+animation frame, including 240 compact cards. Element Timing measured
+2.1 / 4.2 / 6.0 ms to paint and 9.3 / 22.1 / 28.5 ms to presentation.
+No pointer move fetched data. Event polling continued, and the live
+exploration refreshed every 2.5 seconds both at rest and during movement.
+The viewer reported its location after movement stopped.
+
+We checked 47 synthetic pairs covering included modules, linked targets
+and inherited Cargo settings. Each pair changed one saved path outside
+the file with the calls. Of 188 calls, 101 used the standard methods.
+Checking these paths and settings reduced incorrect cards from 50 to zero.
+The reader also withheld 55 genuine cards, up from 25. An uncertain
+prelude can hide `chars` even when only `count` differs.
+
+In 20 alternating pairs of Linux release runs per 5,000-file snapshot,
+median cold indexing went from 192 to 198 ms with 4,995 candidate binaries
+under a linked directory and from 235 to 228 ms with 4,997 modules declared
+by an included file. Neither snapshot had skipped files.
+
+We checked both methods on both sides of 102 comparisons covering
+declared targets, included files and inner attributes. Rust 1.95 ran the
+fixtures separately from the reader. Of 408 calls, 196 used the standard
+methods. Checking the target layouts and recovering spaced attributes
+reduced incorrect cards from 98 to zero and missed standard cards from
+six to zero. On 39 earlier comparisons the results stayed the same.
+The reader showed 31 of 81 genuine cards and none for the 75 other calls.
+
+Four more comparisons used a binary named after its package with the
+edition set to 2015 or left out. The reader withheld all eight genuine
+cards on the sides where an ignored `src/main.rs` could take precedence
+over the saved binary. With an explicit path it showed all eight.
+
+We alternated Linux release builds in 20 fresh process pairs for each
+of two 5,000-file snapshots. One declared 4,998 binaries split evenly
+between the two layouts, each with a nested comment between `#!` and
+`[`. Median cold indexing rose from 145.7 to 171.0 ms, with a p95 of
+199.5 ms. The estimated index grew by 239,904 bytes. On ordinary Rust
+files the median went from 132.2 to 129.3 ms, with a p95 of 152.0 ms.
+In five pairs at 50,000 files the new median was 812.0 ms and the
+maximum was 864.1 ms. All runs of the updated reader resolved 14,997
+links in the 5,000-line file in under 6 ms and returned all 9,996
+method cards. No files were skipped.
+
+We ran the four pointer tests twice in each reader. All 1,920
+moves showed the right underline and card at the next animation frame,
+including 960 compact placements. Only event polling and scheduled
+exploration refreshes sent requests. Element Timing reported all 960
+moves in Chrome and 926 in Electron. At p95, paint took 3.3 ms in
+Chrome and 2.5 ms in Electron. Presentation took 22.5 and 14.4 ms
+respectively. A 390 ms delay took 390.9 to 391.2 ms, including after
+moving from one method to the other.
+
 ### Definition Peek
 
 A separate Linux release run opened a Python definition at line 10,001 of

@@ -941,18 +941,20 @@ original view. Changing `compare` alone leaves `at` in place.
 ```json
 {
   "repo": "/work/app",
-  "files": { "include": "^src/", "exclude": "test|\\.lock$", "contains": "SessionStore", "changed": true }
+  "files": { "include": "^src/", "exclude": "test|\\.lock$", "contains": "SessionStore", "lacks": "deprecated", "changed": true }
 }
 ```
 
 Each field is one filter. A field left out stays as it is, `null` turns that filter off, and
-`"files": null` turns all four off. On the command line these are `--include`, `--exclude`,
-`--contains`, `--changed` and `--no-filters`. The panel then reads as if the owner had typed it,
+`"files": null` turns all five off. The `lacks` field keeps searchable files without the given
+literal text. Like `contains`, it ignores case and accepts up to 4096 bytes. The command-line
+flags are `--include`, `--exclude`, `--contains`, `--lacks`, `--changed` and `--no-filters`.
+The panel then reads as if the owner had typed it,
 and the owner can change it again.
 
 The rule behind `at`, `compare` and `files`: whatever the owner can set about what the window
 shows, an agent can set while the owner is looking at it
-([D30](decisions.md#d30-four-file-filters-in-the-explorer)). `get_context` reports all three.
+([D30](decisions.md#d30-file-filters-in-the-explorer)). `get_context` reports all three.
 
 `view` is the handle `get_context` returned, and is optional. One location with no title opens
 that place. Adding `narration` to each location and `"tour": true` makes the list a tour. The

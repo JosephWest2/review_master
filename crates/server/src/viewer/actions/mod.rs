@@ -25,12 +25,12 @@ fn filters(previous: &Value, patch: Option<&Value>) -> Result<Value> {
             "include" | "exclude" if value.is_string() => {
                 tree::pattern(key, value.as_str().unwrap())?;
             }
-            "contains" if value.as_str().is_some_and(|s| s.len() <= 4096) => {}
+            "contains" | "lacks" if value.as_str().is_some_and(|s| s.len() <= 4096) => {}
             "changed" if value.is_boolean() => {}
-            "include" | "exclude" | "contains" | "changed" if value.is_null() => {}
+            "include" | "exclude" | "contains" | "lacks" | "changed" if value.is_null() => {}
             _ => {
                 return Err(invalid(
-                    "Expected include and exclude patterns, contains text or a changed flag",
+                    "Expected include and exclude patterns, contains or lacks text, or a changed flag",
                 ));
             }
         }

@@ -117,8 +117,17 @@ leaves a response you are typing, code focus and scroll position alone.
 
 `[` toggles the left panel. At widths up to 57 rem the panel starts closed, opens over the
 code and closes when you choose a file or item, press Escape or click the backdrop.
-`?` opens the commands and keys. The footer has the same command. Use the browser's
-zoom controls for the whole interface.
+`?` opens the commands and keys. The footer has the same command. Zoom scales the whole interface.
+In the desktop app, press `Ctrl-+` or `Ctrl-=` to zoom in, `Ctrl--` to zoom out and
+`Ctrl-0` to return to 100%. The numeric keypad works too. On macOS you can also
+use Command. In a browser, use its zoom controls. When zooming makes the left panel
+an overlay, an active file filter stays open so you can keep typing. If you leave
+the pointer still over code, commands follow the line and side now under it.
+This also works after switching files or layouts. Zoom preserves keyboard
+selections and destinations reached with the keyboard, a marker, Back or Forward.
+For example, after `j` or `k`, a comment still belongs to the reading-list
+destination until you move the pointer or scroll that destination out of view.
+If a results list covers that spot, closing the list keeps the last source target.
 
 ### One viewer, with or without a diff
 
@@ -254,7 +263,14 @@ recorded it. The history can show a closed review and its chosen answer together
 for a note. Each option can include a description of what the agent will do next.
 All choices have equal emphasis. By default you can answer at any time. When required
 reading is on, every choice waits for a check on every listed item, including missing
-ones. You can still close without answering. See [review-model.md](review-model.md#responding).
+ones. You can still close without answering.
+
+Choose *Record response* to save the answer on this revision. You have 15 seconds
+to undo by default. When the undo period ends, the answer, note and any held
+comments become visible to agents together. The dialog shows how many held
+comments will be published. Drafts left in the editor with Escape stay in that tab.
+An agent waiting for feedback can pick up the response right away. Others can read
+it later. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 
@@ -277,14 +293,15 @@ leaving out what the ignore files leave out.
 ### Filters
 
 A *Filter* button at the top of the explorer opens a small panel over the tree. It
-shows Include, Exclude and Contains. A comparison adds Changed only. Each filter is off until you use it
-([D30](decisions.md#d30-four-file-filters-in-the-explorer)):
+shows Include, Exclude, Contains and Lacks. A comparison adds Changed only. Each filter is off until you use it
+([D30](decisions.md#d30-file-filters-in-the-explorer)):
 
 ```
-FILES                      [Filter 4]
+FILES                      [Filter 5]
 Include   [ ^src/                .* ]
 Exclude   [ test|\.lock$         .* ]
 Contains  [ SessionStore            ]
+Lacks     [ deprecated              ]
 [x] Changed only               Clear
 6 of 214 files
 ```
@@ -294,6 +311,7 @@ Contains  [ SessionStore            ]
 | **Include** | A regular expression | Files whose path matches |
 | **Exclude** | A regular expression | Files whose path does not match |
 | **Contains** | Text | Files with that text inside them |
+| **Lacks** | Text | Files that don’t contain that text |
 | **Changed only** | A tick | Files that differ in the current comparison |
 
 There is no "all" choice, because all is what you have with no filter on. A field with nothing in
@@ -306,12 +324,12 @@ The details below are proposed:
 - The filters that are on apply together: a file is shown when it passes every one of them.
 - Include and Exclude match the path from the root of the repository, anywhere in it unless the
   expression is anchored. An expression that does not parse is marked, and that filter stays off.
-- Contains is the daemon's [search in all files](#finding-things) with a different result: it
-  narrows the tree, where the search lists the matching lines. It looks in the snapshot you are
-  looking at, so a deleted file never matches, and the tree fills in as files are found.
-  It finds literal text without regard to case, independently of the search bar options.
+- Contains and Lacks use one [search](#finding-things) of the *At* snapshot. Both look for
+  literal text and ignore case, independently of the search options. The tree fills in as
+  files are found. Empty files pass Lacks. Deleted files, binary files and files the reader
+  couldn’t search stay out of both results.
 - With no comparison, Changed only is hidden and has no effect on the files or the filter count.
-  Its previous choice returns with the comparison. The *Clear* button resets all four filters,
+  Its previous choice returns with the comparison. The *Clear* button resets all five filters,
   including any hidden choice.
 - The filters narrow the explorer only. The reading list and the file finder are not affected.
 - The filters stay as they are when you open another file or change either picker.
@@ -399,6 +417,13 @@ A Markdown file can be shown two ways, and `m` switches between them:
   with.
 - **Source**, as text with highlighting. This is the default when the file has changes to compare,
   because a diff is about exact lines.
+
+Rendered Markdown draws fenced `mermaid` blocks locally, including flowcharts,
+sequences, state diagrams and entity relationships. Open **Diagram source** to
+read or copy the text. Wide diagrams use the margins beside the document.
+Scroll sideways to read the labels, or choose **Fit width** for an overview and
+**Enlarge** to return. The text remains readable while a diagram loads and if
+it cannot be drawn. The same rendering works in review summaries, notes and comments.
 
 The rendered view is not a dead end for review. Pointing works there as it does in code: the target
 is the block under the pointer, and `c` and `q` act on it. A comment made on a rendered paragraph
@@ -881,6 +906,7 @@ The table also marks proposed shortcuts for future features.
 | Check the item off and move to the next | `x` |
 | Respond to the review | `r`, then the option's number |
 | Open the assistant chat | `a` (planned) |
+| Zoom in, out or reset the desktop reader | `Ctrl-+`, `Ctrl--`, `Ctrl-0` |
 | Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
 | Search in all files | `Ctrl-Shift-f` |
 | Find a file | `Ctrl-p` |

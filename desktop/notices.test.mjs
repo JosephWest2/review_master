@@ -65,6 +65,9 @@ test("the installed command uses the app's binary and notices", (t) => {
     "tree-sitter-markdown/queries/highlights.scm",
     "=== rolldown ",
     "=== vite ",
+    "=== mermaid ",
+    read("client/node_modules/mermaid/LICENSE").trim(),
+    read("client/node_modules/mermaid/THIRD_PARTY_NOTICES").trim(),
   ];
   if (!mac) {
     required.push(
