@@ -1017,12 +1017,19 @@ export function renderCode(
     block.style.height = `${heights.top(total)}px`;
     rail.draw();
   }
+  function keepPeekTargetVisible() {
+    const bottom = heights.top(active) + heights.line;
+    if (bottom > host.scrollTop + host.clientHeight)
+      host.scrollTop = bottom - host.clientHeight;
+  }
   size();
   // A different base can insert or remove an entire hunk above the
   // visible target, even when both views show a comparison.
   host.scrollTop = restored
     ? heights.top(active) + restored.offset
     : heights.top(options.start) + (options.position?.offset ?? 0);
+  // Find can make the pane shorter while the main source is reopening.
+  if (rows.input.source_side && restored) keepPeekTargetVisible();
   draw();
   // Until rows are mounted the empty block has no horizontal overflow.
   host.scrollLeft = options.position?.left ?? 0;
@@ -1081,11 +1088,8 @@ export function renderCode(
     if (height !== host.clientHeight) {
       // A docked Peek can become a much shorter overlay. Keep a keyboard
       // target in view when the bottom edge moves past it.
-      if (rows.input.source_side && pinned && host.clientHeight < height) {
-        const bottom = heights.top(active) + heights.line;
-        if (bottom > host.scrollTop + host.clientHeight)
-          host.scrollTop = bottom - host.clientHeight;
-      }
+      if (rows.input.source_side && pinned && host.clientHeight < height)
+        keepPeekTargetVisible();
       height = host.clientHeight;
       hint.clear();
     }

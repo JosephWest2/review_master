@@ -274,7 +274,6 @@ export async function scrollPeek(page, review, window) {
         await marked.waitFor();
         await press("End");
         await active(20000);
-        const end = await source.evaluate((el) => el.scrollTop);
         await press("Control+f");
         await query.waitFor();
         await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
@@ -282,13 +281,16 @@ export async function scrollPeek(page, review, window) {
         await page.keyboard.type("x");
         assert.equal(await query.inputValue(), "x");
         assert.equal(checks.length, 0);
-        assert.equal(await source.evaluate((el) => el.scrollTop), end);
+        // The toolbar can reduce the height. The last row stays visible
+        // at the bottom, even if the scroll offset has to change.
+        await page.waitForFunction(() => {
+          const file = document.querySelector(".peek .code");
+          return file && file.scrollHeight - file.scrollTop - file.clientHeight <= 1;
+        });
         await press("Escape");
         await query.waitFor({ state: "hidden" });
         await press("Escape");
         await pane.waitFor({ state: "detached" });
-        await page.goto(review.items[lookup].url);
-        await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
       }
     } finally {
       page.off("request", record);
