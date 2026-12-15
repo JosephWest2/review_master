@@ -283,7 +283,7 @@ struct Owner {
 }
 
 enum OwnerKind {
-    Class,
+    Class { is_static: bool },
     Interface,
     Enum,
     Record(Box<[Name]>),
@@ -689,6 +689,7 @@ impl Facts {
             if unresolved & (1 << slot) == 0 {
                 continue;
             }
+            let mut singles = index.java_single_type_imports(file, self, name).peekable();
             if let Some((path, owner)) = name.rsplit_once('.') {
                 add(path, owner)?;
             } else if index.java_type_shadowed(self, header, name)
@@ -696,8 +697,8 @@ impl Facts {
             {
                 // A lexical or inherited member can hide even a single import.
                 continue;
-            } else if self.imports(imports, name).next().is_some() {
-                for (import, _) in self.imports(imports, name) {
+            } else if singles.peek().is_some() {
+                for import in singles {
                     add(&import.module, name)?;
                 }
             } else if index.java_types.package(file)?.contains_key(name) {
@@ -706,7 +707,7 @@ impl Facts {
                 for (import, is_static) in self.imports(imports, "*") {
                     // A public field does not make its package-private
                     // declaring class available through a wildcard.
-                    if index.java_wildcard_type(file, import, is_static, name) != Some(false) {
+                    if index.java_imported_type(file, import, is_static, name) != Some(false) {
                         add(&import.module, name)?;
                     }
                 }
@@ -878,7 +879,9 @@ impl Facts {
                                 .collect::<Option<Box<[_]>>>()?;
                             OwnerKind::Record(components)
                         }
-                        _ => OwnerKind::Class,
+                        _ => OwnerKind::Class {
+                            is_static: modifier(parent, "static"),
+                        },
                     },
                 });
             }
@@ -1531,9 +1534,25 @@ impl Index {
         }
     }
 
+    // A single static import can name a method without importing a
+    // same-named inner class. In that case keep looking at lower priorities.
+    fn java_single_type_imports<'a>(
+        &self,
+        from: &'a File,
+        facts: &'a Facts,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a Import> {
+        facts
+            .imports(&from.symbols.imports, name)
+            .filter_map(move |(import, is_static)| {
+                (!is_static || self.java_imported_type(from, import, true, name) != Some(false))
+                    .then_some(import)
+            })
+    }
+
     // A wildcard may name a package or a class. Only search member
     // paths for names actually declared as members in this snapshot.
-    fn java_wildcard_type(
+    fn java_imported_type(
         &self,
         from: &File,
         import: &Import,
@@ -1559,6 +1578,14 @@ impl Index {
         let (file, owner) =
             self.java_field_owner(from, import.byte, &import.module, TypeUse::StaticImport)?;
         let member = Self::java_member(file, owner, name)?;
+        // Member interfaces, enums, records and classes declared in
+        // interfaces are implicitly static.
+        if is_static
+            && !matches!(owner.kind, OwnerKind::Interface)
+            && matches!(member.kind, OwnerKind::Class { is_static: false })
+        {
+            return Some(false);
+        }
         Some(
             member.public
                 || matches!(owner.kind, OwnerKind::Interface)
@@ -1573,13 +1600,16 @@ impl Index {
         let imports = &from.symbols.imports;
         self.java_type_shadowed(facts, byte, first)
             || from.java_nested(first, byte).next().is_some()
-            || facts.imports(imports, first).next().is_some()
+            || self
+                .java_single_type_imports(from, facts, first)
+                .next()
+                .is_some()
             || self
                 .java_types
                 .package(from)
                 .is_some_and(|p| p.contains_key(first))
             || facts.imports(imports, "*").any(|(import, is_static)| {
-                self.java_wildcard_type(from, import, is_static, first) == Some(true)
+                self.java_imported_type(from, import, is_static, first) == Some(true)
             })
     }
 

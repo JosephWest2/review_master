@@ -712,6 +712,10 @@ ancestors, it doesn’t give another `Child` a slot in the list. When only
 the name is available, a member class can hide a single import, and a
 single import or a same-package class takes precedence over wildcards.
 A wildcard can’t supply a package-private class from another package.
+An ordinary import can supply an inner class. A static import can only
+supply a static member type, even when a static method shares the inner
+class’s name. Member interfaces, enums, records and classes declared in
+interfaces are implicitly static.
 In `Outer.Child`, a visible type `Outer` hides a package of that name.
 
 Inherited fields take precedence over single static imports, which take

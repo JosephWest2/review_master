@@ -3864,6 +3864,108 @@ fn wildcard_member_types_respect_visibility_at_the_cutoff() {
     }
 }
 
+#[test]
+fn static_imports_cannot_supply_an_inner_class_as_a_base() {
+    for member in ["*", "Child"] {
+        for base in ["implements lib.Base", "implements Base"] {
+            check_inherited_cutoff(
+                &format!("import pkg.*; import static zzz.Box.{member}; class Use extends Child"),
+                "",
+                (
+                    "pkg/Child.java",
+                    &format!(
+                        "package pkg; import lib.*; import java.util.*; public class Child {base} {{}}"
+                    ),
+                ),
+                (
+                    "zzz/Box.java",
+                    "package zzz; public class Box { public static void Child() {} public class Child { public Object View; } }",
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn importable_member_bases_keep_their_fields_at_the_cutoff() {
+    for member in ["*", "Child"] {
+        for (prefix, outer, child, constructor) in [
+            (
+                "import",
+                "class",
+                "public class",
+                "Use(zzz.Box b) { b.super(); }",
+            ),
+            ("import static", "class", "public static class", ""),
+            ("import static", "interface", "class", ""),
+            ("import static", "class", "public interface", ""),
+        ] {
+            let base = if child.ends_with("interface") {
+                "implements"
+            } else {
+                "extends"
+            };
+            let source = format!(
+                "package app; {prefix} zzz.Box.{member}; class Use {base} Child {{
+                    {constructor} void run() {{ View.run(); }}
+                }}"
+            );
+            let declaration = format!(
+                "package zzz; public {outer} Box {{ {child} Child {{
+                    public static final Runnable View = () -> {{}};
+                }} }}"
+            );
+            check_base_field(&source, &[("zzz/Box.java", &declaration)], "zzz/Box.java");
+        }
+    }
+}
+
+#[test]
+fn a_static_method_import_leaves_a_package_or_wildcard_base_available() {
+    for (imports, name, base) in [
+        ("import zzz.*;", "Child", "Child"),
+        ("", "zzz", "zzz.Child"),
+    ] {
+        let source = format!(
+            "package app; {imports} import static pkg.Box.{name}; class Use extends {base} {{
+                void run() {{ View.run(); }}
+            }}"
+        );
+        let decoy = format!(
+            "package pkg; public class Box {{ public static void {name}() {{}} public class {name} {{}} }}"
+        );
+        check_base_field(
+            &source,
+            &[
+                ("pkg/Box.java", &decoy),
+                (
+                    "zzz/Child.java",
+                    "package zzz; public class Child { public Runnable View; }",
+                ),
+            ],
+            "zzz/Child.java",
+        );
+    }
+}
+
+fn check_base_field(source: &str, files: &[(&str, &str)], expected: &str) {
+    let noise = (0..64)
+        .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+        .collect::<String>();
+    let mut idx = index(source, files);
+    insert(&mut idx, "aaa/Other.java", &noise);
+    for partial in [false, true] {
+        idx.incomplete = partial;
+        let [link, lookup] = answers(&idx, source, "View");
+        assert!(matches!(link, Answer::NameOnly));
+        assert!(
+            matches!(lookup, Answer::Matches { badge: Badge::BestMatches, targets, truncated: true }
+            if targets.len() == 64 && targets[63].path == expected),
+            "{source} {files:?} {partial}"
+        );
+    }
+}
+
 fn check_inherited_cutoff(
     header: &str,
     end: &str,
