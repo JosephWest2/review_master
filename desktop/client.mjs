@@ -5,6 +5,121 @@ import { join } from "node:path";
 import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
+// Let the read following the first selection finish while the second
+// selection is visible but its write has not reached the server.
+async function successiveChoices(page, font) {
+  const reads = "**/owner/find_settings";
+  const writes = "**/owner/change_settings";
+  const forFont = (request) =>
+    request.url().endsWith("/owner/find_settings") &&
+    request.postDataJSON().keys?.includes("viewer.code_font");
+  const second = (request) =>
+    request.url().endsWith("/owner/change_settings") &&
+    request.postDataJSON().changes.some((edit) => edit.value === "Fira Code");
+  const old = Promise.withResolvers();
+  const next = Promise.withResolvers();
+  const holdRead = async (route) => {
+    if (forFont(route.request())) await old.promise;
+    await route.continue();
+  };
+  const holdWrite = async (route) => {
+    if (second(route.request())) await next.promise;
+    await route.continue();
+  };
+  await page.route(reads, holdRead);
+  await page.route(writes, holdWrite);
+  try {
+    const first = page.waitForRequest(forFont);
+    await font.selectOption("JetBrains Mono");
+    await first;
+    const pending = page.waitForRequest(second);
+    await font.selectOption("Fira Code");
+    const stale = page.waitForResponse((response) => forFont(response.request()));
+    old.resolve();
+    await (await stale).finished();
+    await pending;
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    assert.equal(await font.inputValue(), "Fira Code");
+    await font.selectOption("Source Code Pro");
+    next.resolve();
+    await page.waitForFunction(() => document.documentElement.dataset.font === "Source Code Pro");
+    assert.equal(await font.inputValue(), "Source Code Pro");
+  } finally {
+    old.resolve();
+    next.resolve();
+    await page.unroute(reads, holdRead);
+    await page.unroute(writes, holdWrite);
+  }
+}
+
+// Capture a real response before the next write, but deliver it after
+// the newer font is already applied and no write is pending.
+async function reversedReads(page, font) {
+  const reads = "**/owner/find_settings";
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const hold = async (route) => {
+    const request = route.request();
+    if (request.postDataJSON().keys?.includes("viewer.code_font")) {
+      const response = await route.fetch();
+      const { settings } = await response.json();
+      if (settings.some((s) => s.key === "viewer.code_font" && s.value === "JetBrains Mono")) {
+        captured.resolve(request);
+        await release.promise;
+      }
+      return route.fulfill({ response });
+    }
+    return route.continue();
+  };
+  await page.route(reads, hold);
+  try {
+    await font.selectOption("JetBrains Mono");
+    const earlier = await captured.promise;
+    await font.selectOption("Fira Code");
+    await page.waitForFunction(() => document.documentElement.dataset.font === "Fira Code");
+    release.resolve();
+    await (await earlier.response()).finished();
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    assert.equal(await font.inputValue(), "Fira Code");
+  } finally {
+    release.resolve();
+    await page.unroute(reads, hold);
+  }
+}
+
+// Reset needs the new list of overrides, even when a previous choice
+// already enabled the button.
+async function resetAfterRead(page, scheme, reset) {
+  const reads = "**/owner/find_settings";
+  const appearanceRead = (request) =>
+    request.url().endsWith("/owner/find_settings") &&
+    request.postDataJSON().keys?.includes("viewer.color_scheme");
+  const release = Promise.withResolvers();
+  const hold = async (route) => {
+    if (appearanceRead(route.request())) await release.promise;
+    await route.continue();
+  };
+  await page.route(reads, hold);
+  let disabled;
+  try {
+    const pending = page.waitForRequest(appearanceRead);
+    await scheme.selectOption("Nord");
+    await pending;
+    disabled = await reset.isDisabled();
+    release.resolve();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "Nord");
+  } finally {
+    release.resolve();
+    await page.unroute(reads, hold);
+  }
+  assert.ok(disabled, "Reset still has the previous list of overrides");
+  await reset.click();
+}
+
 // Exercise the same packaged font files and preferences in both readers.
 async function appearance(page, dialog) {
   const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
@@ -55,6 +170,10 @@ async function appearance(page, dialog) {
     "GitHub Light",
     "Solarized Light",
   ]);
+  await successiveChoices(page, font);
+  await reversedReads(page, font);
+  await resetAfterRead(page, scheme, reset);
+  await defaults();
   // Verify the bundled glyphs actually change, with all source columns intact.
   const operators = dialog.locator(".appearancePreview .t-operator");
   assert.deepEqual(await operators.allTextContents(), ["=>", "==="]);
