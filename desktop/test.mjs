@@ -676,13 +676,15 @@ async function installed(t, phase) {
   if (!(await wrapped.evaluate((el) => el.classList.contains("wrap"))))
     await page.keyboard.press("y");
   await page.locator(".code.wrap").waitFor();
-  const zoomAndLayout = async (key, scale) => {
-    await zoom(key, scale);
-    await page.evaluate(
+  const painted = () =>
+    page.evaluate(
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
+  const zoomAndLayout = async (key, scale) => {
+    await zoom(key, scale);
+    await painted();
   };
-  for (const maximum of [1.25, 5, 2]) {
+  for (const [maximum, moving] of [[1.25], [5], [2], [2, true]]) {
     const compact = maximum > 1.25;
     if (compact) {
       // At extreme zoom the controls can take up the entire window.
@@ -702,7 +704,35 @@ async function installed(t, phase) {
         await zoomAndLayout("=", scale);
         if (scale === maximum) break;
       }
-      if (maximum === 2) {
+      if (moving) {
+        // With coarse wheel input Chromium animates the 180 CSS pixels.
+        // Reset as soon as the source starts moving, with line 201 still visible.
+        const start = await wrapped.evaluate((el) => {
+          // More wheel input can arrive at the new scale before the
+          // resize observer has dealt with the original scroll.
+          window.addEventListener(
+            "resize",
+            () => el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 })),
+            { once: true },
+          );
+          return el.scrollTop;
+        });
+        await app.evaluate(({ BrowserWindow }) => {
+          BrowserWindow.getAllWindows()[0].webContents.sendInputEvent({
+            type: "mouseWheel",
+            x: 660,
+            y: 390,
+            deltaX: 0,
+            deltaY: -360,
+            canScroll: true,
+            hasPreciseScrollingDeltas: false,
+          });
+        });
+        await page.waitForFunction(
+          (start) => document.querySelector('.code[aria-label="range.ts"]').scrollTop > start,
+          start,
+        );
+      } else if (maximum === 2) {
         // Leave the keyboard destination visible, partway through its wraps.
         await wrapped.evaluate((el) => {
           const row = el.querySelector('.row.active[data-row="200"]');
@@ -716,11 +746,30 @@ async function installed(t, phase) {
         });
       }
       await zoomAndLayout("0", 1);
+      // The compositor can apply the final wheel movement after layout.
+      if (moving) await painted();
     }
     await page.keyboard.press("c");
     await draft.locator("textarea").waitFor();
     assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
     await page.keyboard.press("Escape");
+    if (moving) {
+      // sendInputEvent starts a fresh gesture. Model the noncancelable
+      // notches still being delivered to the old scroll container.
+      const travel = await wrapped.evaluate((el) => {
+        const start = el.scrollTop;
+        for (let i = 0; i < 8; i++) {
+          el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
+        }
+        const continued = el.scrollTop;
+        // A new native gesture must not get a second scroll from the reader.
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, cancelable: true }));
+        return [continued - start, el.scrollTop - continued];
+      });
+      assert.deepEqual(travel, [960, 0]);
+      await painted();
+      assert.equal(await wrapped.locator('.row.active[data-row="200"]').count(), 0);
+    }
     if (!compact) await zoomAndLayout("0", 1);
   }
   await page.keyboard.press("y");
