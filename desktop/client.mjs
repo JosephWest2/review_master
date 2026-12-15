@@ -5,6 +5,55 @@ import { join } from "node:path";
 import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
+// Let the read following the first selection finish while the second
+// selection is visible but its write has not reached the server.
+async function successiveChoices(page, font) {
+  const reads = "**/owner/find_settings";
+  const writes = "**/owner/change_settings";
+  const forFont = (request) =>
+    request.url().endsWith("/owner/find_settings") &&
+    request.postDataJSON().keys?.includes("viewer.code_font");
+  const second = (request) =>
+    request.url().endsWith("/owner/change_settings") &&
+    request.postDataJSON().changes.some((edit) => edit.value === "Fira Code");
+  const old = Promise.withResolvers();
+  const next = Promise.withResolvers();
+  const holdRead = async (route) => {
+    if (forFont(route.request())) await old.promise;
+    await route.continue();
+  };
+  const holdWrite = async (route) => {
+    if (second(route.request())) await next.promise;
+    await route.continue();
+  };
+  await page.route(reads, holdRead);
+  await page.route(writes, holdWrite);
+  try {
+    const first = page.waitForRequest(forFont);
+    await font.selectOption("JetBrains Mono");
+    await first;
+    const pending = page.waitForRequest(second);
+    await font.selectOption("Fira Code");
+    const stale = page.waitForResponse((response) => forFont(response.request()));
+    old.resolve();
+    await (await stale).finished();
+    await pending;
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    assert.equal(await font.inputValue(), "Fira Code");
+    await font.selectOption("Source Code Pro");
+    next.resolve();
+    await page.waitForFunction(() => document.documentElement.dataset.font === "Source Code Pro");
+    assert.equal(await font.inputValue(), "Source Code Pro");
+  } finally {
+    old.resolve();
+    next.resolve();
+    await page.unroute(reads, holdRead);
+    await page.unroute(writes, holdWrite);
+  }
+}
+
 // Exercise the same packaged font files and preferences in both readers.
 async function appearance(page, dialog) {
   const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
@@ -56,6 +105,9 @@ async function appearance(page, dialog) {
     "Solarized Light",
   ]);
   // Verify the bundled glyphs actually change, with all source columns intact.
+  await successiveChoices(page, font);
+  await reset.click();
+  await defaults();
   const operators = dialog.locator(".appearancePreview .t-operator");
   assert.deepEqual(await operators.allTextContents(), ["=>", "==="]);
   const glyphs = () => Promise.all([0, 1].map((i) => operators.nth(i).screenshot()));

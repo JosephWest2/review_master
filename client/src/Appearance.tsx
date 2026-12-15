@@ -31,6 +31,9 @@ export function appearance() {
 
   // A file edit, another reader or Undo can supersede a pending font load.
   async function load() {
+    // A notice can arrive between two writes. The last write reads back
+    // all three preferences, including changes from another reader.
+    if (saving()) return;
     const id = ++version;
     try {
       const data = await request<{ settings: Setting[]; file_error?: string }>(
@@ -72,17 +75,21 @@ export function appearance() {
   // Keep native selects focusable while arrow keys generate successive edits.
   let writes = Promise.resolve();
   function save(changes: { key: string; value?: string | boolean }[]) {
+    // Keep the native control's latest selection while older reads finish.
+    ++version;
     setSaving(true);
     const written = writes.then(async () => {
+      let failure = "";
       try {
         await request("change_settings", { changes });
-        if (written === writes) await load();
       } catch (e) {
-        await load();
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (written === writes) setSaving(false);
+        failure = e instanceof Error ? e.message : String(e);
       }
+      if (written === writes) {
+        setSaving(false);
+        await load();
+      }
+      if (failure) setError(failure);
     });
     writes = written;
   }
