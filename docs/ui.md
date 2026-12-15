@@ -287,14 +287,15 @@ leaving out what the ignore files leave out.
 ### Filters
 
 A *Filter* button at the top of the explorer opens a small panel over the tree. It
-shows Include, Exclude and Contains. A comparison adds Changed only. Each filter is off until you use it
-([D30](decisions.md#d30-four-file-filters-in-the-explorer)):
+shows Include, Exclude, Contains and Lacks. A comparison adds Changed only. Each filter is off until you use it
+([D30](decisions.md#d30-file-filters-in-the-explorer)):
 
 ```
-FILES                      [Filter 4]
+FILES                      [Filter 5]
 Include   [ ^src/                .* ]
 Exclude   [ test|\.lock$         .* ]
 Contains  [ SessionStore            ]
+Lacks     [ deprecated              ]
 [x] Changed only               Clear
 6 of 214 files
 ```
@@ -304,6 +305,7 @@ Contains  [ SessionStore            ]
 | **Include** | A regular expression | Files whose path matches |
 | **Exclude** | A regular expression | Files whose path does not match |
 | **Contains** | Text | Files with that text inside them |
+| **Lacks** | Text | Files that don’t contain that text |
 | **Changed only** | A tick | Files that differ in the current comparison |
 
 There is no "all" choice, because all is what you have with no filter on. A field with nothing in
@@ -316,12 +318,12 @@ The details below are proposed:
 - The filters that are on apply together: a file is shown when it passes every one of them.
 - Include and Exclude match the path from the root of the repository, anywhere in it unless the
   expression is anchored. An expression that does not parse is marked, and that filter stays off.
-- Contains is the daemon's [search in all files](#finding-things) with a different result: it
-  narrows the tree, where the search lists the matching lines. It looks in the snapshot you are
-  looking at, so a deleted file never matches, and the tree fills in as files are found.
-  It finds literal text without regard to case, independently of the search bar options.
+- Contains and Lacks use one [search](#finding-things) of the *At* snapshot. Both look for
+  literal text and ignore case, independently of the search options. The tree fills in as
+  files are found. Empty files pass Lacks. Deleted files, binary files and files the reader
+  couldn’t search stay out of both results.
 - With no comparison, Changed only is hidden and has no effect on the files or the filter count.
-  Its previous choice returns with the comparison. The *Clear* button resets all four filters,
+  Its previous choice returns with the comparison. The *Clear* button resets all five filters,
   including any hidden choice.
 - The filters narrow the explorer only. The reading list and the file finder are not affected.
 - The filters stay as they are when you open another file or change either picker.
@@ -409,6 +411,13 @@ A Markdown file can be shown two ways, and `m` switches between them:
   with.
 - **Source**, as text with highlighting. This is the default when the file has changes to compare,
   because a diff is about exact lines.
+
+Rendered Markdown draws fenced `mermaid` blocks locally, including flowcharts,
+sequences, state diagrams and entity relationships. Open **Diagram source** to
+read or copy the text. Wide diagrams use the margins beside the document.
+Scroll sideways to read the labels, or choose **Fit width** for an overview and
+**Enlarge** to return. The text remains readable while a diagram loads and if
+it cannot be drawn. The same rendering works in review summaries, notes and comments.
 
 The rendered view is not a dead end for review. Pointing works there as it does in code: the target
 is the block under the pointer, and `c` and `q` act on it. A comment made on a rendered paragraph

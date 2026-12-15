@@ -911,6 +911,52 @@ pre {
 .markdown .md-link {
   color: #a8c2ff;
 }
+.diagram-frame {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  visibility: hidden;
+  pointer-events: none;
+  border: 0;
+}
+.markdown .md-diagram {
+  margin: 1em 0;
+}
+.document article > .md-diagram {
+  /* A wide drawing can use the margins on either side of the prose. */
+  --width: clamp(100%, var(--drawing-width) + 1.5rem, 100cqw);
+  width: var(--width);
+  margin-inline: calc((100% - var(--width)) / 2);
+}
+.diagram-view {
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 0.35rem;
+  padding: 0.75rem;
+}
+.diagram-view canvas {
+  display: block;
+  width: var(--drawing-width);
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+}
+.diagram-view:not(.fit) canvas {
+  min-width: calc(var(--drawing-width) * 0.8);
+}
+.md-diagram button.link {
+  position: static;
+  font-size: 0.9em;
+  padding: 0 0.25rem;
+  float: right;
+}
+.md-diagram summary {
+  cursor: pointer;
+  font-size: 0.9em;
+  color: var(--muted);
+  margin-top: 0.35rem;
+}
 .markdown blockquote {
   border-left: 3px solid var(--edge);
   padding-left: 1rem;
@@ -923,6 +969,7 @@ pre {
   padding: 0.4em;
 }
 .document {
+  container-type: inline-size;
   overflow: auto;
   flex: 1;
   min-height: 0;
@@ -1229,4 +1276,10 @@ textarea {
 }
 .note .md-link {
   cursor: text;
+}
+.note:not(.expanded, .measuring) .markdown .md-diagram > * {
+  display: none;
+}
+.note:not(.expanded, .measuring) .md-diagram::before {
+  content: "Mermaid diagram";
 }

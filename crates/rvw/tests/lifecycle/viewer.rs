@@ -292,6 +292,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(files[5]["previous"], "old.rs");
     let filtered=h.owner("file_tree",json!({"review_id":id,"revision":1,"changed_only":true,"include":"old|lines|binary|^f$","exclude":"binary","limit":1}));
     assert_eq!(filtered["total"], 2);
+    assert_eq!(filtered["unfiltered_total"], files.len());
     assert_eq!(filtered["next"], 1);
     assert_eq!(filtered["files"][0]["path"], "lines");
     let page = |p: &str| h.owner("file_rows", json!({"review_id":id,"revision":1,"path":p}));

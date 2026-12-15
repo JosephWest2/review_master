@@ -33,7 +33,9 @@ export async function search<T>(
         if (batch.done)
           return [
             batch.limited ? "Result limit reached" : "",
-            batch.skipped ? `${batch.skipped} files skipped` : "",
+            batch.skipped
+              ? `${batch.skipped} ${batch.skipped === 1 ? "file" : "files"} skipped`
+              : "",
           ]
             .filter(Boolean)
             .join(" · ");

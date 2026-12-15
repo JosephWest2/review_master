@@ -41,13 +41,17 @@ opened or traversed. Reads use daemon-owned manifests and never capture a new sn
 
 ## search
 
-Send a selector and `text` (1–4096 bytes). Optional flags are `case_sensitive`, `word`
-(Unicode word boundaries) and `regex` (Rust regular expressions). With `path`, results
+Send a selector and `text` (1–4096 bytes for a positive query). Optional flags are
+`case_sensitive`, `word` (Unicode word boundaries) and `regex` (Rust regular expressions).
+With `path`, results
 cover every occurrence in file order, including base-only rows. Without it, results
 cover one hit per matching line on the head. Optional `directory` is a relative directory
 and `changed_only` limits results to changed files. `files_only` streams matching paths
-for Contains. Snapshot searches skip binary, unreadable text, non-regular and oversized
-entries. Files present only on the base are absent from these results.
+for Contains. With `files_only` and no `path`, an optional `lacks` string (1–4096 bytes)
+excludes files containing that literal, ignoring case. Omit `text` or leave it empty for
+Lacks alone. Both filters use the same scan. Empty files can match Lacks. Snapshot
+searches skip binary, unreadable, non-regular and oversized entries. Files present only
+on the base are absent from these results.
 
 Read newline-delimited JSON. Each `hits` batch holds objects with `path`, `side`, one-based
 `line` and zero-based Unicode scalar offsets `start` and `end` (exclusive). Across files,
@@ -65,8 +69,10 @@ and `limit` (1–4096, default 1024). A bad expression returns 400. A rename mat
 either name. Exclusion wins.
 
 The response has `comparison` (boolean), `notices`, `omitted` (base and head, each
-with count and sample paths), `offset`, `total`, `next` (offset or null) and `files`
-in path order. Each file has `path`, `previous` (old name or null), `status`
+with count and sample paths), `offset`, `total`, `unfiltered_total`, `next` (offset or null)
+and `files` in path order. `total` counts paths matching the tree filters. `unfiltered_total`
+counts the whole selected tree before filtering, including deletions in a comparison.
+Each file has `path`, `previous` (old name or null), `status`
 (Added, Deleted, Modified, Renamed or null), `items` (reading-list ids), `before`
 and `after`. An entry on either side is null or `{id,mode,size}` with numeric Git
 mode and byte size. An empty id means omitted bytes. Split paths at slash to build
@@ -251,5 +257,9 @@ each cell's `text` and `ending` on the chosen side.
 A fenced code_block start can have `language` and `tokens` (an array of token lists,
 one per line of the concatenated text events in that block). Highlighting uses up to
 64 KiB of code and 500 ms per document. Outside that budget code stays plain.
+For a Mermaid fence the first word of the info string matches `mermaid` without
+regard to case. The start carries `"language": "mermaid"` and no tokens. Its
+text events and source lines are unchanged. The reader can draw the diagram
+locally or display the text directly.
 The parser accepts up to 1 MiB of Markdown, 32,768 events and 2 MiB of expanded link
 destinations per call. A larger request returns an error.

@@ -199,10 +199,10 @@ pub async fn serve(
                     header::X_CONTENT_TYPE_OPTIONS,
                     header::HeaderValue::from_static("nosniff"),
                 );
-                response.headers_mut().insert(
-                    header::CONTENT_SECURITY_POLICY,
-                    header::HeaderValue::from_static(CSP),
-                );
+                response
+                    .headers_mut()
+                    .entry(header::CONTENT_SECURITY_POLICY)
+                    .or_insert(header::HeaderValue::from_static(CSP));
                 response
             }
         }));
@@ -304,11 +304,20 @@ async fn asset(uri: Uri) -> Response {
     };
 
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    (
+    let mut response = (
         [(header::CONTENT_TYPE, mime.as_ref())],
         Body::from(file.contents()),
     )
-        .into_response()
+        .into_response();
+    if path == "diagram.html" {
+        // Only the isolated drawing surface may be framed. The build pins
+        // its script hash and denies access to the reader and the network.
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            header::HeaderValue::from_static(include_str!("../../../client/dist/diagram.csp")),
+        );
+    }
+    response
 }
 
 #[cfg(test)]
