@@ -3,6 +3,7 @@ import {
   type Choice,
   checked,
   type Entry,
+  type Revision,
   type Rubric,
   request,
   type View,
@@ -133,7 +134,7 @@ export function Respond(props: {
         </Show>
         <Show when={props.view.entry.held}>
           <div class="warning">
-            Sending replaces your held answer to revision{" "}
+            Recording this response replaces your held answer to revision{" "}
             {props.view.entry.held?.response.revision}.
           </div>
         </Show>
@@ -159,13 +160,20 @@ export function Respond(props: {
           Note (optional)
           <textarea data-first={props.option ? true : undefined} ref={note} />
         </label>
+        <Show when={props.view.held_comments > 0}>
+          <small>
+            Agents can read your {props.view.held_comments} held{" "}
+            {props.view.held_comments === 1 ? "comment" : "comments"} once this
+            response is recorded.
+          </small>
+        </Show>
         <div role="alert">{error()}</div>
         <button
           type="submit"
           class="btn primary"
           disabled={busy() || !selected() || !!required(props.view)}
         >
-          Send response
+          Record response
         </button>
       </form>
     </Overlay>
@@ -320,11 +328,16 @@ function Advice(props: { title: string; rubric?: Rubric | null }) {
   );
 }
 
-export function Policy(props: { view: View; close: () => void }) {
-  const rev = () => props.view.revision;
+export function Settings(props: { revision: Revision; close: () => void }) {
+  const rev = () => props.revision;
   const rules = () => rev().rules ?? {};
   return (
-    <Overlay title="Rubric and policy" close={props.close}>
+    <Overlay title="Settings" class="reviewSettings" close={props.close}>
+      <h2>Rubric and policy</h2>
+      <p>Revision {rev().revision} · Read-only</p>
+      <Show when={!rev().rules}>
+        <p>No rules were saved with this revision.</p>
+      </Show>
       <Show when={rev().payload.policy_notice}>
         {(notice) => (
           <div class="warning">
@@ -332,6 +345,12 @@ export function Policy(props: { view: View; close: () => void }) {
             <pre>{notice().paths.join("\n")}</pre>
           </div>
         )}
+      </Show>
+      <Show when={rev().warnings.length}>
+        <div class="warning">
+          <h3>Review warnings</h3>
+          <pre>{JSON.stringify(rev().warnings, null, 2)}</pre>
+        </div>
       </Show>
       <Show
         when={
@@ -342,23 +361,24 @@ export function Policy(props: { view: View; close: () => void }) {
         <Advice title="Rubric at submission" rubric={rules().rubric} />
       </Show>
       <Advice title="Repository rubric" rubric={rules().repository_rubric} />
-      <h3>Rules at submission · Revision {rev().revision}</h3>
-      <Show when={!rev().rules}>
-        <p>No rules were saved with this revision.</p>
+      <Show when={rev().rules}>
+        <h3>Rules at submission</h3>
+        <pre>
+          {JSON.stringify(
+            {
+              ...rules(),
+              rubric: undefined,
+              repository_rubric: undefined,
+            },
+            null,
+            2,
+          )}
+        </pre>
       </Show>
-      <pre>
-        {JSON.stringify(
-          {
-            ...rules(),
-            rubric: undefined,
-            repository_rubric: undefined,
-            warnings: rev().warnings,
-            untracked: rev().payload.head.untracked,
-          },
-          null,
-          2,
-        )}
-      </pre>
+      <Show when={rev().payload.head.untracked?.length}>
+        <h3>Untracked files</h3>
+        <pre>{JSON.stringify(rev().payload.head.untracked, null, 2)}</pre>
+      </Show>
     </Overlay>
   );
 }

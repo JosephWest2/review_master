@@ -34,7 +34,10 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     let key = BUILTINS.get(&family(symbols.grammar))?.get(&*n.name)?;
     // Some imports have no target to return (a module, relative import,
     // glob or ambiguous binding). They still preclude a built-in.
-    if symbols.uncertain_bindings
+    let scope = f.rust_at(n.byte);
+    if scope.prelude_overridden
+        || scope.slice_shadowed && &*n.name == "str"
+        || symbols.uncertain_bindings
         || symbols.uncertain_names.contains(&n.name)
         || symbols.imports.iter().any(|i| {
             i.visible_at(n)
@@ -51,6 +54,105 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
 }
 
 impl Index {
+    pub(super) fn rust_method(&self, f: &File, n: &Occurrence) -> Option<&'static str> {
+        let symbols = &f.symbols;
+        let methods = symbols.rust_methods.as_ref()?;
+        let receiver = methods.calls.get(&n.byte)?;
+        let uncertain =
+            |name: &str| symbols.uncertain_names.contains(name) || methods.uncertain.contains(name);
+        let declared = |name: &str, site: &Occurrence| {
+            methods.uncertain.contains(name)
+                || f.named(name).any(|d| d.visible_at(site))
+                || self
+                    .definitions
+                    .get(&Grammar::Rust)
+                    .is_some_and(|defs| defs.contains_key(name))
+        };
+        let shadowed = |name: &str, site: &Occurrence| {
+            symbols.uncertain_names.contains(name) || declared(name, site)
+        };
+        if symbols.uncertain_bindings || shadowed(&n.name, n) {
+            return None;
+        }
+        // A use path itself contributes its root to uncertain_names. Look
+        // for independent declarations, including in other files on this side.
+        let scope = f.rust_at(n.byte);
+        let extension = scope.extension
+            || methods.trait_imports.iter().any(|import| {
+                import.scope.contains(&n.byte)
+                    && import.library_root.is_none_or(|i| {
+                        let root = RUST_LIBRARIES[i];
+                        scope.roots[i].is_some()
+                            || self.rust_library_overridden(&f.path, root)
+                            || declared(root, n)
+                    })
+            });
+        match *receiver {
+            RustReceiver::Literal => {}
+            RustReceiver::Name { pos, item } => {
+                let site = &symbols.names[pos as usize];
+                if uncertain(&site.name) {
+                    return None;
+                }
+                // Reuse lexical lookup for sequential lets, patterns and closures.
+                let Answer::Jump {
+                    badge: Badge::Scoped,
+                    target,
+                } = self.resolve(f, site, false, None)
+                else {
+                    return None;
+                };
+                let binding = f.named(&site.name).find(|d| {
+                    let at = &symbols.names[d.pos as usize];
+                    at.byte >= item
+                        && at.span.line == target.span.line
+                        && at.span.columns == target.span.columns
+                })?;
+                let at = &symbols.names[binding.pos as usize];
+                let binding_scope = f.rust_at(at.byte);
+                match binding.rust_string? {
+                    // A replacement prelude can export its own str or
+                    // String. A literal has a known type regardless.
+                    RustString::Slice { .. } | RustString::Owned
+                        if binding_scope.prelude_overridden =>
+                    {
+                        return None;
+                    }
+                    // A trait on String or &mut str can win before the
+                    // receiver is dereferenced or reborrowed as &str.
+                    RustString::Slice { mutable }
+                        if binding_scope.slice_shadowed
+                            || shadowed("str", at)
+                            || mutable && extension =>
+                    {
+                        return None;
+                    }
+                    RustString::Owned
+                        if binding_scope.owned_shadowed || shadowed("String", at) || extension =>
+                    {
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
+            RustReceiver::Chars(pos) => {
+                let chars = &symbols.names[pos as usize];
+                return (!scope.prelude_overridden
+                    && !extension
+                    && !shadowed("Iterator", n)
+                    && matches!(
+                        self.resolve(f, chars, false, None),
+                        Answer::Outside {
+                            reference: Some("rust.str::chars"),
+                            ..
+                        }
+                    ))
+                .then_some("rust.Iterator::count");
+            }
+        }
+        Some("rust.str::chars")
+    }
+
     pub(super) fn statistics(&self, f: &File, n: &Occurrence, i: &Import) -> Option<&'static str> {
         if f.symbols.grammar != Grammar::Python
             || i.module != "statistics"

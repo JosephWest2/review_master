@@ -11,7 +11,7 @@ struct Candidates<'a> {
     foreign: Vec<Hit<'a>>,
     imports: [ImportCheck; 2],
 }
-type Receiver<'a> = (Hit<'a>, RustReceiver);
+type Receiver<'a> = (Hit<'a>, RustSelfKind);
 
 #[derive(Default)]
 pub(in crate::navigation) struct MethodCache<'a> {
@@ -85,10 +85,10 @@ impl<'a> Candidates<'a> {
         f: &'a File,
         n: &Occurrence,
         call: &RustCall,
-        receivers: (RustReceiver, RustReceiver),
+        receivers: (RustSelfKind, RustSelfKind),
         possible_traits: &mut Option<Vec<TraitImport<'a>>>,
     ) -> bool {
-        use RustReceiver::*;
+        use RustSelfKind::*;
         let (actual, expected) = receivers;
         if actual == expected {
             return true;
@@ -150,7 +150,7 @@ impl TraitImport<'_> {
         };
         matches!(
             d.rust,
-            RustDecl::TraitMethod(RustReceiver::Shared | RustReceiver::Mutable)
+            RustDecl::TraitMethod(RustSelfKind::Shared | RustSelfKind::Mutable)
         ) && !other.symbols.uncertain_bindings
             && other.path == source
     }
@@ -807,7 +807,7 @@ impl Index {
             })
     }
 
-    pub(super) fn rust_method<'a>(
+    pub(super) fn declared_rust_method<'a>(
         &'a self,
         f: &'a File,
         n: &'a Occurrence,

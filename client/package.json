@@ -11,6 +11,7 @@
     "lint": "biome ci --error-on-warnings . && tsc --noEmit && tsc -p tsconfig.node.json"
   },
   "dependencies": {
+    "mermaid": "12.4.1",
     "solid-js": "^1.9.20"
   },
   "devDependencies": {

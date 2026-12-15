@@ -1,7 +1,8 @@
 mod bindings;
 mod conditions;
 mod documentation;
-pub(super) mod rust;
+mod rust;
+pub(super) mod rust_receivers;
 use super::*;
 use crate::{
     Limit,
@@ -293,6 +294,12 @@ impl Grammar {
 
     /// The tree must be the parse of this exact source and grammar.
     pub fn extract(self, source: &str, tree: &Tree, deadline: Instant) -> Result<Symbols, Limit> {
+        let recovered = if self == Grammar::Rust && tree.root_node().has_error() {
+            rust::recover_paths(source, deadline)?
+        } else {
+            None
+        };
+        let tree = recovered.as_ref().unwrap_or(tree);
         // Macro arguments are opaque token trees. For parenthesized invocations
         // containing closures, try the exact same text as an argument list.
         // Keep this only if the entire alternative parse is clean. Replacing
@@ -337,7 +344,13 @@ impl Grammar {
             containers: vec![],
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
+            rust_module_paths: false,
+            rust_exports: RustScope::default(),
             uncertain_names: HashSet::new(),
+            // A caller can supply the imports for an included method call.
+            rust_methods: (self == Grammar::Rust
+                && (source.contains("chars") || source.contains("include")))
+            .then(Box::default),
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
@@ -348,8 +361,13 @@ impl Grammar {
         if !self.navigable() {
             return Ok(out);
         }
-        let mut rust_types = rust::Imports::default();
+        let mut rust_types = rust_receivers::Imports::default();
         let js_receivers = out.read_imports(source, tree, deadline, &mut rust_types)?;
+        if self == Grammar::Rust && out.uncertain_bindings {
+            // A parse error or truncated import list can hide any binding.
+            // Actual globs below have a known scope at each include! site.
+            out.rust_exports.prelude_overridden = true;
+        }
         // A cursor retains the ancestry and field edges in one pass. In
         // particular, don't search from the root for each identifier's parent.
         let mut cursor = tree.walk();
@@ -363,6 +381,8 @@ impl Grammar {
         let mut shadows = Vec::new();
         let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
+        let mut oversized_rust_names = Vec::new();
+        let mut rust_modules = rust::Modules::default();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -377,6 +397,25 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             let field = cursor.field_name().unwrap_or("");
+            if self == Grammar::Rust {
+                if kind == "mod_item" {
+                    if let Some(body) = node.child_by_field_name("body") {
+                        if let Some(methods) = &mut out.rust_methods {
+                            methods.inline_modules.push(range(body));
+                        }
+                    } else {
+                        out.rust_exports.modules = true;
+                        rust_modules.declare(node, &stack, source, &mut out);
+                    }
+                }
+                if kind == "macro_invocation"
+                    && let Some(methods) = &mut out.rust_methods
+                    && let Some(path) = rust::included_file(node, source)
+                {
+                    methods.includes.push((rust::scope(&stack), path));
+                }
+                rust::record_root(&mut out, node, &stack, source);
+            }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
                 if kind == "query_expression" {
@@ -475,7 +514,7 @@ impl Grammar {
                 }
             }
             let write_key = js && write_keys.remove(&node.id());
-            if node.is_named()
+            let symbol = node.is_named()
                 && !node.is_missing()
                 // The placeholder name in a recovered C# header isn't a symbol.
                 && !(self == Grammar::CSharp && alternate.is_some() && field == "name"
@@ -485,9 +524,8 @@ impl Grammar {
                     || (self == Grammar::Go && kind == "iota")
                     || (self == Grammar::CSharp && kind == "implicit_parameter")
                     || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
-                && node.end_byte() > node.start_byte()
-                && node.end_byte() - node.start_byte() <= 512
-            {
+                && node.end_byte() > node.start_byte();
+            if symbol && node.end_byte() - node.start_byte() <= 512 {
                 let token = &source[node.byte_range()];
                 let point = node.start_position();
                 let start = node.start_byte() - point.column;
@@ -530,12 +568,22 @@ impl Grammar {
                     {
                         out.rust_calls.push(call);
                     }
+                    if let Some(methods) = &mut out.rust_methods {
+                        if let Some(raw) = token.strip_prefix("r#") {
+                            // The same binding can be spelled with or without r#.
+                            methods.uncertain.insert(intern(&mut pool, raw));
+                        }
+                        if let Some(receiver) = site.rust_receiver(&n, &out.names) {
+                            methods.calls.insert(n.byte, receiver);
+                        }
+                    }
                     site.reference_context(
                         &mut n,
                         &mut out,
                         &mut shadows,
                         &mut loop_writes,
                         &mut namespaces,
+                        &mut rust_modules,
                     );
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
@@ -613,6 +661,8 @@ impl Grammar {
                     }
                     out.names.push(n);
                 }
+            } else if symbol && out.rust_methods.is_some() {
+                oversized_rust_names.push(&source[node.byte_range()]);
             }
             if cursor.goto_first_child() {
                 stack.push(Edge { node, field });
@@ -657,9 +707,15 @@ impl Grammar {
                             if defs.len() < RUST_SCOPE_THRESHOLD {
                                 continue;
                             }
-                            let bounds = rust::scope_index(defs, &out.names);
+                            let bounds = rust_receivers::scope_index(defs, &out.names);
                             out.rust_scopes.insert(name.clone(), bounds);
                         }
+                    }
+                    if let Some(methods) = &mut out.rust_methods
+                        && !methods.calls.is_empty()
+                        && (!oversized_rust_names.is_empty() || !source.is_ascii())
+                    {
+                        methods.check_spellings(&pool, &oversized_rust_names, deadline)?;
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
@@ -2147,6 +2203,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         shadows: &mut Vec<(std::ops::Range<u32>, Name)>,
         loop_writes: &mut Vec<usize>,
         namespaces: &mut Namespaces,
+        rust_modules: &mut rust::Modules,
     ) {
         use Grammar::*;
         let family = resolve::family(self.grammar);
@@ -2174,6 +2231,53 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
                     n.kind = OccurrenceKind::Other;
+                    break;
+                }
+                // A capitalized pattern can be a constant or a new binding.
+                // Navigation deliberately doesn't choose one in this case.
+                (Rust, "match_pattern", "") | (Rust, "let_condition", "pattern")
+                    if self.field != "type"
+                        && n.name.starts_with(char::is_uppercase)
+                        && let Some(methods) = &mut symbols.rust_methods =>
+                {
+                    methods.uncertain.insert(n.name.clone());
+                    break;
+                }
+                (Rust, "extern_crate_declaration", _)
+                    if let Some(methods) = &mut symbols.rust_methods =>
+                {
+                    methods.uncertain.insert(n.name.clone());
+                    break;
+                }
+                (Rust, "attribute", _) if matches!(&*n.name, "path" | "r#path") => {
+                    symbols.rust_module_paths = true;
+                    rust_modules.attribute(self, i);
+                    break;
+                }
+                (Rust, "attribute", _)
+                    if matches!(&*n.name, "no_std" | "r#no_std")
+                        && matches!(&self.ancestors[..i], [_, item] if item.node.kind() == "inner_attribute_item")
+                        && let Some(name) = edge.node.named_child(0) =>
+                {
+                    // A crate root can select the core prelude for its
+                    // children. In cfg_attr the first argument is the
+                    // condition, only a later one can set no_std.
+                    symbols.rust_exports.no_std |= self.node == name
+                        || matches!(&self.source[name.byte_range()], "cfg_attr" | "r#cfg_attr")
+                            && std::iter::successors(self.node.prev_sibling(), |s| {
+                                s.prev_sibling()
+                            })
+                            .find(|s| !s.is_extra())
+                            .is_some_and(|s| s.kind() == ",");
+                    break;
+                }
+                (Rust, "attribute", _)
+                    if &*n.name == "no_implicit_prelude"
+                        && let Some(methods) = &mut symbols.rust_methods =>
+                {
+                    methods
+                        .uncertain
+                        .extend(["String".into(), "Iterator".into()]);
                     break;
                 }
                 (Typescript, "for_in_statement", "left")

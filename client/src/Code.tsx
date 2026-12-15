@@ -62,6 +62,8 @@ export function Code(props: {
       place = props.place,
       wrap = props.wrap,
       rendered = props.rendered;
+    // Zoom can change while the new file or layout is loading.
+    const openingScale = devicePixelRatio;
     const abort = new AbortController();
     let viewer: Viewer | undefined;
     onCleanup(() => {
@@ -195,8 +197,10 @@ export function Code(props: {
       setVisible(true);
       viewer = renderCode(host, marks, file, page, {
         wrap,
+        openingScale,
         start,
         position: pos,
+        itemJump: !pos && place.itemJump,
         active: row,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,

@@ -38,7 +38,6 @@ export function codeFixture(root, env, rvw) {
   late[199] = "const total = subtotal + tax + delivery - coupon - rebate;";
   late[200] = "const due = total + fee();";
   file("late.ts", late.join("\n"));
-  file("lib.rs", "mod dispatch; mod state;\n");
   file(
     "scroll.ts",
     [
@@ -48,8 +47,11 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(43),
     ].join("\n"),
   );
+  // Keep the conventional receiver modules separate from the custom Cargo targets.
+  mkdirSync(join(repo, "src"));
+  file("src/lib.rs", "mod dispatch; mod state;\n");
   file(
-    "dispatch.rs",
+    "src/dispatch.rs",
     [
       "use crate::{state::{GlobalState, Request}};",
       "struct Dispatcher<'a> { state: &'a mut GlobalState }",
@@ -60,6 +62,21 @@ export function codeFixture(root, env, rvw) {
       "}",
       "fn unknown(x: External) { x.respond(); }",
     ].join("\n"),
+  );
+  mkdirSync(join(repo, "shop"));
+  file("shop/lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
+  file(
+    "shop/included.rs",
+    "fn width_of_text(description: &str) -> usize {\n    description.chars().count()\n}\n",
+  );
+  file(
+    "shop/receipt.rs",
+    `use core::fmt::Write;
+fn width(description: String) -> usize {
+    description.chars().count()
+}
+fn main() { println!("{}", width("ab".into())); }
+`,
   );
   for (const { path, source } of examples) file(path, source.join("\n"));
   const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
@@ -123,7 +140,7 @@ export function codeFixture(root, env, rvw) {
       ].join("\n"),
     );
     file(
-      "state.rs",
+      "src/state.rs",
       [
         "pub struct GlobalState;",
         "pub struct Request;",
@@ -133,6 +150,37 @@ export function codeFixture(root, env, rvw) {
         `        send(req, ${n});`,
         "    }",
         "}",
+      ].join("\n"),
+    );
+    file(
+      "shop/main.rs",
+      `#! [allow(dead_code)]${n === 1 ? "" : " use foreign::Ticket as str;"}\ninclude!("included.rs");\n`,
+    );
+    file(
+      "shop/Cargo.toml",
+      `[package]
+name = "shop"
+edition = "2024"
+[lib]
+name = "${n === 1 ? "shop" : "core"}"
+path = "lib.rs"
+[[bin]]
+name = "receipt"
+path = "receipt.rs"
+[dependencies]
+foreign = "1"
+`,
+    );
+    file(
+      "labels.rs",
+      [
+        "fn length(label: &str) -> usize {",
+        n === 1 ? "    label.chars().count()" : "    label\n        .chars()\n        .count()",
+        "}",
+        "fn custom(data: Other) {",
+        "    data.chars().count();",
+        "}",
+        "",
       ].join("\n"),
     );
     file(
@@ -192,7 +240,10 @@ export function codeFixture(root, env, rvw) {
       { path: "late.ts", lines: [[201, 201]] },
       { path: "scroll.ts" },
       { path: "sales.py" },
-      { path: "dispatch.rs" },
+      { path: "labels.rs" },
+      { path: "shop/receipt.rs" },
+      { path: "shop/included.rs" },
+      { path: "src/dispatch.rs" },
       ...examples.map(({ path }) => ({ path })),
     ],
   };
@@ -230,10 +281,15 @@ async function nameBox(scope, line, name, side) {
   }, name);
 }
 
-export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
+async function moveToName(page, line, name, side, scope = page.locator(".code")) {
   const { x, top, bottom } = await nameBox(scope, line, name, side);
   const y = (top + bottom) / 2;
   await page.mouse.move(x, y);
+  return [x, y];
+}
+
+export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
+  const position = await moveToName(page, line, name, side, scope);
   await page.waitForFunction(
     ({ name, side }) => {
       const range = CSS.highlights.get("follow")?.values().next().value;
@@ -244,7 +300,7 @@ export async function point(page, line, name, side = "head", scope = page.locato
     },
     { name, side },
   );
-  return [x, y];
+  return position;
 }
 
 const delayKey = "viewer.signature_delay_ms";
@@ -632,8 +688,8 @@ export async function declaredMethods(page, review) {
   const listen = (request) => {
     if (request.url().endsWith("/owner/navigation")) requests.push(request.postDataJSON().action);
   };
-  await page.goto(review.items.find((item) => item.path === "dispatch.rs").url);
-  await page.locator('.code[aria-label="dispatch.rs"] .source').first().waitFor();
+  await page.goto(review.items.find((item) => item.path === "src/dispatch.rs").url);
+  await page.locator('.code[aria-label="src/dispatch.rs"] .source').first().waitFor();
   if (!(await page.locator(".code.split").count())) await page.keyboard.press("s");
   await page.locator(".code.split").waitFor();
   const card = page.locator(".signature");
@@ -649,7 +705,7 @@ export async function declaredMethods(page, review) {
         .locator("strong")
         .filter({ hasText: /^GlobalState$/ })
         .waitFor();
-      assert.equal(await path.locator("span").textContent(), "state.rs · 5");
+      assert.equal(await path.locator("span").textContent(), "src/state.rs · 5");
       assert.equal(
         await card.locator("code").textContent(),
         "pub fn respond(&mut self, req: Request) {",
@@ -672,7 +728,7 @@ export async function declaredMethods(page, review) {
     requests.length = 0;
     await point(page, "self.state.respond", "respond", "base");
     await page.keyboard.press("g");
-    await page.locator('.code[aria-label="state.rs"] .row.active[data-active=base]').waitFor();
+    await page.locator('.code[aria-label="src/state.rs"] .row.active[data-active=base]').waitFor();
     assert.ok(!requests.includes("definition"), JSON.stringify(requests));
   } finally {
     page.off("request", listen);
@@ -1568,6 +1624,18 @@ export async function bundledReferences(page, { review, repo }, window) {
     )
       requests.push(pathname);
   };
+  const explore = async (file) => {
+    const id = await page.evaluate(
+      async (path) => {
+        const { owner } = await import("/session.js");
+        return (await (await owner("explore", { path })).json()).exploration_id;
+      },
+      join(repo, file),
+    );
+    await page.mouse.move(0, 0);
+    await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
+    await page.locator(`.code[aria-label="${file}"] .source`).first().waitFor();
+  };
   const open = async (key, expected, back) => {
     const before = page.url();
     await press(key);
@@ -1638,17 +1706,8 @@ export async function bundledReferences(page, { review, repo }, window) {
     await press("s");
     await page.locator(".code:not(.split)").waitFor();
 
-    const id = await page.evaluate(
-      async (path) => {
-        const { owner } = await import("/session.js");
-        return (await (await owner("explore", { path })).json()).exploration_id;
-      },
-      join(repo, "sales.py"),
-    );
     await resize(610, 900);
-    await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
-    await page.locator('.code[aria-label="sales.py"] .source').first().waitFor();
-    await page.mouse.move(0, 0);
+    await explore("sales.py");
     if (!window) await changeDelay(page, 400);
     const start = await page.evaluate(() => performance.now());
     await point(page, "total =", "sum");
@@ -1659,6 +1718,78 @@ export async function bundledReferences(page, { review, repo }, window) {
     await card.locator(".provenance").filter({ hasText: "CPython 3.14.10" }).waitFor();
     await open("g", /builtin_sum_impl\(/, "Escape");
     if (!window) await changeDelay(page, 0);
+
+    const rustCard = async (name, narrow) => {
+      const form =
+        name === "chars"
+          ? "str::chars(&self) -> Chars<'_>"
+          : "Iterator::count(self) -> usize where Self: Sized";
+      assert.equal(await card.locator("code").textContent(), form);
+      assert.equal(await card.locator(".provenance").textContent(), "Rust 1.95");
+      assert.match(await card.locator(".documentation").textContent(), /Unicode scalar values/);
+      assert.equal(await compact(), narrow);
+      assert.ok(
+        await card
+          .locator("code, .documentation")
+          .evaluateAll((parts) =>
+            parts.every(
+              (part) =>
+                part.scrollHeight <= part.clientHeight + 1 &&
+                part.scrollWidth <= part.clientWidth + 1,
+            ),
+          ),
+      );
+    };
+    await resize(1440, 900);
+    await page.goto(review.items[6].url);
+    await point(page, ".chars()", "chars");
+    await rustCard("chars", false);
+    requests.length = 0;
+    page.on("request", listen);
+    await point(page, "label.chars()", "count", "base");
+    await rustCard("count", false);
+    await point(page, ".count()", "count");
+    await rustCard("count", false);
+    await moveToName(page, "data.chars()", "chars", "head");
+    await card.waitFor({ state: "hidden" });
+    assert.deepEqual(requests, []);
+    page.off("request", listen);
+    await point(page, ".chars()", "chars");
+    await press("g");
+    await page.locator(".followMessage").filter({ hasText: "Rust standard library" }).waitFor();
+    assert.equal(await dialog.count(), 0);
+    await press("Escape");
+
+    // Both files are unchanged. On the head, the package library changes
+    // and the caller of include! imports a competing str.
+    for (const item of [review.items[7], review.items[8]]) {
+      await page.goto(item.url);
+      await page.locator(`.code[aria-label="${item.path}"] .source`).first().waitFor();
+      if (!(await page.locator(".code.split").count())) await press("s");
+      await page.locator(".code.split").waitFor();
+      await point(page, "fn width", "usize");
+      await card.waitFor();
+      for (const method of ["chars", "count"]) {
+        await point(page, "description.chars()", method, "base");
+        await card.locator(".provenance").filter({ hasText: "Rust 1.95" }).waitFor();
+        assert.ok((await card.locator("code").textContent()).includes(`::${method}(`));
+        await moveToName(page, "description.chars()", method, "head");
+        await card.waitFor({ state: "hidden" });
+      }
+    }
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+
+    await resize(610, 900);
+    await explore("labels.rs");
+    if (!window) await changeDelay(page, 400);
+    await point(page, ".count()", "count");
+    if (!window) assert.equal(await card.count(), 0);
+    await card.waitFor();
+    await rustCard("count", true);
+    if (!window) await changeDelay(page, 0);
+    await point(page, ".chars()", "chars");
+    await rustCard("chars", true);
     await formattedExamples(page, review, resize, point);
   } finally {
     page.off("request", listen);
