@@ -273,6 +273,12 @@ header {
   flex: none;
   background: var(--edge);
 }
+.top .hold {
+  min-width: 7rem;
+}
+.top .hold > :last-child {
+  flex: none;
+}
 .answers {
   max-width: 57%;
   overflow: auto;
@@ -998,6 +1004,11 @@ textarea {
 .messages > div > span {
   flex: 1;
 }
+@media (max-width: 48rem) {
+  .top:has(> .link, > .hold) .summaryToggle span {
+    display: none;
+  }
+}
 @media (max-width: 34rem) {
   .summaryToggle span {
     display: none;
@@ -1031,7 +1042,7 @@ textarea {
     display: block;
   }
   .top h1 {
-    flex: 1;
+    flex: 1 1 7rem;
   }
   .top .spacer {
     display: none;

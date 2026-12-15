@@ -1090,8 +1090,9 @@ export function App() {
               <Show when={returnTo()}>
                 {(here) => (
                   <button
-                    class="link"
+                    class="link cut"
                     type="button"
+                    title="Back to repository"
                     onClick={() => open(here())}
                   >
                     Back to repository
@@ -1102,9 +1103,11 @@ export function App() {
                 <button
                   type="button"
                   class="link"
+                  title={`r${num()} · Open newer revision ${latest()}`}
                   onClick={() => switchTo(latest())}
                 >
-                  r{num()} · Open newer revision {latest()}
+                  <span class="cut">r{num()} · Open newer revision</span>{" "}
+                  {latest()}
                 </button>
               </Show>
               <div class="spacer" />
@@ -1122,14 +1125,13 @@ export function App() {
                       <Icon name="summary" />
                       <span>Summary</span>
                     </button>
-                    <Show when={canAnswer() || entry()?.held}>
-                      <span class="answerDivider" aria-hidden="true" />
-                    </Show>
                     <Show when={entry()?.held}>
                       <Hold
                         entry={reviewData().entry}
                         undo={() => undo(reviewData().entry.review.id)}
-                      />
+                      >
+                        <span class="answerDivider" aria-hidden="true" />
+                      </Hold>
                     </Show>
                     <Show
                       when={canAnswer() && !entry()?.held}
@@ -1142,6 +1144,7 @@ export function App() {
                         </Show>
                       }
                     >
+                      <span class="answerDivider" aria-hidden="true" />
                       <div class="answers">
                         <AnswerButtons view={reviewData()} choose={answer} />
                       </div>

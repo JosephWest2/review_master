@@ -515,5 +515,67 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await source("old column").waitFor();
   await confirmSelection(page, "Compare with", "refs/heads/switch-new");
   agent("withdraw", { review_id: changing.review_id });
+
+  // The repository link, an incoming revision and a held answer all
+  // share the same small header. Visible text must stay in its button.
+  const viewport = page.viewportSize();
+  const label = "Approve after addressing minor concerns";
+  const pending = agent("submit", {
+    repo,
+    head: "HEAD",
+    title: "Check the compact header",
+    mode: "blocking",
+    options: [
+      { id: "ok", label },
+      { id: "other", label: "Check again" },
+    ],
+    items: [{ path }],
+  });
+  run(".");
+  await pair();
+  await page.locator(".waiting button").filter({ hasText: "Check the compact header" }).click();
+  const back = button("Back to repository");
+  await back.waitFor();
+  agent("revise", { review_id: pending.review_id, head: "HEAD", notes: "Second pass" });
+  const newer = page.locator(".top .link").filter({ hasText: "newer revision 2" });
+  await newer.waitFor();
+  await page.setViewportSize({ width: 620, height: 740 });
+  const number = await newer.evaluate((link) => {
+    const range = document.createRange();
+    range.selectNodeContents(link.lastChild);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.right - 2, y: rect.top + rect.height / 2 };
+  });
+  assert.ok(
+    await back.evaluate(
+      (el) => getComputedStyle(el).overflowX !== "visible" || el.scrollWidth <= el.clientWidth,
+    ),
+  );
+  await page.mouse.click(number.x, number.y);
+  await newer.waitFor({ state: "hidden" });
+  await button("Respond").click();
+  await page.locator("dialog .option").filter({ hasText: label }).click();
+  await page.locator("dialog button[type=submit]").click();
+  const header = page.locator(".top");
+  await header.locator(".hold button").waitFor();
+  await header.locator(".answerDivider").waitFor();
+  for (const width of [620, 640]) {
+    await page.setViewportSize({ width, height: 740 });
+    assert.ok(
+      await header.evaluate((bar) => {
+        const undo = bar.querySelector(".hold button");
+        return (
+          bar.scrollWidth === bar.clientWidth &&
+          bar.querySelector("h1").clientWidth > 0 &&
+          undo.scrollWidth <= undo.clientWidth
+        );
+      }),
+    );
+  }
+  agent("withdraw", { review_id: pending.review_id });
+  await page.goto(pending.url);
+  await header.getByText("Unsent", { exact: true }).waitFor();
+  assert.equal(await header.locator(".answerDivider").count(), 0);
+  await page.setViewportSize(viewport);
   assert.deepEqual(errors, []);
 }
