@@ -197,8 +197,9 @@ async function installed(t, phase) {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
-  async function titleBar(selector) {
-    await page.waitForFunction((selector) => {
+  async function titleBar(selector, compact = false) {
+    const ready = ({ selector, compact }) => {
+      if (compact && Math.abs(innerWidth - 320) > 1) return false;
       const el = document.querySelector(selector);
       if (!el) return false;
       const overlay = navigator.windowControlsOverlay;
@@ -237,7 +238,16 @@ async function installed(t, phase) {
           (node) => getComputedStyle(node).getPropertyValue("app-region") === "no-drag",
         )
       );
-    }, selector);
+    };
+    // Size, zoom and the native overlay can arrive in different frames.
+    // Share the two existing waits so all geometry must agree at once.
+    await page.waitForFunction(
+      ready,
+      { selector, compact },
+      {
+        timeout: compact ? 2 * actionTimeout : actionTimeout,
+      },
+    );
   }
   const history = () =>
     app.evaluate(({ BrowserWindow }) => {
@@ -253,8 +263,37 @@ async function installed(t, phase) {
     w.setSize(640, 520);
     w.webContents.setZoomFactor(2);
   });
-  await page.waitForFunction(() => innerWidth < 330);
-  await titleBar(".launcher header");
+  const nativeGeometry = () =>
+    launcher.evaluate((w) => ({ size: w.getSize(), zoom: w.webContents.getZoomFactor() }));
+  try {
+    await titleBar(".launcher header", true);
+    const { size, zoom } = await nativeGeometry();
+    assert.deepEqual(size, [640, 520]);
+    assert.ok(Math.abs(zoom - 2) < 0.01);
+  } catch (error) {
+    // The main process may report the requested size and zoom before
+    // Chromium applies them. Capture each independently, even on a stall.
+    const state = { native: null, page: null };
+    await Promise.race([
+      Promise.allSettled([
+        nativeGeometry().then((value) => {
+          state.native = value;
+        }),
+        page
+          .evaluate(() => ({
+            size: [innerWidth, innerHeight],
+            scale: devicePixelRatio,
+            overlay: navigator.windowControlsOverlay?.getTitlebarAreaRect().toJSON(),
+          }))
+          .then((value) => {
+            state.page = value;
+          }),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 500).unref()),
+    ]);
+    t.diagnostic(`Compact launcher ${JSON.stringify(state)}`);
+    throw error;
+  }
   await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
   await app.close();
   app = null;
