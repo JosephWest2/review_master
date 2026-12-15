@@ -1031,6 +1031,30 @@ export async function visibleDestinations(page, review, window) {
   }
   const painted = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // System fonts change the height of the toolbar. Font hinting can add
+  // wraps even with the same code font. Give these tests enough room for
+  // all the requested glyphs and, with a short toolbar, a full result.
+  // Only enlarge a pane that cannot fit those, allowing for rounding.
+  async function fitWrapped(word, resultSpace = 0) {
+    await page.evaluate(() => document.fonts.ready);
+    await painted();
+    const { top, bottom } = await nameBox(file, word, word, "head");
+    const pane = await file.evaluate((node) => node.clientHeight);
+    const missing = bottom - top + resultSpace - pane;
+    if (missing <= 0) return;
+    const zoom = window ? await window.evaluate((w) => w.webContents.getZoomFactor()) : 1;
+    const extra = Math.ceil(missing * zoom) + 2;
+    if (window)
+      await window.evaluate((w, extra) => {
+        const [width, height] = w.getContentSize();
+        w.setContentSize(width, height + extra);
+      }, extra);
+    else {
+      const { width, height } = page.viewportSize();
+      await resize(width, height + extra);
+    }
+    await painted();
+  }
   async function visibleMatch(line, word = "countCalls", side = "head") {
     const active = file.locator(`.row.active[data-row="${line - 1}"]`);
     await active.waitFor();
@@ -1226,6 +1250,7 @@ export async function visibleDestinations(page, review, window) {
         else await resize(300, height / zoom);
       }
       try {
+        await fitWrapped("countCalls");
         await press("Control+Shift+f");
         await all.fill("countCalls");
         const first = results.locator("button").first();
@@ -1293,6 +1318,7 @@ export async function visibleDestinations(page, review, window) {
     else await resize(300, 275);
     try {
       const word = "runQuery$withSignature";
+      await fitWrapped(word);
       await press("Control+Shift+f");
       await all.fill(word);
       await results.locator("button").first().waitFor();
@@ -1307,6 +1333,7 @@ export async function visibleDestinations(page, review, window) {
     // below the last wrap still fits a full selected result.
     for (const height of [350, 345, 330]) {
       await openFile(640, height, true, "tall.ts");
+      await fitWrapped("hello ".repeat(40).trimEnd(), 30);
       await press("Control+Shift+f");
       await page.getByLabel("Regular expression", { exact: true }).click();
       await all.fill("^const item2 = .*");
@@ -1328,6 +1355,10 @@ export async function visibleDestinations(page, review, window) {
     // The retained results of an all-files search also share the pane with
     // in-file Find. They have no selected row until a result is followed.
     const sharedMatch = async (scope) => {
+      await fitWrapped(
+        scope === "file" ? "hello ".repeat(40).trimEnd() : `${"hello ".repeat(36)}"`,
+        30,
+      );
       await press("Control+Shift+f");
       await page.getByLabel("Regular expression", { exact: true }).click();
       await all.fill(scope === "file" ? "^const item2 = .*" : '(hello ){36}";$');
@@ -1360,15 +1391,19 @@ export async function visibleDestinations(page, review, window) {
       await openFile(640, scope === "file" ? 345 : 320, true, "tall.ts");
       await sharedMatch(scope);
       if (!window) continue;
-      // At these half-pixel viewport heights, rounding the scroll to a
-      // whole CSS pixel puts the first or last wrap behind the list.
-      await openFile(1280, scope === "file" ? 647 : 607, true, "tall.ts");
-      await window.evaluate((w) => w.webContents.setZoomFactor(2));
-      try {
-        await painted();
-        await sharedMatch(scope);
-      } finally {
-        await window.evaluate((w) => w.webContents.setZoomFactor(1));
+      // At 200% the scroll can require half a CSS pixel. At 125% the
+      // available gap and needed movement can differ by roundoff.
+      const sizes = [[1280, scope === "file" ? 647 : 607, 2]];
+      if (scope === "file") sizes.push([800, 404, 1.25], [800, 400, 1.25]);
+      for (const [width, height, zoom] of sizes) {
+        await openFile(width, height, true, "tall.ts");
+        await window.evaluate((w, factor) => w.webContents.setZoomFactor(factor), zoom);
+        try {
+          await painted();
+          await sharedMatch(scope);
+        } finally {
+          await window.evaluate((w) => w.webContents.setZoomFactor(1));
+        }
       }
     }
 

@@ -1194,16 +1194,22 @@ export function renderCode(
     rect,
     makeRoom(above, below, height) {
       if (!wrap || !pinned) return;
-      // At 200% zoom the only fit may require half a CSS pixel.
+      // Work in whole device pixels. At fractional zoom, subtracting
+      // two DOM coordinates can report 1.5999985px for a 1.6px gap.
       const pixels = devicePixelRatio;
-      const down = Math.ceil((height - below) * pixels) / pixels;
-      const up = Math.ceil((height - above) * pixels) / pixels;
+      const roundoff = 0.001;
+      const needed = (gap: number) =>
+        Math.ceil((height - gap - roundoff) * pixels) / pixels;
+      const down = needed(below);
+      const up = needed(above);
       if (
-        down <= above &&
-        host.scrollTop + down <= host.scrollHeight - host.clientHeight
+        down <= above + roundoff &&
+        host.scrollTop + down <=
+          host.scrollHeight - host.clientHeight + roundoff
       )
         host.scrollTop += down;
-      else if (up <= below && host.scrollTop >= up) host.scrollTop -= up;
+      else if (up <= below + roundoff && host.scrollTop + roundoff >= up)
+        host.scrollTop -= up;
       else return;
       draw();
     },
