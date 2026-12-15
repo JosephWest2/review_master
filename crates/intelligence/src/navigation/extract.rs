@@ -1522,16 +1522,19 @@ impl<'t> Invocation<'t> {
                 continue;
             }
             let mut declare = true;
-            let (mutator, returns_target) = if let Some(writer) = saved.get(callee, source) {
-                declare = false;
-                writer
-            } else if let Some(receiver) = self.this_arg
+            let (mutator, returns_target) = if let Some(receiver) = self.this_arg
                 && saved.computed(callee, source)
                 && self.args.may_define_accessor()
+                // A saved computed helper may be either an accessor
+                // or valueOf. Replay both when the arguments fit.
+                && (saved.get(callee, source).is_none() || choices.pick(2) == 0)
             {
                 declare = false;
                 self.args.values.insert(0, receiver);
                 (Keyed, false)
+            } else if let Some(writer) = saved.get(callee, source) {
+                declare = false;
+                writer
             } else if matches!(
                 saved.helper_owner(callee, source, choices, budget),
                 Some(("Object", _))
@@ -1831,7 +1834,6 @@ fn javascript_call_writes<'t>(
     marked: &mut HashSet<usize>,
     methods: &mut methods::Collector<'_>,
 ) -> Result<bool, Limit> {
-    let saved = &methods.saved;
     let mut choices = JavascriptChoices::default();
     let mut returned = None;
     let mut forwarded = HashMap::new();
@@ -1840,8 +1842,10 @@ fn javascript_call_writes<'t>(
     let mut budget = JAVASCRIPT_CALL_BUDGET;
     loop {
         budget = budget.checked_sub(1).ok_or(Limit::Captures)?;
-        if let Some(invocation) = Invocation::new(site.node, site.source, &mut choices, saved)
-            && let Some(call) = invocation.peel(site.source, &mut choices, &mut budget, saved)
+        if let Some(invocation) =
+            Invocation::new(site.node, site.source, &mut choices, &methods.saved)
+            && let Some(call) =
+                invocation.peel(site.source, &mut choices, &mut budget, &methods.saved)
         {
             let outer = returned.get_or_insert_with(|| site.javascript_writes(writes));
             // An unknown Object or Reflect call can return a shared
@@ -1856,21 +1860,22 @@ fn javascript_call_writes<'t>(
             {
                 methods.uncertain = true;
             }
-            // A dynamic method may return its receiver. Forward visible
-            // writes, but a saved result alone need not alias the receiver
-            // (e.g. the result of a computed legacy accessor call).
-            let forward = if matches!(
+            // A saved computed result might instead be an accessor's
+            // return value. For a local, wait for writes to that binding.
+            let defer = matches!(
                 call.mutator,
                 JavascriptMutator::ReceiverIdentity { computed: true }
-            ) {
-                outer.iter().any(|w| !matches!(w, JavascriptWrite::Alias))
-            } else {
-                !outer.is_empty()
-            };
+            ) && matches!(outer.as_slice(), [JavascriptWrite::Alias])
+                && call
+                    .args
+                    .values
+                    .first()
+                    .is_some_and(|&receiver| methods.defer_receiver(site, receiver));
+            let forward = !outer.is_empty() && !defer;
             if let Err(limit) = javascript_record_call(
                 call,
                 site.source,
-                saved,
+                &methods.saved,
                 forward.then_some(&mut forwarded),
                 writes,
                 marked,

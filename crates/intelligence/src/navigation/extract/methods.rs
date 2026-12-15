@@ -50,14 +50,17 @@ pub(super) struct Collector<'s> {
     computed_target: bool,
     pub(super) explicit_receiver: bool,
     computed_copies: HashSet<u32>,
+    saved_receivers: HashMap<u32, HashSet<(u32, bool)>>,
     unsupported: HashSet<&'s str>,
     pub(super) uncertain: bool,
 }
 
+const MAX_WRITES: usize = 100_000;
+
 enum Write<'s> {
     Direct(Option<&'s str>),
     Copy,
-    Prototype,
+    Prototype(Option<&'s str>),
 }
 
 struct Binding {
@@ -376,7 +379,7 @@ impl<'s> Collector<'s> {
             } => keys.len(),
             _ => 1,
         };
-        if self.uncertain || self.writes.len() + count > 100_000 {
+        if self.uncertain || self.writes.len() + count > MAX_WRITES {
             self.uncertain = true;
             return;
         }
@@ -384,8 +387,16 @@ impl<'s> Collector<'s> {
             JavascriptWrite::Binding => self.writes.push((pos, Write::Direct(None))),
             JavascriptWrite::Alias => self.writes.push((pos, Write::Copy)),
             JavascriptWrite::Members {
-                prototype: true, ..
-            } => self.writes.push((pos, Write::Prototype)),
+                prototype: true,
+                keys,
+                ..
+            } => {
+                let key = match keys.as_ref() {
+                    [Some(key)] => Some(&source[key.byte_range()]),
+                    _ => None,
+                };
+                self.writes.push((pos, Write::Prototype(key)));
+            }
             JavascriptWrite::Members { keys, .. } => {
                 self.writes.extend(
                     keys.iter()
@@ -393,6 +404,31 @@ impl<'s> Collector<'s> {
                 );
             }
         }
+    }
+
+    // Only defer a simple local copy. Other stores and complex targets
+    // follow the ordinary conservative alias path.
+    pub(super) fn defer_receiver(&mut self, site: &Site<'_, '_, '_>, receiver: Node<'_>) -> bool {
+        let Some(local) = destination(site) else {
+            return false;
+        };
+        let mut receiver = javascript_value(receiver);
+        let prototype = javascript_member_name(receiver, site.source) == Some("prototype");
+        if prototype {
+            let Some(owner) = receiver.child_by_field_name("object") else {
+                return false;
+            };
+            receiver = javascript_value(owner);
+        }
+        if receiver.kind() != "identifier" {
+            return false;
+        }
+        // Store source positions until lexical bindings are available.
+        self.saved_receivers
+            .entry(local)
+            .or_default()
+            .insert((byte(receiver), prototype));
+        true
     }
 
     pub(super) fn alias_this(&mut self, receiver: JsThis) {
@@ -705,7 +741,13 @@ impl<'s> Collector<'s> {
             return Ok(());
         }
         let mut writes = HashSet::new();
-        for (pos, write) in self.writes {
+        // Follow writes back through saved results, including a result
+        // used as the receiver of another call. Bound the total work even
+        // for cyclic bindings and conditionals with many possible targets.
+        let mut pending = self.writes;
+        let mut remaining = MAX_WRITES - pending.len();
+        let mut prototype_writes = HashSet::new();
+        while let Some((pos, write)) = pending.pop() {
             let receiver = &symbols.names[pos];
             self.modules.write(&receiver.name);
             let Some(def) = symbols.js_binding(receiver, true) else {
@@ -714,10 +756,11 @@ impl<'s> Collector<'s> {
             let id = symbols.names[def.pos as usize].byte;
             self.computed_target |= self.computed_copies.contains(&id);
             let key = match write {
-                // The class write pass already records named prototype keys.
-                Write::Prototype => continue,
-                Write::Direct(Some("__proto__")) => None,
-                Write::Direct(key) => key,
+                // The class write pass handles direct prototype writes,
+                // but a saved result can also be the class itself.
+                Write::Prototype(None) if !self.saved_receivers.contains_key(&id) => continue,
+                Write::Prototype(Some("__proto__")) | Write::Direct(Some("__proto__")) => None,
+                Write::Prototype(key) | Write::Direct(key) => key,
                 Write::Copy => {
                     if let Some(binding) = self.bindings.get(&id) {
                         self.exposed.insert(binding.owner.byte);
@@ -725,7 +768,27 @@ impl<'s> Collector<'s> {
                     None
                 }
             };
-            writes.insert((id, key));
+            let through_prototype = matches!(write, Write::Prototype(_));
+            let fresh = match key {
+                Some(key) if through_prototype => prototype_writes.insert((id, key)),
+                _ => writes.insert((id, key)),
+            };
+            if fresh && let Some(receivers) = self.saved_receivers.get(&id) {
+                for &(at, prototype) in receivers {
+                    if remaining == 0 {
+                        return Ok(());
+                    }
+                    remaining -= 1;
+                    if let Ok(pos) = symbols.names.binary_search_by_key(&at, |n| n.byte) {
+                        let forwarded = match key {
+                            None => Write::Copy,
+                            Some(_) if prototype || through_prototype => Write::Prototype(key),
+                            _ => Write::Direct(key),
+                        };
+                        pending.push((pos, forwarded));
+                    }
+                }
+            }
         }
         // A loop variable or another copy can be the computed target.
         // Check each exposed receiver's owner once at its binding site.
@@ -754,6 +817,7 @@ impl<'s> Collector<'s> {
             };
             !writes.contains(&(id, None))
                 && !writes.contains(&(id, Some("prototype")))
+                && !prototype_writes.contains(&(id, name.as_ref()))
                 && !self.invalid_classes.contains(&id)
                 && (!self.interfaces.contains(&id) || self.modules.is_module)
                 && !symbols.js_dynamic_methods.contains(&instance)

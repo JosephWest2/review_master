@@ -179,6 +179,12 @@ impl<'s> SavedWriters<'s> {
             let node = self.returned_value(value, source, &mut choices, &mut budget);
             if let Some(writer) = self.writer(node, source, &mut choices, &mut budget) {
                 self.record(decl, local, Some(writer));
+                if matches!(
+                    writer.0,
+                    JavascriptMutator::ReceiverIdentity { computed: true }
+                ) {
+                    self.computed_sources.insert((value.id(), node.id()));
+                }
                 self.sources.insert((value.id(), node.id()));
             } else if self.possible_accessor(node, source) {
                 self.record(decl, local, None);
@@ -208,7 +214,12 @@ impl<'s> SavedWriters<'s> {
     }
 
     pub(super) fn computed(&self, node: Node<'_>, source: &str) -> bool {
-        self.find(node, source).is_some_and(|l| l.writer.is_none())
+        self.find(node, source).is_some_and(|l| {
+            matches!(
+                l.writer,
+                None | Some((JavascriptMutator::ReceiverIdentity { computed: true }, _))
+            )
+        })
     }
 
     pub(super) fn possible_accessor(&self, node: Node<'_>, source: &str) -> bool {
@@ -251,9 +262,12 @@ impl<'s> SavedWriters<'s> {
         choices: &mut JavascriptChoices,
         budget: &mut usize,
     ) -> bool {
-        // An empty object literal and these standard prototypes expose
+        // Array literals, empty objects and these standard prototypes expose
         // Object.prototype.valueOf. A user-defined method can return anything.
-        if node.kind() == "object" && node.named_child_count() == 0 {
+        if node.kind() == "array"
+            || node.kind() == "object"
+                && node.named_children(&mut node.walk()).all(|n| n.is_extra())
+        {
             return true;
         }
         let Some(parent) = node.child_by_field_name("object") else {
@@ -286,12 +300,16 @@ impl<'s> SavedWriters<'s> {
         self.get(node, source).or_else(|| {
             let object = self.owner(node.child_by_field_name("object")?, source, choices, budget);
             let method = javascript_member_name(node, source);
-            if choices
-                .method(node, source)
-                .is_some_and(|n| &source[n.byte_range()] == "valueOf")
+            let key = choices.method(node, source);
+            // Keep unknown prototype reads on the escape path: a saved
+            // Function.prototype[key] can also be call, apply or bind.
+            let computed = key.is_none()
+                && matches!(object.kind(), "object" | "array")
+                && self.direct_accessor(node, source);
+            if (computed || key.is_some_and(|n| &source[n.byte_range()] == "valueOf"))
                 && self.inherits_value_of(object, source, choices, budget)
             {
-                return javascript_writer("Object.prototype", "valueOf");
+                return Some((JavascriptMutator::ReceiverIdentity { computed }, true));
             }
             javascript_writer(builtin(object, source)?, method?)
         })

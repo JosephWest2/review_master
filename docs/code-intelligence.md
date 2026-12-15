@@ -1056,7 +1056,12 @@ For `Object.prototype.valueOf`, the explicit receiver is the returned object.
 For example, `Object.prototype.valueOf.call(api, other).read = fn` changes
 `api.read`. This also covers `apply`, invoked bound functions, computed keys
 and local copies of the helper. Navigation recognizes the same built-in on
-Object, Reflect, empty object literals and the Array and Function prototypes.
+Object, Reflect, array literals, empty object literals (including comments)
+and the Array and Function prototypes. If a computed call saves its result
+in a local, a write through that local counts against the explicit receiver.
+For example, after `const copy = Object.prototype[key].call(api)`, assigning
+`copy.read` rules out a jump on `api.read`. Saving that result alone need
+not affect other methods, since the key might select an accessor instead.
 It does not assume that an arbitrary `item.valueOf()` returns `item`.
 
 Saving a helper keeps that behavior. For example, after

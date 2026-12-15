@@ -2814,6 +2814,7 @@ fn computed_invocation_uses_the_explicit_function_receiver() {
         };
         for call in [
             "Function.prototype[b].call(Object, null, d)().start = () => 1",
+            "const f = Function.prototype[b]; f.call(Object, null, d)().start = () => 1",
             "Function.prototype[b].call(Object, null, d)[k]().start = () => 1",
             "Function.prototype[k].call(Object, null, d).start = () => 1",
             "Function.prototype[a].call(Object, null, [d]).start = () => 1",
@@ -2981,6 +2982,16 @@ fn object_value_of_returns_the_explicit_receiver() {
             "Object.prototype.valueOf.bind(other).call(d).start = () => 1",
             "Object.prototype.valueOf.bind(d).start = () => 1",
             "custom.valueOf.call(d).start = () => 1",
+            "const alias = Object.prototype[v].call(d)",
+            "const alias = Object.prototype[v].call(Device.prototype); alias.other = () => 1",
+            "const alias = Object.prototype[v].call(Device); alias.prototype.other = () => 1",
+            "const alias = Object.prototype[v].call(d); { const alias = {}; alias.start = () => 1 }",
+            "const f = [][v]; const alias = f.call(d); alias.other = () => 1",
+            "const alias = Object.prototype[v].call(d); alias.other = () => 1",
+            "const f = ({})[v]; f.call(d).other = () => 1",
+            "const f = custom[v]; f.call(d).start = () => 1",
+            "({/*comment*/ valueOf(){return {}}}).valueOf.call(d).start = () => 1",
+            "[].valueOf.call(other, d).start = () => 1",
             "({valueOf(){return {}}}).valueOf.call(d).start = () => 1",
             "Object.prototype[0].call(d).start = () => 1",
             "Object.prototype[v].call(d).other = () => 1",
@@ -3007,4 +3018,61 @@ fn object_value_of_returns_the_explicit_receiver() {
             }
         }
     }
+}
+
+fn computed_replacement(write: &str) {
+    for path in PATHS {
+        replacement(
+            path,
+            &format!(
+                "class Device {{\n  /** Original device. */\n  start() {{}}\n}}\nconst d = new Device();\nconst v = 'valueOf'; {write};\nd.start();"
+            ),
+            &[3, 6],
+        );
+    }
+}
+
+#[test]
+fn computed_result_keeps_writes_through_a_saved_receiver() {
+    for write in [
+        "const alias = Object.prototype[v].call(d); alias.start = () => 1",
+        "const alias = Object.prototype[v].call(Device.prototype); alias.start = () => 1",
+        "const alias = Object.prototype[v].call(Device); alias.prototype.start = () => 1",
+        "const alias = Object.prototype[v].apply(d, []); Object.assign(alias, {start(){}})",
+        "const alias = Reflect.apply(Object.prototype[v], d, []); alias.start = () => 1",
+        "const alias = Object.prototype[v].bind(d)(); alias.start = () => 1",
+        "const a = Object.prototype[v].call(d); const b = [][v].call(a); b.start = () => 1",
+        "const a = Object.prototype[v].call(d); const b = a; b.start = () => 1",
+        "let alias; alias = Object.prototype[v].call(d); alias.start = () => 1",
+        "const alias = Object.prototype[v].call(d, 'other', getter); alias.start = () => 1",
+    ] {
+        computed_replacement(write);
+    }
+}
+
+#[test]
+fn computed_result_ignores_comments_in_empty_literals() {
+    computed_replacement("({/*empty*/}).valueOf.call(d).start = () => 1");
+    computed_replacement("({/*a*/ /*b*/})[v].apply(d, []).start = () => 1");
+}
+
+#[test]
+fn computed_result_of_a_saved_helper_can_be_the_receiver() {
+    for write in [
+        "const f = ({})[v]; f.call(d).start = () => 1",
+        "const f = ({})[v]; Reflect.apply(f, d, []).start = () => 1",
+        "const f = ({})[v]; const alias = f.call(d); alias.start = () => 1",
+        "const f = [1][v]; f.bind(d)().start = () => 1",
+        "const f = ({})[v]; f.call(d, 'other', getter).start = () => 1",
+        "const f = ({})[v]; const g = f; g.apply(d, []).start = () => 1",
+    ] {
+        computed_replacement(write);
+    }
+}
+
+#[test]
+fn computed_result_includes_array_literals() {
+    computed_replacement("[].valueOf.call(d).start = () => 1");
+    computed_replacement("[1, 2][v].apply(Device.prototype, []).start = () => 1");
+    computed_replacement("const {valueOf: f} = []; f.call(d).start = () => 1");
 }
