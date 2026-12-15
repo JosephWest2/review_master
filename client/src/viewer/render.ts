@@ -597,6 +597,7 @@ export function renderCode(
     () => {
       dismissed = true;
       hint.hide();
+      uncover();
     },
     { capture: true, signal },
   );
@@ -622,37 +623,43 @@ export function renderCode(
     },
     { signal },
   );
-  // The sidebar can pass over a stationary mouse during zoom. Hit-test
-  // when the code resizes and again if an overlay clears a frame later.
-  // Explicit keyboard navigation stays pinned until an actual move.
-  let covered: typeof pointer;
-  function forget() {
-    covered = undefined;
-  }
+  // Zoom can uncover code without a pointerenter, even after the last
+  // resize. Keep the mouse position while it is over the sidebar and
+  // check again before a command uses the active line. Keyboard jumps
+  // stay pinned until the mouse actually moves over the code.
+  let mouse: typeof pointer;
+  document.addEventListener(
+    "pointermove",
+    (e) => {
+      if (e.pointerType === "mouse") mouse = pointerAt(e);
+    },
+    { capture: true, signal },
+  );
+  document.addEventListener(
+    "pointerleave",
+    () => {
+      mouse = undefined;
+    },
+    { signal },
+  );
   function uncover() {
     if (
-      covered &&
+      !signal.aborted &&
+      !pointer &&
       !pinned &&
-      host.contains(document.elementFromPoint(covered.x, covered.y))
+      !drag &&
+      mouse &&
+      host.contains(document.elementFromPoint(mouse.x, mouse.y))
     ) {
-      pointer = covered;
-      forget();
+      pointer = mouse;
       point(pointer.x, pointer.y);
     }
   }
   host.addEventListener("pointerenter", uncover, { signal });
   host.addEventListener(
     "pointerleave",
-    (e) => {
+    () => {
       if (!drag && !document.querySelector("dialog[open]")) {
-        if (pointer && e.relatedTarget && e.pointerType === "mouse") {
-          covered = pointer;
-          document.addEventListener("pointermove", forget, {
-            capture: true,
-            once: true,
-            signal,
-          });
-        }
         pointer = undefined;
         dismiss();
         options.moved();
@@ -718,7 +725,7 @@ export function renderCode(
   host.addEventListener(
     "pointermove",
     (e) => {
-      pointer = pointerAt(e);
+      pointer = e.pointerType === "mouse" && mouse ? mouse : pointerAt(e);
       if (
         pinned &&
         origin &&
@@ -949,6 +956,9 @@ export function renderCode(
   let height = host.clientHeight;
   const observer = new ResizeObserver(() => {
     uncover();
+    // An overlay can disappear after this layout pass without changing
+    // the size of the viewer or generating a pointer event.
+    if (mouse && !pinned) requestAnimationFrame(uncover);
     if (height !== host.clientHeight) {
       height = host.clientHeight;
       hint.clear();

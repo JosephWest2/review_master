@@ -500,8 +500,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     "wrong comment target after zoom",
   );
   await page.keyboard.press("Escape");
-  // At 125% the sidebar covers the mouse. Returning to 150% sends
-  // pointerenter without pointermove. The comment must follow the cell.
+  // At 125% the sidebar covers the mouse. Returning to 150% may
+  // send neither pointerenter nor pointermove. The comment must follow the cell.
   await zoom("=", 1.25);
   await zoom("=", 1.5);
   await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
@@ -522,11 +522,30 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     assert.deepEqual(await underMouse(), target);
   };
   await acrossSidebar();
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".row.active"));
   await page.keyboard.press("c");
   await draft.locator("textarea").waitFor();
   assert.match(
     await draft.locator(".blurbTitle b").textContent(),
     new RegExp(`base line ${target[1]}\\b`),
+  );
+  await page.keyboard.press("Escape");
+  // A mouse that moved from the head onto the sidebar did not leave
+  // the viewer at the position where zoom will uncover the base.
+  await zoom("-", 1.25);
+  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.mouse.move(720, 216);
+  await pane.locator('.active[data-active="head"]').waitFor();
+  await page.mouse.move(240, 336);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+  assert.deepEqual(await underMouse(), target);
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp("base line " + target[1] + "\\b"),
+    "stale head target when zoom reveals the base under a stationary mouse",
   );
   await page.keyboard.press("Escape");
   await pane.focus();
