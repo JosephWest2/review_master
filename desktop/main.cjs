@@ -150,6 +150,13 @@ async function run() {
   const window = new BrowserWindow({
     width: 1280,
     height: 840,
+    titleBarStyle: "hidden",
+    titleBarOverlay:
+      process.platform === "darwin"
+        ? { height: 48 }
+        : { height: 48, color: "#00000000", symbolColor: "#c3cbda" },
+    ...(process.platform === "darwin" && { trafficLightPosition: { x: 14, y: 17 } }),
+    backgroundColor: "#14171e",
     show: false,
     icon: join(__dirname, "review-master.png"),
     webPreferences: {
