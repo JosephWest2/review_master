@@ -33,6 +33,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteReview } from "./notes.mjs";
+import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
@@ -883,6 +884,7 @@ async function installed(t, phase) {
   phase("desktop actions");
   phase("desktop opening context");
   const submission = fixture(root, env, rvw);
+  await readingContext(page, code.repo, submission.agent, window);
   cli("open");
   await page.waitForURL(`${origin}/`);
   await page.locator("#root > *").first().waitFor();
@@ -953,6 +955,29 @@ async function installed(t, phase) {
   // With a newer revision and long answers, only the answers should
   // scroll. A vertical wheel must not move their text into the resize edge.
   const top = page.locator(".top");
+  // On a single-row desktop header Undo must never intercept a click
+  // intended for Settings or Summary, even beside a newer revision.
+  await window.evaluate((w) => w.setContentSize(520, 520));
+  await page.waitForFunction(() => innerWidth === 520);
+  await page.keyboard.press("r");
+  await page.locator("dialog .option").first().click();
+  await page.getByRole("button", { name: "Record response", exact: true }).click();
+  const undoButton = top.locator(".hold button");
+  await undoButton.waitFor();
+  assert.ok(
+    await top.evaluate((bar) => {
+      bar.scrollLeft = bar.scrollWidth;
+      return ["Settings", "Summary"].every((name) => {
+        const button = bar.querySelector('[aria-label="' + name + '"]');
+        const rect = button.getBoundingClientRect();
+        return button.contains(
+          document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2),
+        );
+      });
+    }),
+  );
+  await undoButton.click();
+  await undoButton.waitFor({ state: "hidden" });
   await window.evaluate((w) => w.setContentSize(916, 520));
   // On resize the content can reach 916px one frame before the overlay
   // reports its new safe area. Wait for both to leave the 600px layout.
@@ -1080,6 +1105,19 @@ async function installed(t, phase) {
   await search.waitFor({ state: "hidden" });
   await window.evaluate((w) => w.webContents.setZoomFactor(1));
   submission.agent("withdraw", { review_id: queued.review_id });
+  // The inactive review status occupies the same slot as a delivered answer.
+  const resultLabel = top.locator(".response");
+  await resultLabel.waitFor();
+  // Font metrics vary by platform. Exercise a status wider than the
+  // minimum space reserved for a short answer.
+  await resultLabel.evaluate((node) => {
+    node.style.letterSpacing = "0.1em";
+  });
+  assert.ok(
+    await resultLabel.evaluate(
+      (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
+    ),
+  );
   await app.close();
   app = null;
 
@@ -1099,6 +1137,8 @@ async function installed(t, phase) {
   await visibleDestinations(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
+  phase("browser reading-list placement");
+  await readingContext(tab, code.repo, submission.agent);
   phase("browser file notes");
   await fileNotes(tab, notes);
   submission.agent("withdraw", { review_id: notes.review_id });
