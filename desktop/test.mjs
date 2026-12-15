@@ -702,6 +702,28 @@ async function installed(t, phase) {
   await page.keyboard.press("Home");
   await acrossSidebar();
   assert.equal(await pane.locator(".row.active").getAttribute("data-row"), "0");
+  // On first open no mouse movement over source has cleared the opening row.
+  // Coming from the sidebar must still identify the newly uncovered cell.
+  await zoom("-", 1.25);
+  await page.goto(code.review.items[0].url);
+  await page.locator('.code[aria-label="main.ts"] .row').first().waitFor();
+  await page.goto(code.review.items[4].url);
+  await pane.locator(".row").first().waitFor();
+  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.mouse.move(140, 300);
+  await page.mouse.move(240, 336);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest("[data-side]"));
+  const firstCell = await underMouse();
+  assert.ok(firstCell && Number(firstCell[1]) > 1);
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`${firstCell[0]} line ${firstCell[1]}\\b`),
+    "first zoom over code retained the default opening row",
+  );
+  await page.keyboard.press("Escape");
   await zoom("0", 1);
   await window.evaluate((w, size) => w.setContentSize(...size), oldSize);
   phase("desktop actions");

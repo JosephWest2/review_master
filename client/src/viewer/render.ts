@@ -88,9 +88,14 @@ export function renderCode(
   let previousTop: number | undefined;
   let travel = 0,
     lastMove = 0;
-  let pinned: "jump" | "marker" | "change" | false = restored?.marker
-    ? "marker"
-    : "jump";
+  // An opening row supplies a keyboard starting point. Only an explicit
+  // destination has priority when a zoom uncovers the mouse over code.
+  let pinned: "opening" | "jump" | "marker" | "change" | false =
+    restored?.marker
+      ? "marker"
+      : options.position || options.checkedSide
+        ? "jump"
+        : "opening";
   let blank = false;
   let nameTarget = false;
   let afterJump: (() => void) | undefined;
@@ -765,10 +770,11 @@ export function renderCode(
     // Check once per zoom, after the responsive sidebar updates. A covered
     // position keeps the last target, even when a panel later closes.
     if (
-      !pinned &&
+      (!pinned || (pinned === "opening" && !selection && !nameTarget)) &&
       mouse &&
       host.contains(document.elementFromPoint(mouse.x, mouse.y))
     ) {
+      pinned = false;
       pointer = mouse;
       point(pointer.x, pointer.y);
     }
