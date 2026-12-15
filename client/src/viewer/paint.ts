@@ -218,9 +218,9 @@ export function strip(
       if (!e.isPrimary || e.button !== 0 || drag) return;
       moved = false;
       pressed = null;
-      if (vp.hidden) return;
+      // A short file still has clickable marks and can become scrollable mid-drag.
       const box = vp.getBoundingClientRect();
-      const grab = (e.clientY - box.top) / box.height;
+      const grab = box.height ? (e.clientY - box.top) / box.height : 0.5;
       drag = {
         id: e.pointerId,
         x: e.clientX,

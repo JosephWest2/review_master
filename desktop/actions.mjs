@@ -560,6 +560,42 @@ export async function viewerActions(
   await page.locator(".filter b").waitFor({ state: "hidden" });
   await row("old column").waitFor();
   assert.deepEqual(agent("context", target).files, {});
+
+  // This whole file fits. A drag is still a drag even without a thumb.
+  const small = "selection-additions.txt";
+  await page.getByRole("treeitem").filter({ hasText: small }).click();
+  await row("row 1").waitFor();
+  agent("annotate", {
+    ...notes,
+    notes: [{ path: small, lines: [2, 2], quote: "row 2", body: "Read two" }],
+  });
+  await strip.waitFor();
+  const track = page.locator(".marks");
+  assert.ok(await track.locator(".viewport").isHidden());
+  const marker = await strip.boundingBox();
+  const x = marker.x + marker.width / 2;
+  const y = marker.y + marker.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 160, y + 2);
+  await page.mouse.move(x, y);
+  await page.mouse.up();
+  assert.equal(await page.locator(".annotationBox").count(), 0);
+  await strip.click();
+  await page.locator(".annotationBox").getByText("Read two").waitFor();
+  await press("Escape");
+  await code.focus();
+  await press("Home");
+  const box = await track.boundingBox();
+  await page.mouse.move(x, box.y + box.height * 0.26);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height * 0.89);
+  await page.mouse.up();
+  assert.equal(await code.locator(".row.active").getAttribute("data-row"), "0");
+  agent("annotate", clear);
+  await strip.waitFor({ state: "detached" });
+  await page.getByRole("treeitem").filter({ hasText: path }).click();
+  await row("new value").waitFor();
 }
 
 async function viewerVisits(page, agent, url, review_id, path) {
