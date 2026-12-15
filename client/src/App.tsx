@@ -768,10 +768,7 @@ export function App() {
     viewer,
     compared,
     locations,
-    () => {
-      setRendered(false);
-      setChanges(false);
-    },
+    (location) => visit(snapshot(), location),
     fail,
   );
   const session = agents(

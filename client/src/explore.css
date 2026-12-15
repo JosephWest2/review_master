@@ -74,7 +74,6 @@
 .results button:where(:hover) {
   background: var(--highlight);
 }
-.findBar,
 .locationHeader {
   display: flex;
   align-items: center;
@@ -85,11 +84,91 @@
   border-bottom: 1px solid var(--line);
   flex: none;
 }
+.findBar {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  width: min(46rem, 100vw - 2rem);
+  max-height: calc(100dvh - 1rem);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+  padding: 0.85rem;
+  background: var(--raised);
+  box-shadow:
+    0 8px 36px #0008,
+    0 2px 8px #0006;
+  border-radius: 0.75rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .findBar input:not([type="checkbox"]) {
-  padding: 0.25rem 0.6rem;
-  flex: 1;
-  min-width: 8rem;
-  max-width: 22rem;
+  padding: 0.32rem 0.6rem;
+  flex: 1 1 11rem;
+  min-width: 7rem;
+}
+.findBar .findTools {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+}
+.findBar .searchScope {
+  order: 1;
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem;
+}
+.findBar .findClose {
+  margin-left: auto;
+}
+.findBar .findCount {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Dock over the file toolbar so the first line stays readable. */
+main:has(> .findBar.pinned) {
+  position: relative;
+}
+:where(main:has(.peek.docked)) > .findBar.pinned {
+  --pane: 50%;
+}
+.findBar.pinned {
+  position: absolute;
+  top: 0.1rem;
+  left: calc(var(--pane, 100%) / 2);
+  transform: translateX(-50%);
+  width: min(33rem, var(--pane, 100%) - 1.6rem);
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+  padding: 0.23rem 0.4rem;
+  border-radius: 0.45rem;
+  box-shadow: 0 3px 12px #0006;
+}
+.findBar.pinned input:not([type="checkbox"]) {
+  min-width: 0;
+  padding-block: 0.2rem;
+}
+.findBar.pinned .searchScope,
+.findBar.pinned .findOptions {
+  display: none;
+}
+@media (max-width: 42rem) {
+  .findBar:not(.pinned) > input {
+    flex-basis: calc(100% - 2.5rem);
+    order: -2;
+  }
+  .findBar:not(.pinned) .findClose {
+    order: -1;
+  }
+  .findBar:not(.pinned) {
+    gap: 0.45rem;
+    justify-content: space-between;
+  }
 }
 .findBar label,
 .findBar span,
@@ -100,6 +179,7 @@
   font-size: 0.9rem;
 }
 .findBar small {
+  order: 2;
   max-width: 22rem;
 }
 .findBar button[aria-pressed="true"] {

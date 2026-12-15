@@ -984,7 +984,68 @@ export async function visibleDestinations(page, review, window) {
     await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
     await uses();
   }
+  const card = page.locator(".findBar");
+  async function checkFindCard(input, pinned) {
+    await input.waitFor();
+    await painted();
+    const { x, y, focused, overflow } = await input.evaluate((field, pinned) => {
+      const card = field.closest(".findBar");
+      const rect = card.getBoundingClientRect();
+      const pane = document.querySelector(".canvas").getBoundingClientRect();
+      return {
+        x: rect.left + rect.width / 2 - (pinned ? pane.left + pane.width / 2 : innerWidth / 2),
+        y: pinned
+          ? Math.max(0, rect.bottom - pane.top)
+          : rect.top + rect.height / 2 - innerHeight / 2,
+        focused: document.activeElement === field,
+        overflow: card.scrollWidth - card.clientWidth,
+      };
+    }, pinned);
+    assert.ok(focused, "Find should accept typing immediately");
+    assert.ok(Math.abs(x) < 2 && Math.abs(y) < 2, JSON.stringify({ x, y, pinned }));
+    assert.equal(overflow, 0);
+  }
+  const reading = () =>
+    file.evaluate((code) => {
+      const box = (el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return [x, y, width, height];
+      };
+      return [code.scrollTop, code.scrollLeft, ...box(code), ...box(code.querySelector(".source"))];
+    });
   try {
+    await openFile(1280, 840, true, "counts.ts");
+    const beforeFind = await reading();
+    await press("Control+f");
+    const local = page.getByLabel("Search in the file", { exact: true });
+    await checkFindCard(local, false);
+    assert.deepEqual(await reading(), beforeFind);
+    await local.fill("countCalls(4)");
+    await card.getByRole("button", { name: "Match case" }).click();
+    await card.getByText("0 / 1", { exact: true }).waitFor();
+    assert.deepEqual(await reading(), beforeFind);
+    await press("Escape");
+    await card.waitFor({ state: "detached" });
+    assert.deepEqual(await reading(), beforeFind);
+    await press("Control+f");
+    await checkFindCard(local, false);
+    assert.equal(
+      await local.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)),
+      "countCalls(4)",
+    );
+    // Enter can arrive while the text is still waiting for the search to start.
+    await local.fill("countCalls(1199)");
+    await press("Enter");
+    await file.locator('.row.active[data-row="1199"]').waitFor();
+    await checkFindCard(local, true);
+    const atMatch = await reading();
+    await press("Control+f");
+    await checkFindCard(local, false);
+    await card.getByRole("button", { name: "Match case" }).click();
+    await press("Escape");
+    await card.waitFor({ state: "detached" });
+    assert.deepEqual(await reading(), atMatch);
+
     // A draft in the head gutter sits directly beneath the first result.
     await openFile(520, 385, false, "counts.ts");
     await file.locator('[data-row="7"] [data-side=head] .source').hover();
@@ -1022,11 +1083,14 @@ export async function visibleDestinations(page, review, window) {
     // have to survive the trip from repository search to the viewer.
     await openFile(520, 385, true, "counts.ts");
     await press("Control+Shift+f");
-    await page.getByLabel("Search in all files", { exact: true }).fill("countCalls");
+    const all = page.getByLabel("Search in all files", { exact: true });
+    await checkFindCard(all, false);
+    await all.fill("countCalls");
     await results.locator("button").first().waitFor();
     await press("Enter");
     await results.locator(".chosen").waitFor();
     await visibleMatch(1);
+    await checkFindCard(all, true);
 
     // A change can resolve to the base side only after its row is loaded.
     await openFile(520, 385, true, "dropped.ts");

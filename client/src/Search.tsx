@@ -10,7 +10,7 @@ import {
 } from "solid-js";
 import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
-import type { LocationList, Locations } from "./locations";
+import type { Location, LocationList, Locations } from "./locations";
 import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import type { Viewer } from "./viewer/target";
@@ -257,10 +257,11 @@ export function searchTools(
   viewer: () => Viewer | undefined,
   compared: () => boolean,
   locations: Locations,
-  source: () => void,
+  showSource: (location: Location) => void,
   fail: (e: unknown) => void,
 ) {
   const [mode, setMode] = createSignal<Mode>();
+  const [pinned, setPinned] = createSignal(false);
   const [refresh, setRefresh] = createSignal(0);
   const [text, setText] = createSignal("");
   const [directory, setDirectory] = createSignal("");
@@ -275,6 +276,7 @@ export function searchTools(
   let version = 0;
   let results: LocationList | undefined;
   let pendingStep = 0;
+  let pendingFile: { delta: number; jumped: number } | undefined;
   // A definition or use list may have displaced even a partially streamed
   // search. Keep the query in the bar and run it again on returning to it.
   function resume() {
@@ -282,10 +284,10 @@ export function searchTools(
       setRefresh((n) => n + 1);
   }
   function start(next: Mode) {
-    if (next === "file") source();
+    setPinned(false);
     setMode(next);
     queueMicrotask(() => {
-      field?.focus();
+      field?.focus({ preventScroll: true });
       field?.select();
     });
   }
@@ -305,6 +307,7 @@ export function searchTools(
     else locations.step(delta);
   }
   async function step(delta: number) {
+    setPinned(true);
     if (mode() === "all") {
       resume();
       if (results && results === locations.list()) stepLocation(delta);
@@ -312,10 +315,28 @@ export function searchTools(
     }
     const v = viewer(),
       n = hits().length;
-    if (!v || !n) return;
+    if (!n) {
+      if (status() === "Searching…")
+        pendingFile = { delta, jumped: locations.jumped() };
+      return;
+    }
     const i = ((index() < 0 && delta < 0 ? 0 : index()) + delta + n) % n;
     setIndex(i);
     const hit = hits()[i];
+    // Leave rendered Markdown and changes-only views intact until the reader
+    // actually follows a hit. A full source view can navigate in place.
+    if (!v || v.rows.input.changes_only) {
+      const span: Interval[] = [[hit.line, hit.line]];
+      showSource({
+        target: {
+          path: hit.path,
+          ...(hit.side === "base" ? { base_lines: span } : { lines: span }),
+        },
+        column: hit.start + 1,
+        lastColumn: hit.end,
+      });
+      return;
+    }
     // A newer jump can leave both the viewer and the Find cursor intact.
     const before = locations.jumped();
     const row = await v.rows.destination(hit.side, hit.line);
@@ -323,7 +344,7 @@ export function searchTools(
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
     v.jump(row, hit.side, hit.start + 1, hit.end);
-    if (keep) field?.focus();
+    if (keep) field?.focus({ preventScroll: true });
   }
   createEffect(() => {
     const local = mode() === "file";
@@ -337,6 +358,7 @@ export function searchTools(
     setIndex(-1);
     setStatus("");
     pendingStep = 0;
+    pendingFile = undefined;
     results = undefined;
     if (!kind || !value) return;
     const local = kind === "file";
@@ -400,8 +422,15 @@ export function searchTools(
             update({ ...list, locations: list.locations.concat(entries) });
           });
           if (id !== version) return;
-          if (local) setHits(found);
-          else
+          if (local) {
+            setHits(found);
+            // Enter may arrive in the same keystroke sequence as the query.
+            // A later edit, close or code jump cancels this first step.
+            const queued = pendingFile;
+            pendingFile = undefined;
+            if (found.length && queued?.jumped === locations.jumped())
+              step(queued.delta).catch(fail);
+          } else
             update({
               ...list,
               status: message || (!list.locations.length ? "No matches" : ""),
@@ -430,7 +459,19 @@ export function searchTools(
     });
   });
   function key(e: KeyboardEvent) {
+    if (
+      mode() &&
+      !e.altKey &&
+      (e.ctrlKey || e.metaKey) &&
+      e.key.toLowerCase() === "f" &&
+      (e.shiftKey || path())
+    ) {
+      e.preventDefault();
+      start(e.shiftKey ? "all" : "file");
+      return true;
+    }
     if (e.key === "F8" && locations.list()) {
+      if (mode()) setPinned(true);
       e.preventDefault();
       stepLocation(e.shiftKey ? -1 : 1);
       return true;
@@ -499,22 +540,34 @@ export function searchTools(
   ];
   const Bar = () => (
     <Show when={mode()}>
-      <div class="findBar">
-        <button
-          type="button"
-          aria-pressed={mode() === "file"}
-          disabled={!path()}
-          onClick={() => start("file")}
-        >
-          File
-        </button>
-        <button
-          type="button"
-          aria-pressed={mode() === "all"}
-          onClick={() => start("all")}
-        >
-          All files
-        </button>
+      <search class="findBar" classList={{ pinned: pinned() }}>
+        <Show when={pinned()}>
+          <button
+            type="button"
+            aria-label="Search options"
+            title="Search options"
+            onClick={() => start(mode() ?? "file")}
+          >
+            {mode() === "file" ? "File" : "All files"} ▾
+          </button>
+        </Show>
+        <div class="findTools findOptions">
+          <button
+            type="button"
+            aria-pressed={mode() === "file"}
+            disabled={!path()}
+            onClick={() => start("file")}
+          >
+            File
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode() === "all"}
+            onClick={() => start("all")}
+          >
+            All files
+          </button>
+        </div>
         <input
           ref={field}
           aria-label={
@@ -525,38 +578,40 @@ export function searchTools(
           onFocus={resume}
           onInput={(e) => setText(e.currentTarget.value)}
         />
-        <button
-          type="button"
-          aria-label="Match case"
-          title="Match case"
-          aria-pressed={sensitive()}
-          onClick={() => setSensitive(!sensitive())}
-        >
-          Aa
-        </button>
-        <button
-          type="button"
-          aria-label="Whole word"
-          title="Whole word"
-          aria-pressed={word()}
-          onClick={() => setWord(!word())}
-        >
-          ab
-        </button>
-        <button
-          type="button"
-          aria-label="Regular expression"
-          title="Regular expression"
-          aria-pressed={regex()}
-          onClick={() => setRegex(!regex())}
-        >
-          .*
-        </button>
+        <div class="findTools findOptions">
+          <button
+            type="button"
+            aria-label="Match case"
+            title="Match case"
+            aria-pressed={sensitive()}
+            onClick={() => setSensitive(!sensitive())}
+          >
+            Aa
+          </button>
+          <button
+            type="button"
+            aria-label="Whole word"
+            title="Whole word"
+            aria-pressed={word()}
+            onClick={() => setWord(!word())}
+          >
+            ab
+          </button>
+          <button
+            type="button"
+            aria-label="Regular expression"
+            title="Regular expression"
+            aria-pressed={regex()}
+            onClick={() => setRegex(!regex())}
+          >
+            .*
+          </button>
+        </div>
         <Show
           when={mode() === "all"}
           fallback={
-            <>
-              <span>
+            <div class="findTools">
+              <span class="findCount">
                 {index() + 1} / {hits().length}
               </span>
               <button
@@ -573,32 +628,42 @@ export function searchTools(
               >
                 ↓
               </button>
-            </>
+            </div>
           }
         >
-          <input
-            aria-label="Directory"
-            placeholder="Directory"
-            value={directory()}
-            onInput={(e) => setDirectory(e.currentTarget.value)}
-          />
-          <label>
+          <div class="searchScope">
             <input
-              type="checkbox"
-              disabled={!compared()}
-              checked={compared() && changed()}
-              onChange={(e) => setChanged(e.currentTarget.checked)}
-            />{" "}
-            Changed files
-          </label>
+              aria-label="Directory"
+              placeholder="Directory"
+              value={directory()}
+              onInput={(e) => setDirectory(e.currentTarget.value)}
+            />
+            <Show when={compared()}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={changed()}
+                  onChange={(e) => setChanged(e.currentTarget.checked)}
+                />{" "}
+                Changed files
+              </label>
+            </Show>
+          </div>
         </Show>
-        <small class="cut" title={status()}>
-          {status()}
-        </small>
-        <button type="button" aria-label="Close search" onClick={close}>
+        <button
+          class="findClose"
+          type="button"
+          aria-label="Close search"
+          onClick={close}
+        >
           ×
         </button>
-      </div>
+        <Show when={status() && status() !== "Searching…"}>
+          <small class="cut" title={status()}>
+            {status()}
+          </small>
+        </Show>
+      </search>
     </Show>
   );
   const Panel = () => (
