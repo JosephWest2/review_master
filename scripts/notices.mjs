@@ -141,6 +141,12 @@ for (const pkg of metadata.packages) {
   if (pkg.source) crate(pkg);
 }
 
+console.log("\n=== Symbols 0.0.25 (MIT, file and folder icons) ===\n");
+console.log(
+  "https://github.com/miguelsolorio/vscode-symbols/tree/a405d32cca082d838ad7739b6d0044dea9dbbb79",
+);
+console.log(read("scripts/licenses/symbols"));
+
 console.log("\nProduction client packages and the Vite/Rolldown modulepreload polyfill");
 const { packages } = JSON.parse(read("client/package-lock.json"));
 for (const [path, pkg] of Object.entries(packages)) {

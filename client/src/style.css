@@ -428,11 +428,23 @@ main {
 .file[data-status] {
   color: #d5d9e2;
 }
-.file .spacer,
-.file svg {
+.fileSymbols {
+  position: absolute;
+}
+.file > svg {
   flex: none;
   width: 0.8rem;
   height: 0.8rem;
+  margin-right: -0.35rem;
+}
+.file .treeIcon {
+  width: 1.23rem;
+  height: 1.23rem;
+  margin-right: 0;
+}
+.file:not([aria-expanded]) .treeIcon {
+  /* Reserve the same space as the folder disclosure arrow. */
+  margin-left: 0.9rem;
 }
 .file b {
   color: var(--amber);
