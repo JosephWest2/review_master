@@ -2805,6 +2805,39 @@ fn computed_invocations_follow_the_result_of_indirect_bind() {
 }
 
 #[test]
+fn computed_invocation_uses_the_explicit_function_receiver() {
+    for path in PATHS {
+        let source = |call: &str| {
+            format!(
+                "class Device {{ start() {{}} }}\nconst d = new Device();\nconst k='call', a='apply', b='bind'; {call};\nd.start();"
+            )
+        };
+        for call in [
+            "Function.prototype[b].call(Object, null, d)().start = () => 1",
+            "Function.prototype[b].call(Object, null, d)[k]().start = () => 1",
+            "Function.prototype[k].call(Object, null, d).start = () => 1",
+            "Function.prototype[a].call(Object, null, [d]).start = () => 1",
+            "Function.prototype[k].call(Object.assign, null, d, {start(){}})",
+            "Function.prototype[b].apply(Object, [null, d])().start = () => 1",
+            "Reflect.apply(Function.prototype[b], Object, [null, d])().start = () => 1",
+        ] {
+            replacement(path, &source(call), &[1, 3]);
+        }
+        for call in [
+            "Function.prototype[b].call(Object, null, d)().other = 1",
+            "Function.prototype[k].call(Object.assign, null, d, {other(){}})",
+            "Function.prototype['bind'].call(Object.assign, null, d, {start(){}})",
+        ] {
+            check(
+                path,
+                &source(call).replace("d.start();", "d.§start();"),
+                &[1],
+            );
+        }
+    }
+}
+
+#[test]
 fn repeated_computed_bind_keeps_the_visible_target() {
     for path in PATHS {
         for call in [

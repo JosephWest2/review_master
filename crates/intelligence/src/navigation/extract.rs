@@ -1573,12 +1573,15 @@ impl<'t> Invocation<'t> {
                     let alternatives: &[_] = if builtin == Some("Reflect") {
                         &[None, Some("apply")]
                     } else if builtin == Some("Object")
+                        // After peeling call or apply, the supplied function
+                        // can own the write even for Function.prototype[key].
+                        || self.this_arg.is_some()
                         || choices.bound_call == Some(object.id())
                         || saved.get(object, source).is_some()
                         // An opaque call did not return a helper on this
                         // path. Re-decoding its computed inputs as possible
                         // accessors would replay the entire chain.
-                        || (object.kind() != "call_expression" || self.this_arg.is_some())
+                        || object.kind() != "call_expression"
                             && saved.possible_accessor(object, source)
                         || javascript_member_name(object, source).is_some_and(javascript_helper)
                     {

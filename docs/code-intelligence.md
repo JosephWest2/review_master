@@ -1029,8 +1029,10 @@ Creating a bound function performs no write. When the same expression invokes
 it, as in `Object.assign.bind(null, api)(patch)`, navigation combines the
 bound arguments with the arguments of the call. This also covers a bound
 function produced indirectly, as in `Object.bind.call(Object, null, api)[key]()`,
-where the key could select `call`, `apply` or another `bind`. An opaque applied list can
-still supply unknown sources for a bound target. Navigation does not follow
+where the key could select `call`, `apply` or another `bind`. The key can also
+select the helper itself. For example, `Function.prototype[key].call(Object,
+null, api)().start = replacement` changes `api.start` when the key is `bind`.
+An opaque applied list can still supply unknown sources for a bound target. Navigation does not follow
 a bound function stored in a variable. Saving a bound write helper can
 therefore disable instance method jumps for the file. Navigation cannot
 infer a target hidden inside a variable holding an argument array.
