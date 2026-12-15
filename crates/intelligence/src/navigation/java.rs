@@ -312,6 +312,8 @@ struct Method {
     body: u32,
     required: u32,
     varargs: bool,
+    enum_constant: bool,
+    record_accessor: bool,
     public: bool,
     private: bool,
     is_static: bool,
@@ -324,7 +326,11 @@ impl Method {
         }
         // An inherited overload can win on argument types. A direct,
         // fixed zero-argument declaration settles the call by itself.
-        if derived && (arity != 0 || self.varargs) {
+        if (derived || self.enum_constant) && (arity != 0 || self.varargs) {
+            return false;
+        }
+        // A record component supplies a fixed zero-argument accessor.
+        if self.record_accessor && arity == 0 {
             return false;
         }
         // Object contributes overloads even without an explicit base. Its
@@ -445,6 +451,27 @@ fn body<'t>(mut parents: impl Iterator<Item = Node<'t>>) -> Option<u32> {
             )
         })
         .map(|n| n.start_byte() as u32)
+}
+
+fn has_component(record: Node<'_>, name: &str, src: &str) -> bool {
+    let Some(params) = record.child_by_field_name("parameters") else {
+        return true;
+    };
+    params
+        .named_children(&mut params.walk())
+        .filter(|p| !p.is_extra())
+        .any(|param| {
+            let component = if param.kind() == "spread_parameter" {
+                param
+                    .named_children(&mut param.walk())
+                    .find(|p| p.kind() == "variable_declarator")
+            } else {
+                Some(param)
+            };
+            component
+                .and_then(|p| p.child_by_field_name("name"))
+                .is_none_or(|n| &src[n.byte_range()] == name)
+        })
 }
 
 fn modifier(node: Node<'_>, kind: &str) -> bool {
@@ -631,11 +658,18 @@ impl Facts {
                         _ => {}
                     }
                 }
+                let declaration = parents.next()?;
                 self.methods.push(Method {
                     byte,
                     body: owner.start_byte() as u32,
                     required,
                     varargs,
+                    // A constant-specific class implicitly extends its enum.
+                    enum_constant: declaration.kind() == "enum_constant",
+                    record_accessor: varargs
+                        && required == 0
+                        && declaration.kind() == "record_declaration"
+                        && has_component(declaration, &src[node.byte_range()], src),
                     public: modifier(parent, "public") || owner.kind() == "interface_body",
                     private: modifier(parent, "private"),
                     is_static: modifier(parent, "static"),

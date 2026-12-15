@@ -1986,6 +1986,67 @@ fn a_sibling_type_cannot_promote_an_incompatible_bare_call() {
 }
 
 #[test]
+fn an_enum_constant_inherits_overloads_from_its_enum() {
+    for (field, others) in [
+        ("int read;", &[][..]),
+        ("", &[("app/read.java", "package app; class read {}")][..]),
+    ] {
+        let source = format!(
+            "package app;
+            interface Base {{ default String read(String text) {{ return text; }} }}
+            enum Use implements Base {{
+                ONE {{
+                    {field}
+                    int read(Object value) {{ return 1; }}
+                    String run() {{ return read(\"abc\"); }}
+                }};
+            }}"
+        );
+        list(&index(&source, others), &source, "read(\"abc\")");
+    }
+    let source = "package app; enum Use {
+        ONE {
+            int name;
+            int name(String... args) { return 123; }
+            String run() { return name(); }
+            int size;
+            int size() { return 3; }
+            int count() { return size(); }
+        };
+    }";
+    let idx = index(source, &[]);
+    list(&idx, source, "name();");
+    jump(&idx, source, "size();", CALLER, 7);
+}
+
+#[test]
+fn a_record_accessor_takes_precedence_over_a_varargs_method() {
+    for (nested, others) in [
+        ("class label {}", &[][..]),
+        ("", &[("app/label.java", "package app; class label {}")][..]),
+    ] {
+        for component in ["String label", "String... label"] {
+            let source = format!(
+                "package app;
+                record Use(int id, {component}) {{
+                    {nested}
+                    int label(int... indices) {{ return 123; }}
+                    Object run() {{ return label(); }}
+                    int at() {{ return label(1); }}
+                    class count {{}}
+                    int count(int... indices) {{ return 0; }}
+                    int size() {{ return count(); }}
+                }}"
+            );
+            let idx = index(&source, others);
+            list(&idx, &source, "label();");
+            jump(&idx, &source, "label(1)", CALLER, 4);
+            jump(&idx, &source, "count();", CALLER, 8);
+        }
+    }
+}
+
+#[test]
 fn methods_in_another_compact_file_are_not_package_functions() {
     for field in ["int size;", ""] {
         let source = format!(

@@ -593,6 +593,10 @@ When setting aside a value or a type leaves one method, the viewer
 checks that it belongs to the calling class and accepts that many
 arguments. This includes a type in another file of the same package.
 If an inherited overload could win, the viewer keeps candidates.
+This includes calls in an enum constant’s own class body, which
+inherits methods from the enum. A record component such as `label`
+provides `label()`, so a call with no arguments can’t be attributed
+to a declaration such as `label(int... indices)` on its own.
 A method in another file’s implicit class can appear in the ranked
 list, but it can’t supply a package function for a call like `count()`.
 
