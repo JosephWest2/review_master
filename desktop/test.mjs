@@ -18,6 +18,7 @@ import {
 } from "./actions.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import { browserComments, desktopComment, fixture, zoomComments } from "./comments.mjs";
+import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
@@ -840,6 +841,8 @@ async function installed(t, phase) {
   phase("desktop feedback before file selection");
   await initialFeedback(page, root, submission);
   await checkWindow();
+  phase("installed diagrams");
+  await diagrams(page, root, submission);
   phase("compact desktop title bar");
   const queued = submission.agent("submit", {
     repo: join(root, "thread-test"),
@@ -1064,6 +1067,8 @@ async function installed(t, phase) {
   await initialFeedback(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
+  phase("browser diagrams");
+  await diagrams(tab, root, submission);
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative

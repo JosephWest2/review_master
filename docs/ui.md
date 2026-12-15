@@ -263,7 +263,14 @@ recorded it. The history can show a closed review and its chosen answer together
 for a note. Each option can include a description of what the agent will do next.
 All choices have equal emphasis. By default you can answer at any time. When required
 reading is on, every choice waits for a check on every listed item, including missing
-ones. You can still close without answering. See [review-model.md](review-model.md#responding).
+ones. You can still close without answering.
+
+Choose *Record response* to save the answer on this revision. You have 15 seconds
+to undo by default. When the undo period ends, the answer, note and any held
+comments become visible to agents together. The dialog shows how many held
+comments will be published. Drafts left in the editor with Escape stay in that tab.
+An agent waiting for feedback can pick up the response right away. Others can read
+it later. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 
@@ -408,6 +415,13 @@ A Markdown file can be shown two ways, and `m` switches between them:
   with.
 - **Source**, as text with highlighting. This is the default when the file has changes to compare,
   because a diff is about exact lines.
+
+Rendered Markdown draws fenced `mermaid` blocks locally, including flowcharts,
+sequences, state diagrams and entity relationships. Open **Diagram source** to
+read or copy the text. Wide diagrams use the margins beside the document.
+Scroll sideways to read the labels, or choose **Fit width** for an overview and
+**Enlarge** to return. The text remains readable while a diagram loads and if
+it cannot be drawn. The same rendering works in review summaries, notes and comments.
 
 The rendered view is not a dead end for review. Pointing works there as it does in code: the target
 is the block under the pointer, and `c` and `q` act on it. A comment made on a rendered paragraph
