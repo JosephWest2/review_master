@@ -814,6 +814,11 @@ Rust 2015. A relative import like this needs a saved package edition of
 2018, 2021 or 2024. Explicit `crate`, `self` and `super` paths avoid that
 ambiguity. Navigation reads the snapshot without running Cargo.
 
+If the path cannot establish a method, the short type name can still
+rank its owner higher in Best matches, before the list is limited to 64.
+For example, the space in `&crate:: A` does not push methods on `A` down
+the list. Ranking alone never supplies a signature or a jump.
+
 Across files the caller and the implementation need unconditional `mod`
 declarations leading from one `lib.rs` or `main.rs`. These can pass through
 an inline module. A detached file or a conditional module cannot supply the

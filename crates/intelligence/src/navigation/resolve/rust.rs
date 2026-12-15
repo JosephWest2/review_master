@@ -329,7 +329,6 @@ impl File {
         let mut key = None;
         for d in self
             .scope_candidates(name, n.byte)
-            .iter()
             .chain(self.scope_candidates(&format!("r#{name}"), n.byte))
             .filter(|d| d.local && d.visible_at(n) && d.scope.start >= function)
         {
@@ -731,7 +730,12 @@ impl Index {
         if matches!(binding.rust, RustDecl::Other | RustDecl::TraitMethod(_)) {
             return None;
         }
-        let path = binding.hint.as_deref()?;
+        let path = from
+            .symbols
+            .rust_declared
+            .get(&binding.pos)
+            .or(binding.hint.as_ref())?
+            .as_ref();
         if binding.rust.receiver().is_some()
             && path
                 .split("::")

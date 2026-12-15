@@ -2001,34 +2001,52 @@ fn repeated_bindings_keep_the_previous_value_during_initialization() {
 #[test]
 #[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
 fn successive_bindings_resolution_budget() {
-    let mut src = "// Generated dispatch table.\n".repeat(14);
-    src.push_str("pub struct Sink;\nimpl Sink {\n    pub fn respond(&self, _value: u32) {}\n}\npub struct Holder {\n    pub item: Sink,\n}\npub fn send(create: impl Fn(u32) -> Holder) {\n");
-    for i in 0..553 {
-        src.push_str(&format!("    let state: Holder = create({i});\n"));
-        for value in 0..8 {
-            src.push_str(&format!("    state.item.respond({value});\n"));
-        }
-    }
-    src.push_str("}\n");
-    assert_eq!(src.lines().count(), 5000);
-    let idx = index(&[(LIB, &src)]);
-    let mut times = vec![];
-    for _ in 0..21 {
-        let start = Instant::now();
-        let links = std::hint::black_box(idx.links(LIB).collect::<Vec<_>>());
-        times.push(start.elapsed());
-        let mut methods = 0;
-        for link in links {
-            if let Answer::Jump { target, .. } = link.answer
-                && target.kind == Some(Kind::Method)
-            {
-                assert_eq!((target.container, target.span.line), (Some("Sink"), 17));
-                methods += 1;
+    for (before, inside, after) in [
+        ("", "", ""),
+        ("pub struct Job { pub state: Holder }\n", "", ""),
+        ("", "", "pub fn other(state: Holder) { drop(state); }\n"),
+        ("", "    fn state() {}\n    state();\n", ""),
+    ] {
+        let padding = 14 - before.lines().count() - inside.lines().count() - after.lines().count();
+        let mut src = format!(
+            "{before}{}",
+            "// Generated dispatch table.\n".repeat(padding)
+        );
+        src.push_str("pub struct Sink;\nimpl Sink {\n    pub fn respond(&self, _value: u32) {}\n}\npub struct Holder {\n    pub item: Sink,\n}\npub fn send(create: impl Fn(u32) -> Holder) {\n");
+        src.push_str(inside);
+        for i in 0..553 {
+            src.push_str(&format!("    let state: Holder = create({i});\n"));
+            for value in 0..8 {
+                src.push_str(&format!("    state.item.respond({value});\n"));
             }
         }
-        assert_eq!(methods, 4424);
+        src.push_str("}\n");
+        src.push_str(after);
+        let method = 17 - (inside.lines().count() + after.lines().count()) as u32;
+        assert_eq!(src.lines().count(), 5000);
+        let idx = index(&[(LIB, &src)]);
+        let mut times = vec![];
+        for _ in 0..21 {
+            let start = Instant::now();
+            let links = std::hint::black_box(idx.links(LIB).collect::<Vec<_>>());
+            times.push(start.elapsed());
+            let mut methods = 0;
+            for link in links {
+                if let Answer::Jump { target, .. } = link.answer
+                    && target.kind == Some(Kind::Method)
+                {
+                    assert_eq!((target.container, target.span.line), (Some("Sink"), method));
+                    assert_eq!(
+                        link.span.line,
+                        method + 7 + inside.lines().count() as u32 + methods + methods / 8
+                    );
+                    methods += 1;
+                }
+            }
+            assert_eq!(methods, 4424);
+        }
+        check_budget(times);
     }
-    check_budget(times);
 }
 
 #[test]
@@ -2086,4 +2104,146 @@ fn check_budget(mut times: Vec<Duration>) {
     times.sort_unstable();
     eprintln!("median {:?}, p95 {:?}", times[10], times[19]);
     assert!(times[19] < Duration::from_millis(20), "{times:?}");
+}
+
+#[test]
+fn qualified_type_ranking_survives_the_match_limit() {
+    for count in [1, 64] {
+        let mut src = String::new();
+        for i in 0..count {
+            src.push_str(&format!(
+                "struct B{i}; impl B{i} {{ fn respond(&self) {{}} }}\n"
+            ));
+        }
+        src.push_str("struct A; impl A { fn respond(&self) {} }\n");
+        for (i, ty) in [
+            "crate:: A",
+            "crate::\n    A",
+            "crate:: /* type */ A",
+            "crate:: // type\n    A",
+            "crate :: A",
+        ]
+        .iter()
+        .enumerate()
+        {
+            src.push_str(&format!("fn send{i}(x: &{ty}) {{\n    x.respond();\n}}\n"));
+        }
+        let idx = index(&[("lib.rs", &src)]);
+        check(&idx, "lib.rs", &src, &[None; 5]);
+        for (i, line) in src.lines().enumerate() {
+            if line.contains("x.respond") {
+                let Answer::Matches {
+                    targets, truncated, ..
+                } = idx.lookup("lib.rs", i as u32 + 1, 7)
+                else {
+                    panic!()
+                };
+                assert_eq!(truncated, count == 64);
+                let mut expected = vec!["A".to_owned()];
+                expected.extend((0..count.min(63)).map(|j| format!("B{j}")));
+                assert_eq!(
+                    targets
+                        .iter()
+                        .map(|t| t.container.unwrap())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_bindings_preserve_declarations_initializers_and_pattern_ties() {
+    let mut src = format!("{MODELS}struct Job {{ x: A }}\nfn send(x: &A) {{\n");
+    let mut expected = vec![];
+    for _ in 0..20 {
+        src.push_str("let mut x: B = { x.respond(); B };\n");
+        src.push_str("{ let x: A = { x.respond(); A }; x.respond(); }\n");
+        src.push_str("let x: A = { x.respond(); A };\n");
+        expected.extend([A, B, A, B]);
+    }
+    src.push_str("if let Some(x) = Some(B) { x.respond(); } else { x.respond(); }\n");
+    src.push_str("match Ok::<A,A>(A) { Ok(x) | Err(x) => x.respond() };\n");
+    src.push_str("let Some(x) = Some(B) else { x.respond(); return };\nx.respond();\n}\n");
+    src.push_str("fn other(x: A) { x.respond(); }");
+    expected.extend([None, A, None, A, None, A]);
+    let idx = index(&[(LIB, &src)]);
+    check(&idx, LIB, &src, &expected);
+    for i in 0..20 {
+        let row = 8 + 3 * i;
+        for (line, col, dest) in [
+            (row, 9, row),
+            (row, 18, if i == 0 { 7 } else { row - 1 }),
+            (row + 1, 16, row),
+            (row + 1, 34, row + 1),
+            (row + 2, 14, row),
+        ] {
+            let answer = idx.lookup(LIB, line, col);
+            assert!(
+                matches!(&answer, Answer::Jump { target, .. } if target.span.line == dest),
+                "{line}:{col} {answer:?}"
+            );
+        }
+    }
+    let answer = idx.lookup(LIB, 69, 40);
+    assert!(
+        matches!(&answer, Answer::Matches { targets, .. } if targets.len() == 2 && targets.iter().all(|t| t.span.line == 69)),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn raw_bindings_still_hide_typed_receivers() {
+    let src = format!(
+        "{MODELS}fn send(x: A) {{ {} x.respond(); }}",
+        "{ let r#x = B; x.respond(); }".repeat(20)
+    );
+    let mut expected = vec![None; 20];
+    expected.push(A);
+    check(&index(&[(LIB, &src)]), LIB, &src, &expected);
+}
+
+#[test]
+fn local_items_keep_the_earlier_bare_matches_in_order() {
+    for first in [true, false] {
+        let item = "fn x() {}\n";
+        let mut src = format!("{MODELS}fn send() {{\n");
+        if first {
+            src.push_str(item);
+        }
+        src.push_str(&"let x: A = A;\n".repeat(80));
+        if !first {
+            src.push_str(item);
+        }
+        src.push_str("x.respond();\n}");
+        let idx = index(&[(LIB, &src)]);
+        check(&idx, LIB, &src, &[A]);
+        let links = idx.links(LIB).collect::<Vec<_>>();
+        for row in [22, 70, 71, 88] {
+            let col = if row == 88 { 1 } else { 5 };
+            let link = links
+                .iter()
+                .find(|l| l.span.line == row && l.span.columns[0] == col)
+                .unwrap();
+            for answer in [&link.answer, &idx.lookup(LIB, row, col)] {
+                let Answer::Matches {
+                    targets, truncated, ..
+                } = answer
+                else {
+                    panic!("{answer:?}")
+                };
+                let mut lines = (7..=row.min(87)).collect::<Vec<_>>();
+                if !first && row < 87 {
+                    lines.push(87);
+                }
+                assert_eq!(*truncated, lines.len() > 64);
+                lines.truncate(64);
+                assert_eq!(
+                    targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+                    lines
+                );
+            }
+        }
+    }
 }

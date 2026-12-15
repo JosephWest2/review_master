@@ -326,6 +326,7 @@ impl Grammar {
             names: vec![],
             rust_calls: vec![],
             rust_scopes: HashMap::new(),
+            rust_declared: HashMap::new(),
             rust_paths: vec![],
             rust_file_macro: false,
             rust_macro_use: false,
@@ -571,7 +572,12 @@ impl Grammar {
                         def.pos = out.names.len() as u32;
                         let defs = out.definitions.entry(n.name.clone()).or_default();
                         if self == Grammar::Rust {
-                            site.rust_declaration(&mut def, &rust_types, &mut pool);
+                            site.rust_declaration(
+                                &mut def,
+                                &rust_types,
+                                &mut pool,
+                                &mut out.rust_declared,
+                            );
                             // In `mod a { mod b; }`, only a/ is a possible child
                             // of the target directory. A block alone adds no prefix.
                             if def.kind == Kind::Module
@@ -651,35 +657,7 @@ impl Grammar {
                             if defs.len() < RUST_SCOPE_THRESHOLD {
                                 continue;
                             }
-                            // Scopes can nest or start before the preceding
-                            // declaration. Keep the latest end up to each
-                            // position and earliest start from there onward.
-                            let mut bounds: Vec<_> = defs.iter().map(|d| d.scope.clone()).collect();
-                            // A sequence of lets in one block shares its lexical
-                            // scope. The initializer can still use the previous
-                            // binding. Same-pattern alternatives take effect
-                            // together, so keep them tied.
-                            if defs
-                                .iter()
-                                .all(|d| d.local && d.kind == Kind::Variable && d.hidden.start == 0)
-                            {
-                                for (i, d) in defs.iter().enumerate() {
-                                    let own = out.names[d.pos as usize].byte;
-                                    bounds[i].start = bounds[i].start.max(own.min(d.hidden.end));
-                                    if let Some(next) = defs.get(i + 1)
-                                        && d.scope == next.scope
-                                        && d.hidden.end < next.hidden.end
-                                    {
-                                        bounds[i].end = bounds[i].end.min(next.hidden.end);
-                                    }
-                                }
-                            }
-                            for i in 1..bounds.len() {
-                                bounds[i].end = bounds[i].end.max(bounds[i - 1].end);
-                            }
-                            for i in (1..bounds.len()).rev() {
-                                bounds[i - 1].start = bounds[i - 1].start.min(bounds[i].start);
-                            }
+                            let bounds = rust::scope_index(defs, &out.names);
                             out.rust_scopes.insert(name.clone(), bounds);
                         }
                     }

@@ -6,7 +6,7 @@ use super::*;
 use builtins::builtin;
 use std::cmp::Reverse;
 
-const LIMIT: usize = 64;
+pub(super) const LIMIT: usize = 64;
 type Hit<'a> = (&'a File, &'a Definition);
 
 pub(super) fn directory(path: &str) -> &str {
@@ -57,20 +57,37 @@ impl File {
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
         self.symbols.definitions.get(name).into_iter().flatten()
     }
-    // Thousands of methods can each have their own self parameter.
-    // Skip whole prefixes and suffixes that cannot contain the use.
-    // Callers still check visibility on the remaining definitions in order.
-    fn scope_candidates(&self, name: &str, byte: u32) -> &[Definition] {
-        let Some(defs) = self.symbols.definitions.get(name) else {
-            return &[];
-        };
-        if defs.len() < RUST_SCOPE_THRESHOLD || self.symbols.grammar != Grammar::Rust {
-            return defs;
-        }
-        let bounds = &self.symbols.rust_scopes[name];
-        let end = bounds.partition_point(|r| r.start <= byte);
-        let start = bounds[..end].partition_point(|r| r.end <= byte);
-        &defs[start..end]
+    fn scope_candidates(
+        &self,
+        name: &str,
+        byte: u32,
+    ) -> impl Iterator<Item = &Definition> + use<'_> {
+        let defs = self
+            .symbols
+            .definitions
+            .get(name)
+            .map_or(&[][..], Vec::as_slice);
+        let tree = (defs.len() >= RUST_SCOPE_THRESHOLD && self.symbols.grammar == Grammar::Rust)
+            .then(|| &self.symbols.rust_scopes[name]);
+        let mut i = 0;
+        std::iter::from_fn(move || {
+            let Some(tree) = tree else {
+                let d = defs.get(i)?;
+                i += 1;
+                return Some(d);
+            };
+            while let Some(node) = tree.get(i) {
+                if !node.bytes.contains(&byte) {
+                    i = node.after as usize;
+                    continue;
+                }
+                i += 1;
+                if i == node.after as usize {
+                    return Some(&defs[node.first as usize]);
+                }
+            }
+            None
+        })
     }
 
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
@@ -239,17 +256,25 @@ impl Index {
                     receiver
                 };
                 let class = f.class_lookup(n, binding);
-                let bound = f
-                    .named(binding)
-                    .filter(|d| {
-                        d.visible_at(n)
-                            && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
-                    })
-                    .min_by_key(|d| d.scope.len());
+                // Preloads never display ranked lists. For Rust only the
+                // existence of a binding matters here, to suppress imports.
+                // Explicit lookup retains the original tie order for hints.
+                let bound = if g == Rust && !expand {
+                    f.scope_candidates(binding, n.byte)
+                        .find(|d| d.visible_at(n))
+                } else {
+                    f.named(binding)
+                        .filter(|d| {
+                            d.visible_at(n)
+                                && class.allows(
+                                    d.class,
+                                    &d.scope,
+                                    f.symbols.names[d.pos as usize].byte,
+                                )
+                        })
+                        .min_by_key(|d| d.scope.len())
+                };
                 hint = bound.and_then(|d| d.hint.as_deref());
-                if g == Rust {
-                    hint = hint.and_then(|path| path.rsplit("::").next());
-                }
                 if g == Python {
                     if let Some(imports) = class.modules(f, n, receiver, bound)
                         && let Some(result) =

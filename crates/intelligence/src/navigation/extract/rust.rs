@@ -574,6 +574,7 @@ impl<'s> Site<'_, '_, 's> {
         def: &mut Definition,
         imports: &Imports,
         pool: &mut Pool<'s>,
+        declared: &mut HashMap<u32, Name>,
     ) {
         let Some((edge, outer)) = self.ancestors.split_last() else {
             return;
@@ -714,7 +715,7 @@ impl<'s> Site<'_, '_, 's> {
         if raw.contains("r#") {
             return;
         }
-        let mut hint = intern(pool, raw);
+        let mut path_name = intern(pool, raw);
         if path.kind() == "type_identifier" {
             let Ok(import) = imports.declared(raw, path.start_byte() as u32) else {
                 return;
@@ -731,7 +732,7 @@ impl<'s> Site<'_, '_, 's> {
                     (_, _) if def.kind == Kind::Method => RustDecl::ImportedCompetitor,
                     _ => return,
                 };
-                hint = target.clone();
+                path_name = target.clone();
             }
         } else if let Some((first, _)) = raw.split_once("::")
             && !matches!(first, "crate" | "super" | "self")
@@ -739,7 +740,10 @@ impl<'s> Site<'_, '_, 's> {
         {
             return;
         }
-        def.hint = Some(hint);
+        // Most simple annotations already store exactly this spelling.
+        if def.hint.as_ref() != Some(&path_name) {
+            declared.insert(def.pos, path_name);
+        }
         def.rust = tag;
     }
 
@@ -821,4 +825,67 @@ impl<'s> Site<'_, '_, 's> {
                     .any(|i| i.visible_at(n) && imports.imported_prefix(&i.module, i.byte)),
         })
     }
+}
+
+// Keep the search in declaration order. Each branch covers the union's
+// enclosing range and points past both children, so lookup needs no stack.
+pub(super) fn scope_index(defs: &[Definition], names: &[Occurrence]) -> Vec<RustScope> {
+    fn append(tree: &mut Vec<RustScope>, bounds: &[Range<u32>], first: usize) -> Range<u32> {
+        let i = tree.len();
+        tree.push(RustScope {
+            bytes: 0..0,
+            first: first as u32,
+            after: 0,
+        });
+        let bytes = if let [only] = bounds {
+            only.clone()
+        } else {
+            let mid = bounds.len() / 2;
+            let left = append(tree, &bounds[..mid], first);
+            let right = append(tree, &bounds[mid..], first + mid);
+            left.start.min(right.start)..left.end.max(right.end)
+        };
+        tree[i].bytes = bytes.clone();
+        tree[i].after = tree.len() as u32;
+        bytes
+    }
+
+    let sequential = |d: &Definition| d.local && d.kind == Kind::Variable && d.hidden.start == 0;
+    let mut next = HashMap::new();
+    let mut bounds: Vec<_> = defs.iter().map(|d| d.scope.clone()).collect();
+    for (d, range) in defs.iter().zip(&mut bounds).rev() {
+        if !sequential(d) {
+            continue;
+        }
+        // Keep the declaration itself and leave its initializer to the
+        // previous binding. Alternatives in one pattern take effect together.
+        let own = names[d.pos as usize].byte;
+        range.start = range.start.max(own.min(d.hidden.end));
+        let (start, end) = next.entry(&d.scope).or_insert((d.hidden.end, d.scope.end));
+        if d.hidden.end < *start {
+            *end = *start;
+            *start = d.hidden.end;
+        }
+        range.end = range.end.min(*end);
+    }
+    // When a different kind of declaration ties in this exact scope,
+    // bare names also list earlier lets. Keep enough of that prefix for
+    // the full list and its truncation flag, alongside the active binding.
+    let mut mixed: HashMap<_, _> = defs
+        .iter()
+        .filter(|d| !sequential(d))
+        .map(|d| (&d.scope, resolve::LIMIT + 1))
+        .collect();
+    for (d, range) in defs.iter().zip(&mut bounds) {
+        if sequential(d)
+            && let Some(left) = mixed.get_mut(&d.scope)
+            && *left > 0
+        {
+            range.end = d.scope.end;
+            *left -= 1;
+        }
+    }
+    let mut tree = Vec::with_capacity(2 * defs.len() - 1);
+    append(&mut tree, &bounds, 0);
+    tree
 }

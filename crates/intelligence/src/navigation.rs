@@ -268,14 +268,24 @@ struct JsThis {
 
 const RUST_SCOPE_THRESHOLD: usize = 16;
 
+// Preorder tree over consecutive groups of declarations. A long-lived
+// outer declaration need not keep every intervening group in the search.
+struct RustScope {
+    bytes: std::ops::Range<u32>,
+    first: u32,
+    after: u32,
+}
+
 pub struct Symbols {
     grammar: Grammar,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
     rust_calls: Vec<RustCall>,
-    // For repeated spellings, bound the slice of definitions in scope.
-    rust_scopes: HashMap<Name, Vec<std::ops::Range<u32>>>,
+    rust_scopes: HashMap<Name, Vec<RustScope>>,
+    // A tagged declaration's exact path when it differs from its
+    // original short hint for ranking ambiguous matches.
+    rust_declared: HashMap<u32, Name>,
     rust_paths: Vec<RustPath>,
     rust_file_macro: bool,
     rust_macro_use: bool,
@@ -317,20 +327,12 @@ impl Symbols {
                     112 + v.capacity() * size_of::<Definition>()
                         + v.iter()
                             .map(|d| {
-                                // A qualified type can retain a path in addition
-                                // to its name. Count shared use paths conservatively.
-                                let path = d
-                                    .hint
-                                    .as_deref()
-                                    .filter(|s| d.rust != RustDecl::Other && s.contains("::"))
-                                    .map_or(0, |s| s.len() + 16);
                                 d.signature.len()
                                     + d.documentation.as_deref().map_or(0, |doc| {
                                         size_of::<Documentation>()
                                             + doc.plain.len()
                                             + doc.lines.as_deref().map_or(0, str::len)
                                     })
-                                    + path
                             })
                             .sum::<usize>()
                 })
@@ -352,11 +354,18 @@ impl Symbols {
                 .values()
                 .map(|v| v.capacity() * size_of::<RustTypeEntry>())
                 .sum::<usize>()
-            + self.rust_scopes.capacity() * (size_of::<(Name, Vec<std::ops::Range<u32>>)>() + 1)
+            + self.rust_scopes.capacity() * (size_of::<(Name, Vec<RustScope>)>() + 1)
             + self
                 .rust_scopes
                 .values()
-                .map(|v| v.capacity() * size_of::<std::ops::Range<u32>>())
+                .map(|v| v.capacity() * size_of::<RustScope>())
+                .sum::<usize>()
+            + self.rust_declared.capacity() * (size_of::<(u32, Name)>() + 1)
+            + self
+                .rust_declared
+                .values()
+                .filter(|s| s.contains("::"))
+                .map(|s| s.len() + 16)
                 .sum::<usize>()
             + self.rust_calls.capacity() * size_of::<RustCall>()
             + self.rust_block_macros.capacity() * size_of::<RustMacro>()
