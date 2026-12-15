@@ -2651,3 +2651,112 @@ fn inherited_annotation_types_hide_normalized_imports() {
         ranked_lines(&idx, &source, &format!("{annotation} void"), &[2, 1]);
     }
 }
+
+#[test]
+fn wildcard_imports_need_an_accessible_top_level_type() {
+    for path in ["lib.pkg", "lib . pkg", "lib. /* gap */\npkg"] {
+        let files = [(
+            "lib/pkg/View.java",
+            "package lib.pkg;
+public class View {}",
+        )];
+        let source = format!("package app; import {path}.*; class Use {{ View item; }}");
+        for answer in answers(&index(&source, &files), &source, "View item") {
+            assert!(
+                matches!(answer, Answer::Jump { badge: Badge::Resolved, target }
+                if target.path == files[0].0 && target.span.line == 2)
+            );
+        }
+        // A static wildcard names a type, not the similarly spelled package.
+        let static_import = source.replace("import ", "import static ");
+        ranked_lines(
+            &index(&static_import, &files),
+            &static_import,
+            "View item",
+            &[2],
+        );
+
+        for (other, name) in [
+            ("", "String"),
+            ("", "Internal"),
+            ("import java.util.*;", "List"),
+            ("import java.util.Map.*;", "Entry"),
+        ] {
+            let source = format!(
+                "package app; import {path}.*; {other}
+                class Use {{ void run({name} item) {{}} }}"
+            );
+            let helper = format!("package lib.pkg; public class Helper {{}}\nclass {name} {{}}");
+            let mut idx = index(&source, &[("lib/pkg/Helper.java", &helper)]);
+            let site = format!("{name} item");
+            ranked_lines(&idx, &source, &site, &[2]);
+            idx.incomplete = true;
+            for answer in answers(&idx, &source, &site) {
+                assert!(
+                    matches!(answer, Answer::Matches { badge: Badge::BestMatches, targets, truncated: false }
+                    if targets.len() == 1 && targets[0].span.line == 2)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn anonymous_members_rank_as_members_before_truncation() {
+    for (member, body, site) in [
+        (
+            "int read;",
+            "var task = new Object() { MEMBER }; int i = task.read;",
+            "task.read",
+        ),
+        (
+            "int read() { return 1; }",
+            "var task = new Object() { MEMBER }; task.read();",
+            "task.read",
+        ),
+        (
+            "int read() { return 1; }",
+            "var task = new Object() { MEMBER }; java.util.function.IntSupplier s = task::read;",
+            "read;",
+        ),
+        (
+            "int read() { return 1; }",
+            "new Object() { MEMBER }.read();",
+            "}.read",
+        ),
+    ] {
+        let body = body.replace("MEMBER", member);
+        let others = (0..64)
+            .map(|i| format!("class Other{i} {{ {member} }}\n"))
+            .collect::<String>();
+        for modifier in ["", "static"] {
+            let source = format!("class Use {{ {modifier} {{\n{body}\n}} }}");
+            let mut idx = index(&source, &[("app/Other.java", &others)]);
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                let [link, lookup] = answers(&idx, &source, site);
+                assert!(matches!(link, Answer::NameOnly));
+                let Answer::Matches {
+                    badge: Badge::BestMatches,
+                    targets,
+                    truncated: true,
+                } = lookup
+                else {
+                    panic!("{site}: {lookup:?}");
+                };
+                assert_eq!(targets.len(), 64);
+                assert_eq!(
+                    (targets[0].path, targets[0].span.line),
+                    (CALLER, 2),
+                    "{site}"
+                );
+                for (i, target) in targets[1..].iter().enumerate() {
+                    assert_eq!(
+                        (target.path, target.span.line),
+                        ("app/Other.java", i as u32 + 1)
+                    );
+                }
+            }
+        }
+    }
+}

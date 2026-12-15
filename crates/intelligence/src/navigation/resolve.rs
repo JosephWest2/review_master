@@ -643,6 +643,13 @@ impl Index {
         let js_member = family(g) == Grammar::Typescript
             && n.receiver.as_deref().is_some_and(|r| !r.is_empty());
         hits.sort_by_cached_key(|(other, d)| {
+            // The only local Java hits here are anonymous members. Their
+            // lexical kind must not demote them below other files at the cap.
+            let kind = match (java && d.local, d.kind) {
+                (true, Kind::Function) => Kind::Method,
+                (true, Kind::Variable) => Kind::Field,
+                _ => d.kind,
+            };
             let same_dir = directory(&other.path) == directory(&f.path);
             let common = other
                 .path
@@ -661,11 +668,11 @@ impl Index {
                 Reverse(
                     n.receiver.is_some()
                         && !n.qualified
-                        && matches!(d.kind, Kind::Method | Kind::Field),
+                        && matches!(kind, Kind::Method | Kind::Field),
                 ),
-                Reverse(n.qualified && d.kind == Kind::Function),
+                Reverse(n.qualified && kind == Kind::Function),
                 Reverse(matches!(
-                    (n.role, d.kind),
+                    (n.role, kind),
                     (Role::Call, Kind::Function | Kind::Method) | (Role::Type, Kind::Type)
                 )),
                 Reverse(other.path == f.path),

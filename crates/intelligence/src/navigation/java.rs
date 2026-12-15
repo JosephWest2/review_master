@@ -1066,6 +1066,21 @@ impl Index {
         false
     }
 
+    // Package spelling alone cannot establish a wildcard binding. Require
+    // the same accessible declaration as for a typed receiver.
+    pub(super) fn java_wildcard_target(
+        &self,
+        from: &File,
+        site: &Occurrence,
+        file: &File,
+        def: &Definition,
+    ) -> bool {
+        def.kind == Kind::Type
+            && matches!(self.java_type(from, site.byte, &site.name, false),
+                Some(Type::Source(source, owner)) if std::ptr::eq(source, file)
+                    && owner.byte == file.symbols.names[def.pos as usize].byte)
+    }
+
     pub(super) fn java_type_may_be_hidden(&self, from: &File, site: &Occurrence) -> bool {
         let Some(facts) = &from.symbols.java else {
             return true;

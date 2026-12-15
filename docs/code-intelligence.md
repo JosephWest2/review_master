@@ -567,7 +567,8 @@ and member types belong to its own body, whether it appears in a method,
 a constructor, a field declaration or an initializer block. A method there
 can read a field declared later in the same body. When the viewer can’t
 resolve a receiver such as `task` in `task.read()` or `task::read`, the
-candidate list can still include a matching anonymous member in that file.
+candidate list ranks matching anonymous members like other methods and
+fields in that file before keeping the first 64 results.
 This also applies to a field access or a call directly on `new Object() { … }`.
 
 When one declaration remains after applying those scopes, a value read
@@ -658,6 +659,10 @@ candidates for calls inside the compact file. If `Helper.java` was
 compiled separately, the implicit class can itself be visible as
 `Helper`. The viewer also keeps candidates when that could change
 the meaning of a name such as `Helper.View`.
+
+A package wildcard can only supply an accessible top-level type. For example,
+a package-private `String` in another package stays a candidate when pointing
+at `String`, even if it is the only saved match.
 
 A wildcard competes with the implicit `java.lang.*` import. For example,
 `import model.*` alone can’t settle a reference to `Module`. An explicit
