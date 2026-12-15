@@ -89,7 +89,7 @@ export function renderCode(
   function stripJump(row: number, side?: Side) {
     jump(row, side, 1, side ? "marker" : undefined);
   }
-  const rail = strip(marks, page, stripJump);
+  const rail = strip(marks, host, page, stripJump, signal);
   const find = findLayer(marks, rows, lines);
   const markers = markerLayer(
     marks,
@@ -412,6 +412,7 @@ export function renderCode(
     }
   }
   function draw() {
+    const atEnd = rail.atEnd();
     const y = host.scrollTop;
     const top = heights.row(y);
     const bottom = heights.row(y + host.clientHeight);
@@ -474,11 +475,12 @@ export function renderCode(
     } else previousTop = top;
     if (dirty) {
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
+      if (atEnd) host.scrollTop = host.scrollHeight;
       if (selection) shade(rows, lines, selection);
       find.paint();
       hint.layoutChanged();
     }
-    rail.move(top, bottom);
+    rail.move();
     if (pinned && !visible(active)) pinned = false;
     if (!pinned) afterJump = undefined;
     if (pointer && !pinned) point(pointer.x, pointer.y);
@@ -884,6 +886,12 @@ export function renderCode(
   function commands() {
     const pageSize = () =>
       Math.max(1, Math.floor(host.clientHeight / heights.line) - 1);
+    function pageBy(direction: number) {
+      const rows = direction * pageSize();
+      // A drag can leave the active row far behind the visible page.
+      if (!visible(active)) host.scrollBy(0, rows * heights.line);
+      else moveToRow(active + rows);
+    }
     return [
       { name: "Move up", key: "ArrowUp", run: () => moveLine(-1, false) },
       { name: "Move down", key: "ArrowDown", run: () => moveLine(1, false) },
@@ -932,12 +940,12 @@ export function renderCode(
       {
         name: "Page up",
         key: "PageUp",
-        run: () => moveToRow(active - pageSize()),
+        run: () => pageBy(-1),
       },
       {
         name: "Page down",
         key: "PageDown",
-        run: () => moveToRow(active + pageSize()),
+        run: () => pageBy(1),
       },
       {
         name: "Select all source",
@@ -1078,7 +1086,6 @@ export function renderCode(
       CSS.highlights.delete("selection");
       host.removeAttribute("aria-activedescendant");
       host.replaceChildren();
-      marks.onclick = null;
       marks.replaceChildren();
     },
   };
