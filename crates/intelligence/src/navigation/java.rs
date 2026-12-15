@@ -769,8 +769,8 @@ impl File {
         })
     }
 
-    // Ignoring a same-named value can expose a method in this class even
-    // when the initializer actually calls an inherited overload.
+    // Ignoring a same-named value or type can expose a method in this
+    // class even when the call selects an inherited overload.
     pub(super) fn check_java_bare_call(&self, site: &Occurrence, d: &Definition) -> Option<()> {
         let facts = self.symbols.java.as_ref()?;
         let call = facts.call(site.byte)?;
@@ -938,7 +938,11 @@ impl Index {
     fn java_path_may_name_type(&self, mut path: &str) -> bool {
         let unknown = self.java_types.named.get("?");
         while let Some((package, name)) = path.rsplit_once('.') {
-            if self.java_package_may_declare(package, name)
+            // Every module reads java.base. Allow for an external type
+            // below any of its public package trees, even without imports.
+            if package.starts_with("java.")
+                || matches!(package, "javax.crypto" | "javax.net" | "javax.security")
+                || self.java_package_may_declare(package, name)
                 || unknown.is_some_and(|p| p.contains_key(name))
             {
                 return true;

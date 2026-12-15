@@ -325,7 +325,7 @@ impl Index {
         let class = f.class_lookup(n, name);
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
-        let mut skipped_java_value = false;
+        let mut skipped_java_binding = false;
         let mut depth = usize::MAX;
         for d in f.scoped(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
@@ -356,7 +356,8 @@ impl Index {
                 continue;
             }
             if !self.accepts_binding(g, n, d) {
-                skipped_java_value |= g == Java && n.role == Role::Call && accepts(n.role, d.kind);
+                skipped_java_binding |=
+                    g == Java && n.role == Role::Call && accepts(n.role, d.kind);
                 continue;
             }
             if !d.local
@@ -394,13 +395,6 @@ impl Index {
                 possible.extend(scoped);
                 return Some(answer(possible, Badge::BestMatches));
             }
-        }
-        if skipped_java_value
-            && let [(_, d)] = scoped.as_slice()
-            && (d.local || !self.incomplete)
-            && f.check_java_bare_call(n, d).is_none()
-        {
-            return None;
         }
         // Sequential Rust lets and Python comprehension clauses shadow earlier
         // ones. Bindings from the same pattern (e.g. Ok(x) | Err(x)) tie.
@@ -466,21 +460,6 @@ impl Index {
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
             }
         }
-        if !scoped.is_empty()
-            && (!shared
-                || scoped
-                    .iter()
-                    .any(|(_, d)| d.local || n.role == Role::Qualifier && d.kind == Kind::Field))
-        {
-            return Some(answer(
-                scoped,
-                if conditional {
-                    Badge::BestMatches
-                } else {
-                    Badge::Scoped
-                },
-            ));
-        }
         // A single-type import binds the simple name even if its target is
         // missing. Neither a sibling nor a wildcard can fill in for it.
         if matches!(g, Java | Php)
@@ -501,7 +480,11 @@ impl Index {
                 return self.resolve_imports(f, n, None, explicit, scoped);
             }
         }
-        if shared && known {
+        let local = !shared
+            || scoped
+                .iter()
+                .any(|(_, d)| d.local || n.role == Role::Qualifier && d.kind == Kind::Field);
+        if !local && known {
             // Exclude this file before enumerating its definitions. It may
             // have thousands of identically named fields in different types.
             for (other, d) in self
@@ -509,28 +492,44 @@ impl Index {
                 .filter(|other| !std::ptr::eq(*other, f) && package(f, other))
                 .flat_map(|other| other.named(name).map(move |d| (other, d)))
             {
-                if !d.local && self.accepts_binding(g, n, d) && d.owner.is_none() {
-                    scoped.push((other, d));
-                    if scoped.len() > LIMIT {
-                        break;
-                    }
+                if d.local || d.owner.is_some() || !accepts(n.role, d.kind) {
+                    continue;
+                }
+                // Java has no package functions. A method outside an
+                // explicit class belongs to that file's implicit class.
+                if g == Java && n.role == Role::Call && !self.incomplete {
+                    skipped_java_binding = true;
+                    continue;
+                }
+
+                scoped.push((other, d));
+                if scoped.len() > LIMIT {
+                    break;
                 }
             }
-            if !scoped.is_empty() {
-                let badge = if scoped.iter().all(|(file, _)| std::ptr::eq(*file, f)) {
-                    Badge::Scoped
-                } else {
-                    Badge::Resolved
-                };
-                return Some(answer(
-                    scoped,
-                    if self.incomplete {
-                        Badge::BestMatches
-                    } else {
-                        badge
-                    },
-                ));
-            }
+        }
+        // Check a newly exposed singleton only after accounting for
+        // siblings. With no lexical method, keep the ranked alternatives
+        // instead of promoting a static import past a possible inherited call.
+        if skipped_java_binding && scoped.is_empty() {
+            return None;
+        }
+        if skipped_java_binding
+            && let [(_, d)] = scoped.as_slice()
+            && (d.local || !self.incomplete)
+            && f.check_java_bare_call(n, d).is_none()
+        {
+            return None;
+        }
+        if !scoped.is_empty() && (local || known) {
+            let badge = if conditional || !local && self.incomplete {
+                Badge::BestMatches
+            } else if local || scoped.iter().all(|(file, _)| std::ptr::eq(*file, f)) {
+                Badge::Scoped
+            } else {
+                Badge::Resolved
+            };
+            return Some(answer(scoped, badge));
         }
         // Python imports already competed with local bindings above. Retrying
         // without those visibility checks would resurrect deleted names.

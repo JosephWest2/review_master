@@ -1764,3 +1764,244 @@ fn a_module_boundary_needs_two_unambiguous_descriptors() {
     );
     list(&lone, source, "v.render");
 }
+
+#[test]
+fn a_descriptor_above_the_package_root_cannot_connect_separate_source_trees() {
+    let source = "package app; import api.View; class Use {
+        void show(View v) { v.render(); new api.View().render(); }
+    }";
+    let view = "package api; public class View { public void render() {} }";
+    for root in ["lib/src/main/java", "lib/generated", "lib/tests", "lib"] {
+        let path = format!("{root}/api/View.java");
+        let mut idx = index(source, &[(&path, view)]);
+        insert(&mut idx, "module-info.java", "module outer {}");
+        insert(
+            &mut idx,
+            "lib/src/main/java9/module-info.java",
+            "module independent {}",
+        );
+        for call in ["v.render", "new api.View().render"] {
+            list(&idx, source, call);
+        }
+        insert(
+            &mut idx,
+            &format!("{root}/module-info.java"),
+            "module lib { exports api; }",
+        );
+        list(&idx, source, "v.render");
+    }
+}
+
+#[test]
+fn a_shared_ancestor_is_not_the_module_of_either_split_root() {
+    let source = "package app; import api.View; class Use { void run(View v) { v.render(); } }";
+    let caller = "project/caller/src/main/java/app/Use.java";
+    let owner = "project/lib/generated/api/View.java";
+    let mut idx = Index::default();
+    insert(&mut idx, caller, source);
+    insert(&mut idx, owner, TYPES[0].1);
+    insert(
+        &mut idx,
+        "project/caller/src/main/java9/module-info.java",
+        "module caller {}",
+    );
+    insert(
+        &mut idx,
+        "project/lib/src/module-info.java",
+        "module lib {}",
+    );
+    let col = source.find("v.render").unwrap() as u32 + 3;
+    for outer in [false, true] {
+        if outer {
+            insert(&mut idx, "project/module-info.java", "module project {}");
+        }
+        let link = idx
+            .links(caller)
+            .find(|l| l.span.columns[0] == col)
+            .unwrap();
+        assert!(matches!(link.answer, Answer::NameOnly));
+        let Answer::Matches {
+            badge: Badge::BestMatches,
+            targets,
+            truncated: false,
+        } = idx.lookup(caller, 1, col)
+        else {
+            panic!("expected candidates")
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!((targets[0].path, targets[0].span.line), (owner, 4));
+    }
+}
+
+#[test]
+fn a_transitive_dependency_can_supply_a_member_type_at_a_package_prefix() {
+    let owner = "adapter/javax/swing/JPopupMenu/Separator.java";
+    for (import, ty) in [
+        ("import javax.swing.JPopupMenu.Separator;", "Separator"),
+        ("import javax.swing.JPopupMenu.*;", "Separator"),
+        ("", "javax.swing.JPopupMenu.Separator"),
+    ] {
+        let source = format!(
+            "package app; {import} class Use {{
+            void run({ty} v) {{
+                v.getUIClassID();
+                {ty} copy = new {ty}();
+                copy.getUIClassID();
+                var local = new {ty}();
+                local.getUIClassID();
+                new {ty}().getUIClassID();
+            }}
+        }}"
+        );
+        for requires in [
+            "",
+            "requires static java.logging;",
+            "requires transitive java.desktop;",
+            "requires static /* optional */ transitive java.desktop;",
+            "requires transitive static bridge;",
+        ] {
+            let descriptor =
+                format!("module adapter {{ {requires} exports javax.swing.JPopupMenu; }}");
+            let idx = index(
+                &source,
+                &[
+                    ("module-info.java", "module caller { requires adapter; }"),
+                    (
+                        owner,
+                        "package javax.swing.JPopupMenu; public class Separator { public int getUIClassID() { return 3; } }",
+                    ),
+                    ("adapter/module-info.java", &descriptor),
+                    (
+                        "bridge/module-info.java",
+                        "module bridge { requires transitive java.desktop; }",
+                    ),
+                ],
+            );
+            for call in [
+                "v.getUIClassID",
+                "copy.getUIClassID",
+                "local.getUIClassID",
+                "().getUIClassID",
+            ] {
+                if !requires.contains("transitive") {
+                    jump(&idx, &source, call, owner, 1);
+                } else {
+                    list(&idx, &source, call);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn java_base_can_supply_a_member_type_even_without_a_requires_clause() {
+    for (pkg, name) in [
+        (
+            "javax.security.auth.login.AppConfigurationEntry",
+            "LoginModuleControlFlag",
+        ),
+        ("java.util.Map", "Entry"),
+        ("javax.net.ssl.SSLEngineResult", "Status"),
+        ("javax.crypto.KEM", "Encapsulator"),
+    ] {
+        for import in [
+            format!("import {pkg}.{name};"),
+            format!("import {pkg}.*;"),
+            String::new(),
+        ] {
+            let ty = if import.is_empty() {
+                format!("{pkg}.{name}")
+            } else {
+                name.into()
+            };
+            let source = format!(
+                "package app; {import} class Use {{ Object run({ty} v) {{ return v.toString(); }} }}"
+            );
+            let owner = format!("lib/{}/{name}.java", pkg.replace('.', "/"));
+            let class = format!(
+                "package {pkg}; public class {name} {{ public String toString() {{ return null; }} }}"
+            );
+            for base in ["", "requires java.base;"] {
+                let idx = index(
+                    &source,
+                    &[
+                        (
+                            "module-info.java",
+                            &format!("module caller {{ requires lib; {base} }}"),
+                        ),
+                        (
+                            "lib/module-info.java",
+                            &format!("module lib {{ exports {pkg}; }}"),
+                        ),
+                        (&owner, &class),
+                    ],
+                );
+                list(&idx, &source, "v.toString");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sibling_type_cannot_promote_an_incompatible_bare_call() {
+    for params in ["", "Object input", "Object... input"] {
+        let source = format!(
+            "package app;
+            class Base {{ String read(String text) {{ return text; }} }}
+            class Use extends Base {{
+                int read({params}) {{ return 2; }}
+                String run() {{ return read(\"abc\"); }}
+            }}"
+        );
+        let idx = index(&source, &[("app/read.java", "package app; class read {}")]);
+        let [link, lookup] = answers(&idx, &source, "read(\"abc\")");
+        assert!(matches!(link, Answer::NameOnly), "{link:?}");
+        let Answer::Matches {
+            badge: Badge::BestMatches,
+            targets,
+            truncated: false,
+        } = lookup
+        else {
+            panic!("{lookup:?}")
+        };
+        assert_eq!(
+            targets
+                .iter()
+                .map(|t| (t.path, t.span.line))
+                .collect::<Vec<_>>(),
+            [(CALLER, 2), (CALLER, 4), ("app/read.java", 1)]
+        );
+    }
+    let source = "package app; class Base { int read() { return 0; } } class Use extends Base {
+        int read() { return 1; }
+        int run() { return read(); }
+    }";
+    jump(
+        &index(source, &[("app/read.java", "package app; class read {}")]),
+        source,
+        "read();",
+        CALLER,
+        2,
+    );
+}
+
+#[test]
+fn methods_in_another_compact_file_are_not_package_functions() {
+    for field in ["int size;", ""] {
+        let source = format!(
+            "class Base {{ int size() {{ return 1; }} }}
+            class Use extends Base {{
+                {field}
+                int run() {{ return size(); }}
+            }}"
+        );
+        let idx = index(
+            &source,
+            &[(
+                "app/Helper.java",
+                "void main() {} String size() { return null; }",
+            )],
+        );
+        list(&idx, &source, "size();");
+    }
+}

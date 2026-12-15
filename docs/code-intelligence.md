@@ -589,9 +589,12 @@ declared type `B`. Writing `this.v` still selects the field.
 
 Java looks up method names separately from values. In `int count = count();`,
 the call looks for a method even though the local is already in scope.
-Before jumping to a method with the same name as a local or parameter,
-the viewer checks that it belongs to the calling class and accepts that
-many arguments. If an inherited overload could win, it keeps candidates.
+When setting aside a value or a type leaves one method, the viewer
+checks that it belongs to the calling class and accepts that many
+arguments. This includes a type in another file of the same package.
+If an inherited overload could win, the viewer keeps candidates.
+A method in another file’s implicit class can appear in the ranked
+list, but it can’t supply a package function for a call like `count()`.
 
 A direct constructor can supply the type in
 `var view = new Page();` and `new Page().render()`. A factory call alone
@@ -649,18 +652,28 @@ import. One module might declare a class `lib.Widgets` with a member
 candidates when the saved code leaves that distinction open. A skipped
 source in `lib` can also leave the owner uncertain.
 
-The nearest enclosing `module-info.java` identifies a source file’s
-module on each side. If a snapshot has module descriptors, two files
-outside their directories might belong to different modules. For example,
-the descriptors can be in separate source roots. Cross-file calls then
-keep candidates. Across module boundaries, the caller must directly
-require the owner’s module and that module must export the package to
-the caller. Missing or duplicate descriptors keep candidates. For a
-dotted package, another required module can supply a type at an
-intermediate name. For instance, a caller that reads `java.desktop`
-can see the nested `javax.swing.RowFilter.Entry` even when a second
-module exports a package named `javax.swing.RowFilter`. The viewer
-keeps the list in that case.
+When a snapshot contains module descriptors, a cross-file jump based on
+the declared type needs a unique `module-info.java` at each file’s source
+root. The viewer matches the declared package against the directories
+above the file. For `src/main/java/app/Use.java` in package `app`, it
+looks in `src/main/java`. A descriptor in `src/main/java9` or at the
+project root leaves ownership uncertain. Two files can share an
+ancestor directory and still belong to separate modules.
+
+Across module boundaries, the caller must directly require the
+owner’s module and that module must export the package to the caller.
+For a dotted package the viewer keeps candidates if the caller has
+another dependency or the owner passes one on through
+`requires transitive`, including `requires static transitive`. Either can make
+`java.desktop` readable, for example. The caller can then see the nested
+`javax.swing.RowFilter.Entry` even when a different module exports a
+package named `javax.swing.RowFilter`.
+
+Every module can read `java.base`. A package path below `java.*`,
+`javax.crypto`, `javax.net` or `javax.security` might already name a
+platform type, such as `javax.security.auth.login.AppConfigurationEntry`.
+The viewer keeps candidates when the rest of the path could name a
+member of that type.
 
 Java translates Unicode escapes before reading comments and identifiers.
 An escape can hide a type or an overload even in a comment. Java also

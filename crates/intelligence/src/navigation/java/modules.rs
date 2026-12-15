@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Descriptor {
     name: String,
     requires: HashSet<String>,
+    reexports_dependency: bool,
     // An empty target set exports the package to every reader.
     exports: HashMap<String, HashSet<String>>,
 }
@@ -15,6 +16,7 @@ impl Descriptor {
         let name = path(node.child_by_field_name("name")?)?;
         let body = node.child_by_field_name("body")?;
         let mut requires = HashSet::new();
+        let mut reexports_dependency = false;
         let mut exports = HashMap::new();
         for item in body.named_children(&mut body.walk()) {
             match item.kind() {
@@ -22,6 +24,9 @@ impl Descriptor {
                     let dependency = path(item.child_by_field_name("module")?)?;
                     // The caller and owner both implicitly read java.base.
                     if dependency != "java.base" {
+                        reexports_dependency |= item
+                            .children_by_field_name("modifiers", &mut item.walk())
+                            .any(|m| &src[m.byte_range()] == "transitive");
                         requires.insert(dependency);
                     }
                 }
@@ -41,6 +46,7 @@ impl Descriptor {
         Some(Self {
             name,
             requires,
+            reexports_dependency,
             exports,
         })
     }
@@ -80,41 +86,37 @@ impl Modules {
         }
     }
 
-    fn enclosing(&self, file: &File) -> Option<usize> {
+    // A descriptor above the source root can belong to a different
+    // project. Never walk past the file's declared package looking for one.
+    fn module<'a>(&self, files: &'a [File], file: &File) -> Option<&'a Descriptor> {
         let mut dir = resolve::directory(&file.path);
-        loop {
-            if let Some(&id) = self.roots.get(dir) {
-                return Some(id);
-            }
-            if dir.is_empty() {
+        for part in file.symbols.package.rsplit('.') {
+            if part.is_empty() || dir.rsplit('/').next()? != part || self.roots.contains_key(dir) {
                 return None;
             }
             dir = resolve::directory(dir);
         }
+        let module = descriptor(&files[*self.roots.get(dir)?].symbols)?;
+        (self.counts[&module.name] == 1).then_some(module)
     }
 
     pub(super) fn visible(&self, files: &[File], from: &File, owner: &File) -> bool {
         if self.roots.is_empty() || std::ptr::eq(from, owner) {
             return true;
         }
-        let (caller, target) = (self.enclosing(from), self.enclosing(owner));
-        if caller == target {
-            // Descriptors can live in separate source roots. Two missing
-            // descriptors don't establish that the files share a module.
-            return caller.is_some();
-        }
-        let module = |id: usize| descriptor(&files[id].symbols);
-        let (Some(caller), Some(target)) = (caller.and_then(module), target.and_then(module))
+        let (Some(caller), Some(target)) = (self.module(files, from), self.module(files, owner))
         else {
             return false;
         };
-        self.counts[&caller.name] == 1
-            && self.counts[&target.name] == 1
-            && from.symbols.package != owner.symbols.package
+        if caller.name == target.name {
+            return true;
+        }
+        from.symbols.package != owner.symbols.package
             && caller.requires.contains(&target.name)
             // An additional dependency may supply a type at an intermediate
             // package component, even if the whole package is exported.
-            && (!owner.symbols.package.contains('.') || caller.requires.len() == 1)
+            && (!owner.symbols.package.contains('.')
+                || caller.requires.len() == 1 && !target.reexports_dependency)
             && target
                 .exports
                 .get(&owner.symbols.package)
