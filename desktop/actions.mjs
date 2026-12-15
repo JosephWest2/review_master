@@ -153,6 +153,53 @@ async function scrollStrip(page, code, marker) {
   await page.mouse.up();
   await code.locator(".source").filter({ hasText: "new value" }).first().waitFor();
   assert.equal(await code.evaluate((el) => el.scrollTop), 0);
+
+  // Moving sideways cancels the click without scrolling to that position.
+  const top = () => code.evaluate((el) => el.scrollTop);
+  await marker.hover();
+  const pressed = await marker.boundingBox();
+  await page.mouse.down();
+  await page.mouse.move(x - 150, pressed.y + pressed.height / 2 + 1);
+  await page.mouse.up();
+  await page.mouse.move(x, box.y + box.height * 0.6);
+  await page.mouse.down();
+  await page.mouse.move(x - 150, box.y + box.height * 0.6 + 1);
+  await page.mouse.up();
+  assert.equal(await top(), 0);
+  assert.equal(await page.locator(".annotationBox").count(), 0);
+
+  // A resize replaces the pressed marker. Keep dragging outside the strip
+  // and release over the source. Moving back without a button must do nothing.
+  await marker.hover();
+  await page.mouse.down();
+  await page.mouse.move(x - 80, box.y + box.height * 0.2);
+  const old = await marker.elementHandle();
+  await strip.evaluate((el) => (el.style.height = "90%"));
+  await old.waitForElementState("hidden");
+  await page.mouse.move(x - 80, box.y + box.height * 0.45);
+  await page.mouse.up();
+  const middle = await top();
+  const limit = await code.evaluate((el) => el.scrollHeight - el.clientHeight);
+  assert.ok(Math.abs(middle / limit - 0.5) < 0.06);
+  await page.mouse.move(x, box.y + box.height * 0.7);
+  assert.equal(await top(), middle);
+  assert.equal(await strip.evaluate((el) => el.classList.contains("dragging")), false);
+  await strip.evaluate((el) => el.style.removeProperty("height"));
+  await code.focus();
+  await page.keyboard.press("PageDown");
+  assert.ok((await top()) > middle);
+  await page.keyboard.press("End");
+  await code.locator(".source").filter({ hasText: "label 4999" }).first().waitFor();
+  const last = await thumb.boundingBox();
+  await page.mouse.move(x, last.y + last.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height / 2);
+  await page.mouse.up();
+  const halfway = await top();
+  await page.keyboard.press("PageUp");
+  assert.ok((await top()) < halfway);
+  await page.keyboard.press("Home");
+  await code.locator(".source").filter({ hasText: "new value" }).first().waitFor();
 }
 
 async function report(page, action, ready = () => true) {

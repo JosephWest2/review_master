@@ -200,7 +200,8 @@ export function strip(
 
   // A press on any part of the strip can become a drag, including on
   // a discussion marker. Only a stationary press should activate a mark.
-  let drag: { id: number; start: number; grab: number } | undefined;
+  let drag: { id: number; x: number; y: number; grab: number } | undefined;
+  let pressed: HTMLButtonElement | null = null;
   let moved = false;
   let bottom = false;
   function atEnd() {
@@ -216,16 +217,20 @@ export function strip(
     (e) => {
       if (!e.isPrimary || e.button !== 0 || drag) return;
       moved = false;
+      pressed = null;
       if (vp.hidden) return;
       const box = vp.getBoundingClientRect();
       const grab = (e.clientY - box.top) / box.height;
       drag = {
         id: e.pointerId,
-        start: e.clientY,
+        x: e.clientX,
+        y: e.clientY,
         grab: grab >= 0 && grab <= 1 ? grab : 0.5,
       };
-      // Keeping capture on the pressed element preserves the click target.
-      (e.target as Element).setPointerCapture(e.pointerId);
+      // A live reply or resize can replace a marker mid-drag. Capture on
+      // the permanent strip and keep the button only for a stationary click.
+      pressed = e.target instanceof Element ? e.target.closest("button") : null;
+      root.setPointerCapture(e.pointerId);
       e.preventDefault();
     },
     capture,
@@ -234,7 +239,18 @@ export function strip(
     "pointermove",
     (e) => {
       if (e.pointerId !== drag?.id) return;
-      if (!moved && Math.abs(e.clientY - drag.start) < 3) return;
+      if (!(e.buttons & 1)) {
+        moved = true;
+        end();
+        return;
+      }
+      if (
+        !root.classList.contains("dragging") &&
+        Math.abs(e.clientY - drag.y) < 3
+      ) {
+        if (Math.abs(e.clientX - drag.x) >= 3) moved = true;
+        return;
+      }
       moved = true;
       root.classList.add("dragging");
       const { limit, size, travel } = geometry();
@@ -251,7 +267,14 @@ export function strip(
     root.classList.remove("dragging");
   }
   function release(e: PointerEvent) {
-    if (e.pointerId === drag?.id) end();
+    if (e.pointerId !== drag?.id) return;
+    if (
+      e.type !== "pointerup" ||
+      Math.abs(e.clientX - drag.x) >= 3 ||
+      Math.abs(e.clientY - drag.y) >= 3
+    )
+      moved = true;
+    end();
   }
   root.addEventListener("pointerup", release, capture);
   root.addEventListener("pointercancel", release, capture);
@@ -260,9 +283,13 @@ export function strip(
   root.addEventListener(
     "click",
     (e) => {
-      if (moved && e.detail) {
+      if (!e.detail) return;
+      const button = pressed;
+      pressed = null;
+      if (moved || (button && e.target === root)) {
         e.stopPropagation();
         e.preventDefault();
+        if (!moved && button && root.contains(button)) button.click();
       }
     },
     capture,

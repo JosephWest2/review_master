@@ -772,6 +772,12 @@ export function renderCode(
   function commands() {
     const pageSize = () =>
       Math.max(1, Math.floor(host.clientHeight / heights.line) - 1);
+    function pageBy(direction: number) {
+      const rows = direction * pageSize();
+      // A drag can leave the active row far behind the visible page.
+      if (!visible(active)) host.scrollBy(0, rows * heights.line);
+      else moveToRow(active + rows);
+    }
     return [
       { name: "Move up", key: "ArrowUp", run: () => moveLine(-1, false) },
       { name: "Move down", key: "ArrowDown", run: () => moveLine(1, false) },
@@ -820,12 +826,12 @@ export function renderCode(
       {
         name: "Page up",
         key: "PageUp",
-        run: () => moveToRow(active - pageSize()),
+        run: () => pageBy(-1),
       },
       {
         name: "Page down",
         key: "PageDown",
-        run: () => moveToRow(active + pageSize()),
+        run: () => pageBy(1),
       },
       {
         name: "Select all source",

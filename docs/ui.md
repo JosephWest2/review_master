@@ -344,8 +344,11 @@ endings, including unmounted rows and context between changes. The operating sys
 may normalize line endings on the clipboard. Soft wraps and the gutter add no text.
 
 Drag the shaded thumb on the right to scroll. You can also start a drag anywhere on
-the strip and keep moving outside it. Dragging past a mark leaves its discussion closed.
-Click the strip to jump to a line. The thumb disappears when the whole file fits.
+the strip and keep moving outside it. Dragging across or away from a mark leaves its
+discussion closed. You can keep dragging through a live comment update or a resize.
+Page Up and Page Down work from the visible page when you have scrolled away
+from the active line. Click the strip to jump to a line. The thumb disappears
+when the whole file fits.
 
 The green track in the scrollbar marks changes and the amber track marks requested
 ranges. Their positions follow display rows across the file, with mark heights limited
