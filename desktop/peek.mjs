@@ -297,6 +297,23 @@ export async function scrollPeek(page, review, window) {
       assert.equal(await page.locator(".locations, .blurb, dialog[open]").count(), 0);
       assert.equal(await pane.count(), 1);
 
+      // Moving over Peek while writing a comment changes which reader
+      // should receive keyboard commands when the editor closes.
+      await point(page, "cost =", "subtotal", "head", main);
+      await page.mouse.down();
+      await page.mouse.up();
+      await press("c");
+      const comment = page.locator(".blurb textarea");
+      await comment.waitFor();
+      await point(page, "return rate", "rate", "head", source);
+      await press("Escape");
+      await comment.waitFor({ state: "hidden" });
+      assert.ok(await source.evaluate((el) => el === document.activeElement));
+      await press("c");
+      await press("g");
+      assert.equal(await page.locator(".locations, .blurb, dialog[open]").count(), 0);
+      assert.equal(await pane.count(), 1);
+
       // Escape in Find returns commands to the reader under the mouse.
       await point(page, "return rate", "rate", "head", source);
       await press("Control+f");

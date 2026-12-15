@@ -188,6 +188,7 @@ export function App() {
     view,
     snapshot,
     viewer,
+    focusReader,
     source,
     () => active() || (!!view() && !review()),
     refresh,
@@ -771,6 +772,9 @@ export function App() {
         locations.show();
     }),
   );
+  function focusReader() {
+    (follow.reading() ?? viewer())?.focus();
+  }
   const search = searchTools(
     snapshot,
     path,
@@ -785,7 +789,7 @@ export function App() {
       setRendered(false);
       setChanges(false);
     },
-    () => (follow.reading() ?? viewer())?.focus(),
+    focusReader,
     fail,
   );
   const session = agents(

@@ -45,6 +45,7 @@ export function feedback(
   view: () => Workspace | undefined,
   snapshot: () => Comparison,
   viewer: () => Viewer | undefined,
+  focusReader: () => void,
   source: () => FileInfo | undefined,
   active: () => boolean,
   refresh: () => Promise<void>,
@@ -115,7 +116,7 @@ export function feedback(
     setMenu(false);
     setDrafts(saved);
     setOpen(undefined);
-    if (focus) viewer()?.focus();
+    if (focus) focusReader();
   }
   createEffect(() => {
     if (!menu()) return;
