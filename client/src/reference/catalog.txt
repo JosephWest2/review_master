@@ -66,7 +66,7 @@ python.sum|sum(iterable, /, start=0)|Add the items to start and return the total
 python.super|super([type[, object_or_type]])|Look up inherited methods after a class in the method resolution order.
 python.tuple|tuple(iterable=(), /)|Build an immutable sequence in iteration order.
 python.type|type(obj) or type(name, bases, namespace, **kwargs)|Return an object’s class or construct a class from its name, bases and attributes.
-python.vars|vars([obj])|Read the object’s __dict__ or return the current local names.
+python.vars|vars([obj])|Read the object’s `__dict__` or return the current local names.
 python.zip|zip(*iterables, strict=False)|Yield tuples of corresponding items until the shortest input ends. Strict mode requires equal lengths.
 python.__import__|__import__(name, globals=None, locals=None, fromlist=(), level=0)|Load a module for an import statement. The fromlist influences which module is returned.
 python.AttributeError|AttributeError(*args, name=None, obj=None)|Indicate that an attribute lookup or assignment failed.

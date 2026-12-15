@@ -489,17 +489,19 @@ export function Explorer(props: {
           />
         </label>
         <div>
-          <label>
-            <input
-              type="checkbox"
-              checked={changed() && props.comparison}
-              disabled={!props.comparison}
-              onChange={(e) => setChanged(e.currentTarget.checked)}
-            />
-            Changed only
-          </label>
+          <Show when={props.comparison}>
+            <label>
+              <input
+                type="checkbox"
+                checked={changed()}
+                onChange={(e) => setChanged(e.currentTarget.checked)}
+              />
+              Changed only
+            </label>
+          </Show>
           <button
             type="button"
+            class="btn"
             onClick={() => {
               setContains("");
               setInclude("");

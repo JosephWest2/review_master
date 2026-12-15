@@ -219,9 +219,24 @@ header {
 .top {
   overflow: auto;
 }
+.top .link {
+  flex: none;
+}
 .panelButton {
   padding: 0.12rem;
   flex: none;
+}
+.settingsButton {
+  color: var(--muted);
+  flex: none;
+  width: 2.35rem;
+  height: 2.35rem;
+}
+.settingsButton.warning {
+  color: var(--amber);
+}
+.settingsButton:hover {
+  color: #fff;
 }
 .panelButton svg {
   width: 1.7rem;
@@ -252,7 +267,9 @@ header {
 .answers {
   max-width: 57%;
   overflow: auto;
-  flex: none;
+  /* Keep the revision and repository links inside their click targets. */
+  min-width: 8rem;
+  flex: 0 1 auto;
 }
 .answer {
   max-width: 24rem;
@@ -409,6 +426,12 @@ main {
 .filters > div :where(label) {
   margin-bottom: 0;
 }
+.filters .btn {
+  height: 1.9rem;
+  margin-inline-start: auto;
+  padding-inline: 0.65rem;
+  font-size: inherit;
+}
 .tree {
   line-height: 1.6rem;
   flex: 1;
@@ -515,9 +538,6 @@ main {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
 }
-.note {
-  min-height: 2.3rem;
-}
 .note,
 .banner {
   flex: none;
@@ -528,6 +548,16 @@ main {
   font-size: 0.93rem;
   overflow: auto;
   max-height: 32%;
+}
+.note {
+  align-items: start;
+  min-height: 2.3rem;
+}
+.note.expandable {
+  cursor: pointer;
+}
+.note:not(.expanded) {
+  overflow: clip;
 }
 .note > div {
   flex: 1;
@@ -540,10 +570,7 @@ main {
   position: sticky;
   top: 0;
 }
-.note.expanded {
-  align-items: start;
-}
-.expanded button svg {
+.note.expanded button svg {
   transform: rotate(180deg);
 }
 .empty {
@@ -868,6 +895,10 @@ dialog {
   padding: 0;
   max-height: 90vh;
 }
+.reviewSettings[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
 dialog::backdrop {
   background: #0007;
 }
@@ -1044,14 +1075,25 @@ textarea {
   .compact {
     display: block;
   }
+  .app {
+    grid-template-rows: minmax(3.7rem, auto) minmax(0, 1fr) 2rem;
+  }
   .top h1 {
-    flex: 1;
+    flex: 1 0 5rem;
   }
   .top .spacer {
     display: none;
   }
   .top {
     padding: 0 0.5rem;
+  }
+  /* The desktop header stays in one draggable row beside the native controls. */
+  :root:not(.window-controls) .top {
+    flex-wrap: wrap;
+    padding-block: 0.35rem;
+  }
+  .top .hold {
+    min-width: 0;
   }
   .top .btn {
     padding: 0 0.6rem;
@@ -1098,17 +1140,14 @@ textarea {
     max-width: 100%;
   }
 }
-.note:not(.expanded) .markdown {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+
+.note.expandable:not(.expanded) .markdown {
+  max-height: var(--note-line, 1lh);
+  overflow: clip;
 }
-.note:not(.expanded) .markdown * {
-  display: inline;
-  margin: 0;
-  padding-block: 0;
-  white-space: nowrap;
+.note.measuring button {
+  position: absolute;
 }
-.note:not(.expanded) .markdown p::after {
-  content: " ";
+.note .md-link {
+  cursor: text;
 }
