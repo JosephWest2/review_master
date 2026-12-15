@@ -1,0 +1,127 @@
+import { element } from "./viewer/paint";
+
+interface Drawing {
+  bitmap: ImageBitmap;
+  width: number;
+  label: string;
+}
+
+// Mermaid uses the document to measure labels and lay out nodes. Share one
+// isolated frame, draw one diagram at a time and release it after a quiet spell.
+let frame: HTMLIFrameElement | undefined;
+let idle: number;
+let queue = Promise.resolve();
+
+function discard() {
+  frame?.remove();
+  frame = undefined;
+}
+
+function draw(source: string, signal: AbortSignal) {
+  return new Promise<Drawing | null>((resolve) => {
+    clearTimeout(idle);
+    const { port1, port2 } = new MessageChannel();
+    const stop = () => {
+      discard();
+      finish(null);
+    };
+    const timer = window.setTimeout(stop, 5000);
+    function finish(result: Drawing | null) {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      port1.close();
+      idle = window.setTimeout(discard, 30_000);
+      resolve(result);
+    }
+    signal.addEventListener("abort", stop, { once: true });
+    port1.onmessage = ({ data }) => finish(data);
+    // The sandbox has no same-origin permission, so its origin is opaque.
+    // Pass a private reply channel directly to that window.
+    const send = (target: HTMLIFrameElement) => {
+      target.contentWindow?.postMessage(source, "*", [port2]);
+    };
+    if (frame) {
+      send(frame);
+    } else {
+      const child = document.createElement("iframe");
+      child.sandbox.add("allow-scripts");
+      child.setAttribute("aria-hidden", "true");
+      child.tabIndex = -1;
+      child.className = "diagram-frame";
+      child.src = "/diagram.html";
+      child.addEventListener("load", () => send(child), { once: true });
+      frame = child;
+      document.body.append(child);
+    }
+  });
+}
+
+function display(
+  pre: HTMLElement,
+  { bitmap, width, label }: Drawing,
+  signal: AbortSignal,
+) {
+  const canvas = document.createElement("canvas");
+  const surface = canvas.getContext("bitmaprenderer");
+  if (!surface) {
+    bitmap.close();
+    return;
+  }
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  surface.transferFromImageBitmap(bitmap);
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", label || "Mermaid diagram");
+  const figure = element("figure", "md-diagram");
+  figure.style.setProperty("--drawing-width", `${width}px`);
+  const view = element("div", "diagram-view");
+  view.append(canvas);
+  figure.append(view);
+  figure.dataset.lines = pre.dataset.lines;
+  const choice = pre.closest("button");
+  pre.replaceWith(figure);
+  // A response option is already a button. Keep its description passive.
+  if (!choice) {
+    const fit = document.createElement("button");
+    fit.type = "button";
+    fit.className = "link";
+    fit.textContent = "Fit width";
+    fit.addEventListener("click", () => {
+      const fitted = view.classList.toggle("fit");
+      fit.textContent = fitted ? "Enlarge" : "Fit width";
+    });
+    const resize = new ResizeObserver(([{ contentRect }]) => {
+      fit.hidden = contentRect.width >= width * 0.8;
+    });
+    resize.observe(view);
+    signal.addEventListener("abort", () => resize.disconnect(), { once: true });
+    const details = document.createElement("details");
+    // Opening the source inside a reading-list note must not fold the note.
+    details.addEventListener("click", (event) => event.stopPropagation());
+    details.append(element("summary", "", "Diagram source"), pre);
+    figure.append(fit, details);
+  }
+}
+
+export function diagram(pre: HTMLElement, signal: AbortSignal) {
+  const source = pre.textContent;
+  if (signal.aborted || !source || source.length > 16_384) return;
+  const observer = new IntersectionObserver(
+    ([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      queue = queue
+        .then(async () => {
+          if (signal.aborted || !pre.isConnected) return;
+          const result = await draw(source, signal);
+          if (!result) return;
+          if (signal.aborted || !pre.isConnected) result.bitmap.close();
+          else display(pre, result, signal);
+        })
+        .catch(() => {});
+    },
+    { rootMargin: "300px" },
+  );
+  observer.observe(pre);
+  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+}

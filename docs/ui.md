@@ -388,6 +388,13 @@ A Markdown file can be shown two ways, and `m` switches between them:
 - **Source**, as text with highlighting. This is the default when the file has changes to compare,
   because a diff is about exact lines.
 
+Rendered Markdown draws fenced `mermaid` blocks locally, including flowcharts,
+sequences, state diagrams and entity relationships. Open **Diagram source** to
+read or copy the text. Wide diagrams use the margins beside the document.
+Scroll sideways to read the labels, or choose **Fit width** for an overview and
+**Enlarge** to return. The text remains readable while a diagram loads and if
+it cannot be drawn. The same rendering works in review summaries, notes and comments.
+
 The rendered view is not a dead end for review. Pointing works there as it does in code: the target
 is the block under the pointer, and `c` and `q` act on it. A comment made on a rendered paragraph
 is anchored to its lines in the file, so the agent receives it like any other comment. With a

@@ -243,5 +243,9 @@ each cell's `text` and `ending` on the chosen side.
 A fenced code_block start can have `language` and `tokens` (an array of token lists,
 one per line of the concatenated text events in that block). Highlighting uses up to
 64 KiB of code and 500 ms per document. Outside that budget code stays plain.
+For a Mermaid fence the first word of the info string matches `mermaid` without
+regard to case. The start carries `"language": "mermaid"` and no tokens. Its
+text events and source lines are unchanged. The reader can draw the diagram
+locally or display the text directly.
 The parser accepts up to 1 MiB of Markdown, 32,768 events and 2 MiB of expanded link
 destinations per call. A larger request returns an error.

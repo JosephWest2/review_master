@@ -280,8 +280,10 @@ tree-sitter queries for each language, which vary.
 looking out of the box, but a second parser and a larger client.
 
 **Markdown follows the same rule.** It is parsed in the daemon and the client draws the blocks it
-is sent ([code-intelligence.md](code-intelligence.md#markdown)). The one exception proposed is
-diagram blocks, whose drawing library runs in the client and is loaded only when needed.
+is sent ([code-intelligence.md](code-intelligence.md#markdown)). A Mermaid fence keeps
+its source in the event stream. When a diagram comes into view, the client loads the
+bundled drawing library in a sandboxed frame. The frame measures labels locally and
+passes back an image. This keeps diagram layout out of both the daemon and startup.
 
 ## D8: Plugin mechanism
 

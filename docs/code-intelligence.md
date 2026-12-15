@@ -288,9 +288,8 @@ you read, and the summaries, notes, comments and answers that agents write. So a
 built in, and Markdown is shown rendered: headings, lists, tables, task lists, links, images and
 code blocks, laid out to be read.
 
-The daemon parses it, as it does code, and the client draws what it is sent. One renderer serves
-every place Markdown appears. *(Proposed: a CommonMark parser with the GitHub extensions, such as
-`pulldown-cmark` or `comrak`.)*
+The daemon parses Markdown with `pulldown-cmark`, including tables, strikethrough
+and task lists. The client draws the same events in files and review text.
 
 - **Every rendered block knows its source lines.** The parser records where each heading,
   paragraph, list item and table row came from. That is what lets you point at a rendered
@@ -305,16 +304,21 @@ every place Markdown appears. *(Proposed: a CommonMark parser with the GitHub ex
 - **Images in the repository are shown**, read from the snapshot like any other file. Remote
   images are not loaded. They appear as links.
 - **The headings are the file's symbols**, so the symbols list is its table of contents.
-- **Diagrams.** *(Proposed.)* A fenced block in a diagram language, Mermaid first, is drawn as a
-  diagram. The library for it is loaded only when a document has one. Mathematics is left for
-  later.
+- **Diagrams.** A fence named `mermaid` draws a diagram. The client loads the
+  bundled Mermaid library when a diagram approaches the visible area. One
+  sandboxed frame processes them in turn and stops after 30 seconds of inactivity.
+  The frame has no network access. Only pixels, dimensions and an accessible
+  description pass back to the reader. Diagram links are inert.
+  A failed render leaves the source in place. The same applies beyond 16,384
+  UTF-16 code units, 256 graph edges, 8,192 pixels on either axis or eight million
+  pixels at natural size. The reader stops waiting after five seconds per block.
 - **Embedded HTML is not run.** A file in a repository is untrusted. A few harmless tags that
   READMEs commonly use are kept (line breaks, `details`, keyboard keys, images from the
   repository). Everything else is shown as text. Scripts, styles and frames never reach the page.
 
 The [restricted renderer](viewer-api.md#markdown) for saved files and agent text uses pulldown-cmark.
 It discards HTML, uses only image descriptions and provides link destinations as
-inert text. Rich repository document rendering and diagram drawing are later work.
+inert text. Richer repository links and embedded images are later work.
 
 How it looks in the viewer is in [ui.md](ui.md#markdown).
 

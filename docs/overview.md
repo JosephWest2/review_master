@@ -378,7 +378,8 @@ content id. Opening a directory and following changes on disk are explicit captu
 Opening a link only selects an existing snapshot. A symlink can appear in the explorer, but the
 viewer refuses to open or follow it. Restricted Markdown produces text and layout events.
 Links show their destinations as text and images contribute only their descriptions.
-Opening a document makes no requests to those destinations.
+Opening a document makes no requests to those destinations. A fenced Mermaid
+diagram is drawn locally in an isolated frame and displayed as a static image.
 
 ## Where each requirement is addressed
 

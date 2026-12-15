@@ -17,6 +17,7 @@ import {
 } from "./actions.mjs";
 import { exerciseClient } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
@@ -450,6 +451,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await viewerActions(page, root, env, rvw, submission, t);
   await desktopOverlap(page, root, env, rvw, submission);
   await checkWindow();
+  phase("installed diagrams");
+  await diagrams(page, root, submission);
   await app.close();
   app = null;
 
@@ -494,6 +497,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   submission.agent("withdraw", { review_id: submission.review.review_id });
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
+  phase("browser diagrams");
+  await diagrams(tab, root, submission);
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative

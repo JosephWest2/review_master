@@ -73,7 +73,12 @@ pub(super) fn events(text: &str) -> Result<Vec<Value>> {
                 let mut data = json!({"kind":"start","tag":name});
                 match tag {
                     Tag::CodeBlock(CodeBlockKind::Fenced(info)) => {
-                        if let Some(g) = info.split_whitespace().next().and_then(Grammar::named) {
+                        let language = info.split_whitespace().next().unwrap_or_default();
+                        if language.eq_ignore_ascii_case("mermaid") {
+                            // The client draws the diagram. Keep the ordinary text events
+                            // even on success so the source is always available.
+                            data["language"] = json!("mermaid");
+                        } else if let Some(g) = Grammar::named(language) {
                             data["language"] = json!(g);
                             fence = Some((events.len(), g));
                         }
@@ -177,6 +182,27 @@ mod tests {
                 .collect();
             assert_eq!(blocks, [json!([1, 4]), json!([5, 5]), json!([6, 6])]);
         }
+    }
+
+    #[test]
+    fn mermaid_preserves_fence_source_and_lines_without_highlighting() {
+        let doc = events(
+            "> ~~~MerMaid title\r\n> graph LR\r\n> A --> B\r\n> ~~~\r\n\r\n```mermaid-example\nhello\n```",
+        );
+        let blocks: Vec<_> = doc
+            .iter()
+            .filter(|e| e["kind"] == "start" && e["tag"] == "code_block")
+            .collect();
+        assert_eq!(blocks[0]["language"], "mermaid");
+        assert_eq!(blocks[0]["lines"], json!([1, 4]));
+        assert!(blocks[0].get("tokens").is_none());
+        assert!(blocks[1].get("language").is_none());
+        let source: String = doc
+            .iter()
+            .take_while(|e| e["kind"] != "end")
+            .filter_map(|e| e["text"].as_str())
+            .collect();
+        assert_eq!(source, "graph LR\nA --> B\n");
     }
 
     #[test]
