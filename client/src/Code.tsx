@@ -104,7 +104,8 @@ export function Code(props: {
     onCleanup(() => {
       abort.abort();
       viewer?.destroy();
-      props.viewer();
+      // The first tree selection replaces a placeholder, not an open file.
+      if (input) props.viewer();
       props.source();
     });
     setDoc(undefined);
