@@ -144,6 +144,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
       const overlay = navigator.windowControlsOverlay;
       const area = overlay?.getTitlebarAreaRect();
       const rect = el.getBoundingClientRect();
+      const launcher = el.closest(".launcher");
       const controls = [...el.querySelectorAll("input,button,select,a")].filter(
         (node) => node.getClientRects().length,
       );
@@ -152,11 +153,19 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
         area.width > 0 &&
         area.width < innerWidth &&
         rect.top === 0 &&
-        rect.left >= area.left - 1 &&
-        rect.right <= area.right + 1 &&
+        (launcher
+          ? rect.left === 0 &&
+            rect.right >= launcher.clientWidth - 1 &&
+            controls.every((node) => {
+              const box = node.getBoundingClientRect();
+              return box.left >= area.left - 1 && box.right <= area.right + 1;
+            })
+          : rect.left >= area.left - 1 && rect.right <= area.right + 1) &&
         rect.bottom >= area.bottom - 1 &&
         el.scrollWidth <= el.clientWidth + 1 &&
-        getComputedStyle(el).getPropertyValue("app-region") === "drag" &&
+        (launcher || getComputedStyle(el).getPropertyValue("app-region") !== "drag") &&
+        getComputedStyle(el, launcher ? null : "::before").getPropertyValue("app-region") ===
+          "drag" &&
         controls.length > 0 &&
         controls.every(
           (node) => getComputedStyle(node).getPropertyValue("app-region") === "no-drag",
@@ -485,6 +494,57 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await viewerActions(page, root, env, rvw, submission, t);
   await desktopOverlap(page, root, env, rvw, submission);
   await checkWindow();
+  phase("compact desktop title bar");
+  const queued = submission.agent("submit", {
+    repo: join(root, "thread-test"),
+    head: "HEAD",
+    title: "Fix queue",
+    mode: "blocking",
+    options: [
+      { id: "ok", label: "Approve" },
+      { id: "changes", label: "Request changes" },
+    ],
+    items: [{ path: submission.path }],
+  });
+  await window.evaluate((w) => w.setContentSize(600, 520));
+  await page.goto(queued.items[0].url);
+  await page.locator(".top h1").filter({ hasText: "Fix queue" }).waitFor();
+  submission.agent("revise", {
+    review_id: queued.review_id,
+    head: "HEAD",
+    notes: "Second pass",
+  });
+  const newer = page.locator(".top .link").filter({ hasText: "newer revision 2" });
+  await newer.waitFor();
+  // A label that spills outside its button can activate a neighboring action.
+  assert.ok(
+    await newer.evaluate((el) => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const text = r.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return text.left >= box.left - 1 && text.right <= box.right + 1;
+    }),
+  );
+  await window.evaluate((w) => w.webContents.setZoomFactor(2));
+  await page.waitForFunction(() => innerWidth <= 310);
+  const top = page.locator(".top");
+  // Only the content area is draggable, including when the action row scrolls.
+  assert.ok(
+    await top.evaluate((el) => {
+      const style = getComputedStyle(el, "::before");
+      return (
+        el.scrollWidth > el.clientWidth &&
+        getComputedStyle(el).getPropertyValue("app-region") !== "drag" &&
+        style.getPropertyValue("app-region") === "drag" &&
+        parseFloat(style.height) <= el.clientHeight + 1
+      );
+    }),
+  );
+  await newer.click();
+  await newer.waitFor({ state: "hidden" });
+  await window.evaluate((w) => w.webContents.setZoomFactor(1));
+  submission.agent("withdraw", { review_id: queued.review_id });
   await app.close();
   app = null;
 

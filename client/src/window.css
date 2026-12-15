@@ -15,16 +15,22 @@
   background: linear-gradient(var(--panel) var(--header-height), transparent 0);
 }
 /* Keep even a horizontally scrolling header inside the safe area. */
-.window-controls :is(.top, .launcher header) {
+.window-controls .top {
+  position: relative;
+  min-width: 0;
   margin-inline: var(--controls-left) var(--controls-right);
 }
-.window-controls .top {
-  min-width: 0;
+.window-controls .top > .link {
+  flex: none;
 }
 .window-controls .top h1 {
   min-width: min(3rem, 10vw);
 }
 .window-controls .launcher header {
+  /* Cover the scrolled queue all the way to both window edges. */
+  --inset: 2rem;
+  padding-inline: calc(var(--controls-left) + var(--inset))
+    calc(var(--controls-right) + var(--inset));
   position: sticky;
   top: 0;
   z-index: 1;
@@ -33,10 +39,20 @@
 .window-controls .launcher input {
   min-width: 0;
 }
-.window-controls:not(:has(dialog[open]))
-  :is(.top:not([inert]), .launcher header) {
-  app-region: drag;
+/* The header's client area excludes its scrollbar. Dragging the thumb
+   must never drag the window. */
+.window-controls .top::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.window-controls :is(.top, .launcher header) {
   user-select: none;
+}
+.window-controls:not(:has(dialog[open])) .top:not([inert])::before,
+.window-controls:not(:has(dialog[open])) .launcher header {
+  app-region: drag;
 }
 .window-controls
   :is(.top, .launcher header)
@@ -55,7 +71,8 @@
 @media (max-width: 42rem) {
   .window-controls .launcher header {
     gap: 0.5rem;
-    padding: 0.5rem;
+    --inset: 0.5rem;
+    padding-block: 0.5rem;
   }
   .window-controls .launcher header button {
     flex: none;
@@ -67,6 +84,11 @@
 @media (max-width: 57rem) {
   .window-controls .launcher {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (42rem < width <= 57rem) {
+  .window-controls .launcher header {
+    --inset: 1rem;
   }
 }
 @media (max-width: 34rem) {
