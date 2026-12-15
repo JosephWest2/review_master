@@ -23,6 +23,7 @@ interface Options {
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
+  beginJump: () => () => void;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
 }
@@ -77,6 +78,7 @@ export function renderCode(
     : "jump";
   let blank = false;
   let nameTarget = false;
+  let afterJump: (() => void) | undefined;
   let origin: typeof pointer;
   let dismissed = false;
   let hintScroller = host;
@@ -358,6 +360,13 @@ export function renderCode(
       }
       if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
+      // A distant row can take a second draw to arrive. Only the jump
+      // that still owns the active row should reposition an open list.
+      if (afterJump && pinned && !selection?.pendingSide) {
+        const landed = afterJump;
+        afterJump = undefined;
+        landed();
+      }
     } else host.removeAttribute("aria-activedescendant");
     markName();
   }
@@ -461,6 +470,7 @@ export function renderCode(
     }
     rail.move(top, bottom);
     if (pinned && !visible(active)) pinned = false;
+    if (!pinned) afterJump = undefined;
     if (pointer && !pinned) point(pointer.x, pointer.y);
     else announce();
     if (fetching || signal.aborted) return;
@@ -574,6 +584,7 @@ export function renderCode(
     mode?: "marker" | "extend" | "line",
     lastColumn?: number,
   ) {
+    afterJump = options.beginJump();
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
     if (mode === "extend") {
@@ -591,7 +602,7 @@ export function renderCode(
       side,
       column,
       lastColumn,
-      whole: mode === "line",
+      whole: mode === "line" || mode === "extend",
     };
     nameTarget = false;
     const start = heights.top(active);
@@ -602,7 +613,7 @@ export function renderCode(
       host.scrollTop = Math.max(0, start - host.clientHeight * 0.25);
     focus();
     draw();
-    if (which && (!mode || mode === "line")) revealDestination();
+    if (mode === "line" || (which && !mode)) revealDestination();
     shade(rows, lines, selection);
   }
   function revealDestination() {
@@ -623,7 +634,12 @@ export function renderCode(
     const places = page.marks?.changes.map((r) => r[0]);
     if (!places?.length) return;
     if (direction < 0) places.reverse();
-    jump(places.find((n) => (n - active) * direction > 0) ?? places[0]);
+    jump(
+      places.find((n) => (n - active) * direction > 0) ?? places[0],
+      undefined,
+      1,
+      "line",
+    );
   }
   function autoscroll() {
     if (!drag || !pointer) return;
@@ -787,7 +803,7 @@ export function renderCode(
   // Moving by row keeps the pane in split view. In unified view the new
   // row chooses its side, even after a marker pinned a particular copy.
   function moveToRow(row: number) {
-    jump(row, split ? side : undefined);
+    jump(row, split ? side : undefined, 1, "line");
   }
   function moveLine(direction: number, extend: boolean) {
     if (!pinned && !extend) {
@@ -837,6 +853,8 @@ export function renderCode(
     if (direction < 0) cols.reverse();
     const found = cols.find((n) => (n - column) * direction > 0);
     if (found !== undefined) {
+      afterJump = options.beginJump();
+      destination = undefined;
       column = found;
       const start = { row: active, side, column };
       allowHint(start);

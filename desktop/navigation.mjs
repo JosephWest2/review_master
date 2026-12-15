@@ -47,9 +47,9 @@ export function codeFixture(root, env, rvw) {
     ].join("\n"),
   );
   const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
-  counts[6] = "            countCalls(7);";
   counts[49] += ` // ${"detail ".repeat(90)}`;
   for (const n of [1, 2]) {
+    counts[6] = `            countCalls(${n === 1 ? 0 : 7});`;
     file(
       "counts.ts",
       [
@@ -1039,15 +1039,29 @@ export async function visibleDestinations(page, review, window) {
     await press("Enter");
     await visibleMatch(1200);
 
+    // The keyboard can change the active row without moving the list cursor.
+    // Check a wrapped, indented change and the first visit to an uncached page.
+    for (const wrap of [false, true]) {
+      await openFile(520, 385, wrap, "counts.ts");
+      await uses();
+      await press("Alt+ArrowDown");
+      await visibleMatch(8);
+      await press("Home");
+      await visibleMatch(1);
+      await press("End");
+      await visibleMatch(1201);
+    }
+
     // A newer jump can finish during either the lookup or the page read.
-    for (const [stage, newer] of [
-      ["page", 2],
-      ["page", 4],
-      ["lookup", 2],
-      ["lookup", 4],
+    for (const [stage, key, newer] of [
+      ["page", "F8", 2],
+      ["page", "Control+g", 4],
+      ["lookup", "F8", 2],
+      ["lookup", "Control+g", 4],
+      ["page", "Home", 1],
+      ["page", "Alt+ArrowDown", 8],
+      ["page", "Shift+ArrowDown", 3],
     ]) {
-      await openFile(520, 385, true, "counts.ts");
-      await findWithUses("countCalls(1199)");
       const path = "**/owner/file_rows";
       const destination = (req) => {
         const { path, offset, limit } = req.postDataJSON();
@@ -1057,19 +1071,33 @@ export async function visibleDestinations(page, review, window) {
         req.url().endsWith("/owner/file_rows") &&
         (stage === "lookup" ? req.postDataJSON().lines?.[0][0] === 1200 : destination(req));
       const release = Promise.withResolvers();
+      const held = Promise.withResolvers();
       const wait = async (route) => {
-        if (hold(route.request())) await release.promise;
+        if (hold(route.request())) {
+          held.resolve();
+          await release.promise;
+        }
         await route.continue();
       };
+      // Install routing before opening the file. Wait for the paused request
+      // itself, so a response cannot slip through while routing is enabled.
       await page.route(path, wait);
       try {
-        const held = page.waitForRequest(hold);
-        await press("Enter");
-        await held;
-        if (newer === 2) {
+        await openFile(520, 385, true, "counts.ts");
+        await findWithUses("countCalls(1199)");
+        if (key !== "F8" && key !== "Control+g") {
           await press("F8");
           await visible(2, "countCalls");
-        } else await goToLine(newer);
+        }
+        await press("Enter");
+        const timeout = setTimeout(() => held.reject(Error(`Missing Find ${stage}`)), 5000);
+        await held.promise.finally(() => clearTimeout(timeout));
+        if (key === "Control+g") await goToLine(newer);
+        else {
+          await press(key);
+          if (key === "F8") await visible(2, "countCalls");
+          else await visibleMatch(newer);
+        }
         const loaded = page.waitForResponse(
           (r) => r.url().endsWith("/owner/file_rows") && destination(r.request()),
         );
@@ -1079,8 +1107,10 @@ export async function visibleDestinations(page, review, window) {
         assert.equal(
           await file.locator(".row.active [data-side=head] .number").textContent(),
           String(newer),
-          `a late Find ${stage} replaced the jump to line ${newer}`,
+          `a late Find ${stage} replaced ${key}'s jump to line ${newer}`,
         );
+        if (key === "Shift+ArrowDown")
+          assert.ok(await page.evaluate(() => CSS.highlights.get("selection")?.size > 0));
       } finally {
         release.resolve();
         await page.unroute(path, wait);

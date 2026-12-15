@@ -2,7 +2,6 @@ import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Comparison, Interval, Side, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
-import type { Viewer } from "./viewer/target";
 
 export interface Location {
   target: Target;
@@ -39,12 +38,13 @@ export function locationLists(
   const [list, setList] = createSignal<LocationList>();
   const [earlier, setEarlier] = createSignal<LocationList[]>([]);
   const [cursor, setCursor] = createSignal(-1);
-  // Find and Go to Line can also move the code under an open list.
-  // Only explicit jumps should move the panel, never ordinary scrolling.
-  const [jumped, setJumped] = createSignal(0);
-  function jump(viewer: Viewer, ...to: Parameters<Viewer["jump"]>) {
-    viewer.jump(...to);
-    setJumped((n) => n + 1);
+  // Invalidate older Find requests as soon as a jump starts. Wait until
+  // its row has been painted before measuring the space for the list.
+  let sequence = 0;
+  const [landed, setLanded] = createSignal(0);
+  function beginJump() {
+    const id = ++sequence;
+    return () => setLanded(id);
   }
   // Search has a streaming cursor. An agent list follows the checked
   // target actually opened, including Back, Forward and cancelled jumps.
@@ -92,8 +92,9 @@ export function locationLists(
     update: setList,
     select,
     step,
-    jump,
-    jumped,
+    beginJump,
+    jumped: () => sequence,
+    landed,
   };
 }
 export type Locations = ReturnType<typeof locationLists>;

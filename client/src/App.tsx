@@ -736,7 +736,7 @@ export function App() {
         // The first arrival banner takes height from the code viewport.
         // Scroll against the space the destination will actually have.
         setArrival(next);
-        locations.jump(v, row, side, column, lastColumn);
+        v.jump(row, side, column, lastColumn);
         remember(state(here));
         return;
       }
@@ -1421,6 +1421,7 @@ export function App() {
                   }}
                   follow={() => follow.follow()}
                   moved={follow.moved}
+                  beginJump={locations.beginJump}
                 >
                   <search.Panel />
                 </Code>
@@ -1528,7 +1529,7 @@ export function App() {
                           closePanel();
                           if (i === undefined)
                             notify("Line hidden by Changes only.");
-                          else locations.jump(v, i, side);
+                          else v.jump(i, side);
                         })
                         .catch((error) => {
                           if (dialog.isConnected) {

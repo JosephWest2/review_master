@@ -531,9 +531,10 @@ a line. In the open file, each occurrence counts, including those on removed lin
 Across files, each matching line in the selected snapshot appears once. Editing the query
 replaces the results immediately. Pressing `Enter` or `F8` before the first matches arrive
 steps into the new results when they appear. Changing or closing the query cancels that
-pending jump. A later jump to a location or line takes priority over a match still
-loading in the open file. A directory limits results to the subtree at that relative
-path. The status shows skipped files and result limits. The file finder looks through
+pending jump. A newer jump, including keyboard movement or extending a selection,
+takes priority over a match still loading in the open file. The list moves clear
+of the destination once its row is drawn. Scrolling alone leaves the list in place.
+A directory limits results to the subtree at that relative path. The status shows skipped files and result limits. The file finder looks through
 the whole selected snapshot.
 
 **The symbols list** is every function, type and method in the open file, in file order and nested

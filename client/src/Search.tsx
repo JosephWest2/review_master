@@ -56,7 +56,7 @@ function LocationPanel(props: {
   // The banner resizes the code before a same-file jump. Measure once
   // the jump has painted its target and the list has its final height.
   createEffect(
-    on([props.viewer, source, l.jumped], ([, origin], previous) => {
+    on([props.viewer, source, l.landed], ([, origin], previous) => {
       const opening = !previous || previous[1] !== origin;
       queueMicrotask(() => place(opening));
     }),
@@ -322,7 +322,7 @@ export function searchTools(
     if (locations.jumped() !== before) return;
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
-    locations.jump(v, row, hit.side, hit.start + 1, hit.end);
+    v.jump(row, hit.side, hit.start + 1, hit.end);
     if (keep) field?.focus();
   }
   createEffect(() => {
