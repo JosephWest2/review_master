@@ -81,6 +81,7 @@ export function renderCode(
     };
   }
   let pointer: ReturnType<typeof pointerAt> | undefined;
+  let scale = devicePixelRatio;
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
@@ -347,6 +348,9 @@ export function renderCode(
     }
   }
   function draw() {
+    // A zoom can redraw the source before the sidebar takes its new
+    // position. Keep the last target until we can hit-test that layout.
+    if (scale !== devicePixelRatio && !drag) pointer = undefined;
     const y = host.scrollTop;
     const top = heights.row(y);
     const bottom = heights.row(y + host.clientHeight);
@@ -597,7 +601,8 @@ export function renderCode(
     () => {
       dismissed = true;
       hint.hide();
-      uncover();
+      // A command can arrive before the first frame at the new zoom.
+      refreshPointer();
     },
     { capture: true, signal },
   );
@@ -642,9 +647,15 @@ export function renderCode(
     },
     { signal },
   );
+  function refreshPointer() {
+    if (scale !== devicePixelRatio && !drag) pointer = undefined;
+    scale = devicePixelRatio;
+    uncover();
+  }
   function uncover() {
     if (
       !signal.aborted &&
+      scale === devicePixelRatio &&
       !pointer &&
       !pinned &&
       !drag &&
@@ -955,10 +966,10 @@ export function renderCode(
   let width = host.clientWidth;
   let height = host.clientHeight;
   const observer = new ResizeObserver(() => {
-    uncover();
-    // An overlay can disappear after this layout pass without changing
-    // the size of the viewer or generating a pointer event.
-    if (mouse && !pinned) requestAnimationFrame(uncover);
+    // The responsive sidebar can cover or uncover the pointer without
+    // another resize or pointer event. Test once its layout has settled.
+    if (scale !== devicePixelRatio || (mouse && !pinned))
+      requestAnimationFrame(refreshPointer);
     if (height !== host.clientHeight) {
       height = host.clientHeight;
       hint.clear();

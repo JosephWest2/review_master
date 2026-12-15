@@ -515,8 +515,16 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.equal(target?.[0], "base");
   await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".row.active"));
   const acrossSidebar = async () => {
+    const active = () =>
+      pane.locator(".row.active").evaluate((row) => [row.dataset.active, row.dataset.row]);
+    const last = await active();
     await zoom("-", 1.25);
     await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+    assert.deepEqual(
+      await active(),
+      last,
+      "keep the last code target while the mouse is over Files",
+    );
     await zoom("=", 1.5);
     await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
     assert.deepEqual(await underMouse(), target);
