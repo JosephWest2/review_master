@@ -507,8 +507,9 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     title: "Fix queue",
     mode: "blocking",
     options: [
-      { id: "ok", label: "Approve" },
-      { id: "changes", label: "Request changes" },
+      { id: "ok", label: "Ship after accounting approval" },
+      { id: "schedule", label: "Schedule for next sprint" },
+      { id: "changes", label: "Request clarification" },
     ],
     items: [{ path: submission.path }],
   });
@@ -532,9 +533,28 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
       return text.left >= box.left - 1 && text.right <= box.right + 1;
     }),
   );
+  // With a newer revision and long answers, only the answers should
+  // scroll. A vertical wheel must not move their text into the resize edge.
+  const top = page.locator(".top");
+  await window.evaluate((w) => w.setContentSize(916, 520));
+  await top.locator(".answers").waitFor();
+  assert.ok(
+    await top.evaluate((el) => {
+      const answers = el.querySelector(".answers");
+      el.scrollTop = 120;
+      const label = answers.querySelector("bdi").getBoundingClientRect();
+      return (
+        answers.scrollWidth > answers.clientWidth &&
+        el.scrollWidth <= el.clientWidth + 1 &&
+        el.scrollTop === 0 &&
+        label.top >= 5
+      );
+    }),
+    "answer labels must stay clear of the resize edge",
+  );
+  await window.evaluate((w) => w.setContentSize(600, 520));
   await window.evaluate((w) => w.webContents.setZoomFactor(2));
   await page.waitForFunction(() => innerWidth <= 310);
-  const top = page.locator(".top");
   // Only the content area is draggable, including when the action row scrolls.
   assert.ok(
     await top.evaluate((el) => {
