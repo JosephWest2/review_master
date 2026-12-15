@@ -1256,7 +1256,8 @@ owner has open, and `rvw show --at --compare` does the same from the command lin
   and which commit is shown against which ([D29](#d29-a-compact-comparison-control-that-agents-can-set)).
 
 **Form.** A *Filter* button at the top of the explorer, which shows how many filters are on. The
-panel has one field each for Include, Exclude and Contains, a tick for Changed only, and *Clear*
+panel has one field each for Include, Exclude and Contains, a Changed only checkbox during
+comparisons, and a *Clear* button
 ([ui.md](ui.md#filters), [mockup](mockups/README.md#c7-the-file-filters-open)).
 
 **Proposed, not yet confirmed.**
@@ -1265,7 +1266,7 @@ panel has one field each for Include, Exclude and Contains, a tick for Changed o
 - Include and Exclude match the path from the root of the repository.
 - Contains searches for literal text in the selected snapshot, ignoring case. The tree fills
   in as the daemon finds matching files.
-- Changed only is greyed out when nothing is being compared.
+- Changed only is hidden and inactive when nothing is being compared. *Clear* resets it too.
 - The filters narrow the explorer only, and stay on when the file or the comparison changes.
 - `Shift-e` opens the panel.
 

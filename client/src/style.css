@@ -426,6 +426,12 @@ main {
 .filters > div :where(label) {
   margin-bottom: 0;
 }
+.filters .btn {
+  height: 1.9rem;
+  margin-inline-start: auto;
+  padding-inline: 0.65rem;
+  font-size: inherit;
+}
 .tree {
   line-height: 1.6rem;
   flex: 1;
