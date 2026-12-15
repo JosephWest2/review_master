@@ -572,6 +572,22 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
       }),
     );
   }
+  // The hold still belongs to revision 2 after the reader moves on to 3.
+  await page.setViewportSize({ width: 768, height: 740 });
+  agent("revise", { review_id: pending.review_id, head: "HEAD", notes: "Third pass" });
+  const latest = header.locator(".link").filter({ hasText: "newer revision 3" });
+  await latest.click();
+  await latest.waitFor({ state: "hidden" });
+  const held = header.locator(".hold .cut");
+  assert.equal(await held.textContent(), label + " · r2");
+  assert.ok(
+    await held.evaluate((text) => {
+      const range = document.createRange();
+      range.selectNodeContents(text.lastChild);
+      const rect = range.getBoundingClientRect();
+      return text.contains(document.elementFromPoint(rect.right - 2, rect.top + rect.height / 2));
+    }),
+  );
   agent("withdraw", { review_id: pending.review_id });
   await page.goto(pending.url);
   await header.getByText("Unsent", { exact: true }).waitFor();

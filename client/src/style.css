@@ -274,7 +274,19 @@ header {
   background: var(--edge);
 }
 .top .hold {
-  min-width: 7rem;
+  min-width: min-content;
+  gap: 0.35rem;
+}
+/* Keep the revision visible if the reader switches revisions during Undo. */
+:where(.top .hold) > .cut {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: min-content;
+  gap: 0.25em;
+}
+.top .heldLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .top .hold > :last-child {
   flex: none;
@@ -1096,6 +1108,9 @@ textarea {
   }
 }
 @media (max-width: 27rem) {
+  .top:has(.hold) .brand svg {
+    display: none;
+  }
   .top {
     gap: 0.25rem;
     padding: 0 0.25rem;

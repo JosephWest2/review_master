@@ -60,7 +60,10 @@ export function Hold(props: {
           <Show when={held()}>
             {(h) => (
               <>
-                {h().response.option.label} · r{h().response.revision}
+                <span class="heldLabel" title={h().response.option.label}>
+                  {h().response.option.label}
+                </span>
+                <span> · r{h().response.revision}</span>
               </>
             )}
           </Show>
