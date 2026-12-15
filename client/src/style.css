@@ -214,7 +214,6 @@ aside {
 header {
   gap: 1rem;
   padding: 0 1rem;
-  border-bottom: 1px solid var(--line);
 }
 .top {
   overflow: auto;
@@ -264,6 +263,58 @@ header {
   padding: 0.19rem 0.5rem;
   border-radius: 0.3rem;
 }
+.summaryToggle {
+  flex: none;
+  padding: 0 0.5rem;
+  height: 2.48rem;
+  font-weight: 500;
+  font-size: 0.96rem;
+  gap: 0.45rem;
+}
+.summaryToggle svg {
+  color: var(--muted);
+}
+.summaryToggle[aria-expanded="true"] {
+  background: var(--highlight);
+  color: var(--blue);
+}
+.summaryToggle:where(:hover, [aria-expanded="true"]) svg {
+  color: inherit;
+}
+.answerDivider {
+  height: 1.65rem;
+  width: 1px;
+  flex: none;
+  background: var(--edge);
+}
+/* Reserve enough for a short answer. A longer one shares the row with the title. */
+.top .response {
+  min-width: 7rem;
+  max-width: min(50%, 24rem);
+}
+/* Fixed status labels can be wider than the short-answer allowance. */
+.top .statusOnly {
+  min-width: min-content;
+}
+.top .hold {
+  min-width: min-content;
+  gap: 0.35rem;
+}
+/* Keep the revision visible if the reader switches revisions during Undo. */
+:where(.top .hold) > .cut {
+  display: grid;
+  grid-template-columns: minmax(4.25rem, 1fr) auto;
+  min-width: min-content;
+  gap: 0.25em;
+}
+.top .heldLabel {
+  text-align: end;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top .hold > :last-child {
+  flex: none;
+}
 .answers {
   max-width: 57%;
   overflow: auto;
@@ -286,7 +337,6 @@ header {
 aside {
   width: 22rem;
   flex: none;
-  border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   overflow: auto;
@@ -302,7 +352,7 @@ main {
   max-height: 49%;
   flex: none;
   padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--line);
+  background: var(--raised);
 }
 .files {
   flex: 1;
@@ -406,8 +456,7 @@ main {
   color: var(--panel);
 }
 .filters {
-  padding: 0 1rem 0.45rem;
-  border-bottom: 1px solid var(--line);
+  padding: 0 1rem 0.65rem;
   font-size: 0.92rem;
 }
 .filters label,
@@ -504,7 +553,7 @@ main {
 .toolbar {
   flex: none;
   min-height: 2.95rem;
-  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
   padding: 0.32rem 1rem;
   font-size: 0.93rem;
   color: var(--muted);
@@ -541,8 +590,7 @@ main {
 .note,
 .banner {
   flex: none;
-  background: #121722;
-  border-bottom: 1px solid var(--line);
+  background: var(--raised);
   padding: 0.33rem 1rem;
   color: #c0c9d9;
   font-size: 0.93rem;
@@ -750,8 +798,7 @@ main {
   position: relative;
   flex: none;
   width: 1.35rem;
-  background: #0b0d11;
-  border-left: 1px solid var(--line);
+  background: var(--panel);
   cursor: pointer;
   overflow: hidden;
   touch-action: none;
@@ -762,7 +809,6 @@ main {
   left: 0;
   right: 0;
   background: #afc3eb36;
-  border-block: 1px solid #59667f;
   cursor: grab;
 }
 .marks:hover .viewport {
@@ -776,7 +822,6 @@ main {
   background: #afc3eb60;
 }
 footer {
-  border-top: 1px solid var(--line);
   color: var(--muted);
   padding: 0 0.85rem;
   font-size: 0.85rem;
@@ -980,6 +1025,9 @@ textarea {
 .option span:where(:first-of-type) {
   flex: 1;
 }
+.option > span {
+  min-width: 0;
+}
 .option[aria-pressed="true"] {
   box-shadow: inset 2px 0 var(--blue);
 }
@@ -1097,6 +1145,25 @@ textarea {
 .messages > div > span {
   flex: 1;
 }
+@media (max-width: 48rem) {
+  .top:has(> .link, > .hold) .summaryToggle span {
+    display: none;
+  }
+}
+@media (max-width: 34rem) {
+  /* Keep the answer above Undo when both would crowd out the title. */
+  .top .hold {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+  .top .hold > .cut {
+    max-width: 100%;
+  }
+  .summaryToggle span {
+    display: none;
+  }
+}
 @media (max-width: 74rem) {
   .toolbar {
     gap: 0.4rem;
@@ -1141,7 +1208,7 @@ textarea {
     flex-wrap: wrap;
     padding-block: 0.35rem;
   }
-  .top .hold {
+  :root:not(.window-controls) .top .hold {
     min-width: 0;
   }
   .top .btn {
@@ -1187,6 +1254,18 @@ textarea {
   }
   .path {
     max-width: 100%;
+  }
+}
+@media (max-width: 27rem) {
+  .top:has(.hold) .brand svg {
+    display: none;
+  }
+  .top {
+    gap: 0.25rem;
+    padding: 0 0.25rem;
+  }
+  .top .btn {
+    padding: 0 0.35rem;
   }
 }
 
