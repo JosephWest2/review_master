@@ -180,14 +180,10 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     // A fragment change can succeed on the old build. Require two documents.
     assert.equal(state.documents, 2);
     // Starting the reader with no search must not draw the Find overview.
-    assert.deepEqual(
-      await page.evaluate(() =>
-        ["overview", "inserted", "emptyFind"].map(
-          (name) => !!performance.getEntriesByName(name, "mark").length,
-        ),
-      ),
-      [true, true, false],
-    );
+    // Use the recorded milestones. A stalled renderer cannot answer another query.
+    assert.ok(state.stages?.overview !== undefined);
+    assert.ok(state.stages.inserted !== undefined);
+    assert.equal(state.stages.emptyFind, undefined);
   });
   await startupTiming.dispose();
   const opened = new URL(page.url()).pathname;
