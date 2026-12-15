@@ -1264,24 +1264,17 @@ export function renderCode(
   return {
     rows,
     rect,
-    makeRoom(above, below, height) {
+    makeRoom(down, up) {
       if (!wrap || !pinned) return;
-      // Work in whole device pixels. At fractional zoom, subtracting
-      // two DOM coordinates can report 1.5999985px for a 1.6px gap.
-      const pixels = devicePixelRatio;
-      const roundoff = 0.001;
-      const needed = (gap: number) =>
-        Math.ceil((height - gap - roundoff) * pixels) / pixels;
-      const down = needed(below);
-      const up = needed(above);
+      // The list measured both possible shifts in whole device pixels.
+      // Compare the scroll limits at that same precision.
+      const pixel = (y: number) => Math.round(y * devicePixelRatio);
       if (
-        down <= above + roundoff &&
-        host.scrollTop + down <=
-          host.scrollHeight - host.clientHeight + roundoff
+        pixel(host.scrollTop + down) <=
+        pixel(host.scrollHeight - host.clientHeight)
       )
         host.scrollTop += down;
-      else if (up <= below + roundoff && host.scrollTop + roundoff >= up)
-        host.scrollTop -= up;
+      else if (pixel(up) <= pixel(host.scrollTop)) host.scrollTop -= up;
       else return;
       draw();
     },

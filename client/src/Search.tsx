@@ -42,51 +42,53 @@ function LocationPanel(props: {
       from.line === target.cell.line
         ? from.columns
         : undefined;
-    // If a full result fits below the Find card in the toolbar, we can
-    // keep the entire wrapped match clear, even when it fills the pane.
+    // The card, match and pane can start between physical pixels. Round
+    // their painted edges separately. Rounding the distance between
+    // them can lose the last pixel needed for a whole result at zoom.
     const card = panel.closest("main")?.querySelector(".findBar.pinned");
+    const scale = devicePixelRatio;
+    const pixel = (y: number) => Math.round(y * scale);
+    const bottom = card?.getBoundingClientRect().bottom;
     const spare =
-      area && card ? area.top - card.getBoundingClientRect().bottom : 0;
-    // Measure the whole match first. Even without room in the toolbar,
-    // the gap below the last wrap may be enough for a selected result.
-    // One 28px result and the list's two borders. In a tight gap the
-    // list insets shrink before any part of a fitting match is covered.
-    // At fractional zoom a 1px border may occupy less than a CSS pixel.
+      area && bottom !== undefined ? pixel(area.top) - pixel(bottom) : 0;
     const style = getComputedStyle(panel);
-    const minList =
+    const minList = pixel(
       28 +
-      Number.parseFloat(style.borderTopWidth) +
-      Number.parseFloat(style.borderBottomWidth);
-    let line =
-      viewer &&
-      target &&
-      viewer.rect(target.row, columns, card ? Infinity : undefined);
-    if (card && viewer && target && area && line && spare < minList) {
-      const above = line.top - area.top;
-      const below = area.bottom - line.bottom;
+        Number.parseFloat(style.borderTopWidth) +
+        Number.parseFloat(style.borderBottomWidth),
+    );
+    const gaps = (limit?: number) => {
+      if (!area || !viewer || !target) return;
+      const line = viewer.rect(target.row, columns, limit);
+      return {
+        // CSS layout still needs the unrounded size of the gap.
+        height: Math.max(line.top - area.top, area.bottom - line.bottom),
+        above: pixel(line.top) - pixel(area.top),
+        below: pixel(area.bottom) - pixel(line.bottom),
+      };
+    };
+    let room = gaps(card ? Infinity : undefined);
+    if (card && viewer && room && spare < minList) {
+      const { above, below } = room;
+      // Only an explicit jump may move the source. Combine the two
+      // gaps before falling back to the first wrap of a tall match.
       if (Math.max(above, below) < minList) {
-        // Only an explicit jump may move the source. Combine two small
-        // gaps before falling back to the first wrap of a tall match.
         if (jumped && above + below >= minList) {
-          viewer.makeRoom(above, below, minList);
-          line = viewer.rect(target.row, columns, Infinity);
+          viewer.makeRoom((minList - below) / scale, (minList - above) / scale);
+          room = gaps(Infinity);
         }
-        if (Math.max(line.top - area.top, area.bottom - line.bottom) < minList)
-          line = viewer.rect(target.row, columns, 0);
+        if (room && Math.max(room.above, room.below) < minList) room = gaps(0);
       }
     }
-    const above = line && area ? line.top - area.top : 0;
-    const below = line && area ? area.bottom - line.bottom : 0;
+    const { above, below } = room ?? { above: 0, below: 0 };
     panel.classList.toggle("above", above > below);
     panel.classList.toggle(
       "overToolbar",
-      spare >= minList && !!line && Math.max(above, below) < minList,
+      spare >= minList && !!room && Math.max(above, below) < minList,
     );
-    panel.style.setProperty("--toolbar-room", `${spare}px`);
-    // Leave the whole line clear even when a short window or zoom
-    // makes the normal panel taller than half the reading area.
-    if (line && area)
-      panel.style.setProperty("--room", `${Math.max(above, below)}px`);
+    const toolbar = area && bottom !== undefined ? area.top - bottom : 0;
+    panel.style.setProperty("--toolbar-room", `${toolbar}px`);
+    if (room) panel.style.setProperty("--room", `${room.height}px`);
     else panel.style.removeProperty("--room");
     if (card && jumped && l.index() < 0) reveal(0);
     else if (opening || l.index() >= 0) reveal(l.index());

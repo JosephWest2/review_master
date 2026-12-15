@@ -1461,10 +1461,12 @@ export async function visibleDestinations(page, review, window) {
       // At 200% the scroll can require half a CSS pixel. At 125% the
       // available gap and needed movement can differ by roundoff.
       // At 110% and 175% a result fits only with the painted borders.
+      // At 300% the match and pane start on the same device pixel.
       const sizes = [
         [1280, scope === "file" ? 647 : 607, 2],
         [704, scope === "file" ? 353 : 331, 1.1],
         [1120, scope === "file" ? 560 : 525, 1.75],
+        [1920, scope === "file" ? 961 : 901, 3],
       ];
       if (scope === "file") sizes.push([800, 404, 1.25], [800, 400, 1.25]);
       for (const [width, height, zoom] of sizes) {
