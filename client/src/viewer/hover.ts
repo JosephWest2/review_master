@@ -42,7 +42,10 @@ function place(
     measure.selectNodeContents(source);
     edge = Math.max(edge, measure.getBoundingClientRect().right);
   }
-  if (edge + 16 + width <= right && bottom - top >= hint.offsetHeight) {
+  // Fit the declaration and its location before measuring the card's height.
+  const room = right - edge - 16;
+  if (room >= width) hint.style.maxWidth = `${room}px`;
+  if (room >= width && bottom - top >= hint.offsetHeight) {
     const height = hint.offsetHeight;
     const y0 = clamp(y - 24, top, bottom - height);
     hint.style.left = `${edge + 16}px`;
@@ -52,6 +55,7 @@ function place(
   }
   // Float above the source without reserving space or changing wrapping.
   // If the name is at the very top, use the free side of its painted line.
+  hint.style.maxWidth = "";
   hint.classList.add("aboveSource");
   // Above the code we can use the pane's width for the name and arguments.
   const compact = Math.min(560, innerWidth - 16, Math.max(width, right - left));
