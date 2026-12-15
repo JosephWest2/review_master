@@ -285,6 +285,11 @@ impl File {
         types(name).chain(types(&format!("r#{name}")))
     }
 
+    fn rust_shadowed(&self, name: &str, at: u32) -> bool {
+        self.rust_types_named(name, Some(at))
+            .any(|d| (d.local || d.owner.is_some()) && d.scope.contains(&at))
+    }
+
     // Both containers and each spelling's definitions are in source order.
     // A nominal type is top-level. Search only its body, even when thousands
     // of other types declare the same field. Check nested scopes and raw
@@ -704,7 +709,12 @@ impl Index {
     // Keep only imports that could introduce a trait. Even a known
     // module can re-export a trait from outside the snapshot.
     fn rust_trait_import<'a>(&'a self, f: &File, import: &'a Import) -> Option<TraitImport<'a>> {
-        let source = if let Some(module) = self.rust_module(f, &import.module, true) {
+        // Block items are visible throughout their scope, including before
+        // their declaration. Only a bare first segment can be redirected.
+        let first = import.module.split("::").next()?;
+        let source = if import.local && f.rust_shadowed(first, import.byte) {
+            None
+        } else if let Some(module) = self.rust_module(f, &import.module, true) {
             if module.rust_child(&import.name, None).is_some_and(|d| {
                 matches!(
                     d.rust,
@@ -765,11 +775,12 @@ impl Index {
         // associated type. Check the binding site, not the later call.
         let pos = from.symbols.names[binding.pos as usize].byte;
         let first = path.split("::").next()?;
-        let shadowed = |key, imported| {
-            from.rust_types_named(key, Some(pos))
-                .any(|d| d.scope.contains(&pos) && (d.local || imported || d.owner.is_some()))
-        };
-        if shadowed(first, false) || binding.rust.imported() && shadowed(name, true) {
+        if from.rust_shadowed(first, pos)
+            || binding.rust.imported()
+                && from
+                    .rust_types_named(name, Some(pos))
+                    .any(|d| d.scope.contains(&pos))
+        {
             return None;
         }
         let file = if let Some(m) = module {

@@ -335,6 +335,7 @@ impl Grammar {
             rust_scopes: HashMap::new(),
             rust_declared: HashMap::new(),
             rust_paths: vec![],
+            rust_forwarding: Default::default(),
             rust_file_macro: false,
             rust_macro_module: false,
             rust_macro_use: false,
@@ -398,14 +399,14 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             let field = cursor.field_name().unwrap_or("");
+            let macro_token = self == Grammar::Rust
+                && stack.last().is_some_and(|e: &Edge| {
+                    matches!(e.node.kind(), "token_tree" | "token_repetition")
+                });
             if self == Grammar::Rust {
                 // In a macro body or argument, mod is a keyword token,
                 // not a mod_item. Its name and invocation site can vary.
-                if kind == "mod"
-                    && stack.last().is_some_and(|e: &Edge| {
-                        matches!(e.node.kind(), "token_tree" | "token_repetition")
-                    })
-                {
+                if kind == "mod" && macro_token {
                     out.rust_macro_module = true;
                 }
                 if kind == "mod_item" {
@@ -462,12 +463,13 @@ impl Grammar {
                         site.rust_include("macro", &mut out);
                     }
                     "use_as_clause" => site.rust_include("path", &mut out),
-                    "identifier"
-                        if alternate.is_some()
-                            || stack.last().is_some_and(|e| e.node.kind() == "token_tree") =>
+                    "identifier" | "metavariable" | "token_repetition"
+                        if macro_token || alternate.is_some() =>
                     {
-                        rust_types.statement_argument(&site, &out);
-                        site.rust_macro_redirect(&mut out);
+                        if kind == "identifier" {
+                            rust_types.statement_argument(&site, &out);
+                        }
+                        site.rust_macro_redirect(&mut out, macro_token);
                     }
                     "attribute" => rust_types.attribute(&site, &mut out),
                     _ => {}

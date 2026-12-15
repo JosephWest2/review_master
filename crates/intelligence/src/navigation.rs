@@ -169,6 +169,19 @@ struct RustMacro {
     name: Option<Name>,
 }
 
+// A macro rule and its arguments may live in different files. Neither
+// a callback slot alone nor an ordinary argument named path or include
+// is sufficient evidence of a possible source redirect.
+#[derive(Default)]
+struct RustForwarding {
+    include: bool,
+    callback: bool,
+    path: bool,
+    attribute: bool,
+    path_value: bool,
+    meta: bool,
+}
+
 struct RustPath {
     literal: Option<Box<str>>,
     inline: bool,
@@ -334,6 +347,7 @@ pub struct Symbols {
     // original short hint for ranking ambiguous matches.
     rust_declared: HashMap<u32, Name>,
     rust_paths: Vec<RustPath>,
+    rust_forwarding: RustForwarding,
     rust_file_macro: bool,
     rust_macro_module: bool,
     rust_macro_use: bool,
@@ -574,6 +588,7 @@ pub struct Index {
     rust_packages: HashMap<String, HashMap<String, RustDependency>>,
     rust_libraries: HashMap<String, String>,
     unknown_rust_path: bool,
+    rust_forwarding: RustForwarding,
     hidden_rust_module: bool,
     noncanonical_rust_names: HashSet<String>,
     rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
@@ -716,6 +731,17 @@ impl Index {
     /// themselves being indexed as Rust files.
     pub fn record_rust_redirects(&mut self, path: &str, symbols: &Symbols) {
         self.hidden_rust_module |= symbols.rust_macro_module;
+        let seen = &mut self.rust_forwarding;
+        let here = &symbols.rust_forwarding;
+        seen.include |= here.include;
+        seen.callback |= here.callback;
+        seen.path |= here.path;
+        seen.attribute |= here.attribute;
+        seen.path_value |= here.path_value;
+        seen.meta |= here.meta;
+        self.unknown_rust_path |= seen.include && seen.callback
+            || seen.path && seen.attribute
+            || seen.path_value && seen.meta;
         for target in &symbols.rust_paths {
             self.record_rust_redirect(path, target);
         }

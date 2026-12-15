@@ -464,40 +464,83 @@ impl<'s> Site<'_, '_, 's> {
 
     // Tokens in a macro rule or its arguments can become a source edge at
     // the invocation site. The file containing the rule is no path base.
-    pub(super) fn rust_macro_redirect(&self, symbols: &mut Symbols) {
+    pub(super) fn rust_macro_redirect(&self, symbols: &mut Symbols, macro_token: bool) {
         let token = self.source[self.node.byte_range()].trim_start_matches("r#");
-        if !matches!(token, "path" | "include")
-            || self
+        // In $($i)*!(...) the repetition itself occupies the macro slot.
+        let slot = matches!(self.node.kind(), "metavariable" | "token_repetition");
+        if !slot && !matches!(token, "include" | "path") {
+            return;
+        }
+        if !macro_token
+            && !self
                 .ancestors
-                .last()
-                .is_none_or(|e| e.node.kind() != "token_tree")
+                .iter()
+                .any(|e| is_invocation(e.node, self.source))
             || self.ancestors.iter().any(|e| e.node.kind() == "attribute")
         {
             return;
         }
-        // A named argument such as format!("...", path = file) isn't an
-        // attribute. Look for the bracketed token tree in #[...].
-        if token == "path"
-            && !self
-                .ancestors
+        let mut rest = std::iter::successors(self.node.next_sibling(), |n| n.next_sibling())
+            .filter(|n| !n.is_extra());
+        let next = rest.next().map(|n| n.kind());
+        let forwarded = &mut symbols.rust_forwarding;
+        // A format argument such as path = file isn't an attribute. Look
+        // for the bracketed token tree or a rule forwarding an entire meta.
+        let attribute = || {
+            self.ancestors
                 .iter()
                 .rev()
-                .take_while(|e| e.node.kind() == "token_tree")
+                .take_while(|e| matches!(e.node.kind(), "token_tree" | "token_repetition"))
                 .any(|e| {
                     e.node.child(0).is_some_and(|n| n.kind() == "[")
                         && e.node
                             .parent()
                             .is_some_and(|n| n.kind() != "macro_invocation")
                 })
-        {
+        };
+        if slot {
+            match next {
+                // include! needs a string, possibly supplied by an argument
+                // or another macro. A trailing bare identifier cannot supply one.
+                Some("!") => {
+                    let last = rest.next().and_then(|args| {
+                        args.named_child(args.named_child_count().checked_sub(1)? as u32)
+                    });
+                    forwarded.callback |= last.is_none_or(|n| n.kind() != "identifier");
+                }
+                // Look for a use, not a cast such as $kind as u16.
+                // Grouped imports and repetitions can nest the alias.
+                Some("as") => {
+                    let mut before = std::iter::successors(Some(self.node), |n| {
+                        n.prev_sibling().or_else(|| {
+                            n.parent()
+                                .filter(|p| matches!(p.kind(), "token_tree" | "token_repetition"))
+                        })
+                    })
+                    .take_while(|n| n.kind() != ";")
+                    .fuse();
+                    forwarded.callback |= before.by_ref().take(64).any(|n| n.kind() == "use")
+                        || before.next().is_some();
+                }
+                Some("=") => forwarded.attribute |= attribute(),
+                Some("]" | ")" | ",") => forwarded.meta |= attribute(),
+                _ => {}
+            }
             return;
         }
-        let next = std::iter::successors(self.node.next_sibling(), |n| n.next_sibling())
-            .find(|n| !n.is_extra());
-        if matches!(
-            (token, next.map(|n| n.kind())),
-            ("path", Some("=")) | ("include", Some("!" | "as"))
-        ) {
+        forwarded.include |= token == "include";
+        forwarded.path |= token == "path";
+        forwarded.path_value |= token == "path"
+            && next == Some("=")
+            && rest.next().is_some_and(|n| {
+                matches!(
+                    n.kind(),
+                    "string_literal" | "raw_string_literal" | "metavariable"
+                )
+            });
+        if token == "include" && matches!(next, Some("!" | "as"))
+            || token == "path" && next == Some("=") && attribute()
+        {
             symbols.rust_paths.push(RustPath {
                 literal: None,
                 inline: false,
