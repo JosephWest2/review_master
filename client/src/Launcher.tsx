@@ -136,72 +136,74 @@ export function Launcher(props: {
           </button>
         </Show>
       </header>
-      <div class="queue">
-        <div class="flex">
-          <h2>Reviews</h2>
-          <small>{pending().length} open</small>
-          <select
-            aria-label="Blocking filter"
-            onChange={(e) => setMode(e.currentTarget.value)}
-          >
-            <option value="">Any mode</option>
-            <option value="blocking">Blocking</option>
-            <option value="non_blocking">Without a block</option>
-          </select>
-          <Show when={repo()}>
-            <button type="button" class="link" onClick={() => setRepo("")}>
-              {basename(repo())} ×
-            </button>
+      <div class="launcherScroll">
+        <div class="queue">
+          <div class="flex">
+            <h2>Reviews</h2>
+            <small>{pending().length} open</small>
+            <select
+              aria-label="Blocking filter"
+              onChange={(e) => setMode(e.currentTarget.value)}
+            >
+              <option value="">Any mode</option>
+              <option value="blocking">Blocking</option>
+              <option value="non_blocking">Without a block</option>
+            </select>
+            <Show when={repo()}>
+              <button type="button" class="link" onClick={() => setRepo("")}>
+                {basename(repo())} ×
+              </button>
+            </Show>
+            <select
+              aria-label="Sort reviews"
+              onChange={(e) => setSort(e.currentTarget.value)}
+            >
+              <option>Newest</option>
+              <option>Oldest</option>
+              <option>Title</option>
+            </select>
+          </div>
+          {reviews(pending)}
+          <Show when={!pending().length}>
+            <p class="hint">No pending reviews</p>
           </Show>
-          <select
-            aria-label="Sort reviews"
-            onChange={(e) => setSort(e.currentTarget.value)}
-          >
-            <option>Newest</option>
-            <option>Oldest</option>
-            <option>Title</option>
-          </select>
-        </div>
-        {reviews(pending)}
-        <Show when={!pending().length}>
-          <p class="hint">No pending reviews</p>
-        </Show>
-        <button
-          type="button"
-          class="resolved"
-          aria-expanded={resolved() || !!search()}
-          onClick={() => setResolved(!resolved())}
-        >
-          <Icon name={resolved() || search() ? "down" : "right"} />
-          Resolved · {history().length}
-        </button>
-        <Show when={resolved() || search()}>{reviews(history)}</Show>
-      </div>
-      <div class="repos">
-        <h2>Repositories</h2>
-        <small>Choose a repository to filter reviews</small>
-        <Show when={repo()}>
           <button
             type="button"
-            class="link"
-            onClick={() => props.explore(repo())}
+            class="resolved"
+            aria-expanded={resolved() || !!search()}
+            onClick={() => setResolved(!resolved())}
           >
-            Explore {basename(repo())}
+            <Icon name={resolved() || search() ? "down" : "right"} />
+            Resolved · {history().length}
           </button>
-        </Show>
-        <For each={props.inbox.repositories.filter(matches)}>
-          {(path) => (
+          <Show when={resolved() || search()}>{reviews(history)}</Show>
+        </div>
+        <div class="repos">
+          <h2>Repositories</h2>
+          <small>Choose a repository to filter reviews</small>
+          <Show when={repo()}>
             <button
               type="button"
-              title={path}
-              aria-pressed={repo() === path}
-              onClick={() => setRepo(repo() === path ? "" : path)}
+              class="link"
+              onClick={() => props.explore(repo())}
             >
-              <strong>{basename(path)}</strong>
-              <small class="cut">{path}</small>
+              Explore {basename(repo())}
             </button>
-          )}
-        </For>
+          </Show>
+          <For each={props.inbox.repositories.filter(matches)}>
+            {(path) => (
+              <button
+                type="button"
+                title={path}
+                aria-pressed={repo() === path}
+                onClick={() => setRepo(repo() === path ? "" : path)}
+              >
+                <strong>{basename(path)}</strong>
+                <small class="cut">{path}</small>
+              </button>
+            )}
+          </For>
+        </div>
       </div>
     </section>
   );

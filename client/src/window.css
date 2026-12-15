@@ -26,14 +26,13 @@
 .window-controls .top h1 {
   min-width: min(3rem, 10vw);
 }
+.launcherScroll {
+  display: contents;
+}
 .window-controls .launcher header {
-  /* Cover the scrolled queue all the way to both window edges. */
   --inset: 2rem;
   padding-inline: calc(var(--controls-left) + var(--inset))
     calc(var(--controls-right) + var(--inset));
-  position: sticky;
-  top: 0;
-  z-index: 1;
   min-height: var(--header-height);
 }
 .window-controls .launcher input {
@@ -84,6 +83,14 @@
 @media (max-width: 57rem) {
   .window-controls .launcher {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    overflow: hidden;
+  }
+  /* Keep the drag region stationary when keyboard focus or a scrollbar
+     moves through the combined review and repository list. */
+  .window-controls .launcherScroll {
+    display: block;
+    overflow: auto;
   }
 }
 @media (42rem < width <= 57rem) {
@@ -101,5 +108,22 @@
   }
   .window-controls .brand svg {
     display: none;
+  }
+}
+@media (max-width: 25rem) {
+  /* Let search and Back use the full width below the window controls. */
+  .window-controls .launcher header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: max(2rem, var(--controls-height)) auto;
+    padding: 0 var(--inset) var(--inset);
+  }
+  .window-controls .launcher .brand {
+    grid-column: 1 / -1;
+    margin-inline: var(--controls-left) var(--controls-right);
+  }
+  .window-controls .launcher input {
+    width: 100%;
+    padding-inline: 0.5rem;
   }
 }

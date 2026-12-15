@@ -158,7 +158,13 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
             rect.right >= launcher.clientWidth - 1 &&
             controls.every((node) => {
               const box = node.getBoundingClientRect();
-              return box.left >= area.left - 1 && box.right <= area.right + 1;
+              return (
+                box.bottom <= innerHeight &&
+                box.left >= -1 &&
+                box.right <= innerWidth + 1 &&
+                (box.top >= area.bottom - 1 ||
+                  (box.left >= area.left - 1 && box.right <= area.right + 1))
+              );
             })
           : rect.left >= area.left - 1 && rect.right <= area.right + 1) &&
         rect.bottom >= area.bottom - 1 &&
@@ -543,6 +549,65 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   );
   await newer.click();
   await newer.waitFor({ state: "hidden" });
+  await window.evaluate((w) => w.webContents.setZoomFactor(1));
+  // Tab backwards from search while the queue is tall. Its focused
+  // buttons must stay in view, clear of the draggable title bar.
+  await window.evaluate((w) => w.setContentSize(640, 520));
+  await page.locator(".top .brand").click();
+  const search = page.locator(".launcher input");
+  await search.waitFor();
+  await page
+    .locator(".launcher .queue .entry")
+    .first()
+    .evaluate((row) => {
+      // Fill just the disposable launcher without submitting more reviews.
+      for (let i = 0; i < 20; i++) row.after(row.cloneNode(true));
+    });
+  await search.focus();
+  let closers = 0;
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.press("Shift+Tab");
+    if (!(await page.locator(".launcher .resolve:focus").count())) continue;
+    closers++;
+    assert.ok(
+      await page.locator(".launcher .resolve:focus").evaluate((node) => {
+        const bounds = node.getBoundingClientRect();
+        const header = node.closest(".launcher").querySelector("header");
+        return (
+          header.getBoundingClientRect().top === 0 &&
+          bounds.top >= header.getBoundingClientRect().bottom - 1 &&
+          node.contains(
+            document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
+          )
+        );
+      }),
+    );
+  }
+  assert.ok(closers > 1);
+  await page
+    .locator(".launcher .queue")
+    .evaluate((queue) => {
+      const list = queue.parentElement;
+      list.scrollTop = 200;
+      return list.scrollTop;
+    })
+    .then((top) => assert.ok(top > 0));
+  await titleBar(".launcher header");
+  await window.evaluate((w) => {
+    w.setContentSize(400, 520);
+    w.webContents.setZoomFactor(2);
+  });
+  await page.waitForFunction(() => innerWidth <= 205);
+  await search.fill("test");
+  assert.ok(
+    await search.evaluate((el) => {
+      const css = getComputedStyle(el);
+      return el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) >= 50;
+    }),
+  );
+  await titleBar(".launcher header");
+  await page.locator(".launcher header button").click();
+  await search.waitFor({ state: "hidden" });
   await window.evaluate((w) => w.webContents.setZoomFactor(1));
   submission.agent("withdraw", { review_id: queued.review_id });
   await app.close();
