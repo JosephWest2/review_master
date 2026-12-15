@@ -179,6 +179,15 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     state.visibleMs = elapsed();
     // A fragment change can succeed on the old build. Require two documents.
     assert.equal(state.documents, 2);
+    // Starting the reader with no search must not draw the Find overview.
+    assert.deepEqual(
+      await page.evaluate(() =>
+        ["overview", "inserted", "emptyFind"].map(
+          (name) => !!performance.getEntriesByName(name, "mark").length,
+        ),
+      ),
+      [true, true, false],
+    );
   });
   await startupTiming.dispose();
   const opened = new URL(page.url()).pathname;
@@ -513,10 +522,37 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
 // cancelled after its first record has already been decoded and painted.
 function traceStartup() {
   if (!location.hash.startsWith("#explore=")) return;
-  performance.mark("startup");
+  // Forward just the first occurrence of each fixed milestone. The test
+  // process can still report the last one if the page stops responding.
+  const sent = new Set();
+  function mark(stage) {
+    if (sent.has(stage)) return;
+    sent.add(stage);
+    performance.mark(stage);
+    console.debug(`handoff:${stage}`);
+  }
+  mark("startup");
+  const replace = Element.prototype.replaceChildren;
+  Element.prototype.replaceChildren = function (...nodes) {
+    const result = replace.apply(this, nodes);
+    if (nodes[0]?.classList?.contains("block")) mark("mount");
+    return result;
+  };
+  const context = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (...args) {
+    // The overview asks for a context after measuring the rail.
+    mark(this.classList.contains("findMarks") ? "emptyFind" : "overview");
+    return context.apply(this, args);
+  };
+  const insert = Node.prototype.insertBefore;
+  Node.prototype.insertBefore = function (...args) {
+    const result = insert.apply(this, args);
+    if (this.classList?.contains("block")) mark("inserted");
+    return result;
+  };
   const decoded = (value) => {
     if (value?.path === "example.txt" && value.rows?.[0]?.head?.text === "Plain directory") {
-      performance.mark("decoded");
+      mark("decoded");
     }
     return value;
   };
@@ -533,7 +569,10 @@ function traceStartup() {
   const observer = new MutationObserver(() => {
     const source = document.querySelector(".source");
     if (source?.textContent !== "Plain directory") return;
-    performance.mark("source");
+    mark("source");
+    Element.prototype.replaceChildren = replace;
+    HTMLCanvasElement.prototype.getContext = context;
+    Node.prototype.insertBefore = insert;
     source.setAttribute("elementtiming", "startup");
     observer.disconnect();
   });
@@ -567,6 +606,16 @@ async function checkHandoff(t, page, window, run) {
     if (counts) counts[event] = (counts[event] ?? 0) + 1;
   };
   const listeners = {
+    console: (message) => {
+      if (message.type() !== "debug") return;
+      const stage = /^handoff:(startup|decoded|mount|overview|inserted|emptyFind|source)$/.exec(
+        message.text(),
+      )?.[1];
+      if (stage) {
+        state.stages ??= {};
+        state.stages[stage] ??= elapsed();
+      }
+    },
     request: (request) => {
       if (request.isNavigationRequest()) {
         const url = new URL(request.url());

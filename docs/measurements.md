@@ -671,6 +671,31 @@ respective budgets.
   acknowledgement. That endpoint includes more than the 500 ms link-to-paint
   measurement. Repeat with separate paint and focus timestamps on macOS hardware.
 
+### Opening a folder with no search
+
+On Linux under Xvfb, the installed reader opened the plain directory during
+startup with a second document load. We measured from the CLI request to
+visible source and, inside the page, from decoding the first row to observing
+its text in the DOM. Times below are medians. The first build used four
+fresh profiles per mode, the second ten. The accelerated canvas path used
+SwiftShader on the same private display.
+
+| Graphics mode | Visible before / after | Decode to source before / after |
+| --- | --- | --- |
+| Software | 146 / 153.5 ms | 5.6 / 4.9 ms |
+| Accelerated canvas | 232 / 147 ms | 84.5 / 6.8 ms |
+
+The first clear of the empty Find canvas took 77.2 ms in the accelerated
+case. To isolate that dependency we paused only the test application's
+graphics process at the start of the second document, with a 5.68 s safety
+release. All four accelerated trials stopped in the clear and missed the
+five-second source deadline. Leaving an empty canvas alone let all four
+trials reach the source before release, in at most 172 ms. Both software
+controls passed on each build. These checks include two accelerated trials
+per build with the separate 2D acceleration switch disabled. They reproduce
+the observed timeout locally. Earlier hosted logs lacked the milestones
+needed to identify the blocking call on those particular runs.
+
 ## Navigation regression cases
 
 These tests complement the [upstream samples](#navigation-accuracy).

@@ -248,6 +248,13 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   const find = page.getByLabel("Search in the file", { exact: true });
   await find.fill("label 75");
   await page.locator(".findBar").getByText("0 / 1").waitFor();
+  const hasMarks = () =>
+    page
+      .locator(".marks .findMarks")
+      .evaluate((canvas) =>
+        canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some(Boolean),
+      );
+  assert.equal(await hasMarks(), true);
   await find.press("Enter");
   await page.locator(".row.active").filter({ hasText: "label 75" }).waitFor();
   await press("Escape");
@@ -259,6 +266,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
         node.getBoundingClientRect().top - node.closest(".code").getBoundingClientRect().top,
     );
   await page.waitForFunction(() => !document.querySelector(".findBar"));
+  assert.equal(await hasMarks(), false);
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
