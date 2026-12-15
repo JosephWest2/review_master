@@ -18,6 +18,7 @@ interface File extends FileInfo {
 }
 interface Page {
   total: number;
+  unfiltered_total: number;
   next: number | null;
   files: File[];
   omitted: { head: { count: number }; base: { count: number } };
@@ -352,7 +353,7 @@ export function Explorer(props: {
           setErrors(invalid);
           setCount(active);
           started = true;
-          if (!active) setTotal(page.total);
+          setTotal(page.unfiltered_total);
           const omitted = page.omitted.head.count + page.omitted.base.count;
           setWarning(
             [omitted ? `${omitted} paths omitted` : "", ...page.notices]

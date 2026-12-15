@@ -88,8 +88,10 @@ export async function exerciseClient(page, rvw, root, env, phase) {
       .replace("Original line 400\n", "New content on line 400\n")
       .replace("Original line 1200\n", "");
   put("src/compare.txt", oldSide);
+  put("retired", "No longer in the tree.\n");
   const base = commit();
   git("switch", "-qc", "change");
+  unlinkSync(join(repo, "retired"));
   put("src/plan.rs", 'fn pick() { count("🍐", 200); }\n');
   const extra = `After\n${context}After\n`;
   put("extra", extra);
@@ -500,6 +502,13 @@ Count all three.`,
   await find(".filter b").filter({ hasText: "2" }).waitFor();
   await find('.file[data-path="extra"]').waitFor();
   assert.equal(await find('.file[data-path="keep"]').count(), 0);
+  // Keep both filters active as the comparison adds or removes a base-only file.
+  const countLabel = find(".files .hint");
+  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await toggleDiff();
+  await countLabel.filter({ hasText: "1 of 8 files" }).waitFor();
+  await toggleDiff();
+  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
   await find(".filter b").waitFor({ state: "detached" });
