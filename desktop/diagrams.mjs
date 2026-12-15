@@ -31,6 +31,32 @@ const file = [
   "~~~",
 ].join("\n");
 
+// Capture fixed milestones from the sandbox while testing. The source can
+// contain private text, including in parser errors, so do not log messages.
+function traceDiagram() {
+  if (location.pathname !== "/diagram.html") return;
+  performance.mark("frame");
+  window.addEventListener("error", () => performance.mark("error"));
+  document.addEventListener("securitypolicyviolation", () => performance.mark("policy"));
+  window.addEventListener("load", () => performance.mark("loaded"));
+  window.addEventListener("message", () => performance.mark("requested"));
+  const decode = HTMLImageElement.prototype.decode;
+  HTMLImageElement.prototype.decode = function () {
+    performance.mark("decode");
+    return decode.call(this);
+  };
+  const bitmap = window.createImageBitmap;
+  window.createImageBitmap = function (...args) {
+    performance.mark("bitmap");
+    return bitmap.apply(this, args);
+  };
+  const send = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (...args) {
+    performance.mark(args[0]?.bitmap instanceof ImageBitmap ? "drawing" : "fallback");
+    return send.apply(this, args);
+  };
+}
+
 export async function diagrams(page, root, { agent, path: plain }) {
   const repo = join(root, "thread-test");
   const path = "diagrams.md";
@@ -53,6 +79,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     await page.goto(review.items[0].url);
     await page.locator(".note pre").waitFor();
     assert.ok(!requests.some((r) => r.pathname.includes("diagram")));
+    const trace = await page.addInitScript(traceDiagram);
     const [response] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith("/diagram.html")),
       page.goto(review.items[1].url),
@@ -76,9 +103,46 @@ export async function diagrams(page, root, { agent, path: plain }) {
           { timeout: 500 },
         )
         .catch(() => null);
-      console.error("Diagram load", response.status(), state);
+      const stages = await page
+        .frameLocator(".diagram-frame")
+        .locator("html")
+        .evaluate(
+          () => {
+            const names = [
+              "frame",
+              "policy",
+              "error",
+              "loaded",
+              "requested",
+              "decode",
+              "bitmap",
+              "drawing",
+              "fallback",
+            ];
+            return {
+              ready: document.readyState,
+              library: !!window.mermaid,
+              steps: performance
+                .getEntriesByType("mark")
+                .filter((m) => names.includes(m.name))
+                .slice(0, 24)
+                .map((m) => m.name + " " + Math.round(m.startTime)),
+            };
+          },
+          undefined,
+          { timeout: 500 },
+        )
+        .catch(() => null);
+      console.error(
+        "Diagram load",
+        response.status(),
+        state,
+        stages,
+        requests.filter((r) => r.pathname === "/diagram.html").length,
+      );
       throw error;
     }
+    await trace.dispose();
     const policy = response.headers()["content-security-policy"];
     assert.match(policy, /default-src 'none'/);
     assert.match(policy, /sandbox allow-scripts;/);
