@@ -444,6 +444,11 @@ cooperative, which is the same assumption the rest of the tool makes
 and an undo, every change is logged, and a review records the policy and rubric it was submitted
 under. Keys can be set by an agent but are never returned by any path.
 
+**Review settings.** [Settings](ui.md#settings) in the review header shows the rubric and
+policy saved with the selected revision. This record is read-only so you can check the rules
+behind an earlier answer even after someone changes the defaults. The settings editor is
+planned separately.
+
 **What would change it.** An agent being seen to loosen review rules in order to get its own work
 through. The remedy would be a confirmation on those specific settings.
 
