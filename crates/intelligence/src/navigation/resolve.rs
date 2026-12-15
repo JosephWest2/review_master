@@ -501,6 +501,17 @@ impl Index {
             })
             .peekable();
         if !known && replacements.peek().is_none() {
+            if g == Grammar::Rust
+                && !self.incomplete
+                && let Some(key) = self.rust_method(f, n)
+            {
+                return Answer::Outside {
+                    path: None,
+                    line: None,
+                    statement: "Rust standard library",
+                    reference: Some(key),
+                };
+            }
             return if !self.incomplete
                 && let Some(key) = builtin(f, n)
             {

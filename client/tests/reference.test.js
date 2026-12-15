@@ -23,7 +23,7 @@ test("every reference has a distinct key, declaration and explanation", () => {
       assert.ok(form.includes(`${name}(`), key);
     assert.ok(help.length >= 18, key);
   }
-  assert.equal(keys.size, 164);
+  assert.equal(keys.size, 166);
 });
 
 test("the syntax runs reconstruct both complete CPython 3.14.10 files", () => {

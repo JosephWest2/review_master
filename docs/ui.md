@@ -47,8 +47,11 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   sets the options. The two in the picture are examples. See [Responding](#responding).
   The header has no counters or indication of whether an agent is listening. Only blocking
   reviews carry a mark, both here and in the launcher.
-- **Summary.** The *Summary* button, beside the response options, shows and hides the summary of
-  the whole review. It opens as a box at the top right, under the header and over everything
+- **Summary.** The document icon and *Summary* label show and hide the summary of the whole
+  review. They light up while it is open. A vertical divider separates this control from the
+  answers, *Respond* or *Undo*. It disappears when no response action is available.
+  When space is tight, the summary keeps its icon, the held label shortens to keep
+  *Undo* visible and the revision link keeps the new number. The summary opens at the top right, under the header and over everything
   else there, the assistant included. The box is big enough to read a real summary, with
   headings and lists, and scrolls if the summary is longer. It is not a card over the code
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
@@ -104,8 +107,11 @@ The desktop window uses the review header or launcher as its title bar. Drag the
 or empty space to move the window. The system window controls stay clear of the review
 actions and search field, including when you zoom. If the review actions scroll
 sideways, you can still drag the window by the text above the scrollbar.
-The launcher list scrolls below
-the header. In narrow windows its search field and Back to code move below the
+Background colors separate the sidebar, file toolbar, source and scrollbar. The
+scrollbar thumb darkens or lightens on hover and while dragging. Focus rings,
+the active line marker and the separator between comparison sides remain visible.
+
+The launcher list scrolls below the header. In narrow windows its search field and Back to code move below the
 window controls. Fullscreen and browser tabs use the regular header.
 
 `l` opens the launcher. The repositories column filters reviews. Use `rvw .` to explore a
@@ -117,8 +123,17 @@ leaves a response you are typing, code focus and scroll position alone.
 
 `[` toggles the left panel. At widths up to 57 rem the panel starts closed, opens over the
 code and closes when you choose a file or item, press Escape or click the backdrop.
-`?` opens the commands and keys. The footer has the same command. Use the browser's
-zoom controls for the whole interface.
+`?` opens the commands and keys. The footer has the same command. Zoom scales the whole interface.
+In the desktop app, press `Ctrl-+` or `Ctrl-=` to zoom in, `Ctrl--` to zoom out and
+`Ctrl-0` to return to 100%. The numeric keypad works too. On macOS you can also
+use Command. In a browser, use its zoom controls. When zooming makes the left panel
+an overlay, an active file filter stays open so you can keep typing. If you leave
+the pointer still over code, commands follow the line and side now under it.
+This also works after switching files or layouts. Zoom preserves keyboard
+selections and destinations reached with the keyboard, a marker, Back or Forward.
+For example, after `j` or `k`, a comment still belongs to the reading-list
+destination until you move the pointer or scroll that destination out of view.
+If a results list covers that spot, closing the list keeps the last source target.
 
 ### One viewer, with or without a diff
 
@@ -891,6 +906,7 @@ The table also marks proposed shortcuts for future features.
 | Check the item off and move to the next | `x` |
 | Respond to the review | `r`, then the option's number |
 | Open the assistant chat | `a` (planned) |
+| Zoom in, out or reset the desktop reader | `Ctrl-+`, `Ctrl--`, `Ctrl-0` |
 | Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
 | Search in all files | `Ctrl-Shift-f` |
 | Find a file | `Ctrl-p` |

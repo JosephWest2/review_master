@@ -1058,6 +1058,7 @@ how you move between reviews and repositories.
 | Subject | Decision |
 | --- | --- |
 | Code | Nothing is inserted between lines of code. Threads, drafts, questions and annotations are markers beside their lines, and what they hold opens over the code. |
+| Reader surfaces | Use background colors to separate Files, code and the scrollbar. Keep lines where they carry meaning, including the boundary between comparison sides and the active line marker. |
 | Find | Open a focused card in the center of the window. After Enter, keep it over the toolbar at the top center of the code pane. The code stays in place until the reader follows a match. |
 | Marks strip | The right edge shows the whole file zoomed out with a coloured mark for each annotation, comment and question. Clicking a mark goes to it. |
 | Right panel | The lists of threads and of annotations in a file are dropped. The note is the only thing in the old panel that was wanted. (The panel itself returned in [D26](#d26-a-right-panel-that-can-be-put-away).) |

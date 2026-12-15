@@ -528,5 +528,138 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await source("old column").waitFor();
   await confirmSelection(page, "Compare with", "refs/heads/switch-new");
   agent("withdraw", { review_id: changing.review_id });
+
+  // The repository link, an incoming revision and a held answer all
+  // share the same small header. Visible text must stay in its button.
+  const viewport = page.viewportSize();
+  const label = "Approve after addressing minor concerns";
+  async function openPending(title) {
+    const pending = agent("submit", {
+      repo,
+      head: "HEAD",
+      title,
+      mode: "blocking",
+      options: [
+        { id: "ok", label },
+        { id: "other", label: "Seen" },
+      ],
+      items: [{ path }],
+    });
+    run(".");
+    await pair();
+    await page.locator(".waiting button").filter({ hasText: title }).click();
+    return pending;
+  }
+  const pending = await openPending("Check the compact header");
+  const back = button("Back to repository");
+  await back.waitFor();
+  agent("revise", { review_id: pending.review_id, head: "HEAD", notes: "Second pass" });
+  const newer = page.locator(".top .link").filter({ hasText: "newer revision 2" });
+  await newer.waitFor();
+  // Keep the held answer itself legible alongside both navigation links.
+  await page.setViewportSize({ width: 620, height: 740 });
+  await button("Respond").click();
+  await page.locator("dialog .option").filter({ hasText: "Seen" }).click();
+  await page.locator("dialog button[type=submit]").click();
+  const seen = page.locator(".top .heldLabel");
+  await seen.waitFor();
+  for (const width of [640, 320, 620]) {
+    await page.setViewportSize({ width, height: 740 });
+    assert.ok(
+      await seen.evaluate((label) => {
+        const rect = label.getBoundingClientRect();
+        const bar = label.closest(".top");
+        const undo = bar.querySelector(".hold button").getBoundingClientRect();
+        return (
+          label.clientWidth > 0 &&
+          label.scrollWidth <= label.clientWidth &&
+          bar.scrollWidth === bar.clientWidth &&
+          undo.bottom <= bar.getBoundingClientRect().bottom + 1 &&
+          label.contains(document.elementFromPoint(rect.right - 5, rect.top + rect.height / 2))
+        );
+      }),
+    );
+  }
+  await page.locator(".top .hold button").click();
+  await seen.waitFor({ state: "detached" });
+  const number = await newer.evaluate((link) => {
+    const range = document.createRange();
+    range.selectNodeContents(link.lastChild);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.right - 2, y: rect.top + rect.height / 2 };
+  });
+  assert.ok(
+    await back.evaluate(
+      (el) => getComputedStyle(el).overflowX !== "visible" || el.scrollWidth <= el.clientWidth,
+    ),
+  );
+  await page.mouse.click(number.x, number.y);
+  await newer.waitFor({ state: "hidden" });
+  await button("Respond").click();
+  await page.locator("dialog .option").filter({ hasText: label }).click();
+  await page.locator("dialog button[type=submit]").click();
+  const header = page.locator(".top");
+  await header.locator(".hold button").waitFor();
+  await header.locator(".answerDivider").waitFor();
+  for (const width of [620, 640]) {
+    await page.setViewportSize({ width, height: 740 });
+    assert.ok(
+      await header.evaluate((bar) => {
+        const undo = bar.querySelector(".hold button");
+        return (
+          bar.scrollWidth === bar.clientWidth &&
+          bar.querySelector("h1").clientWidth > 0 &&
+          undo.scrollWidth <= undo.clientWidth
+        );
+      }),
+    );
+  }
+  // The hold still belongs to revision 2 after the reader moves on to 3.
+  await page.setViewportSize({ width: 768, height: 740 });
+  agent("revise", { review_id: pending.review_id, head: "HEAD", notes: "Third pass" });
+  const latest = header.locator(".link").filter({ hasText: "newer revision 3" });
+  await latest.click();
+  await latest.waitFor({ state: "hidden" });
+  const held = header.locator(".hold .cut");
+  assert.equal(await held.textContent(), label + " · r2");
+  assert.ok(
+    await held.evaluate((text) => {
+      const range = document.createRange();
+      range.selectNodeContents(text.lastChild);
+      const rect = range.getBoundingClientRect();
+      return text.contains(document.elementFromPoint(rect.right - 2, rect.top + rect.height / 2));
+    }),
+  );
+  agent("withdraw", { review_id: pending.review_id });
+  await page.goto(pending.url);
+  await header.getByText("Unsent", { exact: true }).waitFor();
+  assert.equal(await header.locator(".answerDivider").count(), 0);
+
+  // A long delivered answer shares the unwrapped header with both links.
+  run("config", "set", "review.undo_ms=0");
+  try {
+    await page.setViewportSize({ width: 916, height: 740 });
+    const saved = await openPending("Check the delivered answer");
+    await back.waitFor();
+    agent("revise", { review_id: saved.review_id, head: "HEAD", notes: "Another revision" });
+    await newer.waitFor();
+    await page.keyboard.press("r");
+    await page.keyboard.press("1");
+    await page.locator("dialog button[type=submit]").click();
+    await header.locator(".response").filter({ hasText: label }).waitFor();
+    await back.waitFor();
+    await newer.waitFor();
+    assert.ok(
+      await header.evaluate(
+        (bar) =>
+          bar.scrollWidth <= bar.clientWidth + 1 &&
+          bar.querySelector("h1").clientWidth > 32 &&
+          bar.querySelector(".response").clientWidth > 52,
+      ),
+    );
+  } finally {
+    run("config", "unset", "review.undo_ms");
+  }
+  await page.setViewportSize(viewport);
   assert.deepEqual(errors, []);
 }

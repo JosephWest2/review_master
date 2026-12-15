@@ -162,7 +162,7 @@ export function Reading(props: {
   editable: boolean;
   hidden: boolean;
   toggle: () => void;
-  open: (item: Item) => void;
+  open: (item: Item, keyboard: boolean) => void;
   check: (item: Item, read: boolean) => void;
   remove: (item: Item) => void;
   add: () => void;
@@ -302,9 +302,9 @@ export function Reading(props: {
                     type="button"
                     class="itemLink"
                     title={`${target()?.path} ${range()}`}
-                    onClick={() => {
+                    onClick={(event) => {
                       const value = item();
-                      if (value) props.open(value);
+                      if (value) props.open(value, event.detail === 0);
                     }}
                   >
                     <span class="cut">{basename(target()?.path ?? "")}</span>

@@ -1,5 +1,6 @@
 //! Parsing, highlighting and navigation within a snapshot.
 mod highlight;
+mod rust_attributes;
 pub use highlight::{Styles, Token};
 use serde::Serialize;
 use std::{ops::ControlFlow, sync::OnceLock, time::Instant};
@@ -170,14 +171,27 @@ impl Grammar {
         parser
             .set_language(&self.language())
             .expect("bundled grammar ABI");
-        let mut check = |_: &tree_sitter::ParseState| progress(deadline);
-        let tree = parser.parse_with_options(
-            &mut |i, _| &source.as_bytes()[i..],
-            None,
-            Some(ParseOptions::new().progress_callback(&mut check)),
-        );
-        tree.filter(|_| Instant::now() < deadline)
-            .ok_or(Limit::Timeout)
+        let mut parse = |bytes: &[u8]| {
+            let mut check = |_: &tree_sitter::ParseState| progress(deadline);
+            parser
+                .parse_with_options(
+                    &mut |i, _| &bytes[i..],
+                    None,
+                    Some(ParseOptions::new().progress_callback(&mut check)),
+                )
+                .filter(|_| Instant::now() < deadline)
+                .ok_or(Limit::Timeout)
+        };
+        let mut tree = parse(source.as_bytes())?;
+        if self == Self::Rust
+            && let Some((input, edit)) = rust_attributes::recover(source, &tree)
+        {
+            tree = parse(&input)?;
+            if let Some(edit) = edit {
+                tree.edit(&edit);
+            }
+        }
+        Ok(tree)
     }
 }
 
