@@ -28,6 +28,7 @@ import {
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
+import { fileNotes, noteReview } from "./notes.mjs";
 import { browserSelections } from "./selections.mjs";
 
 // The combined workflows share this watchdog. Each action keeps its own deadline.
@@ -449,6 +450,9 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await desktopComment(page);
   await viewerActions(page, root, env, rvw, submission, t);
   await desktopOverlap(page, root, env, rvw, submission);
+  phase("installed file notes");
+  const notes = noteReview(submission, code.repo);
+  await fileNotes(page, notes, window);
   await checkWindow();
   await app.close();
   app = null;
@@ -463,6 +467,9 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await bundledReferences(tab, code);
   await startupDocumentation(tab, code.review);
   await lateAnswers(tab, code.review);
+  phase("browser file notes");
+  await fileNotes(tab, notes);
+  submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
   await browserSelections(tab, submission);
   await browserComments(tab, submission);

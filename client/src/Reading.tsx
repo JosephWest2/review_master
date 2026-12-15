@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import {
   basename,
   type Checks,
@@ -10,7 +18,83 @@ import {
 } from "./api";
 import type { Thread } from "./comments/model";
 import { Icon } from "./Icon";
+import { Markdown } from "./Markdown";
 import { Overlay } from "./Overlay";
+
+export function Note(props: {
+  text: string;
+  expanded: boolean;
+  expand: (value: boolean) => void;
+}) {
+  let bar!: HTMLDivElement;
+  const [more, setMore] = createSignal(false);
+  const toggle = () => props.expand(!props.expanded);
+  onMount(() => {
+    function measure() {
+      const body = bar.querySelector<HTMLElement>(".markdown");
+      const first = body?.firstElementChild;
+      if (!first || !body) {
+        setMore(false);
+        return;
+      }
+      // Measure with the whole bar available. The control must never be the
+      // reason that an otherwise complete note needs another line.
+      bar.classList.add("measuring");
+      const style = getComputedStyle(first);
+      const line =
+        parseFloat(style.lineHeight) +
+        parseFloat(style.paddingTop) +
+        parseFloat(style.paddingBottom);
+      bar.style.setProperty("--note-line", `${line}px`);
+      const hidden =
+        body.scrollHeight > Math.ceil(line) ||
+        body.scrollWidth > body.clientWidth;
+      bar.classList.remove("measuring");
+      setMore(hidden);
+      if (!hidden) props.expand(false);
+    }
+    const resize = new ResizeObserver(measure);
+    // Expanding changes the bar's height. Observe the available space
+    // instead, so removing a redundant control cannot feed back into resize.
+    if (bar.parentElement) resize.observe(bar.parentElement);
+    // Markdown is rendered asynchronously, sometimes without a size change.
+    const content = new MutationObserver(measure);
+    if (bar.firstElementChild)
+      content.observe(bar.firstElementChild, { childList: true });
+    function click(event: MouseEvent) {
+      if (
+        !more() ||
+        event.defaultPrevented ||
+        !(event.target instanceof Element) ||
+        event.target.closest("button, a, .md-link") ||
+        !document.getSelection()?.isCollapsed
+      )
+        return;
+      toggle();
+    }
+    bar.addEventListener("click", click);
+    onCleanup(() => {
+      resize.disconnect();
+      content.disconnect();
+      bar.removeEventListener("click", click);
+    });
+  });
+  return (
+    <div
+      ref={bar}
+      class="note"
+      classList={{ expanded: props.expanded && more(), expandable: more() }}
+    >
+      <Markdown text={props.text} />
+      <Show when={more()}>
+        <button type="button" aria-expanded={props.expanded} onClick={toggle}>
+          <Icon name="down" />
+          {props.expanded ? "Collapse" : "Expand"}
+        </button>
+      </Show>
+    </div>
+  );
+}
 
 function ranges(lines?: Interval[]) {
   return lines?.map(([a, b]) => (a === b ? a : `${a}–${b}`)).join(", ");

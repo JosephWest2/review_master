@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+
+export function noteReview({ agent }, repo) {
+  return agent("submit", {
+    repo,
+    head: "HEAD",
+    title: "Read file notes",
+    mode: "non_blocking",
+    items: [
+      {
+        id: "long",
+        path: "counts.ts",
+        note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}`,
+      },
+      { id: "brief", path: "more.ts", note: "# Brief" },
+      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(11)}here.` },
+    ],
+  });
+}
+
+export async function fileNotes(page, review, window) {
+  const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
+  const resize = (width, height = 670) =>
+    window
+      ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
+      : page.setViewportSize({ width, height });
+  const bar = page.locator(".note");
+  const toggle = bar.locator("button");
+  const open = (id) => page.locator(`[data-item="${id}"] .itemLink`).click();
+  const folded = () => bar.getByRole("button", { name: "Expand", expanded: false }).waitFor();
+  const expanded = () => bar.getByRole("button", { name: "Collapse", expanded: true }).waitFor();
+  const fits = () => toggle.waitFor({ state: "detached" });
+  const code = page.locator(".code");
+  const position = () =>
+    bar
+      .locator("p")
+      .first()
+      .evaluate((p) => {
+        const ink = document.createRange();
+        ink.selectNodeContents(p.firstChild);
+        return [ink.getBoundingClientRect().top, document.querySelector(".code").scrollTop];
+      });
+
+  try {
+    await resize(1240);
+    await page.goto(review.items[0].url);
+    await folded();
+    await code.locator(".source").first().waitFor();
+    await code.evaluate((el) => {
+      el.scrollTop = 800;
+    });
+    const before = await position();
+    assert.ok(before[1] > 0);
+    const text = bar.locator("strong");
+    const box = await text.boundingBox();
+    await page.mouse.move(box.x + 1, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => getSelection().toString()), "counts");
+    await folded();
+    await bar.locator(".md-link").click();
+    await folded();
+    await text.click();
+    await expanded();
+    assert.deepEqual(await position(), before);
+    const padding = { position: { x: 3, y: 3 } };
+    await bar.click(padding);
+    await folded();
+    assert.deepEqual(await position(), before);
+    await bar.click(padding);
+    await expanded();
+    assert.ok(
+      await bar.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollTop > 0;
+      }),
+    );
+    await toggle.click();
+    await folded();
+    assert.deepEqual(await position(), before);
+    await toggle.press("Enter");
+    await expanded();
+    await page.keyboard.press("Space");
+    await folded();
+    await toggle.click();
+    await expanded();
+    await open("brief");
+    await bar.locator("h1").waitFor();
+    await fits();
+    await bar.click(padding);
+    assert.equal(await bar.evaluate((el) => el.classList.contains("expanded")), false);
+    await open("long");
+    await folded();
+    await open("wrap");
+    await bar.locator("strong").filter({ hasText: "Read" }).waitFor();
+    await fits();
+
+    // Choose a width where the note fits only if it gets the button's space.
+    const width = await bar.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el.querySelector("p"));
+      return (
+        Math.ceil(
+          range.getBoundingClientRect().width + 2 * parseFloat(getComputedStyle(el).paddingLeft),
+        ) + 8
+      );
+    });
+    await resize(400);
+    await folded();
+    await resize(width);
+    await fits();
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "125%";
+    });
+    await folded();
+    const zoomed = await position();
+    await toggle.click();
+    await expanded();
+    assert.deepEqual(await position(), zoomed);
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "";
+    });
+    await fits();
+    await resize(400);
+    await folded();
+  } finally {
+    await resize(...(window ? original : [original.width, original.height]));
+  }
+}

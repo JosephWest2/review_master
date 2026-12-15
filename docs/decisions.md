@@ -1135,7 +1135,9 @@ owner:
 
 - **The note** is one line above the code that expands to the whole note and collapses again.
   The owner: stick with that for now, and drop the "HIGH, 1 of 5" text from it completely, so it
-  is only the note and the control.
+  is only the note and the control. The control appears only when the full width of the bar
+  leaves content hidden. In that case the whole bar toggles the note, with a button for
+  keyboard use. Both states keep the same top alignment and Markdown formatting.
 - **The summary** is not a card over the code, which is what C3 first drew. A *Summary* button
   in the header, beside the response options, shows and hides it. It opens as a box at the top
   right that covers everything there except the header, the assistant included, and is big
