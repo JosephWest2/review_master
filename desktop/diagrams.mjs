@@ -148,6 +148,13 @@ export async function diagrams(page, root, { agent, path: plain }) {
     assert.match(policy, /sandbox allow-scripts;/);
     assert.match(policy, /script-src 'sha256-/);
     assert.equal(await page.locator(".diagram-frame").getAttribute("sandbox"), "allow-scripts");
+    // Starting the ELK engine on the first flowchart can consume the
+    // entire drawing allowance on a slow machine.
+    const layout = await page
+      .frameLocator(".diagram-frame")
+      .locator("body")
+      .evaluate(() => window.mermaid.mermaidAPI.getConfig().layout);
+    assert.equal(layout, "dagre");
     const diagram = doc.locator(".md-diagram").first();
     assert.equal(await diagram.getAttribute("data-lines"), "3-8");
     assert.ok(

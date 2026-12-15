@@ -305,8 +305,9 @@ and task lists. The client draws the same events in files and review text.
   images are not loaded. They appear as links.
 - **The headings are the file's symbols**, so the symbols list is its table of contents.
 - **Diagrams.** A fence named `mermaid` draws a diagram. The client loads the
-  bundled Mermaid library when a diagram approaches the visible area. One
-  sandboxed frame processes them in turn and stops after 30 seconds of inactivity.
+  bundled Mermaid library when a diagram approaches the visible area. The
+  reader uses Dagre for graph layout to keep the first drawing quick. One
+  sandboxed frame processes the diagrams in turn and stops after 30 seconds of inactivity.
   The frame has no network access. Only pixels, dimensions and an accessible
   description pass back to the reader. Diagram links are inert.
   A failed render leaves the source in place. The same applies beyond 16,384

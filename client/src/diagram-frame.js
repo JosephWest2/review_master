@@ -6,6 +6,8 @@ renderer.initialize({
   securityLevel: "strict",
   secure: Object.keys(renderer.mermaidAPI.defaultConfig),
   suppressErrorRendering: true,
+  // Dagre avoids starting the much larger ELK engine for the first graph.
+  layout: "dagre",
   look: "classic",
   theme: "base",
   themeVariables: {
