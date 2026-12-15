@@ -129,7 +129,6 @@ export function feedback(
     document.addEventListener("pointerdown", outside, true);
     onCleanup(() => document.removeEventListener("pointerdown", outside, true));
   });
-  createEffect(on(viewer, () => close(false)));
   createEffect(on(snapshot, () => close(false)));
   createEffect(() => {
     const t = current();
