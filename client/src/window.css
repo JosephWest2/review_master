@@ -1,0 +1,141 @@
+/* Electron supplies the unobstructed rectangle, in CSS pixels at the current zoom. */
+.window-controls {
+  --controls-height: env(titlebar-area-height, 0px);
+  --controls-left: env(titlebar-area-x, 0px);
+  --controls-right: max(
+    0px,
+    100vw -
+    var(--controls-left) -
+    env(titlebar-area-width, 100vw)
+  );
+  --header-height: max(3.7rem, var(--controls-height));
+}
+.window-controls .app {
+  grid-template-rows: var(--header-height) minmax(0, 1fr) 2rem;
+  background: linear-gradient(var(--panel) var(--header-height), transparent 0);
+}
+/* Keep even a horizontally scrolling header inside the safe area. */
+.window-controls .top {
+  min-width: 0;
+  margin-inline: var(--controls-left) var(--controls-right);
+}
+/* Both scrollbars can be present when zoomed out with long answers.
+   Keep room for their labels below the window's top resize edge. */
+.window-controls .top,
+.window-controls .top .answers {
+  scrollbar-width: thin;
+}
+.window-controls .top > .link {
+  flex: none;
+}
+.window-controls .top h1 {
+  min-width: min(3rem, 10vw);
+}
+.window-controls .top .answers {
+  /* Let the answers scroll in the space left by the title and links.
+     A second scrollbar pushes the labels into the window resize area. */
+  flex-shrink: 1;
+  min-width: 8rem;
+}
+.launcherScroll {
+  display: contents;
+}
+.window-controls .launcher header {
+  --inset: 2rem;
+  padding-inline: calc(var(--controls-left) + var(--inset))
+    calc(var(--controls-right) + var(--inset));
+  min-height: var(--header-height);
+}
+.window-controls .launcher input {
+  min-width: 0;
+}
+/* Keep the drag region in the window as actions scroll horizontally.
+   Leave the bottom of the header free for the scrollbar. */
+.window-controls .top::before {
+  content: "";
+  position: fixed;
+  inset: 0 var(--controls-right) auto var(--controls-left);
+  height: calc(var(--header-height) * 0.7);
+  pointer-events: none;
+}
+.window-controls :is(.top, .launcher header) {
+  user-select: none;
+}
+.window-controls:not(:has(dialog[open])) .top:not([inert])::before,
+.window-controls:not(:has(dialog[open])) .launcher header {
+  app-region: drag;
+}
+.window-controls
+  :is(.top, .launcher header)
+  :is(button, input, select, a, .answers) {
+  app-region: no-drag;
+}
+.window-controls dialog {
+  inset-block-start: var(--controls-height);
+  max-height: min(90vh, 100dvh - var(--controls-height) - 1rem);
+}
+@media (width > 57rem) {
+  .window-controls .launcher {
+    grid-template-rows: max(4.9rem, var(--controls-height)) minmax(0, 1fr);
+  }
+}
+@media (max-width: 42rem) {
+  .window-controls .launcher header {
+    gap: 0.5rem;
+    --inset: 0.5rem;
+    padding-block: 0.5rem;
+  }
+  .window-controls .launcher header button {
+    flex: none;
+  }
+  .window-controls .launcher header kbd {
+    display: none;
+  }
+}
+@media (max-width: 57rem) {
+  .window-controls .launcher {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    overflow: hidden;
+  }
+  /* Keep the drag region stationary when keyboard focus or a scrollbar
+     moves through the combined review and repository list. */
+  .window-controls .launcherScroll {
+    display: block;
+    overflow: auto;
+  }
+}
+@media (42rem < width <= 57rem) {
+  .window-controls .launcher header {
+    --inset: 1rem;
+  }
+}
+@media (max-width: 34rem) {
+  .window-controls .top {
+    gap: 0.25rem;
+    padding-inline: 0.35rem;
+  }
+  .window-controls .top .btn {
+    padding-inline: 0.35rem;
+  }
+  .window-controls .brand svg {
+    display: none;
+  }
+}
+@media (max-width: 25rem) {
+  /* Let search and Back use the full width below the window controls. */
+  .window-controls .launcher header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: max(2rem, var(--controls-height)) auto;
+    padding: 0 var(--inset) var(--inset);
+  }
+  .window-controls .launcher .brand {
+    grid-column: 1 / -1;
+    margin-inline: var(--controls-left) var(--controls-right);
+  }
+  .window-controls .launcher input {
+    width: 100%;
+    padding-inline: 0.5rem;
+  }
+}
