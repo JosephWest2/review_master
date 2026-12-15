@@ -249,6 +249,9 @@ fn uncertain_source(root: Node<'_>, src: &str, deadline: Instant) -> Option<Unce
 #[derive(Default)]
 pub(super) struct Facts {
     uncertain_source: Option<UncertainSource>,
+    // Only needed when the package as written differs from its identity.
+    pub(super) package_spelling: Option<Box<str>>,
+    import_spellings: Vec<(u32, Box<str>)>,
     module: Option<Box<modules::Descriptor>>,
     types: Vec<Owner>,
     methods: Vec<Method>,
@@ -516,6 +519,9 @@ impl Facts {
 
     pub(super) fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
+            + self.package_spelling.as_deref().map_or(0, str::len)
+            + self.import_spellings.capacity() * size_of::<(u32, Box<str>)>()
+            + self.import_spellings.iter().map(|(_, text)| text.len()).sum::<usize>()
             + self.module.as_deref().map_or(0, modules::Descriptor::estimated_bytes)
             + match &self.uncertain_source {
                 Some(UncertainSource::OnlyType(name)) => name.len() + 128,
@@ -535,11 +541,32 @@ impl Facts {
             + self.imports.capacity() * size_of::<(u16, bool)>()
     }
 
-    pub(super) fn import(&mut self, node: Node<'_>, slot: usize) {
+    pub(super) fn import(&mut self, node: Node<'_>, slot: usize, import: &Import, spelling: &str) {
         let is_static = node
             .children(&mut node.walk())
             .any(|n| n.kind() == "static");
         self.imports.push((slot as u16, is_static));
+        if spelling != import.module {
+            // A longer path cannot match a stored package spelling.
+            let text = if spelling.len() <= 512 { spelling } else { "?" };
+            self.import_spellings.push((import.byte, text.into()));
+        }
+    }
+
+    pub(super) fn candidate_imports<'a>(
+        &'a self,
+        imports: &'a [Import],
+        alias: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        self.imports(imports, alias)
+            .filter(|(_, is_static)| !is_static)
+            .map(|(import, _)| {
+                self.import_spellings
+                    .binary_search_by_key(&import.byte, |(at, _)| *at)
+                    .map_or(import.module.as_str(), |i| {
+                        self.import_spellings[i].1.as_ref()
+                    })
+            })
     }
 
     fn imports<'a>(

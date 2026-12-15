@@ -2760,3 +2760,163 @@ fn anonymous_members_rank_as_members_before_truncation() {
         }
     }
 }
+
+#[test]
+fn package_types_do_not_bind_java_values_or_annotation_elements() {
+    for (header, owner) in [
+        ("package app; import lib . pkg.*;", "lib.pkg"),
+        ("package app; import lib. /* gap */ pkg.View;", "lib.pkg"),
+        ("package lib . pkg;", "lib.pkg"),
+        ("package lib.pkg;", "lib . pkg"),
+        ("package app; import lib.pkg.View;", "lib . pkg"),
+    ] {
+        let other = format!("package {owner};\npublic class View {{}}");
+        let package = header.split(';').next().unwrap();
+        for same_file in [true, false] {
+            let action = "enum Action { View, Edit }";
+            let local = if same_file { action } else { "" };
+            for arm in [
+                "View -> 1; default -> 2;",
+                "View: yield 1; default: yield 2;",
+            ] {
+                let source = format!(
+                    "{header}\n\n{local}\nclass Use {{ int run(Action a) {{ return switch(a) {{ case {arm} }}; }} }}"
+                );
+                let mut idx = index(&source, &[("aaa/View.java", &other)]);
+                if !same_file {
+                    insert(
+                        &mut idx,
+                        "zzz/Action.java",
+                        &format!("{package};\n\n{action}"),
+                    );
+                }
+                for partial in [false, true] {
+                    idx.incomplete = partial;
+                    ranked_lines(&idx, &source, arm, &[3, 2]);
+                }
+            }
+        }
+        for (name, body, site) in [
+            (
+                "value",
+                "@SuppressWarnings(value = \"unchecked\") void f() {}",
+                "value =",
+            ),
+            (
+                "MONDAY",
+                "int f(java.time.DayOfWeek d) { switch(d) { case MONDAY: return 1; default: return 2; } }",
+                "MONDAY:",
+            ),
+        ] {
+            let header = header.replace("View", name);
+            let source = format!("{header}\nclass Use {{ {body} }}");
+            let other = other.replace("View", name);
+            let mut idx = index(&source, &[(&format!("aaa/{name}.java"), &other)]);
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                ranked_lines(&idx, &source, site, &[2]);
+            }
+        }
+    }
+}
+
+#[test]
+fn wildcard_type_candidates_survive_the_result_limit() {
+    for (extra, base, declaration) in [
+        ("", "", "enum View { OK }"),
+        ("", "", "record View(int i) {}"),
+        ("import java.util.*;", "", "class View {}"),
+        ("", "extends External", "class View {}"),
+    ] {
+        let source = format!(
+            "package app; import views.*; {extra} class Use {base} {{ void accept(View item) {{}} }}"
+        );
+        let view = format!("package views;\npublic {declaration}");
+        for count in [1, 64] {
+            let others = (0..count)
+                .map(|i| format!("class C{i} {{ static class View {{}} }}\n"))
+                .collect::<String>();
+            let mut idx = index(
+                &source,
+                &[("aaa/Other.java", &others), ("views/View.java", &view)],
+            );
+            let [link, lookup] = answers(&idx, &source, "View item");
+            assert!(matches!(link, Answer::NameOnly));
+            let Answer::Matches {
+                badge: Badge::BestMatches,
+                targets,
+                truncated,
+            } = lookup
+            else {
+                panic!("{lookup:?}")
+            };
+            assert_eq!(truncated, count == 64);
+            assert_eq!(targets.len(), (count + 1).min(64));
+            assert_eq!(targets[0].path, "views/View.java");
+            for (i, target) in targets[1..].iter().enumerate() {
+                assert_eq!(target.container, Some(format!("C{i}").as_str()));
+            }
+            idx.incomplete = true;
+            for answer in answers(&idx, &source, "View item") {
+                assert!(
+                    matches!(answer, Answer::Matches { badge: Badge::BestMatches, targets, truncated: false }
+                    if targets.len() == 1 && targets[0].path == "views/View.java")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn uncertain_type_lookup_preserves_package_and_import_precedence() {
+    let nested = (0..64)
+        .map(|i| format!("class C{i} {{ static class View {{}} }}\n"))
+        .collect::<String>();
+    for (header, path) in [
+        ("package views; import other.*;", "views/View.java"),
+        ("package other; import views.View;", "views/View.java"),
+        ("package app; import views.*;", "views/View.java"),
+    ] {
+        let source = format!("{header} class Use extends External {{ View item; }}");
+        let idx = index(
+            &source,
+            &[
+                ("aaa/Other.java", &nested),
+                ("other/View.java", "package other; public class View {}"),
+                ("views/View.java", "package views; public class View {}"),
+            ],
+        );
+        let [link, lookup] = answers(&idx, &source, "View item");
+        assert!(matches!(link, Answer::NameOnly));
+        assert!(
+            matches!(lookup, Answer::Matches { badge: Badge::BestMatches, targets, truncated: true }
+            if targets.len() == 64 && targets[0].path == path),
+            "{header}"
+        );
+    }
+}
+
+#[test]
+fn annotation_names_keep_their_type_binding_and_elements_keep_their_list() {
+    let source = "package app; import api . tags.Note; import api . tags.value;
+        @Note(value = 1) class Use {}";
+    let idx = index(
+        source,
+        &[
+            (
+                "api/tags/Note.java",
+                "package api.tags; public @interface Note { int value(); }",
+            ),
+            (
+                "api/tags/value.java",
+                "package api.tags; public class value {}",
+            ),
+        ],
+    );
+    for answer in answers(&idx, source, "Note(") {
+        assert!(
+            matches!(answer, Answer::Jump { target, .. } if target.path == "api/tags/Note.java")
+        );
+    }
+    list(&idx, source, "value =");
+}

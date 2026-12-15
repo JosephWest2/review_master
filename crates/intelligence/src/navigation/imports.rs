@@ -89,7 +89,16 @@ impl Symbols {
                 let java_package;
                 let package = if self.grammar == Grammar::Java {
                     java_package = java::package_name(node, src);
-                    java_package.as_deref().unwrap_or("?")
+                    let package = java_package.as_deref().unwrap_or("?");
+                    if let Some(java) = &mut self.java
+                        && let Some(first) = node.named_child(0)
+                        && let spelling = &src[first.byte_range()]
+                        && spelling != package
+                    {
+                        java.package_spelling =
+                            Some(if spelling.len() <= 512 { spelling } else { "" }.into());
+                    }
+                    package
                 } else {
                     field("name")
                         .or_else(|| node.named_child(0).map(|n| &src[n.byte_range()]))
@@ -182,15 +191,13 @@ impl Symbols {
                             !matches!(p.kind(), "function_definition" | "class_definition")
                         })
                 });
+            let slot = self.imports.len();
             let mut add = |module: &str, name: &str, alias: &str| {
                 if self.imports.len() < 1024
                     && module.len() <= 512
                     && name.len() <= 512
                     && alias.len() <= 512
                 {
-                    if let Some(java) = &mut self.java {
-                        java.import(node, self.imports.len());
-                    }
                     self.imports.push(Import {
                         module: module.into(),
                         name: name.into(),
@@ -321,7 +328,12 @@ impl Symbols {
                         continue;
                     };
                     if let Some(module) = java::package_path(package, src) {
-                        add(&module, name, name)
+                        add(&module, name, name);
+                        if let Some(java) = &mut self.java
+                            && let Some(import) = self.imports.get(slot)
+                        {
+                            java.import(node, slot, import, &src[package.byte_range()]);
+                        }
                     } else {
                         self.uncertain_bindings = true;
                     }

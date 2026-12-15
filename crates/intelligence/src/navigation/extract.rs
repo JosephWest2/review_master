@@ -2416,6 +2416,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             // The constructor is a value and may be a local or parameter.
             Role::Call
         } else if self.node.kind() == "type_identifier"
+            || self.grammar == Grammar::Java
+                && matches!(k, "annotation" | "marker_annotation")
+                && field == "name"
             || self.grammar == Grammar::Php
                 && (matches!(
                     k,

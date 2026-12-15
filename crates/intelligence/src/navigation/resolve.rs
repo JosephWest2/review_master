@@ -23,10 +23,23 @@ fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)
 }
 fn package(a: &File, b: &File) -> bool {
+    same_package(a, b, &a.symbols.package, &b.symbols.package)
+}
+
+// Normalizing a package for type lookup must not reorder the fallback
+// list for unrelated names or push a previous match past the cutoff.
+fn package_spelling(file: &File) -> &str {
+    file.symbols
+        .java
+        .as_ref()
+        .and_then(|j| j.package_spelling.as_deref())
+        .unwrap_or(&file.symbols.package)
+}
+
+fn same_package(a: &File, b: &File, namespace: &str, other: &str) -> bool {
     use Grammar::*;
-    let namespace = &a.symbols.package;
     namespace != "?"
-        && namespace == &b.symbols.package
+        && namespace == other
         && match a.symbols.grammar {
             Go => !namespace.is_empty() && directory(&a.path) == directory(&b.path),
             Java | Php => !namespace.is_empty() || directory(&a.path) == directory(&b.path),
@@ -520,7 +533,14 @@ impl Index {
             || scoped
                 .iter()
                 .any(|(_, d)| d.local || n.role == Role::Qualifier && d.kind == Kind::Field);
-        if !local && known {
+        // A package or type import cannot bind a bare value such as an
+        // enum case or an annotation element. Preserve lexical bindings
+        // and let lookup rank all namesakes when the value is unknown.
+        let value = g == Java && n.role == Role::Read && n.kind == OccurrenceKind::Reference;
+        if value && known && scoped.is_empty() {
+            return None;
+        }
+        if !local && known && !value {
             // Exclude this file before enumerating its definitions. It may
             // have thousands of identically named fields in different types.
             for (other, d) in self
@@ -642,6 +662,25 @@ impl Index {
         }
         let js_member = family(g) == Grammar::Typescript
             && n.receiver.as_deref().is_some_and(|r| !r.is_empty());
+        // Visibility checks can rule out a jump without ruling out the
+        // declaration. Preserve the original syntactic match before the
+        // cutoff, in single-import, sibling, then wildcard order. Newly
+        // normalized names alone should not displace an existing candidate.
+        let mut preferred = HashSet::new();
+        let mut siblings = false;
+        if let Some(java) = &f.symbols.java
+            && n.receiver.is_none()
+            && matches!(n.role, Role::Type | Role::Qualifier)
+            && !f
+                .named(name)
+                .any(|d| d.kind == Kind::Type && !d.local && d.owner.is_none())
+        {
+            preferred.extend(java.candidate_imports(&f.symbols.imports, name));
+            if preferred.is_empty() {
+                siblings = true;
+                preferred.extend(java.candidate_imports(&f.symbols.imports, "*"));
+            }
+        }
         hits.sort_by_cached_key(|(other, d)| {
             // The only local Java hits here are anonymous members. Their
             // lexical kind must not demote them below other files at the cap.
@@ -651,6 +690,12 @@ impl Index {
                 _ => d.kind,
             };
             let same_dir = directory(&other.path) == directory(&f.path);
+            let same_namespace = if g == Grammar::CSharp {
+                f.symbols.csharp.scope(n.byte).namespace == other.cs_scope(d).namespace
+            } else {
+                same_package(f, other, package_spelling(f), package_spelling(other))
+            };
+            let top_level = d.kind == Kind::Type && d.owner.is_none();
             let common = other
                 .path
                 .split('/')
@@ -661,6 +706,8 @@ impl Index {
                 // Keep a visible replacement and possible module sources
                 // ahead of unrelated methods when the list is capped.
                 Reverse((
+                    top_level && siblings && same_namespace,
+                    top_level && preferred.contains(package_spelling(other)),
                     js_member && other.path == f.path,
                     js_member && n.receiver.as_deref() != Some("this") && d.exported,
                 )),
@@ -677,11 +724,7 @@ impl Index {
                 )),
                 Reverse(other.path == f.path),
                 Reverse(same_dir),
-                Reverse(if g == Grammar::CSharp {
-                    f.symbols.csharp.scope(n.byte).namespace == other.cs_scope(d).namespace
-                } else {
-                    package(f, other)
-                }),
+                Reverse(same_namespace),
                 Reverse(common),
                 Reverse(other.changed),
                 &other.path,

@@ -664,6 +664,16 @@ A package wildcard can only supply an accessible top-level type. For example,
 a package-private `String` in another package stays a candidate when pointing
 at `String`, even if it is the only saved match.
 
+When the viewer can’t prove a jump for a type name or qualifier, it keeps
+the matching top-level declaration ahead of unrelated namesakes before
+limiting the list to 64. Single-type imports take precedence over siblings,
+then package wildcards. This ranking uses package paths as written, so
+normalizing whitespace or comments for type lookup doesn’t displace a
+previous candidate. In `case View`, a visible type called `View` can’t
+settle the value. Likewise in `@Note(value = 1)`, `Note` names a type
+and `value` names an element. Unbound values keep the general list,
+including while the index is incomplete.
+
 A wildcard competes with the implicit `java.lang.*` import. For example,
 `import model.*` alone can’t settle a reference to `Module`. An explicit
 `import model.Module` or a same-package declaration takes precedence.
