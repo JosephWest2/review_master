@@ -35,12 +35,19 @@ const options = {
 };
 
 async function draw(source) {
-  // Dagre starts quickly but can collapse an edge between a group and its
-  // own child to a point. Keep Mermaid's own defaults for grouped
-  // graphs and other types. Choose again for every drawing in this frame.
-  const flat =
-    /^\s*(?:flowchart|graph)\b/i.test(source) && !/subgraph/i.test(source);
-  renderer.initialize(flat ? { ...options, layout: "dagre" } : { ...options });
+  // Dagre starts quickly, but it can merge self-loops and lose edges
+  // to enclosing groups. Inspect the parsed endpoints, including chains
+  // and labelled nodes. Other diagrams keep their own layout.
+  renderer.initialize({ ...options });
+  if (/^\s*(?:flowchart|graph)\b/i.test(source)) {
+    const { db, type } = await renderer.mermaidAPI.getDiagramFromText(source);
+    if (
+      type === "flowchart-v2" &&
+      !db.getSubGraphs().length &&
+      !db.getEdges().some(({ start, end }) => start === end)
+    )
+      renderer.initialize({ ...options, layout: "dagre" });
+  }
   const { svg } = await renderer.render("chart", source);
   // Mermaid emits xlink references for some nodes without declaring that
   // prefix. Supply the namespace while parsing the self-contained image.

@@ -63,43 +63,52 @@ function traceDiagram() {
 
 // Inspect the paths inside the test frame before they become pixels. A
 // nonempty bitmap alone cannot tell us whether the last arrow disappeared.
-async function checkGroupEdges(page) {
+async function checkFlowchartEdges(page) {
   const result = await page
     .frameLocator(".diagram-frame")
     .locator("body")
     .evaluate(async () => {
       const serialize = XMLSerializer.prototype.serializeToString;
-      let connected = false;
+      let actual;
       try {
         XMLSerializer.prototype.serializeToString = function (node) {
-          if (
-            node.tagName === "svg" &&
-            Array.from(node.querySelectorAll(".edgeLabel")).some(
-              (label) => label.textContent === "notify",
-            )
-          ) {
+          if (node.tagName === "svg") {
             const edges = node.querySelectorAll("path.flowchart-link");
-            connected =
-              edges.length === 2 && Array.from(edges).every((edge) => edge.getTotalLength() > 0);
+            actual = {
+              paths: Array.from(edges).filter((edge) => edge.getTotalLength() > 0).length,
+              labels: Array.from(node.querySelectorAll(".edgeLabel"), (label) => label.textContent)
+                .filter(Boolean)
+                .sort(),
+            };
           }
           return serialize.call(this, node);
         };
-        const grouped = await window.draw(
+        async function drawEdges(source) {
+          actual = undefined;
+          const chart = await window.draw(source);
+          chart.bitmap.close();
+          return actual;
+        }
+        const group = await drawEdges(
           "flowchart LR\nsubgraph P[Parent]\na --> b\nend\na -->|notify| P",
         );
-        grouped.bitmap.close();
+        const loops = await drawEdges("flowchart LR\na -->|notify| a\na -->|again| a");
         const flat = await window.draw("flowchart LR\na --> b");
         flat.bitmap.close();
         const layout = window.mermaid.mermaidAPI.getConfig().layout;
         // Mind maps select their own layout when no override is supplied.
         const tree = await window.draw("mindmap\n root\n  Name\n  Second");
         tree.bitmap.close();
-        return { connected, layout };
+        return { group, loops, layout };
       } finally {
         XMLSerializer.prototype.serializeToString = serialize;
       }
     });
-  assert.deepEqual(result, { connected: true, layout: "dagre" });
+  assert.deepEqual(result, {
+    group: { paths: 2, labels: ["notify"] },
+    loops: { paths: 2, labels: ["again", "notify"] },
+    layout: "dagre",
+  });
 }
 
 export async function diagrams(page, root, { agent, path: plain }) {
@@ -210,7 +219,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     await page.getByRole("button", { name: "Summary", exact: true }).click();
     await page.locator(".summary .md-diagram canvas").nth(1).waitFor();
     await page.keyboard.press("Escape");
-    await checkGroupEdges(page);
+    await checkFlowchartEdges(page);
     await page.keyboard.press("m");
     await page
       .locator(".code .source")
