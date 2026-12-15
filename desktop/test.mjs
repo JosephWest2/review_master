@@ -25,6 +25,7 @@ import {
   followExploration,
   followNames,
   lateAnswers,
+  point,
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
@@ -512,6 +513,23 @@ async function installed(t, phase) {
   await bundledReferences(page, code, window);
   phase("zoom with a filter or a source target");
   const oldSize = await window.evaluate((w) => w.getContentSize());
+  // Closing a list after zooming must leave the command on its source
+  // instead of the line behind the Close button.
+  await window.evaluate((w) => w.setContentSize(1280, 440));
+  await page.goto(code.review.items[0].url);
+  await point(page, "obj.find", "find");
+  await page.keyboard.press("g");
+  const closeLocations = page.getByRole("button", { name: "Close locations" });
+  await closeLocations.hover();
+  await zoom("=", 1.1);
+  await zoom("-", 1);
+  await page.keyboard.press("Escape");
+  await closeLocations.waitFor({ state: "hidden" });
+  await page.keyboard.press("c");
+  const draft = page.locator(".blurb");
+  await draft.locator("textarea").waitFor();
+  assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 6\b/);
+  await page.keyboard.press("Escape");
   await window.evaluate((w) => w.setContentSize(960, 720));
   await page.goto(code.review.items[4].url);
   const pane = page.locator('.code[aria-label="scroll.ts"]');
@@ -552,7 +570,6 @@ async function installed(t, phase) {
   );
   assert.equal(expected.side, "base");
   await page.keyboard.press("c");
-  const draft = page.locator(".blurb");
   await draft.locator("textarea").waitFor();
   assert.match(
     await draft.locator(".blurbTitle b").textContent(),

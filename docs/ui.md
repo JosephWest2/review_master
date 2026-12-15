@@ -111,6 +111,7 @@ In the desktop app, press `Ctrl-+` or `Ctrl-=` to zoom in, `Ctrl--` to zoom out 
 use Command. In a browser, use its zoom controls. When zooming makes the left panel
 an overlay, an active file filter stays open so you can keep typing. If you leave
 the pointer still over code, commands follow the line and side now under it.
+If a results list covers that spot, closing the list keeps the last source target.
 
 ### One viewer, with or without a diff
 

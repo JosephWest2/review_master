@@ -740,19 +740,13 @@ export function renderCode(
     },
     { signal },
   );
-  // Zoom can uncover code without a pointerenter, even after the last
-  // resize. Keep the mouse position while it is over the sidebar and
-  // check again before a command uses the active line. Keyboard jumps
-  // stay pinned until the mouse actually moves over the code.
+  // Keep the physical mouse position even while it is over the sidebar.
+  // Zoom can uncover a different cell without a pointer event.
   let mouse: typeof pointer;
-  let zoomPending = false;
   document.addEventListener(
     "pointermove",
     (e) => {
-      if (e.pointerType === "mouse") {
-        mouse = pointerAt(e);
-        zoomPending = false;
-      }
+      if (e.pointerType === "mouse") mouse = pointerAt(e);
     },
     { capture: true, signal },
   );
@@ -764,32 +758,21 @@ export function renderCode(
     { signal },
   );
   function refreshPointer() {
-    if (scale !== devicePixelRatio && !drag) {
-      pointer = undefined;
-      zoomPending = true;
-    }
+    if (signal.aborted || scale === devicePixelRatio) return;
     scale = devicePixelRatio;
-    uncover();
-  }
-  function uncover() {
-    // Closing a list also uncovers the source. Keep its previous target
-    // unless a zoom actually changed the pointer coordinates.
+    if (drag) return;
+    pointer = undefined;
+    // Check once per zoom, after the responsive sidebar updates. A covered
+    // position keeps the last target, even when a panel later closes.
     if (
-      zoomPending &&
-      !signal.aborted &&
-      scale === devicePixelRatio &&
-      !pointer &&
       !pinned &&
-      !drag &&
       mouse &&
       host.contains(document.elementFromPoint(mouse.x, mouse.y))
     ) {
-      zoomPending = false;
       pointer = mouse;
       point(pointer.x, pointer.y);
     }
   }
-  host.addEventListener("pointerenter", uncover, { signal });
   host.addEventListener(
     "pointerleave",
     () => {
@@ -1104,10 +1087,7 @@ export function renderCode(
   let width = host.clientWidth;
   let height = host.clientHeight;
   const observer = new ResizeObserver(() => {
-    // The responsive sidebar can cover or uncover the pointer without
-    // another resize or pointer event. Test once its layout has settled.
-    if (scale !== devicePixelRatio || (mouse && !pinned))
-      requestAnimationFrame(refreshPointer);
+    if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     if (height !== host.clientHeight) {
       height = host.clientHeight;
       hint.clear();
