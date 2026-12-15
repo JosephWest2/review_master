@@ -414,11 +414,41 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3 of 3" }).waitFor();
   await press("Shift+e");
   const include = page.getByLabel("Include");
+  const changedFiles = find(".filters").getByLabel("Changed only");
+  const clearFiles = find(".filters").getByRole("button", { name: "Clear" });
+  const toggleDiff = async () => {
+    await find(".code").focus();
+    await press("d");
+  };
+  await changedFiles.check();
+  await find(".filter b").filter({ hasText: "1" }).waitFor();
+  await toggleDiff();
+  await changedFiles.waitFor({ state: "detached" });
+  await find(".filter b").waitFor({ state: "detached" });
+  await find('.file[data-path="keep"]').waitFor();
+  assert.ok(
+    await clearFiles.evaluate((button) => {
+      const row = button.parentElement.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return (
+        getComputedStyle(button).borderStyle === "solid" && Math.abs(box.right - row.right) < 1
+      );
+    }),
+  );
+  await toggleDiff();
+  await changedFiles.waitFor();
+  assert.ok(await changedFiles.isChecked());
+  await toggleDiff();
+  await changedFiles.waitFor({ state: "detached" });
+  await clearFiles.click();
+  await toggleDiff();
+  await changedFiles.waitFor();
+  assert.equal(await changedFiles.isChecked(), false);
   await include.fill("[");
   await find(".filters [role=alert]").waitFor();
   await include.fill("extra|keep");
   await page.getByLabel("Exclude").fill("keep");
-  await page.getByLabel("Changed only").check();
+  await changedFiles.check();
   await find(".files .hint").filter({ hasText: "1 of" }).waitFor();
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();

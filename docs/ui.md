@@ -262,8 +262,8 @@ leaving out what the ignore files leave out.
 
 ### Filters
 
-A *Filter* button at the top of the explorer drops a small panel over the tree. It holds four
-filters, and each is off until you use it
+A *Filter* button at the top of the explorer opens a small panel over the tree. It
+shows Include, Exclude and Contains. A comparison adds Changed only. Each filter is off until you use it
 ([D30](decisions.md#d30-four-file-filters-in-the-explorer)):
 
 ```
@@ -296,7 +296,9 @@ The details below are proposed:
   narrows the tree, where the search lists the matching lines. It looks in the snapshot you are
   looking at, so a deleted file never matches, and the tree fills in as files are found.
   It finds literal text without regard to case, independently of the search bar options.
-- With no comparison, Changed only is greyed out.
+- With no comparison, Changed only is hidden and has no effect on the files or the filter count.
+  Its previous choice returns with the comparison. The *Clear* button resets all four filters,
+  including any hidden choice.
 - The filters narrow the explorer only. The reading list and the file finder are not affected.
 - The filters stay as they are when you open another file or change either picker.
 
