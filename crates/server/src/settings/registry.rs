@@ -288,6 +288,13 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         ),
         (
+            "viewer.code_ligatures",
+            true,
+            "Use programming ligatures and arrows when the code font supports them.",
+            "global",
+            false,
+        ),
+        (
             "viewer.split.sync_scroll",
             true,
             "Scroll both sides together in split view.",
@@ -339,6 +346,42 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
+    add(
+        "viewer.code_font",
+        "string",
+        json!("Commit Mono"),
+        json!([
+            "Commit Mono",
+            "JetBrains Mono",
+            "Fira Code",
+            "Source Code Pro",
+            "IBM Plex Mono",
+            "System monospace"
+        ]),
+        "Font for source code, shortcuts and code examples in all windows.",
+        "monospace typeface font family appearance",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "viewer.color_scheme",
+        "string",
+        json!("One Dark"),
+        json!([
+            "One Dark",
+            "GitHub Dark",
+            "Dracula",
+            "Nord",
+            "GitHub Light",
+            "Solarized Light"
+        ]),
+        "Color scheme for the reader and syntax highlighting in all windows.",
+        "theme colours palette appearance light dark",
+        "global",
+        false,
+        false,
+    );
     add(
         "viewer.default_layout",
         "string",

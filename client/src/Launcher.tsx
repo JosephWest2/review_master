@@ -5,6 +5,7 @@ import { Icon } from "./Icon";
 
 export function Launcher(props: {
   inbox: Inbox;
+  settings: () => void;
   active?: string;
   explore: (repo: string) => void;
   close: () => void;
@@ -179,7 +180,20 @@ export function Launcher(props: {
           <Show when={resolved() || search()}>{reviews(history)}</Show>
         </div>
         <div class="repos">
-          <h2>Repositories</h2>
+          <div class="flex">
+            <h2>Repositories</h2>
+            <div class="spacer" />
+            <button
+              class="settingsButton"
+              type="button"
+              aria-label="Settings"
+              title="Settings"
+              aria-haspopup="dialog"
+              onClick={props.settings}
+            >
+              <Icon name="settings" />
+            </button>
+          </div>
           <small>Choose a repository to filter reviews</small>
           <Show when={repo()}>
             <button

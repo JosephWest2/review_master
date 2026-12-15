@@ -99,6 +99,7 @@ export function renderCode(
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: ReturnType<typeof pointerAt> | undefined;
+  let fontDialog: HTMLDialogElement | undefined;
   let scale = options.openingScale;
   let fetching: Promise<void> | undefined,
     frame = 0;
@@ -458,7 +459,7 @@ export function renderCode(
     }
   }
   let height = host.clientHeight;
-  function draw(pinnedOffset = 0) {
+  function draw(readingRow?: number, pinnedOffset = 0) {
     // A zoom can redraw the source before the sidebar takes its new
     // position. Keep the last target until we can hit-test that layout.
     if (scale !== devicePixelRatio && !drag) pointer = undefined;
@@ -491,7 +492,9 @@ export function renderCode(
     }
     const first = Math.max(0, top - 10),
       end = Math.min(total, bottom + 12);
-    let dirty = false;
+    // A font change can rewrap rows already mounted without changing
+    // the scroll container's size or the set of visible row indices.
+    let dirty = readingRow !== undefined;
     for (const [i, node] of lines) {
       if (i < first || i >= end) {
         node.remove();
@@ -524,11 +527,12 @@ export function renderCode(
       const anchor =
         // There is no visible row when zoom temporarily hides all code.
         // Keep the keyboard destination as the anchor until the pane returns.
-        pinned && (!viewport || visible(active))
+        readingRow ??
+        (pinned && (!viewport || visible(active))
           ? active
           : pointer
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
-            : top;
+            : top);
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
@@ -563,7 +567,7 @@ export function renderCode(
     rail.move();
     if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) afterJump = undefined;
-    if (pointer && !pinned) point(pointer.x, pointer.y);
+    if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
     else announce();
     if (fetching || signal.aborted) return;
     if (missing >= 0) {
@@ -779,8 +783,10 @@ export function renderCode(
     () => {
       dismissed = true;
       hint.hide();
-      // A command can arrive before the first frame at the new zoom.
+      // A command can arrive before the first frame at the new zoom or
+      // before the browser dispatches a dismissed dialog’s close event.
       refreshPointer();
+      refreshFontTarget();
     },
     { capture: true, signal },
   );
@@ -1158,22 +1164,25 @@ export function renderCode(
     { signal },
   );
   let width = host.clientWidth;
-  const observer = new ResizeObserver(() => {
+  function layout(fontChanged = false) {
+    let readingRow: number | undefined;
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
-      // Use the same anchor as draw while wrapped rows still have their
-      // old heights. Otherwise a tall row under the pointer can push a
-      // keyboard destination off screen before it is measured again.
-      const index = !followsMouse()
-        ? active
-        : pointer
-          ? heights.row(
-              host.scrollTop + pointer.y - host.getBoundingClientRect().top,
-            )
-          : heights.row(host.scrollTop);
+      // Ignore the sliver of the previous row left by fractional scroll
+      // rounding. Reuse the same row when measuring the new wrapped heights.
+      const delta = pointer
+        ? pointer.y - host.getBoundingClientRect().top
+        : fontChanged
+          ? heights.line / 2
+          : 0;
+      const index =
+        !followsMouse() || (fontChanged && pinned && visible(active))
+          ? active
+          : heights.row(host.scrollTop + delta);
+      if (fontChanged) readingRow = index;
       const offset = host.scrollTop - heights.top(index);
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
@@ -1184,11 +1193,74 @@ export function renderCode(
       // draw measures it, any offset past the first line hits another row.
       if (wrap && !followsMouse() && offset > 0) pinnedOffset = offset;
       host.scrollTop = heights.top(index) + offset - pinnedOffset;
+    } else if (fontChanged) {
+      // Keep measured heights as estimates until draw remeasures each
+      // wrapped row. Resetting to one line per row would clamp scrollTop
+      // before we could restore the reading position near the end.
+      if (wrap) {
+        const y = host.scrollTop;
+        const delta = pointer
+          ? pointer.y - host.getBoundingClientRect().top
+          : heights.line / 2;
+        readingRow =
+          y > 0 && y + height >= heights.top(total) - 1
+            ? total
+            : pinned && visible(active)
+              ? active
+              : heights.row(y + delta);
+      }
+      // The scroll container may have the same dimensions even when
+      // glyph advances change. Rebuild hit geometry without moving rows.
+      for (const [i, node] of lines) {
+        const row = rows.data.get(i);
+        if (row) hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
+      }
+      hint.layoutChanged();
     }
     rail.draw();
-    draw(pinnedOffset);
-  });
+    draw(readingRow, pinnedOffset);
+  }
+  const observer = new ResizeObserver(() => layout());
   observer.observe(host);
+  // A modal makes the code inert. Measuring a caret now would read the
+  // dialog instead of the character under the pointer. Reflow immediately,
+  // then resolve the character as soon as the code is accessible again.
+  function refreshFontTarget() {
+    if (!fontDialog || fontDialog.open) return;
+    fontDialog = undefined;
+    if (
+      pointer &&
+      !pinned &&
+      !drag &&
+      host.contains(document.elementFromPoint(pointer.x, pointer.y))
+    ) {
+      point(pointer.x, pointer.y);
+    }
+  }
+  document.addEventListener(
+    "rvw-font",
+    () => {
+      if (pointer && !pinned) {
+        fontDialog =
+          document.querySelector<HTMLDialogElement>("dialog[open]") ??
+          undefined;
+        fontDialog?.addEventListener("close", refreshFontTarget, {
+          once: true,
+          signal,
+        });
+      }
+      layout(true);
+    },
+    { signal },
+  );
+  document.addEventListener(
+    "rvw-theme",
+    () => {
+      rail.draw();
+      find.recolor();
+    },
+    { signal },
+  );
   return {
     rows,
     rect,
