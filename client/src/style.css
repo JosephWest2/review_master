@@ -555,8 +555,8 @@ main {
   user-select: none;
 }
 .code:focus-visible {
-  outline: 1px solid #5678ba;
-  outline-offset: -1px;
+  /* The active line and its gutter already show the keyboard target. */
+  outline: none;
 }
 .block {
   position: relative;

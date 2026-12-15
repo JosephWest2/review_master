@@ -843,7 +843,8 @@ Use `Up` and `Down` to move by line and `Left` and `Right` to move through names
 Hold `Shift` with `Up` or `Down` to select whole lines. Moving the mouse hands the target
 back to the pointer.
 
-The code is a focusable list. Its active row names the side, line number and source text.
+The code is a focusable list. A highlight and a short gutter stroke mark the active
+line. The viewport has no focus frame. The active row names the side, line number and source text.
 The viewer mounts rows near the viewport and updates the active row as you move, including
 after a page loads. In Chrome on Linux, Orca announced lines while moving by arrow key,
 page, `Home` and `End` in a 20,000-line file. Press `Escape` to focus the code and
