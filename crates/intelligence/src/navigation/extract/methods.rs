@@ -593,6 +593,7 @@ impl<'s> Collector<'s> {
     // A branch in the receiver or key can select a prototype helper.
     // Include reads that save the helper for a later invocation.
     fn observe_member(&mut self, node: Node<'_>, source: &str) {
+        let mut budget = JAVASCRIPT_CALL_BUDGET;
         let mut choices = JavascriptChoices::default();
         for _ in 0..JAVASCRIPT_CALL_BUDGET {
             match choices
@@ -601,8 +602,9 @@ impl<'s> Collector<'s> {
             {
                 Some("__proto__" | "getPrototypeOf" | "setPrototypeOf") => self.uncertain = true,
                 Some("get") if let Some(object) = node.child_by_field_name("object") => {
-                    let object = choices.value(object);
-                    self.uncertain |= choices.builtin(object, source) == Some("Reflect");
+                    let object = self.saved.owner(object, source, &mut choices, &mut budget);
+                    self.uncertain |=
+                        budget == 0 || choices.builtin(object, source) == Some("Reflect");
                 }
                 // An indirect prototype has no lexical class identity.
                 Some("prototype")

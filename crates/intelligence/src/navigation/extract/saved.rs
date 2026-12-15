@@ -225,15 +225,29 @@ impl<'s> SavedWriters<'s> {
     pub(super) fn installs_accessor(&self, call: &JavascriptCall<'_>, source: &str) -> bool {
         use JavascriptMutator::*;
         let args = &call.args.values;
-        let mut pending = match call.mutator {
-            // Read a source property, a descriptor's value, or both.
-            // Reflect.set supplies the value itself.
-            Assign => args.iter().skip(1).map(|&n| (n, 1)).collect::<Vec<_>>(),
-            Properties => args.get(1).map(|&n| vec![(n, 2)]).unwrap_or_default(),
-            Keyed => args.get(2).map(|&n| vec![(n, 1)]).unwrap_or_default(),
-            Set => args.get(2).map(|&n| vec![(n, 0)]).unwrap_or_default(),
+        // A spread can be empty or fill any number of slots. Count only
+        // visible arguments for the earliest position of each value.
+        let (slot, depth) = match call.mutator {
+            Assign => (1, 1),     // All sources after the target.
+            Properties => (1, 2), // Descriptor map.
+            Keyed => (2, 1),      // Descriptor.
+            Set => (2, 0),        // Value itself.
             _ => return false,
         };
+        let mut pending = Vec::new();
+        let mut visible = 0;
+        for (position, &arg) in args.iter().enumerate() {
+            if arg.kind() == "spread_element" {
+                continue;
+            }
+            if visible >= slot || position > visible {
+                pending.push((arg, depth));
+            }
+            visible += 1;
+            if visible > slot && !matches!(call.mutator, Assign) {
+                break;
+            }
+        }
         while let Some((value, depth)) = pending.pop() {
             // Inspect each value independently. Choices in different
             // properties must not multiply the number of call replays.
@@ -251,9 +265,12 @@ impl<'s> SavedWriters<'s> {
                             "pair" => pending
                                 .extend(entry.child_by_field_name("value").map(|v| (v, depth - 1))),
                             "shorthand_property_identifier" => pending.push((entry, depth - 1)),
-                            "spread_element" => {
-                                pending.extend(entry.named_child(0).map(|v| (v, depth)))
-                            }
+                            "spread_element" => pending.extend(
+                                entry
+                                    .named_children(&mut entry.walk())
+                                    .find(|n| !n.is_extra())
+                                    .map(|v| (v, depth)),
+                            ),
                             _ => {}
                         }
                     }

@@ -852,6 +852,8 @@ prototype access can disable instance method preloading for the whole
 file. This includes destructuring `getPrototypeOf` from Object or Reflect
 and `get` from Reflect, even under a different local name. Each can expose
 a shared prototype. A conditional can select the helper or its receiver.
+A wrapper that returns its target preserves the receiver, so saving
+`Object(Reflect).get` has the same effect as saving `Reflect.get`.
 A write through the result of a computed Object or Reflect call can also
 change what a fresh instance sees.
 
@@ -866,7 +868,11 @@ may be unrelated to the call. Copying a possible accessor such as
 `obj[key]` into an object or array and using `call`, `apply` or `bind`
 in the same file can also rule out jumps. Installing the function on an
 instance or its prototype with a write helper such as `Object.assign`
-lets it act on the instance directly. A plain array copy such as
+lets it act on the instance directly. Navigation checks literal sources
+and descriptors, including spreads with comments before the operand.
+In `Reflect.set(item, "install", ...args, obj[key])`, an empty spread
+would put the possible accessor in the value slot. Navigation keeps
+the list in that case too. A plain array copy such as
 `dst[i] = src[i]` alone does not affect unrelated instances.
 
 The checks use the source in the caller and the declaring file. They

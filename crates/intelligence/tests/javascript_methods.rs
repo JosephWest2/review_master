@@ -2201,3 +2201,82 @@ d.§start();",
         );
     }
 }
+
+#[test]
+fn wrapped_reflect_get_can_expose_a_shared_prototype() {
+    for path in PATHS {
+        for read in [
+            "Object(Reflect).get(d, '__proto__')",
+            "Object.freeze(globalThis.Reflect)['get'](new Device(), '__proto__')",
+            "const read = Object(ok ? other : Reflect).get; read(d, '__proto__')",
+            "Object.seal(Object(...args, Reflect)).get(d, '__proto__')",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{read}.start = () => 1;\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        check(
+            path,
+            "class Device { start() {} }\nObject(cache).get(key); new Device().§start();",
+            &[1],
+        );
+    }
+}
+
+fn possible_installation(path: &str, write: &str) {
+    let body = format!("{write}; d.install('start', getter);\nd.start();");
+    replacement(
+        path,
+        &format!("class Device {{ start() {{}} }}\nconst d = new Device();\n{body}"),
+        &[1],
+    );
+    if path.ends_with(".ts") || path.ends_with(".tsx") {
+        replacement(
+            path,
+            &format!("class Device {{ start() {{}} }}\nfunction run(d: Device) {{ {body} }}"),
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn comments_before_spread_operands_preserve_installed_accessors() {
+    for path in PATHS {
+        for write in [
+            "Object.assign(d, {... /* note */ {install: ({})[key]}})",
+            "Object.defineProperty(d, 'install', {... /* note */ {value: ({})[key]}})",
+            "Object.defineProperties(d, {... /* a */ {install: {... /* b */ {value: ({})[key]}}}})",
+        ] {
+            possible_installation(path, write);
+        }
+    }
+}
+
+#[test]
+fn unknown_spreads_can_leave_a_visible_accessor_in_the_value_slot() {
+    for path in PATHS {
+        for write in [
+            "Object.defineProperty(...args, d, 'install', {value: ({})[key]})",
+            "Reflect.defineProperty(d, 'install', ...args, {value: ({})[key]})",
+            "Object.defineProperties(...args, d, {install: {value: ({})[key]}})",
+            "Reflect.set(d, 'install', ...args, ({})[key])",
+            "Reflect.set(d, ...keys, ...args, ({})[key])",
+            "Reflect.set(...args, ({})[key], d)",
+        ] {
+            possible_installation(path, write);
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+Object.defineProperty(d, 'other', ...args, {value: 1}, {value: ({})[key]});
+Reflect.set(d, 'other', ...args, 1, ({})[key]);
+d.§start();",
+            &[1],
+        );
+    }
+}
