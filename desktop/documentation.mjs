@@ -73,8 +73,8 @@ export const examples = [
     name: "report",
     form: "function report(title = '🍐') {",
     source: [
-      "/** Show `title`. *Match '*.js' or '*.ts'.*",
-      " * @param {string} title - heading",
+      "/** Use `\"  \"` for indentation. *Match '*.js' or '*.ts'.*",
+      ' * @param {string} [indent="  "] - indentation',
       " * @param {string[]} [tags=[]] - filter by tag",
       ' * @param [names=["a]", "b"]] - labels',
       " * @param [unfinished - literal",
@@ -290,8 +290,10 @@ export async function formattedExamples(page, review, resize, point) {
         assert.ok(await docs.evaluate((node) => node.scrollHeight <= node.clientHeight + 1));
       } else if (name === "report") {
         assert.equal(await docs.locator("em").textContent(), "Match '*.js' or '*.ts'.");
-        assert.deepEqual(await docs.locator(".docTag").allTextContents(), [
-          "Param title string — heading",
+        // Check rendered text. The DOM keeps both spaces even if CSS collapses them.
+        assert.deepEqual(await docs.locator("p code").allInnerTexts(), ['"  "']);
+        assert.deepEqual(await docs.locator(".docTag").allInnerTexts(), [
+          'Param [indent="  "] string — indentation',
           "Param [tags=[]] string[] — filter by tag",
           'Param [names=["a]", "b"]] — labels',
         ]);

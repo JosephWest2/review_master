@@ -80,6 +80,7 @@
 .documentation code,
 .documentation pre {
   font: 0.94rem / 1.45 var(--mono);
+  white-space: pre-wrap;
   color: #c3dbff;
   background: var(--line);
   border-radius: 0.25rem;
@@ -89,7 +90,6 @@
   padding-inline: 0.55rem;
   border-block: 0.4rem solid var(--panel);
   overflow: clip;
-  white-space: pre-wrap;
   tab-size: 4;
   background: var(--panel);
 }
