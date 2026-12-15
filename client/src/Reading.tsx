@@ -74,8 +74,10 @@ export function Note(props: {
         parseFloat(style.paddingTop) +
         parseFloat(style.paddingBottom);
       bar.style.setProperty("--note-line", `${line}px`);
+      // At fractional zoom a monospace span can raise the line box by a
+      // pixel. Leave that line at its natural height, without a toggle.
       const hidden =
-        body.scrollHeight > Math.ceil(line) ||
+        body.scrollHeight > Math.ceil(line) + 1 ||
         body.scrollWidth > body.clientWidth;
       bar.classList.remove("measuring");
       setMore(hidden);

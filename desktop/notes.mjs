@@ -13,6 +13,7 @@ export function noteReview({ agent }, repo) {
         note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}`,
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
+      { id: "inline", path: "more.ts", note: "- Check `foo`" },
       { id: "quote", path: "locations.ts", note: "> # Heading" },
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
@@ -81,6 +82,9 @@ export async function fileNotes(page, review, window) {
       await page.evaluate(() => document.activeElement.remove());
     }
     await expanded();
+    // The clipboard probe clears the selection on X11. Start the next
+    // single-click test with the same selection state on every platform.
+    await page.evaluate(() => getSelection().removeAllRanges());
     await word.click({ position: { x: 12, y: 8 } });
     await folded();
     await text.click();
@@ -138,6 +142,23 @@ export async function fileNotes(page, review, window) {
         await fits();
       }
     }
+    await open("inline");
+    const inline = bar.locator("li code");
+    await inline.waitFor();
+    await fits();
+    // Reproduce the slightly taller inline font metrics seen at 90% zoom
+    // even when the host's default monospace font has the same baseline.
+    await inline.evaluate((el) => {
+      const line = parseFloat(getComputedStyle(el.closest("li")).lineHeight);
+      el.style.lineHeight = `${Math.ceil(line) + 1}px`;
+    });
+    await resize(1200);
+    await page.waitForFunction(() => innerWidth === 1200);
+    await bar.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    assert.equal(await toggle.count(), 0, "a single line with inline code still fits");
+    await resize(1240);
     await open("wrap");
     await bar.locator("strong").filter({ hasText: "Read" }).waitFor();
     await fits();
