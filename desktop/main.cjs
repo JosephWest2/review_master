@@ -119,6 +119,11 @@ async function run() {
       if (path) {
         if (!path.startsWith("/") || webURL(origin + path)?.origin !== origin) throw Error();
         await window.loadURL(origin + path);
+        // The hidden pairing page precedes the reader's own jump history.
+        if (first) {
+          const history = window.webContents.navigationHistory;
+          if (history.getEntryAtIndex(0)?.url === `${origin}/health`) history.removeEntryAtIndex(0);
+        }
       }
       raise(window);
       return { window, origin };

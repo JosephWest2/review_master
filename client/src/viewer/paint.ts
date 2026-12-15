@@ -139,8 +139,10 @@ export class Heights {
 
 export function strip(
   root: HTMLElement,
+  host: HTMLElement,
   page: Page,
   jump: (row: number, side?: Side) => void,
+  signal: AbortSignal,
 ) {
   const canvas = document.createElement("canvas");
   const vp = element("div", "viewport");
@@ -175,29 +177,159 @@ export function strip(
     bars(marks.base, amberLeft(), amberWidth, "base");
     bars(marks.head, amberLeft(), amberWidth, "head");
   }
-  root.onclick = (e) => {
-    const { left, top, height } = canvas.getBoundingClientRect();
-    // A click reports a whole pixel, but the canvas can start between
-    // pixels. Test the pixel's intersection with the painted rectangle.
-    const x = e.clientX - left;
-    const y = e.clientY - top;
-    if (x + 1 > amberLeft() && x < amberLeft() + amberWidth) {
-      // The minimum paint height can put several ranges under one pixel.
-      // Only jump to an exact cell when the click identifies one range.
-      const hits = ranges.filter((r) => y + 1 > r.top && y < r.bottom);
-      if (hits.length > 1) return;
-      if (hits.length) return jump(hits[0].row, hits[0].side);
-    }
-    const pos = (y / height) * total;
-    const near = (r: Interval) => (Math.abs(pos - r[0]) * height) / total < 3;
-    const hit = marks?.changes.find(near);
-    jump(hit?.[0] ?? Math.floor(pos));
-  };
-  return {
-    draw,
-    move(first: number, last: number) {
-      vp.style.top = `${(first * 100) / total}%`;
-      vp.style.height = `${((last - first + 1) * 100) / total}%`;
+  // Keep the marks at their file positions. The thumb follows the actual
+  // scroll range, including measured wraps and a horizontal scrollbar.
+  function geometry() {
+    const height = root.clientHeight;
+    const visible = host.clientHeight;
+    const full = host.scrollHeight;
+    const limit = full - visible;
+    const size = Math.min(
+      height,
+      Math.max(Math.min(24, height / 3), (height * visible) / (full || 1)),
+    );
+    return { limit, size, travel: height - size };
+  }
+  function move() {
+    const { limit, size, travel } = geometry();
+    vp.hidden = limit <= 0;
+    if (vp.hidden) return;
+    vp.style.height = `${size}px`;
+    vp.style.top = `${(travel * host.scrollTop) / limit}px`;
+  }
+
+  // A press on any part of the strip can become a drag, including on
+  // a discussion marker. Only a stationary press should activate a mark.
+  let drag: { id: number; x: number; y: number; grab: number } | undefined;
+  let pressed: HTMLButtonElement | null = null;
+  let moved = false;
+  let bottom = false;
+  function atEnd() {
+    // Loading the final rows can add wraps or a horizontal scrollbar.
+    // Follow that edge until the reader actually scrolls away from it.
+    if (bottom && host.scrollTop + host.clientHeight < host.scrollHeight - 1)
+      bottom = false;
+    return bottom;
+  }
+  const capture = { capture: true, signal };
+  root.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (!e.isPrimary || e.button !== 0 || drag) return;
+      moved = false;
+      pressed = null;
+      // A short file still has clickable marks and can become scrollable mid-drag.
+      const box = vp.getBoundingClientRect();
+      const grab = box.height ? (e.clientY - box.top) / box.height : 0.5;
+      drag = {
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        grab: grab >= 0 && grab <= 1 ? grab : 0.5,
+      };
+      // A live reply or resize can replace a marker mid-drag. Capture on
+      // the permanent strip and keep the button only for a stationary click.
+      pressed = e.target instanceof Element ? e.target.closest("button") : null;
+      root.setPointerCapture(e.pointerId);
+      e.preventDefault();
     },
-  };
+    capture,
+  );
+  root.addEventListener(
+    "pointermove",
+    (e) => {
+      if (e.pointerId !== drag?.id) return;
+      if (!(e.buttons & 1)) {
+        moved = true;
+        end();
+        return;
+      }
+      if (
+        !root.classList.contains("dragging") &&
+        Math.abs(e.clientY - drag.y) < 3
+      ) {
+        if (Math.abs(e.clientX - drag.x) >= 3) moved = true;
+        return;
+      }
+      moved = true;
+      root.classList.add("dragging");
+      const { limit, size, travel } = geometry();
+      if (travel <= 0) return;
+      const top =
+        e.clientY - root.getBoundingClientRect().top - drag.grab * size;
+      bottom = top >= travel;
+      host.scrollTop = (limit * Math.max(0, Math.min(top, travel))) / travel;
+    },
+    capture,
+  );
+  function end() {
+    drag = undefined;
+    root.classList.remove("dragging");
+  }
+  function release(e: PointerEvent) {
+    if (e.pointerId !== drag?.id) return;
+    if (
+      e.type !== "pointerup" ||
+      Math.abs(e.clientX - drag.x) >= 3 ||
+      Math.abs(e.clientY - drag.y) >= 3
+    )
+      moved = true;
+    end();
+  }
+  root.addEventListener("pointerup", release, capture);
+  root.addEventListener("pointercancel", release, capture);
+  root.addEventListener("lostpointercapture", release, capture);
+  signal.addEventListener("abort", end);
+  root.addEventListener(
+    "click",
+    (e) => {
+      if (!e.detail) return;
+      const button = pressed;
+      pressed = null;
+      if (moved || (button && e.target === root)) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (!moved && button && root.contains(button)) button.click();
+      }
+    },
+    capture,
+  );
+  root.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey || !e.deltaY) return;
+      const unit =
+        e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? parseFloat(getComputedStyle(host).lineHeight)
+          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? host.clientHeight
+            : 1;
+      host.scrollTop += e.deltaY * unit;
+      e.preventDefault();
+    },
+    { signal, passive: false },
+  );
+  root.addEventListener(
+    "click",
+    (e) => {
+      const { left, top, height } = canvas.getBoundingClientRect();
+      // A click reports a whole pixel, but the canvas can start between
+      // pixels. Test the pixel's intersection with the painted rectangle.
+      const x = e.clientX - left;
+      const y = e.clientY - top;
+      if (x + 1 > amberLeft() && x < amberLeft() + amberWidth) {
+        // The minimum paint height can put several ranges under one pixel.
+        // Only jump to an exact cell when the click identifies one range.
+        const hits = ranges.filter((r) => y + 1 > r.top && y < r.bottom);
+        if (hits.length > 1) return;
+        if (hits.length) return jump(hits[0].row, hits[0].side);
+      }
+      const pos = (y / height) * total;
+      const near = (r: Interval) => (Math.abs(pos - r[0]) * height) / total < 3;
+      const hit = marks?.changes.find(near);
+      jump(hit?.[0] ?? Math.floor(pos));
+    },
+    { signal },
+  );
+  return { draw, move, atEnd };
 }

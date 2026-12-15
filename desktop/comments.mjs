@@ -40,9 +40,8 @@ export function fixture(root, env, rvw) {
     const files = selectionFiles(side);
     for (const [name, lines] of Object.entries(files)) {
       writeFileSync(join(repo, name), `${lines.join("\n")}\n`);
-      git("add", "--", name);
     }
-    git("add", "--", path);
+    git("add", "--", path, ...Object.keys(files));
     git("commit", "-qm", "Update labels");
     return Object.keys(files);
   }

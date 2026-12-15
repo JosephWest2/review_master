@@ -405,6 +405,10 @@ impl Index {
             .get(names.partition_point(|n| (n.span.line, n.span.columns[1]) < (line, column)))?;
         (n.span.line == line && n.span.columns[0] <= column).then_some((file, n))
     }
+    /// The source name at a point, even when its definition is ambiguous.
+    pub fn name_span(&self, path: &str, line: u32, column: u32) -> Option<Span> {
+        self.at(path, line, column).map(|(_, name)| name.span)
+    }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)
             .map_or(Answer::None, |(file, n)| self.resolve(file, n, true))

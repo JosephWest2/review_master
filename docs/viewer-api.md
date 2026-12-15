@@ -25,7 +25,9 @@ opened or traversed. Reads use daemon-owned manifests and never capture a new sn
   use the review selector with `base_revision` as `restore`. Keep that number alongside
   the returned `exploration_id` in the review selector while the base matches. Comments
   on that side target the earlier revision's head directly, without `exploration_id`.
-  `refs` takes a selector and returns branch and tag names.
+  `refs` takes a selector and returns current branch and tag names. The saved selection on
+  each side is `requested_ref` when present, otherwise `requested`. This also works for
+  expressions, deleted refs and snapshots saved before `requested_ref` was recorded.
 - With `refresh: true`, only live working-tree sides are recaptured. The response has
   `unchanged: true` or a new id and `changed` indicating whether the file named by
   `watching` changed on either side. Submitted working trees stay frozen.
@@ -177,9 +179,11 @@ without a comparison is an error.
 
 - `action:"links"` returns the side object above. Omit line and column. Optional
   `offset` starts at zero.
-- `action:"definition"` returns `{pending,incomplete,answer}` for any positive
-  source line and column inside the name. Use it for a name-only list or a
-  missing answer. A position between names gives `none`.
+- `action:"definition"` returns `{pending,incomplete,columns,answer}` for a
+  positive source line and column. Use it for a name-only list or a missing
+  answer. The inclusive scalar `columns` cover the queried name, so a floating
+  list can leave all its wrapped lines visible even before the file's links
+  arrive. A position between names gives `none` and null `columns`.
 - `action:"references"` takes the same point and returns the same envelope with
   syntactic uses, changed files first. When truncated, increase `offset` by the
   number received to page through uses. Reset paging when indexing finishes.

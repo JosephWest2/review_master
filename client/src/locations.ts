@@ -1,11 +1,12 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
-import type { Comparison, Target } from "./api";
+import type { Comparison, Interval, Side, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
 
 export interface Location {
   target: Target;
   column?: number;
+  lastColumn?: number;
   badge?: string;
   preview?: string;
   reason?: string;
@@ -22,6 +23,7 @@ export interface LocationList {
   status?: string;
   badge?: string;
   origin?: () => Place | undefined;
+  source?: { path: string; side: Side; line: number; columns: Interval };
   more?: () => void;
   by?: string;
   tour?: boolean;
@@ -36,6 +38,14 @@ export function locationLists(
   const [list, setList] = createSignal<LocationList>();
   const [earlier, setEarlier] = createSignal<LocationList[]>([]);
   const [cursor, setCursor] = createSignal(-1);
+  // Invalidate older Find requests as soon as a jump starts. Wait until
+  // its row has been painted before measuring the space for the list.
+  let sequence = 0;
+  const [landed, setLanded] = createSignal(0);
+  function beginJump() {
+    const id = ++sequence;
+    return () => setLanded(id);
+  }
   // Search has a streaming cursor. An agent list follows the checked
   // target actually opened, including Back, Forward and cancelled jumps.
   const index = createMemo(() => {
@@ -74,6 +84,17 @@ export function locationLists(
       if (entries[i].status !== "unverified") return select(i);
     }
   }
-  return { list, earlier, index, show, update: setList, select, step };
+  return {
+    list,
+    earlier,
+    index,
+    show,
+    update: setList,
+    select,
+    step,
+    beginJump,
+    jumped: () => sequence,
+    landed,
+  };
 }
 export type Locations = ReturnType<typeof locationLists>;

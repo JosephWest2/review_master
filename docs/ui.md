@@ -68,14 +68,14 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
 - **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
   or an annotation is a marker beside its line (`i` and `2` in the picture), and what it holds
   opens over the code. See [Over the code, never between the lines](#over-the-code-never-between-the-lines).
-- **Marks strip.** At the right edge, the whole file zoomed out, with a coloured mark where each
-  annotation, comment and question is. Clicking a mark goes to it.
+- **Marks strip.** The scrollbar at the right edge shows the whole file, with a coloured mark
+  for each annotation, comment and question. Click a mark to go to it.
 - **Right panel.** It can be put away, and so can the left panel. It is where you talk to the
   assistant, including asking it to write a reading list
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). It holds no list of the threads
   or annotations in a file. The [symbols list](#finding-things) opens here when asked for.
-- **Location list.** A panel that opens along the bottom when something produces a set of places:
-  find-references, a search in all files, or the assistant.
+- **Location list.** A floating panel on the right shows possible definitions, uses,
+  search results and places an agent has picked out.
 
 You move between reviews and repositories with a launcher: a button at the top left opens it
 over the whole window, with reviews (open, then resolved) beside repositories. This is the working
@@ -142,8 +142,19 @@ COMPARE WITH
 - *Working tree* and the local branch names. In a review, *Compare with* also offers earlier
   revisions.
 
-Type to find a tag or enter a commit id or expression such as `HEAD~1`. An agent can set
-either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
+The menu scrolls vertically, with one choice per row. Long names wrap within the row.
+When you reopen a menu, the current choice is highlighted at the top, just after *None*
+if that option is present. The arrow keys move through the list, including earlier revisions.
+The highlight stays on the same choice as branches load. Typing narrows the list and keeps
+the current choice in view if it still matches. You can also find a tag or enter a commit id
+or expression such as `HEAD~1`. An agent can set either picker to any commit
+([mcp-api.md](mcp-api.md#show-and-annotate)).
+
+Git resolves a name you type. When a branch and tag share a name, you can pick a specific
+row by clicking it or using the arrow keys and Enter. Confirming the checked row keeps the
+snapshot you are reading, even if the branch has moved or a tag with the same name has
+appeared. The menu remembers which branch or tag Git chose. For an expression or an older
+snapshot without that information, it keeps the original name.
 
 Changing either one changes what the diff layer shows and nothing else. The file stays open at the
 same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
@@ -244,6 +255,10 @@ leaving out what the ignore files leave out.
 - The tree shows every file in the snapshot, changed or not. When there is a comparison, changed
   files carry a status letter (added, modified, deleted), and files in the reading list carry a dot.
   Directories show a count of changed files beneath them.
+- The Files tree uses [Symbols](https://github.com/miguelsolorio/vscode-symbols) icons for
+  folders and familiar filenames and extensions. Other files get a document icon. The icons
+  ship together with the reader and work offline. The arrow beside a folder shows whether
+  it is open.
 - **Opening any file reveals it in the tree**: the tree expands to the file and scrolls it into
   view, whether you got there from the reading list, a link, or go-to-definition.
 - The tree shows everything until you narrow it. See [Filters](#filters).
@@ -332,7 +347,14 @@ side. Ctrl-C or Cmd-C copies that side from the saved source, with the original 
 endings, including unmounted rows and context between changes. The operating system
 may normalize line endings on the clipboard. Soft wraps and the gutter add no text.
 
-The green track beside the scrollbar marks changes and the amber track marks requested
+Drag the shaded thumb on the right to scroll. You can also start a drag anywhere on
+the strip and keep moving outside it. Dragging across or away from a mark leaves its
+discussion closed. You can keep dragging through a live comment update or a resize.
+Page Up and Page Down work from the visible page when you have scrolled away
+from the active line. Click the strip to jump to a line. The thumb disappears
+when the whole file fits.
+
+The green track in the scrollbar marks changes and the amber track marks requested
 ranges. Their positions follow display rows across the file, with mark heights limited
 to 3–24 pixels for legibility. Clicking an amber mark targets its first row on the
 marked side, even on a shared line. Where amber marks overlap, clicking the overlap
@@ -531,8 +553,11 @@ a line. In the open file, each occurrence counts, including those on removed lin
 Across files, each matching line in the selected snapshot appears once. Editing the query
 replaces the results immediately. Pressing `Enter` or `F8` before the first matches arrive
 steps into the new results when they appear. Changing or closing the query cancels that
-pending jump. A directory limits results to the subtree at that relative path. The status shows
-skipped files and result limits. The file finder looks through the whole selected snapshot.
+pending jump. A newer jump, including keyboard movement or extending a selection,
+takes priority over a match still loading in the open file. The list moves clear
+of the destination once its row is drawn. Scrolling alone leaves the list in place.
+A directory limits results to the subtree at that relative path. The status shows skipped files and result limits. The file finder looks through
+the whole selected snapshot.
 
 **The symbols list** is every function, type and method in the open file, in file order and nested
 as the code is. It is hidden until you ask for it, and then it stays open in the right panel as
@@ -557,9 +582,23 @@ entry opens it in the viewer with the range highlighted. Two keys step to the ne
 entry from anywhere (`F8` and `Shift-F8`), so you can walk a list while your attention stays on the
 code.
 
-Where-used, search in all files and the assistant all fill this one panel. A list stays until it is
-replaced. *Earlier lists* recalls up to eight previous lists in this window. The command
+The list opens over the code, towards the bottom right when you're reading near the top and
+towards the top right when you're near the bottom. On a narrow screen it can span most of
+the width. The list takes clicks and scrolls independently, even where it covers
+a comment or annotation marker. Opening it, loading more results or closing it leaves
+the code at the same size and position, with the same selection. Use the close button or
+press `Escape` to dismiss definition or use results. When you follow a result, step through
+matches or use Go to Line, the list moves above or below the destination. On a wrapped
+line it leaves the matched text visible. Go to Line keeps the text on the chosen side
+clear of the list, including deleted lines on the base side. If the line, name or
+match takes more than half the view, it keeps the start of the text visible so
+there is still room for results.
+
+Definitions, Where used, search in all files and agent lists share this panel. A list stays
+until it is replaced or closed. *Earlier lists* recalls up to eight previous lists in this window. The command
 palette can also reopen the last one. Each entry opens the snapshot it came from.
+If another list replaced the results of a repository search, returning to the search
+field runs the same query again.
 
 ### Why a custom viewer
 
@@ -647,8 +686,8 @@ strip targets its line on the marked side, even when both sides share a row in u
 Closing the box leaves that target in place. There is no separate list of the threads or
 annotations in a file.
 
-An agent's location list opens below the code without moving the reader. `F8` and `Shift-F8`
-step through verified places. A tour adds the current stop's narration beside the code.
+An agent's location list opens over the code without moving the reader. `F8` and `Shift-F8`
+step through verified places. A tour adds the current stop's narration above the results.
 A single untitled place opens directly and goes into jump history. `Alt-Left` returns to
 the earlier position. While the tour is open, Back and Forward restore the stop and its
 narration. Changing either comparison picker, including hiding the comparison with `d`,
@@ -796,7 +835,8 @@ The table also marks proposed shortcuts for future features.
 | Show all keys | `?` |
 
 Jump history is tied to the browser's history, so the browser's own back and forward buttons and
-keys do the same thing.
+keys do the same thing. In the desktop app, Back stops at the first screen you opened,
+whether you started in the launcher or followed a link straight to a review.
 
 Some of these keys (`Ctrl-p`, `Ctrl-Shift-p`, `Ctrl-Shift-f`) belong to the browser when the UI
 runs in an ordinary tab, and not every browser lets a page take them. The defaults are therefore
@@ -831,7 +871,8 @@ Use `Up` and `Down` to move by line and `Left` and `Right` to move through names
 Hold `Shift` with `Up` or `Down` to select whole lines. Moving the mouse hands the target
 back to the pointer.
 
-The code is a focusable list. Its active row names the side, line number and source text.
+The code is a focusable list. A highlight and a short gutter stroke mark the active
+line. The viewport has no focus frame. The active row names the side, line number and source text.
 The viewer mounts rows near the viewport and updates the active row as you move, including
 after a page loads. In Chrome on Linux, Orca announced lines while moving by arrow key,
 page, `Home` and `End` in a 20,000-line file. Press `Escape` to focus the code and

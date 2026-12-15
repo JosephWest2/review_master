@@ -496,6 +496,45 @@ fn discussion_exploration_recovers_the_source_before_trying_the_other_side() {
 }
 
 #[test]
+fn snapshots_remember_the_ref_git_resolved_at_capture() {
+    let r = Repo::new();
+    r.file("source", "before");
+    let before = r.commit();
+    r.file("source", "after");
+    let after = r.commit();
+    r.git(&["branch", "shared"]);
+    let branch = r.reader.capture("shared").unwrap();
+    r.git(&["tag", "-a", "shared", "-m", "release", &before]);
+    assert_eq!(branch["requested"], "shared");
+    assert_eq!(branch["requested_ref"], "refs/heads/shared");
+    assert_eq!(branch["commit"], after);
+
+    let review = r
+        .prepare(json!({"head":"heads/shared","base":"shared"}), 1)
+        .unwrap();
+    assert_eq!(review.payload["head"]["requested_ref"], "refs/heads/shared");
+    assert_eq!(review.payload["head"]["commit"], after);
+    assert_eq!(review.payload["base"]["requested_ref"], "refs/tags/shared");
+    assert_eq!(review.payload["base"]["commit"], before);
+    assert_eq!(
+        r.reader.capture("shared").unwrap()["requested_ref"],
+        "refs/tags/shared"
+    );
+
+    r.git(&["tag", &after, &before]);
+    for name in ["HEAD", &after, "main^0"] {
+        let side = r.reader.capture(name).unwrap();
+        assert_eq!(side["commit"], after);
+        assert_eq!(side["requested"], name);
+        assert!(side["requested_ref"].is_null());
+    }
+    assert_eq!(
+        r.reader.capture(&format!("refs/tags/{after}")).unwrap()["commit"],
+        before
+    );
+}
+
+#[test]
 fn merge_base_direct_and_independent_repeatable_pins() {
     let r = Repo::new();
     r.file("common", "a");
