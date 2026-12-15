@@ -2280,3 +2280,183 @@ d.§start();",
         );
     }
 }
+
+#[test]
+fn static_blocks_keep_member_replacements_visible_outside_the_class() {
+    for path in PATHS {
+        for write in [
+            "d.start = () => 1;",
+            "if (d) { d.start = () => 1; }",
+            "Device.prototype.start = () => 1;",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nclass Init {{ static {{ {write} }} }}\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        for write in [
+            "d['start'] = () => 1;",
+            "Object.defineProperty(d, 'start', {value: () => 1});",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nclass Init {{ static {{ {write} }} }}\nd.start();"
+                ),
+                &[1],
+            );
+        }
+    }
+}
+
+#[test]
+fn implicit_arguments_can_shadow_a_receiver_or_constructor() {
+    for path in PATHS {
+        for body in [
+            "function f() { arguments.toString(); }",
+            "[1].map(function () { return arguments.toString(); });",
+            "function* f() { yield (() => arguments.toString())(); }",
+            "const obj = { f() { arguments.toString(); } };",
+            "function f(x = arguments.toString()) {}",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ toString() {{}} }}\nconst arguments = new Device();\n{body}"
+                ),
+                &[1],
+            );
+        }
+        for body in [
+            "new arguments().start()",
+            "const d = new arguments(); d.start()",
+        ] {
+            replacement(
+                path,
+                &format!("class arguments {{ start() {{}} }}\nfunction f() {{ {body}; }}"),
+                &[1],
+            );
+        }
+        check(
+            path,
+            "class Device { toString() {} }
+const arguments = new Device();
+const read = () => arguments.§toString();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn indirect_global_qualifiers_preserve_the_original_candidates() {
+    for path in PATHS {
+        for write in [
+            r#"const k = "Object"; globalThis[k].assign(d, {start: () => 1})"#,
+            r#"globalThis["Obj\x65ct"].assign(d, {start: () => 1})"#,
+            "Object(globalThis).Object.assign(d, {start: () => 1})",
+            "Object.freeze(window)[k].assign(d, {start: () => 1})",
+            "globalThis?.[k]?.['assign']?.(d, {start: () => 1})",
+            "new Object(self).Object.assign.call(null, d, {start: () => 1})",
+            "const put = self[k].assign; put(d, {start: () => 1})",
+            "const {assign} = global[k]; assign(d, {start: () => 1})",
+            "globalThis[k].get(d, '__proto__').start = () => 1",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{write};\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        for write in [
+            "globalThis[k].set(d, 'start', other)",
+            "Object(globalThis).Reflect.set({}, 'start', other, d)",
+            "window[k].defineProperty(d, 'start', desc)",
+            "self[k].deleteProperty(d, 'start')",
+            "global[k].apply(Object.assign, null, [d, patch])",
+            "Object(globalThis)[k].set.apply(null, [d, 'start', other])",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{write};\nd.start();"
+                ),
+                &[1],
+            );
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+globalThis[k].assign(other, {start: fn});
+Object(window).Reflect.set(d, 'end', fn);
+d.§start();",
+            &[1],
+        );
+    }
+    for path in ["main.ts", "main.tsx"] {
+        replacement(
+            path,
+            "class Device { start() {} }
+function run(d: Device) {
+    (globalThis as any)[key]!.assign(d, {start() {}});
+    d.start();
+}",
+            &[1, 3],
+        );
+    }
+    for path in ["main.jsx", "main.tsx"] {
+        replacement(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const view = <span>{globalThis[key].assign(d, {start() {}})}</span>;
+d.start();",
+            &[1, 3],
+        );
+    }
+}
+
+#[test]
+fn inline_descriptor_builders_preserve_possible_accessors() {
+    for path in PATHS {
+        for descriptor in [
+            "Object.assign({}, {value: ({})[key]})",
+            "Object.create({value: ({})[key]})",
+            "Object.create(null, {value: {value: ({})[key]}})",
+            "Object.defineProperty({}, 'value', {value: ({})[key]})",
+            "Object.defineProperties({}, {value: {value: ({})[key]}})",
+            "{__proto__: {value: ({})[key]}}",
+            "{'__proto__': {value: ({})[key]}}",
+        ] {
+            possible_installation(
+                path,
+                &format!("Object.defineProperty(d, 'install', {descriptor})"),
+            );
+            possible_installation(
+                path,
+                &format!("Object.defineProperties(d, {{install: {descriptor}}})"),
+            );
+        }
+        for write in [
+            "const put = Object.assign; Reflect.defineProperty(d, 'install', put({}, {value: ({})[key]}))",
+            "Object.defineProperties(d, Object.assign({}, {install: {value: ({})[key]}}))",
+            "Object.defineProperty(d, 'install', Object.freeze(Object.assign.apply(null, [{}, {value: ({})[key]}])))",
+        ] {
+            possible_installation(path, write);
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+Object.defineProperty(d, 'install', Object.assign({}, {value: helpers.configure}));
+Object.defineProperties(d, {options: {value: {theme: themes[key]}}});
+d.§start();",
+            &[1],
+        );
+    }
+}

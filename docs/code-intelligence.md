@@ -801,7 +801,11 @@ the class at the initializer or annotation, then checks the receiver at
 the call. An inner binding named `Searcher` does not change the class of
 an existing instance. A local initializer must precede the call, and any
 annotation on it must name the same class. Declarations inside a class’s
-static block stay in that block. A label never shadows a receiver.
+static block stay in that block. Assignments to members of an outer
+instance remain candidates outside the block. A label never shadows a
+receiver. An ordinary function can supply its own `arguments`, so calls
+inside it that rely on a receiver or constructor with that name keep the
+list. An arrow alone introduces no such binding.
 
 A **Scoped** jump needs one directly declared instance method on that
 exact class in the file. An annotated parameter can also name a single
@@ -884,6 +888,11 @@ in the same file can also rule out jumps. Installing the function on an
 instance or its prototype with a write helper such as `Object.assign`
 lets it act on the instance directly. Navigation checks literal sources
 and descriptors, including spreads with comments before the operand.
+A descriptor can inherit its fields through `__proto__`. An inline call
+such as `Object.assign({}, { value: obj[key] })` can also supply them.
+Navigation keeps the list if a possible accessor appears in a builder’s
+inputs, even if the builder might ignore it. It does not evaluate callbacks
+or trace arbitrary descriptor variables.
 In `Reflect.set(item, "install", ...args, obj[key])`, an empty spread
 would put the possible accessor in the value slot. Navigation keeps
 the list in that case too. A plain array copy such as
@@ -941,6 +950,11 @@ For `Reflect.set`, this includes the optional receiver. Writing `__proto__`
 can change every instance method, including when the receiver is `this`.
 The legacy `__defineGetter__` and `__defineSetter__` methods can replace
 the named property on their receiver.
+
+A computed global property can select either Object or Reflect. For example,
+`globalThis[key].assign(item, patch)` and `Object(window).Object.assign(item, patch)`
+can both replace methods on `item`. Navigation checks these possible writes
+without adding declarations for speculative keys.
 
 Saving a write helper under a local name also counts. For example,
 `const { assign: patch } = Object` followed by `patch(this, overrides)`

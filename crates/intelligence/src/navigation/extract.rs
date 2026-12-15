@@ -1351,6 +1351,10 @@ impl<'t> Invocation<'t> {
                 && object.kind() != "subscript_expression"
                 && !(matches!(object.kind(), "call_expression" | "new_expression")
                     && javascript_member_name(function, source).is_some_and(javascript_helper))
+                && !matches!(
+                    javascript_member_name(object, source),
+                    Some("Object" | "Reflect")
+                )
                 && !matches!(choices.builtin(object, source), Some("Object" | "Reflect"))
                 && !matches!(
                     javascript_member_name(function, source),
@@ -1430,7 +1434,13 @@ impl<'t> Invocation<'t> {
                     raw
                 };
                 indirect |= raw != object;
-                let builtin = choices.builtin(object, source);
+                let builtin =
+                    saved
+                        .helper_owner(object, source, choices, budget)
+                        .map(|(name, wrapped)| {
+                            indirect |= wrapped;
+                            name
+                        });
                 // A variable key on a helper can select an invocation
                 // method. Replay the ordinary subscript as well, without
                 // promoting any speculative argument to a declaration.

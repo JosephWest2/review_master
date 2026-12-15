@@ -220,6 +220,62 @@ impl<'s> SavedWriters<'s> {
         owner
     }
 
+    // A dynamic global property may be either namespace. Replay both
+    // interpretations for writes, without creating declarations for them.
+    pub(super) fn helper_owner<'a>(
+        &self,
+        object: Node<'_>,
+        source: &'a str,
+        choices: &mut JavascriptChoices,
+        budget: &mut usize,
+    ) -> Option<(&'a str, bool)> {
+        if object.kind() == "identifier" {
+            return Some((&source[object.byte_range()], false));
+        }
+        let name = choices
+            .method(object, source)
+            .map(|key| &source[key.byte_range()]);
+        if !matches!(name, Some("Object" | "Reflect") | None) {
+            return None;
+        }
+        let raw = choices.value(object.child_by_field_name("object")?);
+        let qualifier = self.owner(raw, source, choices, budget);
+        if !matches!(
+            &source[qualifier.byte_range()],
+            "globalThis" | "window" | "global" | "self"
+        ) {
+            return None;
+        }
+        if let Some(name) = name {
+            return Some((name, raw != qualifier));
+        }
+        let index = object.child_by_field_name("index")?;
+        (!methods::scalar_key(index)).then(|| (["Object", "Reflect"][choices.pick(2)], true))
+    }
+
+    // A call building a source or descriptor can copy fields from any
+    // of its inputs. Reducing it to the returned target loses those
+    // fields. Look for possible accessors before unwrapping the call,
+    // without trying to evaluate a builder or its callbacks.
+    fn contains_accessor(&self, value: Node<'_>, source: &str) -> bool {
+        let mut pending = vec![value];
+        for _ in 0..JAVASCRIPT_CALL_BUDGET {
+            let Some(node) = pending.pop() else {
+                return false;
+            };
+            if self.possible_accessor(node, source) {
+                return true;
+            }
+            if !function(node.kind()) {
+                if pending.len() + node.named_child_count() > JAVASCRIPT_CALL_BUDGET {
+                    return true;
+                }
+                pending.extend(node.named_children(&mut node.walk()));
+            }
+        }
+        !pending.is_empty()
+    }
+
     // A writer can install a method directly on its target. Inspect
     // literal sources and descriptors, including shorthand properties.
     pub(super) fn installs_accessor(&self, call: &JavascriptCall<'_>, source: &str) -> bool {
@@ -254,7 +310,14 @@ impl<'s> SavedWriters<'s> {
             let mut choices = JavascriptChoices::default();
             let mut budget = JAVASCRIPT_CALL_BUDGET;
             loop {
-                let node = self.returned_value(value, source, &mut choices, &mut budget);
+                let node = choices.value(value);
+                if depth > 0
+                    && matches!(node.kind(), "call_expression" | "new_expression")
+                    && self.contains_accessor(node, source)
+                {
+                    return true;
+                }
+                let node = self.returned_value(node, source, &mut choices, &mut budget);
                 if budget == 0 || depth == 0 && self.possible_accessor(node, source) {
                     return true;
                 }
@@ -262,8 +325,20 @@ impl<'s> SavedWriters<'s> {
                 if depth > 0 && node.kind() == "object" {
                     for entry in node.named_children(&mut node.walk()) {
                         match entry.kind() {
-                            "pair" => pending
-                                .extend(entry.child_by_field_name("value").map(|v| (v, depth - 1))),
+                            "pair" => {
+                                let Some(field) = entry.child_by_field_name("value") else {
+                                    continue;
+                                };
+                                // A descriptor can inherit its value from a prototype.
+                                if let Some(key) = entry.child_by_field_name("key")
+                                    && javascript_key(key, source)
+                                        .is_none_or(|n| &source[n.byte_range()] == "__proto__")
+                                    && self.contains_accessor(field, source)
+                                {
+                                    return true;
+                                }
+                                pending.push((field, depth - 1));
+                            }
                             "shorthand_property_identifier" => pending.push((entry, depth - 1)),
                             "spread_element" => pending.extend(
                                 entry
@@ -398,7 +473,10 @@ impl<'s> SavedWriters<'s> {
     ) -> bool {
         if self.get(node, source).is_some()
             || bound && self.computed(node, source)
-            || matches!(choices.builtin(node, source), Some("Object" | "Reflect"))
+            || matches!(
+                self.helper_owner(node, source, choices, budget),
+                Some(("Object" | "Reflect", _))
+            )
         {
             return true;
         }
@@ -406,7 +484,9 @@ impl<'s> SavedWriters<'s> {
             return false;
         };
         let object = self.owner(object, source, choices, budget);
-        let builtin = choices.builtin(object, source);
+        let builtin = self
+            .helper_owner(object, source, choices, budget)
+            .map(|(name, _)| name);
         if let Some(method) = choices.method(node, source) {
             let method = &source[method.byte_range()];
             return methods::legacy_accessor(method)

@@ -220,13 +220,23 @@ fn enclosing_class(site: &Site<'_, '_, '_>) -> Option<u32> {
     Some(byte(owner.node.child_by_field_name("name")?))
 }
 
+// Ordinary functions introduce arguments even without a parameter.
+// Arrows alone leave the surrounding binding visible.
+fn implicit_arguments(name: Node<'_>, site: &Site<'_, '_, '_>) -> bool {
+    &site.source[name.byte_range()] == "arguments"
+        && site.ancestors.iter().any(|edge| {
+            let kind = edge.node.kind();
+            function(kind) && kind != "arrow_function"
+        })
+}
+
 fn constructor<'t>(node: Node<'t>, site: &Site<'_, '_, '_>) -> Option<(Owner, Node<'t>)> {
     let node = ungroup(node)?;
     if node.kind() != "new_expression" {
         return None;
     }
     let name = ungroup(node.child_by_field_name("constructor")?)?;
-    (name.kind() == "identifier").then(|| {
+    (name.kind() == "identifier" && !implicit_arguments(name, site)).then(|| {
         (
             Owner {
                 byte: byte(name),
@@ -343,6 +353,9 @@ impl<'s> Collector<'s> {
             return;
         };
         let receiver = if object.kind() == "identifier" {
+            if implicit_arguments(object, site) {
+                return;
+            }
             Receiver::Variable(byte(object))
         } else if let Some((owner, _)) = constructor(object, site) {
             Receiver::New(owner)
@@ -603,8 +616,10 @@ impl<'s> Collector<'s> {
                 Some("__proto__" | "getPrototypeOf" | "setPrototypeOf") => self.uncertain = true,
                 Some("get") if let Some(object) = node.child_by_field_name("object") => {
                     let object = self.saved.owner(object, source, &mut choices, &mut budget);
-                    self.uncertain |=
-                        budget == 0 || choices.builtin(object, source) == Some("Reflect");
+                    let builtin =
+                        self.saved
+                            .helper_owner(object, source, &mut choices, &mut budget);
+                    self.uncertain |= budget == 0 || matches!(builtin, Some(("Reflect", _)));
                 }
                 // An indirect prototype has no lexical class identity.
                 Some("prototype")
