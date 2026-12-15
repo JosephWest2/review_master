@@ -288,6 +288,11 @@ header {
   flex: none;
   background: var(--edge);
 }
+/* Keep short answers intact. Longer labels can still elide. */
+.top .response {
+  flex-shrink: 0;
+  max-width: min(50%, 24rem);
+}
 .top .hold {
   min-width: min-content;
   gap: 0.35rem;
@@ -1154,7 +1159,7 @@ textarea {
     flex-wrap: wrap;
     padding-block: 0.35rem;
   }
-  .top .hold {
+  :root:not(.window-controls) .top .hold {
     min-width: 0;
   }
   .top .btn {
