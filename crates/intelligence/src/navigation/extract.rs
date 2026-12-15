@@ -1319,6 +1319,7 @@ struct JavascriptArgs<'t> {
 }
 
 struct Invocation<'t> {
+    construct: bool,
     function: Node<'t>,
     this_arg: Option<Node<'t>>,
     args: JavascriptArgs<'t>,
@@ -1333,22 +1334,34 @@ impl<'t> Invocation<'t> {
         choices: &mut JavascriptChoices,
         saved: &SavedWriters<'_>,
     ) -> Option<Self> {
-        let function = if call.kind() == "new_expression" {
-            let constructor = choices.value(call.child_by_field_name("constructor")?);
-            // new Object(obj) returns obj when it is already an object.
-            (choices.builtin(constructor, source) == Some("Object")).then_some(constructor)?
+        let construct = call.kind() == "new_expression";
+        let function = choices.value(call.child_by_field_name(if construct {
+            "constructor"
         } else {
-            choices.value(call.child_by_field_name("function")?)
+            "function"
+        })?);
+        // Leave qualification to peel, where a wrapper can itself return
+        // the global object. Ordinary constructors need no argument walk.
+        let possible_object = if function.kind() == "identifier" {
+            &source[function.byte_range()] == "Object"
+        } else {
+            function.child_by_field_name("object").is_some()
+                && javascript_member_name(function, source).is_none_or(|name| name == "Object")
         };
+        if construct && !possible_object && function.kind() != "call_expression" {
+            return None;
+        }
         // Avoid expanding arguments on ordinary calls.
         if !matches!(function.kind(), "call_expression" | "new_expression")
-            && choices.builtin(function, source) != Some("Object")
+            && !possible_object
             && saved.get(function, source).is_none()
         {
             let object = javascript_value(function.child_by_field_name("object")?);
             if javascript_object_fields(object).is_empty()
                 && function.kind() != "subscript_expression"
                 && object.kind() != "subscript_expression"
+                && !(object.kind() == "member_expression"
+                    && javascript_member_name(object, source).is_none())
                 && !(matches!(object.kind(), "call_expression" | "new_expression")
                     && javascript_member_name(function, source).is_some_and(javascript_helper))
                 && !matches!(
@@ -1365,6 +1378,7 @@ impl<'t> Invocation<'t> {
             }
         }
         Some(Self {
+            construct,
             function,
             this_arg: None,
             args: JavascriptArgs {
@@ -1416,8 +1430,17 @@ impl<'t> Invocation<'t> {
                 declare = false;
                 self.args.values.insert(0, receiver);
                 (Keyed, false)
-            } else if choices.builtin(callee, source) == Some("Object") {
+            } else if matches!(
+                saved.helper_owner(callee, source, choices, budget),
+                Some(("Object", _))
+            ) {
+                // Object(obj) and new Object(obj) both return obj. A
+                // computed property can also be an accessor, so retain
+                // the ordinary call interpretation on the other replay.
                 (Identity, true)
+            } else if self.construct {
+                // A computed constructor isn't a method call on its owner.
+                return None;
             } else {
                 let raw = choices.value(callee.child_by_field_name("object")?);
                 let mut method = choices
@@ -1549,6 +1572,7 @@ impl<'t> Invocation<'t> {
                 if !returns_target {
                     return None;
                 }
+                self.construct = false;
                 self.function = javascript_slot(&self.args.values, 0, choices).0?;
                 self.this_arg = receiver;
                 self.args = args;

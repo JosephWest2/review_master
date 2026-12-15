@@ -112,6 +112,8 @@ struct Definition {
     js_value_name: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
+    // A static block can install its own function on an outer object.
+    js_static_function: bool,
 }
 
 impl Definition {
@@ -374,7 +376,7 @@ impl Index {
             {
                 self.js_instance_properties.insert(Some(name.clone()));
             }
-            if defs.iter().any(|d| !d.local) {
+            if defs.iter().any(|d| !d.local || d.js_static_function) {
                 self.definitions
                     .entry(resolve::family(symbols.grammar))
                     .or_default()

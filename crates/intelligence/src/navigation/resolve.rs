@@ -116,13 +116,17 @@ fn accepts(role: Role, kind: Kind) -> bool {
 
 impl Index {
     fn candidates<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
+        self.indexed(file, name).filter(|(_, d)| !d.local)
+    }
+
+    fn indexed<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
         self.definitions
             .get(&family(file.symbols.grammar))
             .and_then(|by_name| by_name.get(name))
             .into_iter()
             .flatten()
             .map(|&id| &self.files[id])
-            .flat_map(move |f| f.named(name).filter(|d| !d.local).map(move |d| (f, d)))
+            .flat_map(move |f| f.named(name).map(move |d| (f, d)))
             .filter(move |(other, d)| {
                 file.symbols.grammar != Grammar::CSharp || other.cs_visible_from(d, file)
             })
@@ -529,7 +533,10 @@ impl Index {
             return Answer::NameOnly;
         }
         let mut hits = self
-            .candidates(f, name)
+            .indexed(f, name)
+            // Keep the function in ranked member results without making
+            // its lexical binding visible outside the static block.
+            .filter(|(_, d)| !d.local || n.receiver.is_some() && d.js_static_function)
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts(n.role, d.kind)
@@ -560,7 +567,7 @@ impl Index {
                 Reverse(
                     n.receiver.is_some()
                         && !n.qualified
-                        && matches!(d.kind, Kind::Method | Kind::Field),
+                        && (matches!(d.kind, Kind::Method | Kind::Field) || d.js_static_function),
                 ),
                 Reverse(n.qualified && d.kind == Kind::Function),
                 Reverse(matches!(

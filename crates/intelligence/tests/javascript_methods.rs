@@ -2460,3 +2460,150 @@ d.§start();",
         );
     }
 }
+
+#[test]
+fn static_block_functions_remain_candidates_for_member_calls() {
+    for path in PATHS {
+        for (write, expected) in [
+            ("d.start = start", &[1, 4][..]),
+            ("Object.assign(d, {start})", &[1, 4]),
+            ("if (d) { d.start = start; }", &[1, 4]),
+            ("Device.prototype.start = start", &[1, 4, 5]),
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}
+const d = new Device();
+class Init {{ static {{
+    function start() {{ return 1; }}
+    {write};
+}} }}
+d.start();"
+                ),
+                expected,
+            );
+        }
+        let mut index = Index::default();
+        add(
+            &mut index,
+            path,
+            "function start() {}
+class Init { static { function start() {}
+start(); } }
+start();",
+        );
+        for (line, dest) in [(3, 2), (4, 1)] {
+            assert!(
+                matches!(index.lookup(path, line, 1), Answer::Jump {badge: Badge::Scoped, target} if target.span.line == dest)
+            );
+        }
+    }
+}
+
+#[test]
+fn global_object_calls_forward_member_writes() {
+    for path in PATHS {
+        for write in [
+            r#"const k = "Object"; globalThis[k](d).start = () => 1"#,
+            r#"globalThis["Obj\x65ct"](d).start = () => 1"#,
+            "Object(globalThis).Object(d).start = () => 1",
+            "new globalThis[k](d).start = () => 1",
+            "globalThis[k](Device.prototype).start = () => 1",
+            "globalThis.globalThis.Object.assign(d, {start: () => 1})",
+            "this.Object.assign(d, {start: () => 1})",
+            "window.self[k]?.call(null, d).start = () => 1",
+            "globalThis[k].apply(null, [d]).start = () => 1",
+            "globalThis[k].bind(null, d)().start = () => 1",
+            "Reflect.apply(globalThis[k], null, [d]).start = () => 1",
+            "globalThis[k](globalThis)[key].assign(d, {start: () => 1})",
+            "globalThis[alias].Object(d).start = () => 1",
+            "new (globalThis[k].bind(null, d))().start = () => 1",
+            "new (Object(globalThis[k]))(d).start = () => 1",
+            r"globalThis.Obj\u0065ct.assign(d, {start: () => 1})",
+            "globalThis[(ok ? 'Object' : 'other')](d).start = () => 1",
+            "Object.assign((ok ? this : globalThis)[k](d), {start: () => 1})",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{write};\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        // Escaped identifiers already inhibit inference for a binding.
+        // A call on this also needs the write on the enclosing class.
+        replacement(
+            path,
+            r"class Device {
+    start() {}
+    run() {
+        globalThis.Obj\u0065ct.assign(this, {start: () => 1});
+        this.start();
+    }
+}",
+            &[2, 4],
+        );
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+globalThis[k](other).start = fn;
+globalThis[k](d).stop = fn;
+new Device().§start(); d.§start();",
+            &[1, 1],
+        );
+    }
+}
+
+#[test]
+fn inline_literal_projections_can_supply_accessors() {
+    for path in PATHS {
+        for write in [
+            "Object.defineProperty(d, 'install', {value: [({})[k]][0]})",
+            "Object.defineProperty(d, 'install', {value: [({})[k]].at(0)})",
+            "Object.assign(d, {install: [({})[k]].pop()})",
+            "Object.assign(d, {install: ({value: ({})[k]}).value})",
+            "Reflect.set(d, 'install', [{fn: ({})[k]}][0].fn)",
+            "Object.defineProperties(d, {install: [{value: ({})[k]}][0]})",
+            "Object.assign(d, [{install: ({})[k]}][0])",
+            "Object.assign(d, {install: Object.freeze([({})[k]])[0]})",
+            "Object.assign(d, {install: (ok ? [({})[k]] : other)[0]})",
+            "Object.defineProperties(d, {install: {value: Array.of(({})[k])[0]}})",
+            "Object.assign(d, {install: ({...{fn: ({})[k]}})['fn']})",
+            "d.install = [({})[k]][0]",
+            "const install = [({})[k]][0]; Object.assign(d, {install})",
+        ] {
+            possible_installation(path, write);
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+Object.assign(d, {install: [helpers.configure][0]});
+Object.defineProperty(d, 'other', {value: ({fn: () => table[key]}).fn});
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn ordinary_computed_reads_and_constructors_keep_method_cards() {
+    for path in PATHS {
+        check(
+            path,
+            "class Device {
+    start() {}
+}
+class Reader {
+    read(key) { const n = this[key]; }
+}
+const d = new Device();
+new d[key]('start', getter);
+d.§start(); new Device().§start();",
+            &[2, 2],
+        );
+    }
+}

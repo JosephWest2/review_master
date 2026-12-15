@@ -32,6 +32,28 @@ fn builtin<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
     (!choices.advance()).then_some(name)
 }
 
+// A classic script can refer to the global object as this. Arrows
+// and computed keys inherit this, while methods and fields bind it.
+fn global_this(mut child: Node<'_>) -> bool {
+    while let Some(parent) = child.parent() {
+        match parent.kind() {
+            "method_definition"
+            | "field_definition"
+            | "public_field_definition"
+            | "class_static_block"
+                if child.kind() != "computed_property_name" =>
+            {
+                return false;
+            }
+            "arrow_function" | "method_definition" => {}
+            k if function(k) => break,
+            _ => {}
+        }
+        child = parent;
+    }
+    true
+}
+
 impl<'s> SavedWriters<'s> {
     fn record(&mut self, decl: Node<'_>, local: &'s str, writer: Option<Writer>) {
         // A helper with the name of a built-in could mask the normal
@@ -174,11 +196,36 @@ impl<'s> SavedWriters<'s> {
     }
 
     pub(super) fn possible_accessor(&self, node: Node<'_>, source: &str) -> bool {
+        self.direct_accessor(node, source) || self.projected_accessor(node, source)
+    }
+
+    fn direct_accessor(&self, node: Node<'_>, source: &str) -> bool {
         self.computed(node, source)
             || node
                 .child_by_field_name("index")
                 .is_some_and(|key| !methods::scalar_key(key))
                 && javascript_member_name(node, source).is_none()
+    }
+
+    // Reading a slot can expose any computed accessor inside the
+    // immediate literal or builder. Do not follow saved containers.
+    fn projected_accessor(&self, mut node: Node<'_>, source: &str) -> bool {
+        // A slot can also be read by a method on the literal, e.g.
+        // [item[key]].at(0). Only inspect the receiver, not callbacks.
+        if let Some(callee) = node.child_by_field_name("function") {
+            node = javascript_value(callee);
+        }
+        while let Some(object) = node.child_by_field_name("object") {
+            node = javascript_value(object);
+            if matches!(
+                node.kind(),
+                "array" | "object" | "call_expression" | "new_expression"
+            ) || !javascript_object_fields(node).is_empty()
+            {
+                return self.contains_accessor(node, source);
+            }
+        }
+        false
     }
 
     fn writer(
@@ -238,19 +285,45 @@ impl<'s> SavedWriters<'s> {
         if !matches!(name, Some("Object" | "Reflect") | None) {
             return None;
         }
-        let raw = choices.value(object.child_by_field_name("object")?);
-        let qualifier = self.owner(raw, source, choices, budget);
-        if !matches!(
-            &source[qualifier.byte_range()],
-            "globalThis" | "window" | "global" | "self"
-        ) {
-            return None;
+        // A global can name itself again, including through an unknown
+        // key. Only the original literal qualifiers prove a declaration.
+        let mut raw = choices.value(object.child_by_field_name("object")?);
+        let mut indirect = false;
+        loop {
+            let qualifier = self.owner(raw, source, choices, budget);
+            indirect |= raw != qualifier;
+            match &source[qualifier.byte_range()] {
+                "globalThis" | "window" | "global" | "self" => break,
+                "this" if global_this(qualifier) => {
+                    indirect = true;
+                    break;
+                }
+                _ => {}
+            }
+            let parent = qualifier.child_by_field_name("object")?;
+            if let Some(key) = choices.method(qualifier, source) {
+                if !matches!(
+                    &source[key.byte_range()],
+                    "globalThis" | "window" | "global" | "self"
+                ) {
+                    return None;
+                }
+            } else if qualifier
+                .child_by_field_name("index")
+                .is_some_and(methods::scalar_key)
+            {
+                return None;
+            }
+            indirect = true;
+            raw = choices.value(parent);
         }
         if let Some(name) = name {
-            return Some((name, raw != qualifier));
+            return Some((name, indirect));
         }
-        let index = object.child_by_field_name("index")?;
-        (!methods::scalar_key(index)).then(|| (["Object", "Reflect"][choices.pick(2)], true))
+        (!object
+            .child_by_field_name("index")
+            .is_some_and(methods::scalar_key))
+        .then(|| (["Object", "Reflect"][choices.pick(2)], true))
     }
 
     // A call building a source or descriptor can copy fields from any
@@ -263,7 +336,7 @@ impl<'s> SavedWriters<'s> {
             let Some(node) = pending.pop() else {
                 return false;
             };
-            if self.possible_accessor(node, source) {
+            if self.direct_accessor(node, source) {
                 return true;
             }
             if !function(node.kind()) {
@@ -318,7 +391,10 @@ impl<'s> SavedWriters<'s> {
                     return true;
                 }
                 let node = self.returned_value(node, source, &mut choices, &mut budget);
-                if budget == 0 || depth == 0 && self.possible_accessor(node, source) {
+                if budget == 0
+                    || self.projected_accessor(node, source)
+                    || depth == 0 && self.direct_accessor(node, source)
+                {
                     return true;
                 }
                 budget -= 1;

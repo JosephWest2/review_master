@@ -802,8 +802,10 @@ the call. An inner binding named `Searcher` does not change the class of
 an existing instance. A local initializer must precede the call, and any
 annotation on it must name the same class. Declarations inside a class’s
 static block stay in that block. Assignments to members of an outer
-instance remain candidates outside the block. A label never shadows a
-receiver. An ordinary function can supply its own `arguments`, so calls
+instance remain candidates outside the block. A function declared in the
+block can supply the replacement, so member searches still list it.
+A label never shadows a receiver.
+An ordinary function can supply its own `arguments`, so calls
 inside it that rely on a receiver or constructor with that name keep the
 list. An arrow alone introduces no such binding.
 
@@ -890,8 +892,10 @@ lets it act on the instance directly. Navigation checks literal sources
 and descriptors, including spreads with comments before the operand.
 A descriptor can inherit its fields through `__proto__`. An inline call
 such as `Object.assign({}, { value: obj[key] })` can also supply them.
-Navigation keeps the list if a possible accessor appears in a builder’s
-inputs, even if the builder might ignore it. It does not evaluate callbacks
+Reading a slot with `[obj[key]][0]`, `[obj[key]].at(0)` or
+`({ fn: obj[key] }).fn` can supply the accessor too. Navigation keeps the list if a possible accessor
+appears in the inline container or builder’s inputs, even if a different
+slot is selected or the builder ignores it. It does not evaluate callbacks
 or trace arbitrary descriptor variables.
 In `Reflect.set(item, "install", ...args, obj[key])`, an empty spread
 would put the possible accessor in the value slot. Navigation keeps
@@ -954,7 +958,11 @@ the named property on their receiver.
 A computed global property can select either Object or Reflect. For example,
 `globalThis[key].assign(item, patch)` and `Object(window).Object.assign(item, patch)`
 can both replace methods on `item`. Navigation checks these possible writes
-without adding declarations for speculative keys.
+without adding declarations for speculative keys. The global object can
+also be reached through a repeated qualifier like `window.self` or via
+`this` in a classic script. A call such as `(globalThis[key])(item)`, with
+or without `new`, can return `item` itself when the key selects Object.
+A write through that result counts as a possible write to `item`.
 
 Saving a write helper under a local name also counts. For example,
 `const { assign: patch } = Object` followed by `patch(this, overrides)`

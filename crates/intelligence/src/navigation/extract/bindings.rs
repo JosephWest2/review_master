@@ -518,6 +518,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut scope = 0..u32::MAX;
         let mut local = false;
         let mut inside_fn = false;
+        let mut js_static_function = false;
         let mut scoped = false;
         let mut class = None;
         let js_member = write_key
@@ -552,6 +553,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                         "accessor_declaration" | "anonymous_method_expression"
                     )
             {
+                js_static_function = block == "class_static_block" && kind == Function;
                 inside_fn = true;
                 if !scoped
                     || matches!(kind, Parameter | Label)
@@ -951,6 +953,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
+            js_static_function,
             js_value_name: private_name
                 || js
                     && matches!(
