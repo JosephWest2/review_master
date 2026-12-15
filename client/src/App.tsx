@@ -778,6 +778,10 @@ export function App() {
     compared,
     locations,
     () => {
+      // Opening Find on ordinary source needs no new viewer. When Find
+      // does need the whole file, restore Peek without taking input focus.
+      if (viewer() && !changes()) return;
+      follow.preserve(false);
       setRendered(false);
       setChanges(false);
     },

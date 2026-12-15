@@ -156,11 +156,11 @@ export function followCode(
   }
   // Layouts rebuild the main reader. Reuse the same source pages and
   // restore the independent viewport when it is ready again.
-  function preserve() {
+  function preserve(refocus = true) {
     const item = peek();
     if (!item?.code) return;
     item.position = item.code.position();
-    item.focus = !!reading();
+    item.focus = refocus && !!reading();
   }
   createEffect(on(viewer, moved));
   onCleanup(close);

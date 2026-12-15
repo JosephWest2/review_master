@@ -254,6 +254,45 @@ export async function scrollPeek(page, review, window) {
     await resize(1440, 900);
     await page.goto(review.items[lookup].url);
     await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
+    // Opening Find over a scrolled Peek must keep typing in the query.
+    // In Changes only, Find first switches the main pane to whole source.
+    const query = page.getByLabel("Search in the file", { exact: true });
+    const checks = [];
+    const record = (request) => {
+      if (request.url().endsWith("/owner/check_item")) checks.push(request);
+    };
+    page.on("request", record);
+    try {
+      for (const changes of [false, true]) {
+        if (changes) {
+          await main.focus();
+          await press("z");
+          await page.getByRole("button", { name: "Whole file", exact: true }).waitFor();
+        }
+        await point(page, "cost =", "subtotal", "head", main);
+        await press("v");
+        await marked.waitFor();
+        await press("End");
+        await active(20000);
+        const end = await source.evaluate((el) => el.scrollTop);
+        await press("Control+f");
+        await query.waitFor();
+        await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
+        await active(20000);
+        await page.keyboard.type("x");
+        assert.equal(await query.inputValue(), "x");
+        assert.equal(checks.length, 0);
+        assert.equal(await source.evaluate((el) => el.scrollTop), end);
+        await press("Escape");
+        await query.waitFor({ state: "hidden" });
+        await press("Escape");
+        await pane.waitFor({ state: "detached" });
+        await page.goto(review.items[lookup].url);
+        await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
+      }
+    } finally {
+      page.off("request", record);
+    }
     await coveredTarget(page, main, pane, resize);
     await pendingComparison(page, main, pane);
 
