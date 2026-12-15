@@ -117,8 +117,17 @@ leaves a response you are typing, code focus and scroll position alone.
 
 `[` toggles the left panel. At widths up to 57 rem the panel starts closed, opens over the
 code and closes when you choose a file or item, press Escape or click the backdrop.
-`?` opens the commands and keys. The footer has the same command. Use the browser's
-zoom controls for the whole interface.
+`?` opens the commands and keys. The footer has the same command. Zoom scales the whole interface.
+In the desktop app, press `Ctrl-+` or `Ctrl-=` to zoom in, `Ctrl--` to zoom out and
+`Ctrl-0` to return to 100%. The numeric keypad works too. On macOS you can also
+use Command. In a browser, use its zoom controls. When zooming makes the left panel
+an overlay, an active file filter stays open so you can keep typing. If you leave
+the pointer still over code, commands follow the line and side now under it.
+This also works after switching files or layouts. Zoom preserves keyboard
+selections and destinations reached with the keyboard, a marker, Back or Forward.
+For example, after `j` or `k`, a comment still belongs to the reading-list
+destination until you move the pointer or scroll that destination out of view.
+If a results list covers that spot, closing the list keeps the last source target.
 
 ### One viewer, with or without a diff
 
@@ -874,6 +883,7 @@ The table also marks proposed shortcuts for future features.
 | Check the item off and move to the next | `x` |
 | Respond to the review | `r`, then the option's number |
 | Open the assistant chat | `a` (planned) |
+| Zoom in, out or reset the desktop reader | `Ctrl-+`, `Ctrl--`, `Ctrl-0` |
 | Search in the file | `Ctrl-f`, then `Enter` / `Shift-Enter` |
 | Search in all files | `Ctrl-Shift-f` |
 | Find a file | `Ctrl-p` |

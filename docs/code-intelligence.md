@@ -397,8 +397,9 @@ Pointer movement and signature display use the loaded spans. Following a ready
 jump needs no resolution request. Reading a destination outside the row cache
 can still require a file request.
 
-For a known built-in or an unambiguous supported Python import the resolver
-can attach an [offline reference](offline-reference.md) to an outside answer.
+The resolver can attach an [offline reference](offline-reference.md) to an
+outside answer for a known built-in, Rust’s `chars().count()` chain or a
+supported Python import.
 The viewer uses the key for that side to show a versioned card without a
 request. A reference never supplies a snapshot location.
 
