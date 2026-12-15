@@ -622,10 +622,37 @@ export function renderCode(
     },
     { signal },
   );
+  // The sidebar can pass over a stationary mouse during zoom. Hit-test
+  // when the code resizes and again if an overlay clears a frame later.
+  // Explicit keyboard navigation stays pinned until an actual move.
+  let covered: typeof pointer;
+  function forget() {
+    covered = undefined;
+  }
+  function uncover() {
+    if (
+      covered &&
+      !pinned &&
+      host.contains(document.elementFromPoint(covered.x, covered.y))
+    ) {
+      pointer = covered;
+      forget();
+      point(pointer.x, pointer.y);
+    }
+  }
+  host.addEventListener("pointerenter", uncover, { signal });
   host.addEventListener(
     "pointerleave",
-    () => {
+    (e) => {
       if (!drag && !document.querySelector("dialog[open]")) {
+        if (pointer && e.relatedTarget && e.pointerType === "mouse") {
+          covered = pointer;
+          document.addEventListener("pointermove", forget, {
+            capture: true,
+            once: true,
+            signal,
+          });
+        }
         pointer = undefined;
         dismiss();
         options.moved();
@@ -921,6 +948,7 @@ export function renderCode(
   let width = host.clientWidth;
   let height = host.clientHeight;
   const observer = new ResizeObserver(() => {
+    uncover();
     if (height !== host.clientHeight) {
       height = host.clientHeight;
       hint.clear();

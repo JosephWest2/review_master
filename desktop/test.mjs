@@ -500,6 +500,39 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     "wrong comment target after zoom",
   );
   await page.keyboard.press("Escape");
+  // At 125% the sidebar covers the mouse. Returning to 150% sends
+  // pointerenter without pointermove. The comment must follow the cell.
+  await zoom("=", 1.25);
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+  await page.mouse.move(200, 280);
+  const underMouse = () =>
+    page.evaluate(() => {
+      const cell = document.elementFromPoint(200, 280)?.closest("[data-side]");
+      return cell && [cell.dataset.side, cell.querySelector(".number").textContent];
+    });
+  const target = await underMouse();
+  assert.equal(target?.[0], "base");
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".row.active"));
+  const acrossSidebar = async () => {
+    await zoom("-", 1.25);
+    await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+    await zoom("=", 1.5);
+    await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".code"));
+    assert.deepEqual(await underMouse(), target);
+  };
+  await acrossSidebar();
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`base line ${target[1]}\\b`),
+  );
+  await page.keyboard.press("Escape");
+  await pane.focus();
+  await page.keyboard.press("Home");
+  await acrossSidebar();
+  assert.equal(await pane.locator(".row.active").getAttribute("data-row"), "0");
   await zoom("0", 1);
   await window.evaluate((w, size) => w.setContentSize(...size), oldSize);
   phase("desktop actions");
