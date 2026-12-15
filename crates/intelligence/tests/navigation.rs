@@ -4033,3 +4033,47 @@ fn reference_typescript_global_namespace_alias() {
     );
     check_reference_sites("tools.ts", "export = @Math;");
 }
+
+#[test]
+fn documentation_layout_keeps_the_plain_lookup_and_limits_each_excerpt() {
+    for (path, source) in [
+        (
+            "read.rs",
+            "/// First.\n///\n/// ```\n///   read(1,  2)\n/// ```\nfn read() {}",
+        ),
+        (
+            "read.js",
+            "/** First.\n *\n * ```\n *   read(1,  2)\n * ```\n */\nfunction read() {}",
+        ),
+        (
+            "read.py",
+            "def read():\n    \"\"\"First.\n\n    ```\n      read(1,  2)\n    ```\n    \"\"\"\nread()",
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, source, false);
+        let Answer::Jump { target, .. } = lookup(&index, path, source, "read") else {
+            panic!("{path}");
+        };
+        assert_eq!(target.documentation, Some("First. ``` read(1, 2) ```"));
+        assert_eq!(
+            target.documentation_lines,
+            Some("First.\n\n```\n  read(1,  2)\n```")
+        );
+    }
+
+    let source = format!("/// A\n///\n/// {}\nfn read() {{}}", "🍐".repeat(320));
+    let mut index = Index::default();
+    add(&mut index, "read.rs", &source, false);
+    let Answer::Jump { target, .. } = lookup(&index, "read.rs", &source, "read") else {
+        panic!("missing definition");
+    };
+    assert_eq!(
+        target.documentation.unwrap(),
+        format!("A {}…", "🍐".repeat(318))
+    );
+    assert_eq!(
+        target.documentation_lines.unwrap(),
+        format!("A\n\n{}…", "🍐".repeat(317))
+    );
+}

@@ -1,9 +1,9 @@
 import type { Side } from "../api";
 import { reference } from "../reference";
 import { badges, type Link } from "./links";
-import { element } from "./paint";
 import type { Rows } from "./rows";
 import { shade } from "./selection";
+import { signatureCard } from "./signature";
 import type { CodeTarget } from "./target";
 
 // Measure the ink, since the source elements fill their cells. Keep the
@@ -94,6 +94,7 @@ function sameHover(a: Link, b: Link) {
     x.columns[0] === y.columns[0] &&
     x.columns[1] === y.columns[1] &&
     x.signature === y.signature &&
+    x.container === y.container &&
     a.answer.badge === b.answer.badge &&
     a.documentation === b.documentation
   );
@@ -183,6 +184,12 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
               tag: badges[answer.badge],
               origin: `${answer.target.path} · ${answer.target.line}`,
               help: link.documentation,
+              path: answer.target.path,
+              language:
+                answer.target.path === target.path
+                  ? (rows.page?.[side].language ?? undefined)
+                  : undefined,
+              container: answer.target.container,
             }
           : undefined;
     if (!card) return;
@@ -197,14 +204,9 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       )
         return;
 
-      const hint = element("div", "signature");
+      const hint = signatureCard(card);
+      hint.classList.add("signature");
       hint.role = "tooltip";
-      hint.append(
-        element("code", "", card.form),
-        element("span", "provenance", card.tag),
-        element("span", "cut definitionPath", card.origin),
-      );
-      if (card.help) hint.append(element("p", "documentation", card.help));
       document.body.append(hint);
       visible = { hint, range: range as Range, dirty: false };
       place(hint, visible.range, lines);

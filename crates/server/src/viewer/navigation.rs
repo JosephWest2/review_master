@@ -239,7 +239,7 @@ fn links(side: &Side, path: &str, offset: usize) -> Result<Vec<u8>> {
             break;
         }
         if let Answer::Jump { target, .. } = &link.answer
-            && let Some(text) = target.documentation
+            && let Some(text) = target.documentation_lines.or(target.documentation)
         {
             let id = ids.len();
             if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(text) {

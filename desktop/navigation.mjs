@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { examples, formattedExamples } from "./documentation.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -43,6 +44,7 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(43),
     ].join("\n"),
   );
+  for (const { path, source } of examples) file(path, source.join("\n"));
   for (const n of [1, 2]) {
     file(
       "sales.py",
@@ -101,6 +103,7 @@ export function codeFixture(root, env, rvw) {
       { path: "late.ts", lines: [[201, 201]] },
       { path: "scroll.ts" },
       { path: "sales.py" },
+      ...examples.map(({ path }) => ({ path })),
     ],
   };
   const review = JSON.parse(
@@ -369,6 +372,7 @@ export async function followNames(page) {
     await active("main.ts", "head", 4);
     await press("ArrowRight");
     assert.match(await card.textContent(), /Scoped/);
+    assert.ok(await card.locator(".declaration .t-keyword").count());
     await press("g");
     await active("main.ts", "head", 3);
     await page
@@ -878,6 +882,7 @@ export async function bundledReferences(page, { review, repo }, window) {
     await dialog.waitFor();
     assert.equal(await dialog.evaluate((node) => node.classList.contains("quick")), key === "v");
     assert.match(await dialog.locator(".refHead").textContent(), /CPython 3\.14\.10/);
+    assert.ok(await dialog.locator(".refIntro .t-function").count());
     assert.match(await dialog.locator(".refActive").textContent(), expected);
     if (key === "v") {
       await dialog.getByText("Open source").click();
@@ -899,6 +904,8 @@ export async function bundledReferences(page, { review, repo }, window) {
     await point(page, "total =", "sum");
     await card.waitFor();
     assert.equal(await card.locator("code").textContent(), "sum(iterable, /, start=0)");
+    assert.equal(await card.locator(".declaration .t-function").textContent(), "sum");
+    assert.equal(await card.locator(".declaration .t-number").textContent(), "0");
     assert.match(await card.textContent(), /return the total/);
     const compact = () => card.evaluate((node) => node.classList.contains("aboveSource"));
     assert.equal(await compact(), false);
@@ -960,6 +967,7 @@ export async function bundledReferences(page, { review, repo }, window) {
     await card.locator(".provenance").filter({ hasText: "CPython 3.14.10" }).waitFor();
     await open("g", /builtin_sum_impl\(/, "Escape");
     if (!window) await changeDelay(page, 0);
+    await formattedExamples(page, review, resize, point);
   } finally {
     page.off("request", listen);
     await resize(...(window ? original : [original.width, original.height]));
