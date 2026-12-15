@@ -91,7 +91,11 @@ function LocationPanel(props: {
   createEffect(
     on([props.viewer, source, l.landed], ([, origin, landed], previous) => {
       const opening = !previous || previous[1] !== origin;
-      const jumped = !!previous && previous[2] !== landed;
+      // A jump in this viewer reports its arrival. Opening another
+      // source instead mounts a new viewer at the chosen result.
+      const jumped = previous
+        ? previous[2] !== landed || previous[0] !== props.viewer()
+        : l.index() >= 0;
       queueMicrotask(() => place(opening, jumped));
     }),
   );

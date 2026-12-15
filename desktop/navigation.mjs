@@ -1265,6 +1265,7 @@ export async function visibleDestinations(page, review, window) {
       if (scope === "file") {
         await press("Control+f");
         await page.getByLabel("Search in the file", { exact: true }).press("Enter");
+        await page.locator(".findBar").getByText("1 / 1", { exact: true }).waitFor();
         await visibleMatch(1, "hello ".repeat(40).trimEnd());
       } else {
         // Neither gap fits one result, but shifting the source a few pixels
