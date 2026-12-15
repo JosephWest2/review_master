@@ -930,6 +930,9 @@ struct JavascriptChoices {
     // Across all decoded alternatives, could a call supply an explicit this?
     explicit_receiver: bool,
     owner_depth: usize,
+    // A bind call that returned a function on this interpretation.
+    bound_callee: Option<usize>,
+    opaque_owner: Option<usize>,
 }
 
 impl JavascriptChoices {
@@ -952,6 +955,8 @@ impl JavascriptChoices {
         self.path.resize(depth + 1, 0);
         self.path[depth] += 1;
         self.depth = 0;
+        self.bound_callee = None;
+        self.opaque_owner = None;
         true
     }
 
@@ -1470,11 +1475,24 @@ impl<'t> Invocation<'t> {
                         .child_by_field_name("index")
                         .is_some_and(|k| !methods::scalar_key(k))
                 {
-                    let alternatives: &[_] = if builtin == Some("Reflect") {
+                    let alternatives: &[_] = if choices.bound_callee == Some(callee.id()) {
+                        // This is the same computed key we just decoded while
+                        // resolving the owner. It has already selected bind.
+                        &[Some("bind")]
+                    } else if builtin == Some("Reflect") {
                         &[None, Some("apply")]
                     } else if builtin == Some("Object")
+                        || object.child_by_field_name("function").is_some_and(|f| {
+                            choices.bound_callee == Some(javascript_value(f).id())
+                        })
                         || saved.get(object, source).is_some()
-                        || saved.possible_accessor(object, source)
+                        // A projected accessor still needs a key and a
+                        // function. Don't expand empty call chains as if
+                        // every intermediate result were a bound writer.
+                        || (object.kind() != "call_expression"
+                            || !self.later.is_empty()
+                            || self.args.may_define_accessor())
+                            && saved.possible_accessor(object, source)
                         || javascript_member_name(object, source).is_some_and(javascript_helper)
                     {
                         &[None, Some("call"), Some("apply"), Some("bind")]
@@ -1496,7 +1514,13 @@ impl<'t> Invocation<'t> {
                         // A bind by itself performs no write. Its arguments precede
                         // those of the invocation and its this overrides the caller's.
                         let suffix = if method == Some("bind") {
-                            self.later.pop()?.1
+                            let Some((_, suffix)) = self.later.pop() else {
+                                // An outer computed subscript can still invoke
+                                // this bound function via call, apply or bind.
+                                choices.bound_callee = Some(callee.id());
+                                return None;
+                            };
+                            suffix
                         } else {
                             JavascriptArgs::default()
                         };

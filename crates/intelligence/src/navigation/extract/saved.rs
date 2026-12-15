@@ -257,6 +257,12 @@ impl<'s> SavedWriters<'s> {
         if !matches!(node.kind(), "call_expression" | "new_expression") {
             return node;
         }
+        // A computed call checks its receiver as both a global qualifier
+        // and a method owner. An opaque result stays opaque on this path.
+        // Avoid decoding the entire inner call chain a second time.
+        if choices.opaque_owner == Some(node.id()) {
+            return node;
+        }
         if choices.owner_depth == 16 {
             *budget = 0;
             return node;
@@ -264,6 +270,7 @@ impl<'s> SavedWriters<'s> {
         choices.owner_depth += 1;
         let owner = self.returned_value(node, source, choices, budget);
         choices.owner_depth -= 1;
+        choices.opaque_owner = (owner == node).then_some(node.id());
         owner
     }
 

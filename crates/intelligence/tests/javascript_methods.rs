@@ -2634,6 +2634,64 @@ fn computed_invocation_of_object_forwards_the_write() {
 }
 
 #[test]
+fn computed_calls_on_inline_bound_helpers_keep_replacement_candidates() {
+    for path in PATHS {
+        for target in [
+            "const k = 'call'; Object.bind(null, d)[k]()",
+            "const k = 'call', b = 'bind'; Object[b](null, d)[k]()",
+            "const k = 'call'; (Object['bind'](null, d))[k]()",
+            "const k = 'apply'; Object.bind(null, d)[k]()",
+            "const k = 'bind'; Object.bind(null, d)[k]()()",
+            r#"Object.bind(null, d)["ca\x6cl"]()"#,
+            "const k = 'call'; Object.bind(null)[k](null, Device.prototype)",
+            "const k = 'call'; globalThis.Object.bind(null, Device.prototype)[k]()",
+            "const k = 'apply'; Object.bind(null)[k](null, [d])",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{target}.start = () => 1;\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        for (call, lines) in [
+            (
+                "Object.assign.bind(null, d, {start(){return 1}})[k]()",
+                &[1, 3][..],
+            ),
+            (
+                "Object.defineProperty.bind(null, d, 'start', {value:()=>1})[k]()",
+                &[1],
+            ),
+            ("Reflect.set.bind(null, d, 'start', ()=>1)[k]()", &[1]),
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nconst k = 'call'; {call};\nd.start();"
+                ),
+                lines,
+            );
+        }
+    }
+}
+
+#[test]
+fn ordinary_computed_call_chains_leave_room_for_unrelated_methods() {
+    for path in PATHS {
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+factory()[i]()[i]()[i]()[i]()[i]()[i]()[i]()[i]().other = 1;
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
 fn constructed_object_can_return_another_constructor() {
     for path in PATHS {
         for target in [
