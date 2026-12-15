@@ -714,7 +714,15 @@ impl Index {
                 .any(|d| d.kind == Kind::Type && !d.local && d.owner.is_none())
         {
             preferred.extend(java.candidate_imports(&f.symbols.imports, name));
-            if preferred.is_empty() {
+            // A single static import can name an inherited field even
+            // when the written owner is missing or its bases are opaque.
+            // Preserve the ordinary ranking ahead of wildcard types.
+            if preferred.is_empty()
+                && !(matches!(visibility, UnknownStatic | UnknownBase)
+                    && java
+                        .imports(&f.symbols.imports, name)
+                        .any(|(_, is_static)| is_static))
+            {
                 siblings = true;
                 preferred.extend(java.candidate_imports(&f.symbols.imports, "*"));
             }

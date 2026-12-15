@@ -3350,6 +3350,51 @@ fn a_field_from_the_named_owner_survives_the_cutoff_in_rank_order() {
 }
 
 #[test]
+fn an_inherited_single_static_import_stays_ahead_of_wildcard_types() {
+    let source = "package app; import zzz.pkg.*; import static lib.Child.View;
+        class Use { void run() { View /* field */.draw(); } }";
+    let others = (0..63)
+        .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+        .collect::<String>();
+    for child in [
+        "package lib; public enum Child implements Base { ONE }",
+        "package lib; public record Child() implements Base {}",
+        "package lib; public class Child implements lib /* base */ . Base {}",
+        "package lib; import java.lang.annotation.*; @Target(ElementType.TYPE_USE) @interface Tag {} public class Child implements @Tag Base {}",
+    ] {
+        let mut idx = index(
+            source,
+            &[
+                ("aaa/Other.java", &others),
+                (
+                    "lib/Base.java",
+                    "package lib; public interface Base { Real View = new Real(); class Real { public void draw() {} } }",
+                ),
+                ("lib/Child.java", child),
+                ("zzz/pkg/View.java", "package zzz.pkg; public class View {}"),
+            ],
+        );
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            let [link, lookup] = answers(&idx, source, "View /* field");
+            assert!(matches!(link, Answer::NameOnly), "{child}: {link:?}");
+            let Answer::Matches {
+                targets, truncated, ..
+            } = lookup
+            else {
+                panic!("{child}: {lookup:?}")
+            };
+            assert!(truncated);
+            assert_eq!(targets.len(), 64);
+            assert!(
+                targets.iter().any(|t| t.path == "lib/Base.java"),
+                "{child}: {targets:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_unknown_owner_preserves_wildcard_type_evidence_without_a_jump() {
     for (header, base) in [
         ("", " extends java.util.ArrayList<String>"),
