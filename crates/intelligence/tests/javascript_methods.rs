@@ -533,6 +533,166 @@ fn replacement(path: &str, source: &str, expected: &[u32]) {
 }
 
 #[test]
+fn destructured_prototype_readers_expose_the_original_method_to_writes() {
+    for path in PATHS {
+        for (save, read) in [
+            ("const { getPrototypeOf } = Object;", "getPrototypeOf(d)"),
+            ("const { getPrototypeOf: proto } = Reflect;", "proto(d)"),
+            (
+                "const { getPrototypeOf = fallback } = Object;",
+                "getPrototypeOf(new Device())",
+            ),
+            (
+                "const { getPrototypeOf: proto = fallback } = globalThis.Object;",
+                "proto(d)",
+            ),
+            (
+                "let proto; ({ ['getPrototypeOf']: proto } = Object);",
+                "proto(d)",
+            ),
+            (
+                "const { get: read } = globalThis.Reflect;",
+                "read(d, '__proto__')",
+            ),
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}
+const d = new Device();
+{save}
+{read}.start = () => 'new';
+d.start();"
+                ),
+                &[1, 4],
+            );
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const { getPrototypeOf, get } = helpers;
+getPrototypeOf(other).start = replacement;
+get(other, '__proto__').start = replacement;
+new Device().§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn saved_identity_helpers_forward_writes_to_their_target() {
+    for path in PATHS {
+        for helper in ["seal", "preventExtensions"] {
+            for save in [
+                format!("const wrap = Object.{helper};"),
+                format!("const {{ {helper}: wrap }} = globalThis.Object;"),
+            ] {
+                replacement(
+                    path,
+                    &format!(
+                        "class Device {{ start() {{}} }}
+{save}
+wrap(Device.prototype).start = () => 'new';
+new Device().start();"
+                    ),
+                    &[1, 3],
+                );
+                check(
+                    path,
+                    &format!(
+                        "class Device {{ start() {{}} }}
+const d = new Device();
+{save}
+wrap(d);
+wrap.call(null, other).start = replacement;
+d.§start();"
+                    ),
+                    &[1],
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_instantiation_keeps_the_writer_and_its_arguments() {
+    for path in ["main.ts", "main.tsx"] {
+        for (save, name) in [
+            ("", "Object.assign"),
+            ("const { assign } = Object;", "assign"),
+        ] {
+            for call in [
+                format!("const patch = {name}<Device, Device>; patch"),
+                format!("({name}<Device, Device>)"),
+            ] {
+                replacement(
+                    path,
+                    &format!(
+                        "class Device {{ start() {{}} }}
+const d = new Device();
+{save}
+{call}(d, {{ start() {{}} }});
+d.start();"
+                    ),
+                    &[1, 4],
+                );
+            }
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const patch = Object.assign<Device, Device>;
+patch(other, d);
+(helpers.assign<Device, Device>)(d, other);
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn possible_accessors_and_deletions_leave_all_64_method_destinations_available() {
+    let others = (0..63)
+        .map(|i| format!("class Other{i} {{ start() {{}} }}\n"))
+        .collect::<String>();
+    for path in PATHS {
+        for call in [
+            "Device.prototype[`configure${id}`]('start');",
+            "Device.prototype[`configure${id}`]('start', getter);",
+            "Device.prototype[ok ? '__defineSetter__' : 'configure7']('start', getter);",
+            "Device.prototype['configure\\x37']('start', getter);",
+            "Reflect.deleteProperty(Device.prototype, 'start');",
+            "Reflect['deleteProperty'].call(null, Device.prototype, 'start');",
+        ] {
+            let mut index = Index::default();
+            add(&mut index, "a.js", &others);
+            add(&mut index, "z.js", "class Worker { start() {} }");
+            add(
+                &mut index,
+                path,
+                &format!(
+                    "class Device {{ configure7() {{}} }}
+const id = 7;
+{call}
+function run(x) {{ return x.start(); }}"
+                ),
+            );
+            let link = index.links(path).last().unwrap();
+            assert!(matches!(link.answer, Answer::NameOnly));
+            let full = index.lookup(path, link.span.line, link.span.columns[0]);
+            assert!(
+                matches!(&full, Answer::Matches { badge: Badge::BestMatches, targets, truncated: false }
+                    if targets.iter().map(|t| (t.path, t.span.line, t.kind))
+                        .eq((1..=63).map(|line| ("a.js", line, Some(Kind::Method)))
+                            .chain([("z.js", 1, Some(Kind::Method))]))),
+                "{path} {call}: {full:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn saved_assign_in_a_constructor_keeps_both_candidates_in_order() {
     for path in PATHS {
         replacement(
@@ -582,6 +742,8 @@ new Device().start();"
             "const { defineProperty: put } = Object; put(Device.prototype, 'start', desc);",
             "const { set } = Reflect; set({}, 'start', replacement, Device.prototype);",
             "Device.prototype[method]('start', getter);",
+            "Device.prototype[`define${key}`]('start', getter);",
+            "Reflect.deleteProperty(Device.prototype, 'start');",
             "Object['__define\\x47etter__'].call(Device.prototype, 'start', getter);",
             "Reflect[`${key}`].call(Device.prototype, 'start', getter);",
         ] {
@@ -591,13 +753,22 @@ new Device().start();"
                 &[1],
             );
         }
-        replacement(
-            path,
-            "class Device { start() {} }
-Device.prototype['__define\\x47etter__']('start', getter);
-new Device().start();",
-            &[1, 2],
-        );
+        for accessor in [
+            "'__define\\x47etter__'",
+            "`__define\\u{53}etter__`",
+            "'__defineGetter__'",
+            "'__define\\107etter__'",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}
+Device.prototype[{accessor}]('start', getter);
+new Device().start();"
+                ),
+                &[1, 2],
+            );
+        }
     }
 }
 
@@ -618,6 +789,7 @@ fn saved_writers_check_their_target_and_key() {
             "const put = (globalThis.Object['defineProperty']); put(d, 'start', desc);",
             "const { defineProperty } = Reflect; defineProperty(d, 'start', desc);",
             "const { deleteProperty: remove } = Reflect; remove(d, 'start');",
+            "const put = ok ? Reflect.defineProperty : Reflect.deleteProperty; put(d, 'start', desc);",
             "const { set } = Reflect; set(d, 'start', other);",
             "const { set: put } = Reflect; put({}, 'start', other, d);",
             "const put = Reflect.set; put.call(null, d, 'start', other);",
@@ -803,6 +975,7 @@ d['configure']('start', getter);
 d[0]('start', getter);
 d[method]();
 d[method](argument);
+d[`configure${id}`]('start');
 d[method]('other', getter);
 d.§start();",
             &[1],

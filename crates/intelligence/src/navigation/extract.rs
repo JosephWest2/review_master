@@ -855,15 +855,20 @@ fn javascript_recovered_target(node: Node<'_>) -> bool {
     next.is_some_and(|n| matches!(n.kind(), "=" | "of"))
 }
 
-fn javascript_ungroup(mut node: Node<'_>) -> Node<'_> {
-    while matches!(
-        node.kind(),
+fn javascript_wrapper(kind: &str) -> bool {
+    matches!(
+        kind,
         "parenthesized_expression"
             | "non_null_expression"
             | "as_expression"
             | "satisfies_expression"
             | "type_assertion"
-    ) {
+            | "instantiation_expression"
+    )
+}
+
+fn javascript_ungroup(mut node: Node<'_>) -> Node<'_> {
+    while javascript_wrapper(node.kind()) {
         let Some(inner) = node
             .named_children(&mut node.walk())
             .find(|n| !matches!(n.kind(), "comment" | "type_arguments"))
@@ -1259,6 +1264,7 @@ fn javascript_writer(builtin: &str, method: &str) -> Option<(JavascriptMutator, 
     Some(match (builtin, method) {
         ("Object", "assign" | "defineProperties") => (Properties, true),
         ("Object", "defineProperty") => (Keyed, true),
+        ("Object", "seal" | "freeze" | "preventExtensions" | "setPrototypeOf") => (Identity, true),
         ("Reflect", "defineProperty" | "deleteProperty") => (Keyed, false),
         ("Reflect", "set") => (Set, false),
         _ => return None,
@@ -1429,13 +1435,14 @@ impl<'t> Invocation<'t> {
                     // These accessors take their target from this, including
                     // when call, apply or bind supplied an explicit receiver.
                     (_, Some("__defineGetter__" | "__defineSetter__")) => {
+                        // One alternative of a computed key is only a possible accessor.
+                        declare = javascript_member_name(callee, source).is_some();
+                        if !self.args.may_define_accessor() {
+                            return None;
+                        }
                         self.args.values.insert(0, function);
                         (Keyed, false)
                     }
-                    (
-                        Some("Object"),
-                        Some("seal" | "freeze" | "preventExtensions" | "setPrototypeOf"),
-                    ) => (Identity, true),
                     // On a built-in, a computed call with an explicit this
                     // can target that receiver or the helper's arguments.
                     (Some(b @ ("Object" | "Reflect")), None)
@@ -1449,21 +1456,22 @@ impl<'t> Invocation<'t> {
                         if let Some(index) = callee.child_by_field_name("index")
                             && !methods::scalar_key(index) =>
                     {
-                        // Keep existing declarations for a bracketed string
-                        // on the receiver. The alternative interpretation of
-                        // an Object or Reflect call supplies no declaration.
+                        // A computed method can hide a write. Only a known
+                        // accessor can make its key a declaration.
                         declare = !matches!(builtin, Some("Object" | "Reflect"))
-                            && matches!(
-                                javascript_value(index).kind(),
-                                "string" | "template_string"
-                            );
-                        if !declare && !self.args.may_define_accessor() {
+                            && methods::escaped_accessor(javascript_value(index), source);
+                        if !self.args.may_define_accessor() {
                             return None;
                         }
                         self.args.values.insert(0, function);
                         (Keyed, false)
                     }
-                    _ => javascript_writer(builtin?, method?)?,
+                    _ => {
+                        // Deleting and defining have the same write target.
+                        // Only the latter can introduce a declaration.
+                        declare = method != Some("deleteProperty");
+                        javascript_writer(builtin?, method?)?
+                    }
                 }
             };
             // The inner call is visited separately. Only bind supplies a known callable.
@@ -2107,14 +2115,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                         return None;
                     }
                 }
-                (
-                    "parenthesized_expression"
-                    | "non_null_expression"
-                    | "as_expression"
-                    | "satisfies_expression"
-                    | "type_assertion",
-                    _,
-                ) => {}
+                (kind, _) if javascript_wrapper(kind) => {}
                 _ if needs_member => return None,
                 // With a grouped target, e.g. [(api.read)] = values,
                 // tree-sitter can recover a literal instead of a pattern.

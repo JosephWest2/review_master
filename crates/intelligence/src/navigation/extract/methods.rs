@@ -101,6 +101,44 @@ pub(super) fn legacy_accessor(name: &str) -> bool {
     matches!(name, "__defineGetter__" | "__defineSetter__")
 }
 
+// Only decode literal fragments and escapes that can spell an accessor.
+// In particular, a template substitution is never a literal fragment.
+pub(super) fn escaped_accessor(key: Node<'_>, source: &str) -> bool {
+    if !matches!(key.kind(), "string" | "template_string") || key.byte_range().len() > 512 {
+        return false;
+    }
+    let mut name = String::new();
+    for part in key.named_children(&mut key.walk()) {
+        let text = &source[part.byte_range()];
+        match part.kind() {
+            "string_fragment" => name.push_str(text),
+            "escape_sequence" => {
+                let Some(escape) = text.strip_prefix('\\') else {
+                    return false;
+                };
+                let (digits, radix) = match escape {
+                    "\n" | "\r" | "\r\n" | "\u{2028}" | "\u{2029}" => continue,
+                    "b" | "f" | "n" | "r" | "t" | "v" => return false,
+                    _ if escape.starts_with(['x', 'u']) => {
+                        (escape[1..].trim_matches(['{', '}']), 16)
+                    }
+                    _ if escape.starts_with(|c: char| c.is_ascii_digit()) => (escape, 8),
+                    _ => {
+                        name.push_str(escape);
+                        continue;
+                    }
+                };
+                let Ok(byte) = u8::from_str_radix(digits, radix) else {
+                    return false;
+                };
+                name.push(char::from(byte));
+            }
+            _ => return false,
+        }
+    }
+    legacy_accessor(&name)
+}
+
 // A destructured argument or exception has no local initializer to tell
 // us which class can be affected. Look past nested patterns and defaults.
 fn parameter_pattern(site: &Site<'_, '_, '_>) -> bool {
@@ -140,14 +178,8 @@ fn destination(site: &Site<'_, '_, '_>) -> Option<u32> {
                 let name = edge.node.child_by_field_name("name")?;
                 return (name.kind() == "identifier").then(|| byte(name));
             }
-            "parenthesized_expression"
-            | "non_null_expression"
-            | "as_expression"
-            | "satisfies_expression"
-            | "type_assertion"
-            | "sequence_expression"
-            | "binary_expression"
-            | "ternary_expression" => {}
+            kind if javascript_wrapper(kind) => {}
+            "sequence_expression" | "binary_expression" | "ternary_expression" => {}
             _ => break,
         }
     }

@@ -849,8 +849,11 @@ tell which class supplied it and keeps the list for the whole file.
 
 Parse errors, dynamic scope (including `(eval)(code)`) and indirect
 prototype access can disable instance method preloading for the whole
-file. So can saving `__defineGetter__` or `__defineSetter__` for use on
-another receiver. The accessor can come from a fallback such as
+file. This includes destructuring `getPrototypeOf` from Object or Reflect
+and `get` from Reflect, even under a different local name. Each can expose
+a shared prototype. Saving `__defineGetter__` or `__defineSetter__` for use
+on another receiver can have the same effect. The accessor can come from
+a fallback such as
 `Object.prototype.__defineGetter__ || other`, either branch of a
 conditional, or a bracketed string with escapes. An object pattern can
 save one of these functions under any name. If navigation cannot tell
@@ -907,7 +910,9 @@ Saving a write helper under a local name also counts. For example,
 `const { assign: patch } = Object` followed by `patch(this, overrides)`
 can hide an instance method in a constructor. With `const put = Reflect.set`,
 `put(item, "read", fn)` affects `item.read` and leaves `item.close` alone.
-A second local can also copy an earlier helper directly.
+A second local can also copy an earlier helper directly. TypeScript type
+arguments leave the helper unchanged, including when it is saved as
+`const patch = Object.assign<Device, Device>` or grouped before a call.
 Navigation checks calls in the declaration's scope, including closures
 above it. A later assignment can reach an outer binding, so the check then
 covers the whole file. A shadowed name can therefore cost a jump. Conflicting
@@ -916,11 +921,12 @@ method jumps for the file. A helper's name alone supplies no evidence.
 
 In `item[method]("read", getter)`, the unknown method could be a legacy
 accessor. The same applies to `Object.prototype[method].call(item, "read", getter)`.
-For a variable index, navigation checks the receiver and property when the
-call can supply a key and a function. A numeric index or a literal name
-such as `"configure"` cannot select an accessor. These checks keep the
-existing candidates in order. A possible write alone doesn't turn a
-string argument into a declaration.
+For a variable index or an interpolated template, navigation checks the
+receiver and property when the call can supply a key and a function.
+A numeric index or a literal name such as `"configure"` cannot select an accessor.
+These checks keep the existing candidates in order. An explicit getter or
+setter can supply a declaration. A possible accessor or a call to `Reflect.deleteProperty`
+cannot turn a string argument into one.
 
 Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
@@ -959,7 +965,9 @@ A write through a call that returns its target counts against that target.
 For example, `Object.assign(api, {version: 2}).read = fn` changes both
 `version` and `read`. This works through nested calls, including the Object
 descriptor methods, `Object(obj)`, `new Object(obj)`, `seal`, `freeze`, `preventExtensions` and
-`setPrototypeOf`. The Reflect methods that return booleans end the chain.
+`setPrototypeOf`. Saving a helper keeps that behavior. For example, after
+`const { seal } = Object`, a write to `seal(Device.prototype).start` can
+replace the existing method. The Reflect methods that return booleans end the chain.
 A dynamic method name on Object or Reflect can mean a write to any public
 key. Navigation does not infer the return value of a user-defined function.
 An unknown source or computed key can affect every public property on that receiver.

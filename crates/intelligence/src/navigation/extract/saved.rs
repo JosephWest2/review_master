@@ -80,7 +80,10 @@ impl<'s> SavedWriters<'s> {
             self.uncertain |= if global {
                 matches!(name, "Object" | "Reflect")
             } else {
-                name == "setPrototypeOf"
+                // As with a direct member read, a prototype can escape
+                // through another instance of the same class.
+                matches!(name, "getPrototypeOf" | "setPrototypeOf")
+                    || builtin == "Reflect" && name == "get"
             };
             if let Some(writer) = javascript_writer(builtin, name) {
                 let local = entry.child_by_field_name("value").unwrap_or(entry);
