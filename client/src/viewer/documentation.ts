@@ -5,12 +5,27 @@ import { element } from "./paint";
 // at the end of a phrase. This keeps quoted globs and **/*.txt literal.
 function inline(parent: HTMLElement, text: string) {
   const tokens =
-    /(`+)(?!`)(.+?)(?<!`)\1(?!`)|\{@code\s+([^}]+)\}|\[[^\]]*\]\((?:[^()]|\([^()]*\))*(?:\)|$)|https?:\/\/\S+|<[^>]+>|__[\p{ID_Continue}]+__|\\.|`+|(\*+|_+)/gu;
+    /(`+)(?!`)(.+?)(?<!`)\1(?!`)|(\{@code\s+)|\[[^\]]*\]\((?:[^()]|\([^()]*\))*(?:\)|$)|https?:\/\/\S+|<[^>]+>|__[\p{ID_Continue}]+__|\\.|`+|(\*+|_+)/gu;
   let start = 0;
   let open: { marker: string; span: HTMLElement } | undefined;
-  for (const match of text.matchAll(tokens)) {
+  for (let match = tokens.exec(text); match; match = tokens.exec(text)) {
     const [whole, , code, java, marker] = match;
-    const end = match.index + whole.length;
+    let literal = code;
+    if (java) {
+      // Javadoc inline tags can contain balanced braces, including "{} &&".
+      // Leave an unfinished tag and its contents literal.
+      let depth = 1;
+      let end = tokens.lastIndex;
+      while (depth && end < text.length) {
+        const c = text[end++];
+        if (c === "{") depth++;
+        if (c === "}") depth--;
+      }
+      if (depth) break;
+      literal = text.slice(tokens.lastIndex, end - 1);
+      tokens.lastIndex = end;
+    }
+    const end = tokens.lastIndex;
     const current = open?.span ?? parent;
     if (marker) {
       if (marker.length > 2) continue;
@@ -36,10 +51,10 @@ function inline(parent: HTMLElement, text: string) {
           span: element(marker.length === 2 ? "strong" : "em", ""),
         };
       }
-    } else if (code || java) {
+    } else if (literal !== undefined) {
       current.append(
         text.slice(start, match.index),
-        element("code", "", code ?? java),
+        element("code", "", literal),
       );
     } else if (whole.startsWith("`")) break;
     else continue;

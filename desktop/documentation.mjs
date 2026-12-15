@@ -35,7 +35,8 @@ export const examples = [
     form: "public int charge(int cents) {",
     source: [
       "class Order {",
-      "    /** Collect payment in {@code USD}.",
+      '    /** Collect payment in {@code USD}. Prefix "{@code {} &&}" and {@code {{x}, {y}}}.',
+      "     * Incomplete {@code {x} *literal*.",
       "     * @param cents amount due",
       "     * @return remaining balance in {@code USD}",
       "     * @throws Error if declined",
@@ -261,7 +262,15 @@ export async function formattedExamples(page, review, resize, point) {
           assert.ok(await card.evaluate((el) => !el.classList.contains("aboveSource")));
       } else if (name === "charge") {
         assert.equal(await card.locator(".definitionPath strong").textContent(), "Order");
-        assert.equal(await docs.locator("p code").textContent(), "USD");
+        assert.deepEqual(await docs.locator("p code").allTextContents(), [
+          "USD",
+          "{} &&",
+          "{{x}, {y}}",
+        ]);
+        assert.equal(
+          await docs.locator("p").textContent(),
+          'Collect payment in USD. Prefix "{} &&" and {{x}, {y}}. Incomplete {@code {x} *literal*.',
+        );
         assert.equal(await docs.locator(".docTag").nth(1).locator("code").textContent(), "USD");
         assert.deepEqual(await docs.locator(".docTag").allInnerTexts(), [
           "Param cents — amount due",
