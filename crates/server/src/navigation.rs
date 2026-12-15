@@ -149,6 +149,12 @@ fn modern_edition(value: &toml::Value) -> bool {
     matches!(value.as_str(), Some("2018" | "2021" | "2024"))
 }
 
+// A target can override the package edition even on a conventional path.
+// Without choosing a target we need every override to agree on path rules.
+fn modern_targets(manifest: &toml::Table) -> bool {
+    cargo_targets(manifest).all(|(_, t)| t.get("edition").is_none_or(modern_edition))
+}
+
 // A declared target is required even when automatic discovery is off.
 // Its conventional paths are alternatives, not separate missing callers.
 fn target_paths(
@@ -910,9 +916,8 @@ impl<'a> CargoManifests<'a> {
         }
 
         if let Some(package) = package {
-            let modern = package.get("edition").is_some_and(modern_edition)
-                && cargo_targets(manifest)
-                    .all(|(_, t)| t.get("edition").is_none_or(modern_edition));
+            let modern =
+                package.get("edition").is_some_and(modern_edition) && modern_targets(manifest);
             self.editions
                 .entry(if external && !modern { "" } else { dir })
                 .and_modify(|known| *known &= modern)
@@ -1051,7 +1056,7 @@ fn rust_package(
         });
     index.write().unwrap().rust_package(
         path,
-        text("edition"),
+        text("edition").filter(|_| modern_targets(manifest)),
         library,
         library_name,
         build.into_iter().chain(others),
@@ -1251,7 +1256,8 @@ impl Blobs {
         }
         cargo.check_configs(reader, snapshot, &cancel)?;
         let includes = sources.collect(reader, snapshot, index, &cargo, &cancel)?;
-        stats.estimated_bytes += includes.estimated_bytes();
+        stats.estimated_bytes +=
+            includes.estimated_bytes() + index.read().unwrap().rust_redirect_bytes();
         if cancel() || stats.estimated_bytes > MAX_COST {
             stats.limited = true;
             return Ok(stats);
@@ -1805,6 +1811,93 @@ mod tests {
                     caller,
                     direct.then_some(caller),
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn rust_target_editions_can_change_a_child_import() {
+        for (target, root) in [
+            ("[lib]", "src/lib.rs"),
+            ("[[bin]]\nname='app'", "src/main.rs"),
+        ] {
+            for edition in ["2015", "2021"] {
+                let manifest = format!(
+                    "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n{target}\nedition='{edition}'"
+                );
+                for gap in ["", "\0"] {
+                    let paths = rust_answer(
+                        &[
+                            ("Cargo.toml", &manifest),
+                            (root, "mod model; mod child; fn main() {}"),
+                            (
+                                "src/model.rs",
+                                "pub struct A; impl A { pub fn respond(&self) -> bool { true } }",
+                            ),
+                            (
+                                "src/child/model.rs",
+                                "pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                            ),
+                            (
+                                "src/child.rs",
+                                "mod model; use model::A; fn call(x: &A) { x.respond(); }",
+                            ),
+                            ("other/src/gap.rs", gap),
+                        ],
+                        "src/child.rs",
+                        (edition != "2015").then_some("src/child/model.rs"),
+                    );
+                    if edition == "2015" {
+                        assert_eq!(paths, ["src/model.rs", "src/child/model.rs"]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rust_method_owners_include_saved_fragments_of_any_suffix() {
+        let include = r#"include!("../../app/src/caller.rs");"#;
+        let long = format!("{include} //{}", ".".repeat(16384));
+        for (suffix, body, shared) in [
+            ("in", include, true),
+            (
+                "txt",
+                r#"::std::include!(r"../../app/src/caller.rs");"#,
+                true,
+            ),
+            ("rs", include, true),
+            ("in", &long, true),
+            ("in", "fn unrelated() {}", false),
+        ] {
+            for gap in ["", "\0"] {
+                let paths = rust_answer(
+                    &[
+                        (
+                            "app/src/lib.rs",
+                            "pub mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                        ),
+                        (
+                            "app/src/caller.rs",
+                            "pub fn call(x: &crate::A) { x.respond(); }",
+                        ),
+                        (
+                            "support/src/lib.rs",
+                            "pub struct A; impl A { pub fn respond(&self) -> bool { true } } include!(\"bridge.in\");",
+                        ),
+                        (
+                            "support/src/bridge.in",
+                            &format!("include!(\"next.{suffix}\");"),
+                        ),
+                        (&format!("support/src/next.{suffix}"), body),
+                        ("other/src/gap.rs", gap),
+                    ],
+                    "app/src/caller.rs",
+                    (!shared).then_some("app/src/lib.rs"),
+                );
+                if shared {
+                    assert_eq!(paths, ["app/src/lib.rs", "support/src/lib.rs"]);
+                }
             }
         }
     }

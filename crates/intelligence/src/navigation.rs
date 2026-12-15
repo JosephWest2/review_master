@@ -700,11 +700,27 @@ impl Index {
         }
     }
 
+    /// Include roots retained from both indexed files and extra source inputs.
+    pub fn rust_redirect_bytes(&self) -> usize {
+        self.redirected_rust_roots.capacity() * (size_of::<String>() + 1)
+            + self
+                .redirected_rust_roots
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
+    }
+
+    /// Extra include inputs can redirect another crate's modules without
+    /// themselves being indexed as Rust files.
+    pub fn record_rust_redirects(&mut self, path: &str, symbols: &Symbols) {
+        for target in &symbols.rust_paths {
+            self.record_rust_redirect(path, target);
+        }
+    }
+
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
-        for target in &symbols.rust_paths {
-            self.record_rust_redirect(&path, target);
-        }
+        self.record_rust_redirects(&path, &symbols);
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path

@@ -472,6 +472,20 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn rust_definition_lists_keep_only_used_slots() {
+        let symbols = Grammar::Rust
+            .symbols(
+                "struct A; impl A { fn respond(&self) {} } fn call(x: &A) { x.respond(); }",
+                Instant::now() + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert!(symbols.definitions.len() >= 3);
+        for defs in symbols.definitions.values() {
+            assert_eq!(defs.capacity(), defs.len());
+        }
+    }
+
+    #[test]
     fn rust_inner_attributes_keep_the_rest_of_the_line_and_original_positions() {
         for start in [
             "#! ",

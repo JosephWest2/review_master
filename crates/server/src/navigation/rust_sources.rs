@@ -268,12 +268,17 @@ impl<'a> Sources<'a> {
         cargo: &CargoManifests<'a>,
         cancel: impl Fn() -> bool,
     ) -> anyhow::Result<RustIncludes<'a>> {
+        let uncertain = || {
+            // An uninspected source may itself include any saved module.
+            index.write().unwrap().rust_source_gap(None);
+            RustIncludes::uncertain_side()
+        };
         let mut includes = RustIncludes::default();
         if !self.has_rust {
             return Ok(includes);
         }
         let Some(targets_by_link) = self.link_texts(reader, snapshot)? else {
-            return Ok(RustIncludes::uncertain_side());
+            return Ok(uncertain());
         };
         let mut unseen = cargo.redirected();
         let mut pending: Vec<_> = self.callers.into_iter().map(|p| (p, p)).collect();
@@ -356,6 +361,7 @@ impl<'a> Sources<'a> {
 
         // Extra files are evidence only. Never add a Rust parse of a
         // custom target to the cache for the grammar selected by its name.
+        let mut skipped_rust = false;
         let mut extra = 4 << 20;
         let mut count = 0;
         let mut work = 1 << 17;
@@ -509,15 +515,26 @@ impl<'a> Sources<'a> {
                     && let Ok(symbols) =
                         Grammar::Rust.symbols(text, Instant::now() + Duration::from_millis(500))
                 {
+                    index.write().unwrap().record_rust_redirects(name, &symbols);
                     record(&symbols);
                     continue;
                 }
             }
+            if Grammar::detect(path, "") == Some(Grammar::Rust) {
+                // The main pass already checked these bytes for redirects.
+                // Keep the prelude uncertain, but finish checking the other
+                // fragments before deciding which methods are safe.
+                skipped_rust = true;
+                continue;
+            }
             // Unlike an absent path, a saved source we could not inspect
             // can contain an arbitrary chain of includes across packages.
-            return Ok(RustIncludes::uncertain_side());
+            return Ok(uncertain());
         }
         if path_bytes == 0 || work == 0 {
+            return Ok(uncertain());
+        }
+        if skipped_rust {
             return Ok(RustIncludes::uncertain_side());
         }
         ownership.apply(cargo, targets, unseen, &mut includes);

@@ -703,7 +703,10 @@ impl Grammar {
                         }
                     }
                     if self == Grammar::Rust {
-                        for (name, defs) in &out.definitions {
+                        for (name, defs) in &mut out.definitions {
+                            // Most names have one definition. Release the spare slots
+                            // before retaining these lists for the life of the index.
+                            defs.shrink_to_fit();
                             if defs.len() < RUST_SCOPE_THRESHOLD {
                                 continue;
                             }

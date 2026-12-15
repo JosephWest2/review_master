@@ -523,7 +523,10 @@ belongs to the outer tree. At a repository-level crate root any descendant
 can matter. A `#[path]` attribute, an `include!` or a custom target in a
 saved `Cargo.toml` can attach the same source to two crates. Then `crate`
 and `super` can have different meanings at the same call. Navigation keeps
-lists for each affected tree. A separate `examples/` target leaves the
+lists for each affected tree. It follows literal includes through saved
+fragments such as `bridge.in`, even when the fragment has no Rust file
+extension. If the source walk runs out of time, bytes or files, another
+owner may be hidden. A separate `examples/` target leaves the
 library's `src/` tree alone. A binary such as `src/bin/tool.rs` or
 `src/bin/tool/main.rs` can also be a library module. When the binary and
 library share a file, an impl in another file may belong only to the
@@ -817,7 +820,8 @@ inner module, a type parameter or an `extern crate` alias called `model`
 can change what `model::A` means. An alias applies throughout its block.
 In a child module, `use model::A` can start at a different module in
 Rust 2015. A relative import like this needs a saved package edition of
-2018, 2021 or 2024. Explicit `crate`, `self` and `super` paths avoid that
+2018, 2021 or 2024. Any explicit target editions in the manifest must
+also use those path rules. Explicit `crate`, `self` and `super` paths avoid that
 ambiguity. Navigation reads the snapshot without running Cargo.
 
 If the path cannot establish a method, the short type name can still
