@@ -575,24 +575,35 @@ export function renderCode(
     }
   }
   function at(x: number, y: number, force?: Side, boundary = false) {
-    const box = host.getBoundingClientRect();
-    const row = heights.row(
-      host.scrollTop +
-        Math.max(0, Math.min(host.clientHeight - 1, y - box.top)),
-    );
+    // A pointer can cover the next painted cell before reaching its
+    // fractional CSS boundary. Hit-test again after scrolling or capture.
+    const cell = document.elementFromPoint(x, y)?.closest<HTMLElement>(".cell");
+    const line = cell?.parentElement;
+    let row: number;
+    let head: boolean;
+    if (line?.parentElement === block) {
+      row = Number(line.dataset.row);
+      head = cell?.dataset.side === "head";
+    } else {
+      // Dragging past a pane edge still needs a selection boundary.
+      const box = host.getBoundingClientRect();
+      if (!boundary && y - box.top + host.scrollTop >= heights.top(total))
+        return;
+      row = heights.row(
+        host.scrollTop +
+          Math.max(0, Math.min(host.clientHeight - 1, y - box.top)),
+      );
+      head = x - box.left >= host.clientWidth / 2;
+    }
     const data = rows.data.get(row);
-    if (
-      !data ||
-      (!boundary && y - box.top + host.scrollTop >= heights.top(total))
-    )
-      return;
+    if (!data) return;
     // In unified view the only visible cell can be on the other side.
     // It still gives the selection a display boundary. The anchor chooses
     // the source and selectedRange skips cells missing from that source.
     const side =
       force && (split || data[force])
         ? force
-        : (split ? x - box.left >= host.clientWidth / 2 : data.head)
+        : (split ? head : data.head)
           ? "head"
           : "base";
     return hits.get(row)?.(x, y, side, boundary);
