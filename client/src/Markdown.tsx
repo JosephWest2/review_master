@@ -15,6 +15,7 @@ export interface MarkdownEvent {
   lines: Interval;
   start?: number;
   text: string;
+  language?: string;
   tokens?: Token[][];
   checked?: boolean;
   destination?: string;
@@ -41,7 +42,7 @@ const tags: Record<string, string> = {
   h6: "h6",
 };
 
-function build(events: MarkdownEvent[]) {
+function build(events: MarkdownEvent[], signal: AbortSignal) {
   const root = element("article", "markdown");
   let node = root;
   const stack: MarkdownEvent[] = [];
@@ -62,6 +63,13 @@ function build(events: MarkdownEvent[]) {
       case "end": {
         const start = stack.pop();
         if (start?.destination) node.append(` (${start.destination})`);
+        if (start?.language === "mermaid") {
+          const pre = node;
+          // The fence is already readable, including if the optional renderer fails.
+          import("./diagram")
+            .then(({ diagram }) => diagram(pre, signal))
+            .catch(() => {});
+        }
         if (start?.tokens) {
           const lines = node.textContent?.split("\n") ?? [];
           node.replaceChildren();
@@ -114,7 +122,7 @@ export function Markdown(props: {
     setError("");
     host.replaceChildren();
     if (props.events) {
-      const doc = build(props.events);
+      const doc = build(props.events, abort.signal);
       host.replaceChildren(doc);
       if (line) {
         const current = Array.from(doc.children).find(
@@ -128,7 +136,8 @@ export function Markdown(props: {
     if (!text) return;
     request<{ events: MarkdownEvent[] }>("markdown", { text }, abort.signal)
       .then(({ events }) => {
-        if (!abort.signal.aborted) host.replaceChildren(build(events));
+        if (!abort.signal.aborted)
+          host.replaceChildren(build(events, abort.signal));
       })
       .catch((err) => {
         if (!abort.signal.aborted) setError(String(err));
