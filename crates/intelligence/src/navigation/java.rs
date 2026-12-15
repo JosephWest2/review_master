@@ -319,7 +319,7 @@ struct Method {
 
 impl Method {
     fn accepts(&self, name: &str, arity: u32, derived: bool) -> bool {
-        if self.is_static || arity < self.required || !self.varargs && arity != self.required {
+        if arity < self.required || !self.varargs && arity != self.required {
             return false;
         }
         // An inherited overload can win on argument types. A direct,
@@ -642,7 +642,6 @@ impl Facts {
                 });
             }
             "method_invocation" => {
-                let object = parent.child_by_field_name("object")?;
                 if parent.child_by_field_name("type_arguments").is_some()
                     || parent
                         .named_children(&mut parent.walk())
@@ -651,15 +650,18 @@ impl Facts {
                     return None;
                 }
                 let body = body(parents)?;
-                match object.kind() {
-                    "identifier" => {}
-                    "field_access" if object.child_by_field_name("object")?.kind() == "this" => {}
-                    _ => self.bindings.push(Binding {
-                        byte,
-                        body,
-                        ty: intern(constructed(object, src)?),
-                        kind: BindingKind::Constructor,
-                    }),
+                if let Some(object) = parent.child_by_field_name("object") {
+                    match object.kind() {
+                        "identifier" => {}
+                        "field_access"
+                            if object.child_by_field_name("object")?.kind() == "this" => {}
+                        _ => self.bindings.push(Binding {
+                            byte,
+                            body,
+                            ty: intern(constructed(object, src)?),
+                            kind: BindingKind::Constructor,
+                        }),
+                    }
                 }
                 let args = parent.child_by_field_name("arguments")?;
                 let arity = args
@@ -724,6 +726,22 @@ impl Facts {
         }
     }
 
+    fn derived(&self, body: u32) -> bool {
+        self.bases
+            .binary_search_by_key(&body, |b| b.scope.start)
+            .is_ok()
+    }
+
+    fn call(&self, byte: u32) -> Option<&Call> {
+        let i = self.calls.binary_search_by_key(&byte, |c| c.byte).ok()?;
+        Some(&self.calls[i])
+    }
+
+    fn method(&self, byte: u32) -> Option<&Method> {
+        let i = self.methods.binary_search_by_key(&byte, |m| m.byte).ok()?;
+        Some(&self.methods[i])
+    }
+
     fn binding(&self, byte: u32) -> Option<&Binding> {
         self.bindings
             .binary_search_by_key(&byte, |b| b.byte)
@@ -749,6 +767,19 @@ impl File {
                 && d.scope.contains(&byte)
                 && (!d.local || self.symbols.names[d.pos as usize].byte <= byte)
         })
+    }
+
+    // Ignoring a same-named value can expose a method in this class even
+    // when the initializer actually calls an inherited overload.
+    pub(super) fn check_java_bare_call(&self, site: &Occurrence, d: &Definition) -> Option<()> {
+        let facts = self.symbols.java.as_ref()?;
+        let call = facts.call(site.byte)?;
+        let method = facts.method(self.symbols.names[d.pos as usize].byte)?;
+        (!self.symbols.uncertain_bindings
+            && facts.uncertain_source.is_none()
+            && method.body == call.body
+            && method.accepts(&site.name, call.arity, facts.derived(call.body)))
+        .then_some(())
     }
 
     fn java_binding(&self, site: &Occurrence, receiver: &str, call: &Call) -> Option<&Binding> {
@@ -948,14 +979,11 @@ impl Index {
             || facts.imports(&s.imports, first).next().is_some()
             || self.java_package_may_declare(&s.package, first)
             || self.java_package_may_declare("java.lang", first)
-            || facts.imports(&s.imports, "*").any(|(import, is_static)| {
-                let path = import.module.as_str();
-                is_static
-                    || path != "java.lang"
-                        && (!self.java_types.named.contains_key(path)
-                            || self.java_path_may_name_type(path)
-                            || self.java_package_may_declare(path, first))
-            })
+            // A saved class or package-info.java cannot rule out a type
+            // supplied by a dependency. Only java.lang was checked above.
+            || facts
+                .imports(&s.imports, "*")
+                .any(|(import, is_static)| is_static || import.module != "java.lang")
     }
 
     fn java_type<'a>(
@@ -1091,30 +1119,29 @@ impl Index {
         if facts.uncertain_source.is_some() {
             return None;
         }
-        let calls = &facts.calls;
-        let call = &calls[calls.binary_search_by_key(&site.byte, |c| c.byte).ok()?];
+        let call = facts.call(site.byte)?;
         let binding = from.java_binding(site, receiver, call)?;
-        if binding.kind == BindingKind::Inferred
-            && self.java_possible_type(from, facts, binding.byte, "var")
-        {
-            return None;
-        }
         let Type::Source(file, owner) = self.java_type(from, binding.byte, &binding.ty, false)?
         else {
             return None;
         };
         let owner_facts = file.symbols.java.as_ref()?;
-        let methods = &owner_facts.methods;
         let (def, method) = unique(file.scoped(&site.name, owner.body).filter_map(|d| {
             let byte = file.symbols.names[d.pos as usize].byte;
-            let m = &methods[methods.binary_search_by_key(&byte, |m| m.byte).ok()?];
+            let m = owner_facts.method(byte)?;
             (m.body == owner.body && d.kind == Kind::Method).then_some((d, m))
         }))?;
-        let derived = owner_facts
-            .bases
-            .binary_search_by_key(&owner.body, |b| b.scope.start)
-            .is_ok();
-        if !method.accepts(&site.name, call.arity, derived)
+        let derived = owner_facts.derived(owner.body);
+        // An older type named `var` can change the contract only if the
+        // constructed class could extend or implement it.
+        if binding.kind == BindingKind::Inferred
+            && derived
+            && self.java_possible_type(from, facts, binding.byte, "var")
+        {
+            return None;
+        }
+        if method.is_static
+            || !method.accepts(&site.name, call.arity, derived)
             || method.private && (!std::ptr::eq(from, file) || call.body != owner.body)
             || !method.public && file.symbols.package != from.symbols.package
             || owner.interface && binding.kind != BindingKind::Declared

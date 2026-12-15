@@ -587,14 +587,22 @@ initializer, including in a basic `for` loop or a `try` resource. In
 `B v = combine(v = new B(), v.render());`, the call uses the local’s
 declared type `B`. Writing `this.v` still selects the field.
 
+Java looks up method names separately from values. In `int count = count();`,
+the call looks for a method even though the local is already in scope.
+Before jumping to a method with the same name as a local or parameter,
+the viewer checks that it belongs to the calling class and accepts that
+many arguments. If an inherited overload could win, it keeps candidates.
+
 A direct constructor can supply the type in
 `var view = new Page();` and `new Page().render()`. A factory call alone
 doesn’t establish it. Type arguments on a simple class name leave the
 declaring class unchanged. An array of that class has a different type.
 
 Older Java code can declare a type named `var`. If that name could be
-in scope, the viewer keeps candidates for a local or resource declared
-with bare `var`. In `var<String> view = new Page();` the type arguments
+in scope and `Page` could extend or implement it, the viewer keeps
+candidates for a local or resource declared with bare `var`. A class
+with no explicit base or interfaces can’t have that other type as a
+supertype. In `var<String> view = new Page();` the type arguments
 make the declaration explicit, so the viewer looks for the method on
 `var` itself.
 
@@ -626,10 +634,13 @@ The viewer checks saved declarations and the public top-level names of
 the project’s source level is unknown. Only saved code supplies a target.
 
 In `api.View`, the viewer uses package `api` only if the first name can’t
-denote a type. A wildcard can bring such a type into scope from a package
-or from another type. Static wildcards, missing sources and unrecognized
-wildcard targets keep the call on the list. The same check applies to a
-constructor and to the name of a base class.
+denote a type. With `import library.*`, a dependency can supply a class
+called `library.api` with a member type `View`. Seeing `package-info.java`
+or another class in `library` leaves that possibility open. The viewer
+keeps candidates for qualified names with a wildcard import, including
+constructors and base classes. The exception is `java.lang.*`, whose
+names the viewer already checks. An explicit `import api.View` can
+still settle the simple name `View`.
 
 The viewer checks each part of a package path in a qualified name or
 import. One module might declare a class `lib.Widgets` with a member
@@ -639,7 +650,10 @@ candidates when the saved code leaves that distinction open. A skipped
 source in `lib` can also leave the owner uncertain.
 
 The nearest enclosing `module-info.java` identifies a source file’s
-module on each side. Across module boundaries, the caller must directly
+module on each side. If a snapshot has module descriptors, two files
+outside their directories might belong to different modules. For example,
+the descriptors can be in separate source roots. Cross-file calls then
+keep candidates. Across module boundaries, the caller must directly
 require the owner’s module and that module must export the package to
 the caller. Missing or duplicate descriptors keep candidates. For a
 dotted package, another required module can supply a type at an

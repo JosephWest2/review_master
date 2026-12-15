@@ -99,7 +99,9 @@ impl Modules {
         }
         let (caller, target) = (self.enclosing(from), self.enclosing(owner));
         if caller == target {
-            return true;
+            // Descriptors can live in separate source roots. Two missing
+            // descriptors don't establish that the files share a module.
+            return caller.is_some();
         }
         let module = |id: usize| descriptor(&files[id].symbols);
         let (Some(caller), Some(target)) = (caller.and_then(module), target.and_then(module))

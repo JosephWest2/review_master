@@ -128,6 +128,22 @@ fn accepts(role: Role, kind: Kind) -> bool {
 }
 
 impl Index {
+    // In Java, `int count = count();` invokes a method even though the
+    // local already binds values. An incomplete index offers nonlocals
+    // only as candidates, so keep their usual order and membership.
+    fn accepts_binding(&self, g: Grammar, n: &Occurrence, d: &Definition) -> bool {
+        if g == Grammar::Java
+            && n.role == Role::Call
+            && n.receiver.is_none()
+            && (d.local || !self.incomplete)
+        {
+            // Anonymous class methods can be recorded as local functions.
+            matches!(d.kind, Kind::Method | Kind::Function)
+        } else {
+            accepts(n.role, d.kind)
+        }
+    }
+
     fn defining_files<'a>(
         &'a self,
         file: &'a File,
@@ -309,6 +325,7 @@ impl Index {
         let class = f.class_lookup(n, name);
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
+        let mut skipped_java_value = false;
         let mut depth = usize::MAX;
         for d in f.scoped(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
@@ -335,8 +352,11 @@ impl Index {
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
                 || !class.allows(d.class, &d.scope, byte)
-                || !accepts(n.role, d.kind)
             {
+                continue;
+            }
+            if !self.accepts_binding(g, n, d) {
+                skipped_java_value |= g == Java && n.role == Role::Call && accepts(n.role, d.kind);
                 continue;
             }
             if !d.local
@@ -374,6 +394,13 @@ impl Index {
                 possible.extend(scoped);
                 return Some(answer(possible, Badge::BestMatches));
             }
+        }
+        if skipped_java_value
+            && let [(_, d)] = scoped.as_slice()
+            && (d.local || !self.incomplete)
+            && f.check_java_bare_call(n, d).is_none()
+        {
+            return None;
         }
         // Sequential Rust lets and Python comprehension clauses shadow earlier
         // ones. Bindings from the same pattern (e.g. Ok(x) | Err(x)) tie.
@@ -482,7 +509,7 @@ impl Index {
                 .filter(|other| !std::ptr::eq(*other, f) && package(f, other))
                 .flat_map(|other| other.named(name).map(move |d| (other, d)))
             {
-                if !d.local && accepts(n.role, d.kind) && d.owner.is_none() {
+                if !d.local && self.accepts_binding(g, n, d) && d.owner.is_none() {
                     scoped.push((other, d));
                     if scoped.len() > LIMIT {
                         break;

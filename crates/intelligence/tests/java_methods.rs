@@ -25,7 +25,7 @@ fn index(source: &str, others: &[(&str, &str)]) -> Index {
 }
 
 fn answers<'a>(index: &'a Index, source: &str, site: &str) -> [Answer<'a>; 2] {
-    let start = source.find(site).unwrap() + site.rfind('.').unwrap() + 1;
+    let start = source.find(site).unwrap() + site.rfind('.').map_or(0, |dot| dot + 1);
     let prefix = &source[..start];
     let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32 + 1;
     let column = prefix.rsplit('\n').next().unwrap().chars().count() as u32 + 1;
@@ -151,8 +151,12 @@ class Use {
 class Implementation implements View { public void render() {} }";
     let imported = index(source, TYPES);
     jump(&imported, source, "view.render", "api/View.java", 4);
-    jump(&imported, source, "local.render", "app/View.java", 2);
-    jump(&imported, source, "qualified.render", "other/View.java", 1);
+    list(&imported, source, "local.render");
+    list(&imported, source, "qualified.render");
+    let clear = source.replace(" import other.*;", "");
+    let qualified = index(&clear, TYPES);
+    jump(&qualified, &clear, "local.render", "app/View.java", 2);
+    jump(&qualified, &clear, "qualified.render", "other/View.java", 1);
     let source =
         "package app; import other.*; class Use { void run(View view) { view.render(); } }";
     let mut sibling = index(source, TYPES);
@@ -947,14 +951,16 @@ fn an_on_demand_import_can_supply_the_first_type_in_a_qualified_name() {
         public static class View { public void render() {} }
     }";
     let sites = ["v.render", "local.render", "new api.View().render"];
-    for import in ["library.*", "java.lang.*"] {
-        let source = caller.replace("library.*", import);
-        let clear = index(&source, &[view, tool]);
-        for site in sites {
-            jump(&clear, &source, site, view.0, 1);
-        }
+    let source = caller.replace("library.*", "java.lang.*");
+    let clear = index(&source, &[view, tool]);
+    for site in sites {
+        jump(&clear, &source, site, view.0, 1);
     }
+    // A dependency can supply library.api even if the snapshot already
+    // contains other files in library.
     for (import, path, declaration) in [
+        ("library.*", tool.0, tool.1),
+        ("library.*", "library/package-info.java", "package library;"),
         ("library.*", "library/api.java", prefix),
         ("library.Tools.*", "library/Tools.java", member),
         ("static library.Tools.*", "library/Tools.java", member),
@@ -966,6 +972,20 @@ fn an_on_demand_import_can_supply_the_first_type_in_a_qualified_name() {
             list(&idx, &source, site);
         }
     }
+
+    let disconnected = index(
+        caller,
+        &[
+            view,
+            ("module-info.java", "module app { requires external; }"),
+            (
+                "other/module-info.java",
+                "module other { exports library; }",
+            ),
+            ("other/library/Tool.java", tool.1),
+        ],
+    );
+    list(&disconnected, caller, "v.render");
 
     // Separate source roots can make the wildcard target look like a
     // package as well as a class. The member type still needs considering.
@@ -1047,6 +1067,118 @@ fn labels_can_carry_a_pattern_binding_or_allow_a_break_to_bypass_it() {
         list(&idx, &source, "v.render()");
         jump(&idx, &source, "this.v.render", CALLER, 1);
         jump(&idx, &source, "v.render(/* outside", CALLER, 1);
+    }
+}
+
+#[test]
+fn initializer_calls_use_method_names_even_when_the_local_is_already_in_scope() {
+    let source = "class Use {
+        static int count() { return 1; }
+        View view() { return new View(); }
+        int read() { return 1; }
+        int read(int n) { return n; }
+        void run() {
+            int count = count();
+            try (View view = view()) { view.render(); }
+            int read = read(1);
+        }
+        int count;
+        void check(boolean count) { if (count) count(/* again */); }
+    }
+    class View implements AutoCloseable {
+        void render() {}
+        public void close() {}
+    }";
+    let mut idx = index(source, &[]);
+    jump(&idx, source, "count();", CALLER, 2);
+    jump(&idx, source, "count(/* again", CALLER, 2);
+    jump(&idx, source, "view())", CALLER, 3);
+    jump(&idx, source, "view.render", CALLER, 15);
+    for (incomplete, site, expected, lines) in [
+        (false, "read(1)", Badge::Scoped, [4, 5]),
+        (true, "count();", Badge::BestMatches, [2, 11]),
+    ] {
+        idx.incomplete = incomplete;
+        for answer in answers(&idx, source, site) {
+            let Answer::Matches { badge, targets, .. } = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(badge, expected);
+            assert_eq!(
+                targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+                lines
+            );
+        }
+    }
+}
+
+#[test]
+fn ignoring_an_initializer_local_must_not_promote_a_field_or_type_to_a_method() {
+    let source = "package app; import api.read;
+        class Use extends Base {
+            int count;
+            void run() {
+                int count = count();
+                int read = read();
+                int size = size();
+            }
+        }
+        class Base { int count() { return 1; } int read() { return 2; } int size() { return 3; } }";
+    let idx = index(
+        source,
+        &[
+            ("api/read.java", "package api; public class read {}"),
+            ("app/size.java", "package app; class size {}"),
+        ],
+    );
+    for call in ["count();", "read();", "size();"] {
+        list(&idx, source, call);
+    }
+}
+
+#[test]
+fn an_initializer_can_call_an_inherited_overload() {
+    let source = "class Base {
+        int run() { return 1; }
+        int read(String text) { return 2; }
+    }
+    class Use extends Base {
+        int run(int n) { return n; }
+        int read(Object value) { return 3; }
+        void example() {
+            int run = run();
+            int read = read(\"a\");
+        }
+    }";
+    let idx = index(source, &[]);
+    for (site, lines) in [("run();", [2, 6]), ("read(\"a\")", [3, 7])] {
+        let [link, lookup] = answers(&idx, source, site);
+        assert!(matches!(link, Answer::NameOnly), "{link:?}");
+        let Answer::Matches { targets, .. } = lookup else {
+            panic!("{lookup:?}");
+        };
+        assert_eq!(
+            targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+            lines
+        );
+    }
+}
+
+#[test]
+fn anonymous_methods_can_bind_locally_even_in_a_partial_index() {
+    let source = "class Base { int read() { return 1; } }
+    class Use { void run() {
+        new Base() {
+            int read(int n) { return n; }
+            int count() { return 2; }
+            void check() { int read = read(); int count = count(); }
+        }.check();
+    } }";
+    let mut idx = index(source, &[]);
+    idx.incomplete = true;
+    list(&idx, source, "read();");
+    for answer in answers(&idx, source, "count();") {
+        assert!(matches!(answer, Answer::Jump { target, .. } if target.span.line == 5));
     }
 }
 
@@ -1458,6 +1590,8 @@ fn a_legacy_type_named_var_can_hide_constructor_inference() {
         jump(&idx, &source, "new Page().render", page.0, 1);
     }
     let source = "import model.*; class Use { void run() { var v = new Page(); v.render(); } }";
+    // An external model.var can be the declared type of the variable.
+    list(&index(source, &[page]), source, "v.render");
     let inferred = index(
         source,
         &[
@@ -1585,6 +1719,25 @@ fn saved_module_descriptors_must_connect_the_caller_and_owner_on_each_side() {
     );
     list(&duplicate, source, "v.render");
     jump(&connected, source, "v.render", owner, 4);
+}
+
+#[test]
+fn missing_enclosing_descriptors_do_not_put_separate_roots_in_one_module() {
+    let source = "package app; import api.View; class Use {
+        void run(View v, api.View other) { v.render(); other.render(); }
+    }";
+    let owner = "lib/api/View.java";
+    let mut idx = index(source, &[(owner, TYPES[0].1)]);
+    jump(&idx, source, "v.render", owner, 4);
+    jump(&idx, source, "other.render", owner, 4);
+    insert(
+        &mut idx,
+        "java9/module-info.java",
+        "module app { requires external; }",
+    );
+    insert(&mut idx, "lib/java9/module-info.java", "module other {}");
+    list(&idx, source, "v.render");
+    list(&idx, source, "other.render");
 }
 
 #[test]

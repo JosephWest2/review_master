@@ -2416,9 +2416,9 @@ fn skipped_java_ancestors_can_hide_an_imported_receiver_type() {
 }
 
 #[test]
-fn java_wildcard_prefix_coverage_belongs_to_each_snapshot() {
-    let caller = "package web; import lib.*; class Use { void run(api.View v) { v.render(); } }";
-    let column = caller.find("render").unwrap() as u32 + 1;
+fn java_package_prefix_coverage_belongs_to_each_snapshot() {
+    let caller = "package lib; class Use { void run(api.View v) { v.render(); } }";
+    let wildcard = caller.replace("package lib;", "package web; import lib.*;");
     let mut blobs = Blobs::default();
     for (extra, skipped, resolves) in [
         (&b"package lib; public class api {} // \xe9"[..], 1, false),
@@ -2437,30 +2437,36 @@ fn java_wildcard_prefix_coverage_belongs_to_each_snapshot() {
             &mut blobs,
             &[
                 ("Use.java", caller.as_bytes()),
+                ("web/Use.java", wildcard.as_bytes()),
                 (
                     "api/View.java",
                     b"package api; public interface View { void render(); }",
                 ),
-                ("lib/Tool.java", b"package lib; public class Tool {}"),
                 ("extra/api.java", extra),
             ],
             Budgets::default(),
         );
         assert_eq!(stats.skipped, skipped);
-        let link = index.links("Use.java").last().unwrap();
-        assert_eq!(link.span.columns[0], column);
-        let answer = index.lookup("Use.java", 1, column);
-        if resolves {
-            for item in [link.answer, answer] {
+        for (path, src, direct) in [
+            ("Use.java", caller, resolves),
+            ("web/Use.java", wildcard.as_str(), false),
+        ] {
+            let column = src.find("render").unwrap() as u32 + 1;
+            let link = index.links(path).last().unwrap();
+            assert_eq!(link.span.columns[0], column);
+            let answer = index.lookup(path, 1, column);
+            if direct {
+                for item in [link.answer, answer] {
+                    assert!(
+                        matches!(item, Answer::Jump { target, .. } if target.path == "api/View.java")
+                    );
+                }
+            } else {
+                assert!(matches!(link.answer, Answer::NameOnly));
                 assert!(
-                    matches!(item, Answer::Jump { target, .. } if target.path == "api/View.java")
+                    matches!(answer, Answer::Matches { badge: Badge::BestMatches, targets, .. } if targets.len() == 1)
                 );
             }
-        } else {
-            assert!(matches!(link.answer, Answer::NameOnly));
-            assert!(
-                matches!(answer, Answer::Matches { badge: Badge::BestMatches, targets, .. } if targets.len() == 1)
-            );
         }
     }
 }

@@ -563,6 +563,27 @@ navigation request, including after eviction. All 175 direct jumps and
 29 peeks used the loaded target. At the 156 uncertain calls, pressing
 `g` requested one candidate list each time.
 
+Separating Java method names from local values and checking wildcard
+imports and source roots changed 48 of 762,239 Spring links. Those calls
+previously jumped to 30 locals and 18 parameters. They now offer
+candidates. JDK 21 and 25 found 46 of the methods in the snapshot and
+two outside it. Of the 46, 45 ranked first and one ranked second. All
+9,402 direct method links and both dispatcher response sizes stayed the
+same.
+
+In 20 alternating pairs, median index time went from 1,050 to 1,054 ms
+and the estimate grew from 192.31 to 192.97 MiB. Median p95 resolution time
+went from 0.507 to 0.508 ms for the servlet and 0.600 to 0.605 ms for
+the portlet. Across 20 synthetic 5,000-line files, the largest median
+p95 in four runs was 3.27 ms.
+
+In each reader, 766 hovers showed the expected underline and 450 showed
+a signature by the next frame. None sent a request, including after
+index eviction. For 276 lists fetched on `g`, the p95 from keydown to
+the first result appearing in the document was 20.4 ms in Chrome and
+20.2 ms in the desktop app. One lookup during an index rebuild took
+387 and 915 ms respectively.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.
@@ -821,6 +842,8 @@ column includes implicit parameters for which no jump was appropriate.
 | C++ callback typedefs inside lambdas in other declarations | 446 | 446 | 0 | 0 | 0 |
 | Java switch groups, type and package paths, ignorable characters and line endings | 42 | 19 | 0 | 23 | 0 |
 | Java unnamed packages, compact source files, legacy `var` types and module visibility | 47 | 27 | 0 | 20 | 0 |
+| Java method calls and local initializers | 17 | 12 | 0 | 5 | 0 |
+| Java wildcard imports and separate module source roots | 94 | 5 | 0 | 89 | 0 |
 
 For the first and third rows, 20 of 68 and 24 of 60 lists omitted the
 expected replacement. A computed key can hide which property changed.
@@ -1029,5 +1052,20 @@ Java 8 and 9. Of 31 wrong jumps, 14 now reach the declared method and
 17 keep candidates. All 20 lists preserve the previous candidate order.
 Fifteen include the declared method. The other five refer to methods
 outside the snapshot.
+
+Of the 17 calls involving initializers, 11 previously opened a local.
+Eight now reach the method and three keep candidates. In a separate
+complete index of the 13 Spring files with the same problem, 15 of 27
+calls reached the method, nine offered candidates and three had no
+target in those files. For four of the nine lists the earlier reader
+jumped to the first candidate. Those calls take arguments and the
+saved files leave open the possibility of an inherited overload.
+
+The last 94 calls came from 46 small projects. A file in a wildcard
+package led to 22 wrong jumps and separately located module descriptors
+led to 28. All 50 now offer candidates. The other 39 lists and five
+direct jumps stayed the same. One earlier control with a wildcard and
+a qualified name also moved from a jump to a list. Adding a dependency
+changed which method both JDKs selected without changing the saved code.
 
 These sets overlap and are regression checks.

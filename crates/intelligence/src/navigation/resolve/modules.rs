@@ -89,7 +89,7 @@ impl Index {
             }
             let mut found = false;
             for (other, d) in self.candidates(f, wanted) {
-                if !accepts(n.role, d.kind) {
+                if !self.accepts_binding(g, n, d) {
                     continue;
                 }
                 if g == Grammar::Go {
