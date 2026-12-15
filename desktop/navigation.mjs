@@ -969,8 +969,9 @@ async function refreshedDocumentation(tab, review) {
     await third.fulfill({ response, json: { ...batch, pending: true } });
     const fourth = await polls[3].promise;
     const origin = card.locator(".definitionPath");
-    assert.equal(await origin.textContent(), `${owner} · main.ts · 10`);
-    assert.ok(await origin.evaluate((el) => el.scrollWidth > el.clientWidth));
+    assert.equal(await origin.locator("strong").textContent(), owner);
+    assert.equal(await origin.locator("span").textContent(), "main.ts · 10");
+    assert.ok(await origin.locator("strong").evaluate((el) => el.scrollWidth > el.clientWidth));
     assert.ok(await card.evaluate((el) => el.scrollWidth === el.clientWidth));
     batch.docs = batch.docs.map((doc) => (doc === "Doubles the argument." ? "Updated." : doc));
     await fourth.fulfill({ response, json: batch });
