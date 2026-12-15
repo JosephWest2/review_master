@@ -3072,3 +3072,154 @@ fn unrelated_fields_do_not_displace_a_type_qualifier() {
         }
     }
 }
+
+fn qualifier_index(source: &str, declaration: &str, count: usize) -> Index {
+    let others = (0..count)
+        .map(|i| format!("class C{i} {{ Object View; }}\n"))
+        .collect::<String>();
+    index(
+        source,
+        &[
+            ("aaa/Other.java", &others),
+            (
+                "lib/Base.java",
+                &format!("package lib; public {declaration}"),
+            ),
+            (
+                "lib/Child.java",
+                "package lib; public class Child extends Base {}",
+            ),
+            (
+                "zzz/View.java",
+                "package zzz; public class View { public static void draw() {} }",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_static_import_cannot_supply_an_instance_field() {
+    let instance = "class Base { public final Object other = null, View = null; }";
+    for (import, declaration) in [
+        ("lib.Base.*", instance),
+        ("lib /* gap */ . Child . *", instance),
+        ("java.util.Collections.*", instance),
+        (
+            "lib.Base.*",
+            "class Base extends Parent { public Object View; }
+                         class Parent { public static Object View; }",
+        ),
+    ] {
+        let source = format!(
+            "package app; import zzz.View; import static {import};
+            class Use {{ void run() {{ View /* call */.draw(); }} }}"
+        );
+        for count in [0, 63, 64] {
+            let mut idx = qualifier_index(&source, declaration, count);
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                for answer in answers(&idx, &source, "View /* call") {
+                    if partial {
+                        assert!(
+                            matches!(&answer, Answer::Matches { badge: Badge::BestMatches, targets, truncated: false }
+                            if targets.len() == 1 && targets[0].path == "zzz/View.java"),
+                            "{import}: {answer:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(&answer, Answer::Jump { badge: Badge::Resolved, target }
+                            if target.path == "zzz/View.java"),
+                            "{import}: {answer:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unknown_owner_keeps_the_explicit_type_and_possible_field_at_the_limit() {
+    for (import, base, modifier) in [
+        ("", " extends java.util.ArrayList<String>", ""),
+        ("import static missing.Owner.*;", "", "static"),
+    ] {
+        let source = format!(
+            "package app; import zzz . pkg.View; {import}
+            class Use{base} {{ void run() {{ View /* call */.draw(); }} }}"
+        );
+        let others = (0..64)
+            .map(|i| format!("class C{i} {{ Object View; }}\n"))
+            .collect::<String>();
+        let possible =
+            format!("package lib; public class Base {{ public {modifier} Object View; }}");
+        let mut idx = index(
+            &source,
+            &[
+                ("aaa/Other.java", &others),
+                ("lib/Base.java", &possible),
+                ("zzz/pkg/View.java", "package zzz.pkg; public class View {}"),
+            ],
+        );
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            let [link, lookup] = answers(&idx, &source, "View /* call");
+            assert!(matches!(link, Answer::NameOnly));
+            let Answer::Matches {
+                targets,
+                truncated: true,
+                ..
+            } = lookup
+            else {
+                panic!("{lookup:?}")
+            };
+            assert_eq!(targets.len(), 64);
+            assert!(targets.iter().any(|t| t.path == "zzz/pkg/View.java"));
+            if modifier == "static" {
+                assert!(targets.iter().any(|t| t.path == "lib/Base.java"));
+            }
+        }
+    }
+}
+
+#[test]
+fn inherited_instance_fields_and_implicit_static_constants_still_hide_types() {
+    for (header, base, declaration) in [
+        (
+            "",
+            " extends lib.Base",
+            "class Base { public Object View; }",
+        ),
+        (
+            "import static lib.Base.*;",
+            "",
+            "interface Base { Object View = null; }",
+        ),
+        (
+            "import static lib . Base . View;",
+            "",
+            "class Base { public /* gap */ static\n Object other, View; }",
+        ),
+    ] {
+        let source = format!(
+            "package app; import zzz.View; {header}
+            class Use{base} {{ void run() {{ View /* call */.draw(); }} }}"
+        );
+        let mut idx = qualifier_index(&source, declaration, 63);
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            let [link, lookup] = answers(&idx, &source, "View /* call");
+            assert!(matches!(link, Answer::NameOnly), "{declaration}: {link:?}");
+            let Answer::Matches {
+                targets,
+                truncated: true,
+                ..
+            } = lookup
+            else {
+                panic!("{lookup:?}")
+            };
+            assert_eq!(targets.len(), 64);
+            assert_eq!(targets[63].path, "lib/Base.java", "{declaration}");
+        }
+    }
+}

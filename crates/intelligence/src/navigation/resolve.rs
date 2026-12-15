@@ -355,12 +355,22 @@ impl Index {
     // In View.draw(), View.x or View::draw, a field can hide a type.
     // Keep the ordinary candidate order as well as the full set of
     // candidates: promoting the type can evict the field at the limit.
-    fn java_value_qualifier(&self, f: &File, n: &Occurrence) -> bool {
-        n.role == Role::Qualifier
-            && self.java_field_may_be_visible(f, n)
-            && self
-                .candidates(f, &n.name)
-                .any(|(_, d)| matches!(d.kind, Kind::Field | Kind::Constant))
+    fn java_value_qualifier(&self, f: &File, n: &Occurrence) -> java::FieldVisibility {
+        use java::FieldVisibility::*;
+        if n.role != Role::Qualifier {
+            return Absent;
+        }
+        let visibility = self.java_field_visibility(f, n);
+        if visibility != Absent
+            && self.candidates(f, &n.name).any(|(_, d)| {
+                matches!(d.kind, Kind::Field | Kind::Constant)
+                    && (visibility != UnknownStatic || !d.java_instance_field)
+            })
+        {
+            visibility
+        } else {
+            Absent
+        }
     }
 
     fn lexical<'a>(&'a self, f: &'a File, n: &'a Occurrence, known: bool) -> Option<Answer<'a>> {
@@ -512,7 +522,10 @@ impl Index {
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
             }
         }
-        if known && scoped.is_empty() && self.java_value_qualifier(f, n) {
+        if known
+            && scoped.is_empty()
+            && self.java_value_qualifier(f, n) != java::FieldVisibility::Absent
+        {
             return None;
         }
         // A newly exposed type import may still be hidden by an
@@ -680,12 +693,14 @@ impl Index {
         // declaration. Preserve the original syntactic match before the
         // cutoff, in single-import, sibling, then wildcard order. Newly
         // normalized names alone should not displace an existing candidate.
+        use java::FieldVisibility::*;
+        let visibility = self.java_value_qualifier(f, n);
         let mut preferred = HashSet::new();
         let mut siblings = false;
         if let Some(java) = &f.symbols.java
             && n.receiver.is_none()
             && matches!(n.role, Role::Type | Role::Qualifier)
-            && !self.java_value_qualifier(f, n)
+            && visibility == Absent
             && !f
                 .named(name)
                 .any(|d| d.kind == Kind::Type && !d.local && d.owner.is_none())
@@ -746,6 +761,35 @@ impl Index {
                 d.pos,
             )
         });
+        // An unresolved owner leaves both readings possible. Preserve
+        // the usual ordering unless the cap would remove either reading.
+        if hits.len() > LIMIT
+            && matches!(visibility, UnknownBase | UnknownStatic)
+            && let Some(facts) = &f.symbols.java
+        {
+            let explicit = facts
+                .imports(&f.symbols.imports, name)
+                .filter(|(_, is_static)| !is_static)
+                .map(|(i, _)| i.module.as_str())
+                .collect::<HashSet<_>>();
+            let class = |(other, d): &Hit<'_>| {
+                d.kind == Kind::Type
+                    && d.owner.is_none()
+                    && explicit.contains(other.symbols.package.as_str())
+            };
+            let field = |(_, d): &Hit<'_>| {
+                matches!(d.kind, Kind::Field | Kind::Constant)
+                    && (visibility != UnknownStatic || !d.java_instance_field)
+            };
+            if let Some(i) = hits.iter().position(class)
+                && let Some(j) = hits.iter().position(field)
+            {
+                let slots = (0..LIMIT).rev().filter(|&k| k != i && k != j);
+                for (index, slot) in [i, j].into_iter().filter(|&k| k >= LIMIT).zip(slots) {
+                    hits.swap(slot, index);
+                }
+            }
+        }
         answer(hits, Badge::BestMatches)
     }
 

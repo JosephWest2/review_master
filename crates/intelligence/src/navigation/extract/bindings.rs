@@ -1014,6 +1014,12 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
+            // Interface constants and enum constants are implicitly static.
+            java_instance_field: g == Grammar::Java
+                && kind == Field
+                && outer.last().is_some_and(|e| {
+                    e.node.kind() == "field_declaration" && !java::modifier(e.node, "static")
+                }),
             js_value_name: private_name
                 || js
                     && matches!(

@@ -291,6 +291,21 @@ enum TypeUse {
     Ordinary,
     Base,
     StaticImport,
+    FieldBase,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum FieldVisibility {
+    Absent,
+    Found,
+    UnknownStatic,
+    UnknownBase,
+}
+
+#[derive(Clone, Copy)]
+struct FieldSearch<'a> {
+    name: &'a str,
+    static_only: bool,
 }
 
 enum Type<'a> {
@@ -490,7 +505,7 @@ fn has_component(record: Node<'_>, name: &str, src: &str) -> bool {
         })
 }
 
-fn modifier(node: Node<'_>, kind: &str) -> bool {
+pub(super) fn modifier(node: Node<'_>, kind: &str) -> bool {
     node.named_child(0).is_some_and(|mods| {
         mods.kind() == "modifiers" && mods.children(&mut mods.walk()).any(|m| m.kind() == kind)
     })
@@ -576,7 +591,7 @@ impl Facts {
             })
     }
 
-    fn imports<'a>(
+    pub(super) fn imports<'a>(
         &'a self,
         imports: &'a [Import],
         name: &'a str,
@@ -1185,7 +1200,11 @@ impl Index {
         let (qualified, name) = text
             .rsplit_once('.')
             .map_or((None, text), |(p, n)| (Some(p), n));
-        let base = usage == TypeUse::Base;
+        let base = matches!(usage, TypeUse::Base | TypeUse::FieldBase);
+        // A saved field can still compete in a partial index. This walk
+        // supplies candidates only, never a declared receiver or method.
+        let partial_field =
+            self.incomplete && matches!(usage, TypeUse::FieldBase | TypeUse::StaticImport);
         let nested = || from.java_nested(name, byte);
         let mut imports = facts.imports(&s.imports, name);
         let siblings = self.java_types.package(from)?;
@@ -1202,12 +1221,12 @@ impl Index {
             (ty.public || owner.package == s.package).then_some(Type::Source(file, ty))
         };
         let top_level = |pkg: &str| {
-            if self.java_path_may_name_type(pkg) {
+            if !partial_field && self.java_path_may_name_type(pkg) {
                 return None;
             }
             if let Some(hit) = self.java_types.named.get(pkg).and_then(|p| p.get(name)) {
                 let (id, byte) = (*hit)?;
-                if !self.java_package_covered(pkg, base.then_some(name)) {
+                if !partial_field && !self.java_package_covered(pkg, base.then_some(name)) {
                     return None;
                 }
                 return declared(&self.files[id], byte);
@@ -1218,6 +1237,7 @@ impl Index {
         if let Some(pkg) = qualified {
             // Static imports use canonical names outside the class scope.
             if usage != TypeUse::StaticImport
+                && !partial_field
                 && self.java_possible_type(from, facts, byte, pkg.split('.').next()?)
                 || self
                     .java_types
@@ -1246,7 +1266,8 @@ impl Index {
         } else if let Some(hit) = siblings.get(name) {
             let (id, byte) = (*hit)?;
             let file = &self.files[id];
-            if (base || !std::ptr::eq(from, file))
+            if !partial_field
+                && (base || !std::ptr::eq(from, file))
                 && !self.java_package_covered(&s.package, base.then_some(name))
             {
                 return None;
@@ -1273,73 +1294,110 @@ impl Index {
 
     // Only a base or a matching static import can supply an unbound field.
     // If we know those owners, unrelated fields must not displace a type.
-    pub(super) fn java_field_may_be_visible(&self, from: &File, site: &Occurrence) -> bool {
+    pub(super) fn java_field_visibility(&self, from: &File, site: &Occurrence) -> FieldVisibility {
+        use FieldVisibility::*;
         let Some(facts) = &from.symbols.java else {
-            return false;
+            return Absent;
         };
         let mut remaining = 16;
         let name = &site.name;
         let imports = &from.symbols.imports;
-        facts
+        let mut visibility = Absent;
+        for (import, is_static) in facts
             .imports(imports, name)
             .chain(facts.imports(imports, "*"))
-            .any(|(import, is_static)| {
-                if !is_static {
-                    return false;
-                }
-                let Some(Type::Source(file, owner)) =
-                    self.java_type(from, import.byte, &import.module, TypeUse::StaticImport)
-                else {
-                    return true;
-                };
-                self.check_java_bases(file, owner.body, &mut remaining, Some(name))
-                    .is_none()
-            })
-            || facts.base_at(site.byte).is_some()
-                && self
-                    .check_java_bases(from, site.byte, &mut remaining, Some(name))
-                    .is_none()
+        {
+            if !is_static {
+                continue;
+            }
+            let Some(Type::Source(file, owner)) =
+                self.java_type(from, import.byte, &import.module, TypeUse::StaticImport)
+            else {
+                visibility = UnknownStatic;
+                continue;
+            };
+            let field = FieldSearch {
+                name,
+                static_only: true,
+            };
+            match self.check_java_bases(file, owner.body, &mut remaining, Some(field)) {
+                Some(true) => return Found,
+                Some(false) => {}
+                None => visibility = UnknownStatic,
+            }
+        }
+        if facts.base_at(site.byte).is_some() {
+            let field = FieldSearch {
+                name,
+                static_only: false,
+            };
+            match self.check_java_bases(from, site.byte, &mut remaining, Some(field)) {
+                Some(true) => return Found,
+                Some(false) => {}
+                None => return UnknownBase,
+            }
+        }
+        visibility
     }
 
-    // Absence from the member set is evidence only when all the bases
-    // are accounted for. Bound the whole walk, including cycles and diamonds.
+    // Some(true) means we found the field, Some(false) rules it out and
+    // None leaves a base unresolved. Without a field query only coverage
+    // matters. Bound the whole walk, including cycles and diamonds.
     fn check_java_bases(
         &self,
         from: &File,
         byte: u32,
         remaining: &mut usize,
-        field: Option<&str>,
-    ) -> Option<()> {
+        field: Option<FieldSearch<'_>>,
+    ) -> Option<bool> {
         let facts = from.symbols.java.as_ref()?;
-        if let Some(name) = field
-            && from
-                .scoped(name, byte)
-                .any(|d| matches!(d.kind, Kind::Field | Kind::Constant) && d.scope.contains(&byte))
-        {
-            return None;
+        if let Some(field) = field {
+            let mut declared = false;
+            for d in from.scoped(field.name, byte).filter(|d| {
+                matches!(d.kind, Kind::Field | Kind::Constant) && d.scope.contains(&byte)
+            }) {
+                declared = true;
+                if !field.static_only || !d.java_instance_field {
+                    return Some(true);
+                }
+            }
+            // An instance field also hides a static namesake in a base.
+            if declared {
+                return Some(false);
+            }
         }
         let mut next = facts.base_at(byte);
+        let mut result = Some(false);
         while let Some(i) = next {
             let bases = &facts.bases[i];
             for name in &bases.names {
                 *remaining = remaining.checked_sub(1)?;
+                let usage = if field.is_some() {
+                    TypeUse::FieldBase
+                } else {
+                    TypeUse::Base
+                };
                 // Resolve in the header, outside the body that inherits the name.
-                let ty = self.java_type(
-                    from,
-                    bases.scope.start.checked_sub(1)?,
-                    name.as_deref()?,
-                    TypeUse::Base,
-                )?;
-                if let Type::Source(file, owner) = ty {
-                    self.check_java_bases(file, owner.body, remaining, field)?;
-                } else if field.is_some() {
-                    // Knowledge about platform member types says nothing about fields.
-                    return None;
+                let ty = name.as_deref().and_then(|name| {
+                    self.java_type(from, bases.scope.start.checked_sub(1)?, name, usage)
+                });
+                let branch = match ty {
+                    Some(Type::Source(file, owner)) => {
+                        self.check_java_bases(file, owner.body, remaining, field)
+                    }
+                    Some(Type::NoMemberTypes) if field.is_none() => Some(false),
+                    _ => None,
+                };
+                match branch {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None if field.is_none() => return None,
+                    None => result = None,
                 }
             }
             next = bases.outer;
         }
-        Some(())
+        result
     }
 
     pub(super) fn java_method<'a>(

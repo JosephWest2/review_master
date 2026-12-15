@@ -673,6 +673,10 @@ previous candidate. In `View.draw()`, `View.x` or `View::draw`, an
 inherited or statically imported field can hide the type. When the
 qualifier has no local binding and such a value is a candidate, the
 viewer keeps the general list in its usual order, even on a partial index.
+A static import can bring in a static field or interface constant, but
+only inheritance can bring in an instance field this way. If the owner
+is unresolved, the viewer keeps both an explicitly imported class and
+a possible field in the first 64 matches when both are available.
 
 In `case View`, a visible type called `View` can’t
 settle the value. Likewise in `@Note(value = 1)`, `Note` names a type
