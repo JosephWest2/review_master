@@ -137,6 +137,14 @@ export class Rows {
   loaded(side: Side, line: number) {
     return this.offsets[side].get(line);
   }
+  // A jump needs the actual text for wrapping and panel placement. A
+  // marker only needs its row number, so keep locate cheap for markers.
+  async destination(side: Side, line: number) {
+    const row = await this.locate(side, line);
+    if (row !== undefined && !this.data.has(row))
+      await this.ensure(row - Rows.pageSize / 2, row + 1);
+    return row;
+  }
   async locate(side: Side, line: number) {
     const local = this.loaded(side, line);
     if (local !== undefined) return local;

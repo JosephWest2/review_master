@@ -23,6 +23,38 @@ export function word(point: Point, text: string): Selection {
   };
 }
 
+// Map scalar columns to a DOM range even before the file's links arrive.
+export function sourceRange(
+  line: HTMLElement,
+  side: Point["side"],
+  text: string,
+  first?: number,
+  end?: number,
+) {
+  const code =
+    line.querySelector(`[data-side=${side}] code`) ??
+    (line.childElementCount === 1 ? line.querySelector("code") : null);
+  if (!code) return;
+  const range = document.createRange();
+  range.selectNodeContents(code);
+  const boundary = (column: number, start: boolean) => {
+    let offset = units(text, column);
+    const nodes = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+      const size = node.textContent?.length ?? 0;
+      if (offset <= size) {
+        if (start) range.setStart(node, offset);
+        else range.setEnd(node, offset);
+        return;
+      }
+      offset -= size;
+    }
+  };
+  if (first !== undefined) boundary(first, true);
+  if (end !== undefined) boundary(end, false);
+  return range;
+}
+
 export function shade(
   rows: Rows,
   lines: Map<number, HTMLElement>,
@@ -37,30 +69,15 @@ export function shade(
   for (const [i, line] of lines) {
     if (i < a.row || i > end) continue;
     const c = rows.data.get(i)?.[side];
-    const code =
-      line.querySelector(`[data-side=${side}] code`) ??
-      (line.childElementCount === 1 ? line.querySelector("code") : null);
-    if (!c || !code) continue;
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    const boundary = (column: number, start: boolean) => {
-      let offset = units(c.text, column);
-      const nodes = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
-      for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
-        const size = node.textContent?.length ?? 0;
-        if (offset <= size) {
-          if (start) range.setStart(node, offset);
-          else range.setEnd(node, offset);
-          return;
-        }
-        offset -= size;
-      }
-    };
-    if (!selection.whole) {
-      if (i === a.row) boundary(a.column, true);
-      if (i === b.row) boundary(b.column, false);
-    }
-    layer.add(range);
+    if (!c) continue;
+    const range = sourceRange(
+      line,
+      side,
+      c.text,
+      !selection.whole && i === a.row ? a.column : undefined,
+      !selection.whole && i === b.row ? b.column : undefined,
+    );
+    if (range) layer.add(range);
   }
   return layer;
 }

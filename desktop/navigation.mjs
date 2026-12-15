@@ -17,6 +17,9 @@ export function codeFixture(root, env, rvw) {
   const file = (path, body) => writeFileSync(join(repo, path), body);
   file("extra.ts", "export function find() {}\nexport function only() {}\n");
   file("more.ts", "export function find() {}\n");
+  const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
+  calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
+  file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
   file("uses.ts", `import { compute } from './lib';\n${"compute(1);\n".repeat(67)}`);
   file(
     "range.ts",
@@ -43,7 +46,66 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(43),
     ].join("\n"),
   );
+  const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
+  counts[49] += ` // ${"detail ".repeat(90)}`;
   for (const n of [1, 2]) {
+    counts[6] = `            countCalls(${n === 1 ? 0 : 7});`;
+    file(
+      "dropped.ts",
+      [
+        `function dropped3(i:number){return i+${n};}`,
+        "dropped3(0);",
+        ...(n === 1 ? ["                dropped3(8);"] : []),
+        ...Array(35).fill("dropped3(1);"),
+      ].join("\n"),
+    );
+    if (n === 2)
+      file(
+        "tall.ts",
+        [
+          `const item2 = "${"hello ".repeat(40)}";`,
+          "const item2extra = 42;",
+          "console.log(item2);",
+        ].join("\n"),
+      );
+    file(
+      "counts.ts",
+      [
+        `function countCalls(i:number){return i+${n};}`,
+        ...counts,
+        ...Array(1148).fill("// intervening lines"),
+        "countCalls(1199);",
+        "countCalls(1200);",
+      ].join("\n"),
+    );
+    file(
+      "wrapped.ts",
+      [
+        "let obj: any;",
+        ...Array(4).fill("// space"),
+        ...Array(35).fill(`obj.runQuery$withSignature(${n});`),
+      ].join("\n"),
+    );
+    file(
+      "unresolved.ts",
+      [
+        "function runTask(api: any) {",
+        ...Array(15).fill("api.loadData();"),
+        `const ${n === 1 ? "opts" : "args"} = { name: '${"q ".repeat(65)}', fn: api.loadData() };`,
+        ...Array(44).fill("api.loadData();"),
+        "}",
+      ].join("\n"),
+    );
+    file("reader.ts", `export function readTitle() { return ${n}; }`);
+    file(
+      "calls.ts",
+      [
+        "import * as mod from './reader';",
+        ...Array(15).fill("// space"),
+        `const ${n === 1 ? "opts" : "args"} = { name: '${"q ".repeat(65)}', fn: mod.readTitle() };`,
+        ...Array(18).fill("mod.readTitle();"),
+      ].join("\n"),
+    );
     file(
       "sales.py",
       [
@@ -120,12 +182,9 @@ export function codeFixture(root, env, rvw) {
   return { repo, review, withdraw };
 }
 
-export async function point(page, line, name, side = "head") {
-  const source = page
-    .locator(`.code [data-side=${side}] .source`)
-    .filter({ hasText: line })
-    .first();
-  const [x, y] = await source.evaluate((node, name) => {
+async function nameBox(scope, line, name, side) {
+  const source = scope.locator(`[data-side=${side}] .source`).filter({ hasText: line }).first();
+  return source.evaluate((node, name) => {
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       const i = text.data.indexOf(name);
@@ -134,10 +193,15 @@ export async function point(page, line, name, side = "head") {
       range.setStart(text, i);
       range.setEnd(text, i + name.length);
       const box = range.getBoundingClientRect();
-      return [box.left + box.width / 2, box.top + box.height / 2];
+      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom };
     }
     throw Error("No such name in source");
   }, name);
+}
+
+export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
+  const { x, top, bottom } = await nameBox(scope, line, name, side);
+  const y = (top + bottom) / 2;
   await page.mouse.move(x, y);
   await page.waitForFunction(
     ({ name, side }) => {
@@ -239,6 +303,26 @@ export async function startupDocumentation(page, review) {
   } finally {
     await page.mouse.move(0, 0);
   }
+}
+
+// Compare the text as well as the scroller. Near EOF a docked list also
+// clamps scrollTop when it closes, even if no result was visited.
+async function readingPosition(page) {
+  return page.locator(".code").evaluate(async (code) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const bounds = (node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x, y, width, height];
+    };
+    const line = document.createRange();
+    line.selectNodeContents(code.querySelector(".row.active [data-side=head] .source"));
+    return {
+      viewport: bounds(code),
+      offset: [code.scrollLeft, code.scrollTop],
+      line: bounds(line),
+      selected: Array.from(CSS.highlights.get("selection") ?? [], String),
+    };
+  });
 }
 
 export async function followNames(page) {
@@ -383,29 +467,46 @@ export async function followNames(page) {
       .locator(".followMessage")
       .filter({ hasText: "Defined outside this repository" })
       .waitFor();
-    for (const [name, n] of [
-      ["find", 2],
-      ["only", 1],
+    const closeList = page.getByRole("button", { name: "Close locations" });
+    const checkOverlay = async (before) => {
+      assert.deepEqual(await readingPosition(page), before);
+      const [x, y, width, height] = before.viewport;
+      const pane = await page.locator(".locations").boundingBox();
+      assert.ok(pane.x > x && pane.x < x + width && pane.y >= y);
+      assert.ok(pane.y + pane.height <= y + height && pane.width < width);
+    };
+    for (const [name, key, n] of [
+      ["find", "g", 2],
+      ["only", "v", 1],
     ]) {
       await point(page, `obj.${name}`, name);
-      await press("g");
+      const before = await readingPosition(page);
+      await press(key);
       await page.locator(".locations .provenance").filter({ hasText: "Best matches" }).waitFor();
       assert.equal(await page.locator(".results button").count(), n);
       assert.equal(await page.locator(".code").getAttribute("aria-label"), "main.ts");
-      await page.getByRole("button", { name: "Close locations" }).click();
+      await checkOverlay(before);
+      if (key === "v") await press("Escape");
+      else await closeList.click();
+      await closeList.waitFor({ state: "hidden" });
+      assert.deepEqual(await readingPosition(page), before);
     }
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
     assert.equal(await card.count(), 0, "selecting a word hides its card");
     await point(page, "math.compute", "local");
     assert.equal(await card.count(), 0);
+    const selection = await readingPosition(page);
+    assert.deepEqual(selection.selected, ["compute"]);
     await press("w");
     await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
+    await checkOverlay(selection);
     const hits = await page.locator(".results button").allTextContents();
     assert.match(hits[0], /Changed/);
     assert.match(hits[1], /uses\.ts/);
     const more = page.getByRole("button", { name: "More uses" });
     await more.click();
     await page.locator(".locationHeader").getByText("69", { exact: true }).waitFor();
+    assert.deepEqual(await readingPosition(page), selection);
     await press("Shift+F8");
     await active("uses.ts", "head", 68);
     await page.goBack();
@@ -422,7 +523,40 @@ export async function followNames(page) {
     await page.goForward();
     await active("uses.ts", "head", 67);
     assert.match(await banner.textContent(), /Syntactic uses · head · line 67/);
-    await page.getByRole("button", { name: "Close locations" }).click();
+    await closeList.click();
+    await point(page, "compute(1)", "compute", "head", page.locator(".code .row.active"));
+    const end = await readingPosition(page);
+    assert.ok(end.offset[1] > 0);
+    await press("w");
+    await more.waitFor();
+    const results = page.locator(".results");
+    await results.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    assert.ok(await results.evaluate((node) => node.scrollTop > 0));
+    await checkOverlay(end);
+    await press("Escape");
+    await closeList.waitFor({ state: "hidden" });
+    assert.deepEqual(await readingPosition(page), end);
+    // These destinations are already loaded. The viewer stays mounted when
+    // the jump takes the reader from the bottom of the file to the top.
+    await press("w");
+    await more.waitFor();
+    await results.locator("button").nth(1).click();
+    for (const line of [1, 2]) {
+      if (line === 2) await press("F8");
+      await active("uses.ts", "head", line);
+      await marked("compute");
+      assert.ok(
+        await page.locator(".locations").evaluate((panel) => {
+          const box = panel.getBoundingClientRect();
+          const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+          return name.bottom <= box.top || name.top >= box.bottom;
+        }),
+        "the results cover the highlighted destination",
+      );
+    }
+    await closeList.click();
     const code = page.locator(".code");
     await code.evaluate(async (el) => {
       el.scrollTop = 0;
@@ -439,6 +573,22 @@ export async function followNames(page) {
     });
     await card.waitFor({ state: "hidden" });
     await press("b");
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    // Return to the same query after a use list displaced its results.
+    await press("Control+Shift+f");
+    const field = page.getByLabel("Search in all files", { exact: true });
+    await field.fill("export function only");
+    await results.locator("button").first().waitFor();
+    await code.focus();
+    await point(page, "math.compute", "compute");
+    await press("w");
+    await more.waitFor();
+    await closeList.click();
+    await press("Control+Shift+f");
+    await field.press("Enter");
+    await active("extra.ts", "head", 2);
+    await closeList.click();
+    await page.goBack();
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   } finally {
     page.off("request", listen);
@@ -733,6 +883,456 @@ async function refreshedDocumentation(tab, review) {
   } finally {
     await page.close();
     await tab.bringToFront();
+  }
+}
+
+// Check the destination ink and the selected result separately. A logical
+// row can be active even when the followed name is hidden by the panel.
+export async function visibleDestinations(page, review, window) {
+  const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
+  const resize = (width, height) =>
+    window
+      ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
+      : page.setViewportSize({ width, height });
+  const press = (key) => page.keyboard.press(key);
+  const file = page.locator(".code");
+  const results = page.locator(".locations .results");
+  const openFile = async (width, height, wrap, path) => {
+    await resize(width, height);
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await press("Control+p");
+    await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+    await page.locator(".finder .option").filter({ hasText: path }).first().click();
+    await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+    await file.focus();
+    if (!(await file.evaluate((e) => e.classList.contains("split")))) await press("s");
+    await page.locator(".code.split").waitFor();
+    if ((await file.evaluate((e) => e.classList.contains("wrap"))) !== wrap) await press("y");
+    await page.locator(wrap ? ".code.wrap" : ".code:not(.wrap)").waitFor();
+    await file.evaluate((e) => {
+      e.scrollTop = 0;
+    });
+    await page.mouse.move(10, 10);
+  };
+  const open = async (width, height, wrap, path = "locations.ts") => {
+    await openFile(width, height, wrap, path);
+    if (path === "reader.ts") await point(page, "function readTitle", "readTitle");
+    else await point(page, "tally(2)", "tally");
+    await press("w");
+    await results.locator("button").first().waitFor();
+  };
+  async function visible(line, word = "tally") {
+    await file.locator(`.row.active[data-row="${line - 1}"]`).waitFor();
+    await results
+      .locator(".chosen small")
+      .filter({ hasText: new RegExp(`^${line}$`) })
+      .waitFor();
+    assert.ok(
+      await results.evaluate(async (list, word) => {
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const name = CSS.highlights.get("follow")?.values().next().value;
+        if (name?.toString() !== word) return false;
+        const ink = name.getBoundingClientRect();
+        const row = list.querySelector(".chosen").getBoundingClientRect();
+        const viewport = list.getBoundingClientRect();
+        return (
+          document
+            .elementFromPoint(ink.left + ink.width / 2, ink.top + ink.height / 2)
+            ?.closest(".code") &&
+          row.top >= viewport.top - 1 &&
+          row.bottom <= viewport.bottom + 1 &&
+          !!document.elementFromPoint(row.left + row.width / 2, row.bottom - 2)?.closest(".chosen")
+        );
+      }, word),
+      `hidden source or result at line ${line}`,
+    );
+  }
+  const painted = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  async function visibleMatch(line, word = "countCalls", side = "head") {
+    const active = file.locator(`.row.active[data-row="${line - 1}"]`);
+    await active.waitFor();
+    await painted();
+    const name = await nameBox(active, word, word, side);
+    assert.ok(
+      await file.evaluate(
+        (code, { x, top, bottom }) =>
+          [top + 1, bottom - 1].every(
+            (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
+          ),
+        name,
+      ),
+      `the list hid the match on line ${line}`,
+    );
+    assert.ok(await results.isVisible());
+  }
+  async function goToLine(line) {
+    await press("Control+g");
+    await page.getByLabel("Line number").fill(String(line));
+    await press("Enter");
+    await visibleMatch(line);
+  }
+  async function uses() {
+    await page.mouse.click(...(await point(page, "function countCalls", "countCalls")));
+    await press("w");
+    await results.locator("button").first().waitFor();
+  }
+  async function findWithUses(query) {
+    await press("Control+f");
+    await page.getByLabel("Search in the file", { exact: true }).fill(query);
+    await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+    await uses();
+  }
+  try {
+    // A draft in the head gutter sits directly beneath the first result.
+    await openFile(520, 385, false, "counts.ts");
+    await file.locator('[data-row="7"] [data-side=head] .source').hover();
+    await press("c");
+    await page.locator(".blurb textarea").fill("Keep this draft");
+    await press("Escape");
+    const draft = file.locator(".marker.draft");
+    await draft.waitFor();
+    await uses();
+    const overlap = await draft.evaluate((marker) => {
+      const box = marker.getBoundingClientRect();
+      const first = document.querySelector(".results button");
+      const row = first.getBoundingClientRect();
+      const top = Math.max(box.top, row.top);
+      const bottom = Math.min(box.bottom, row.bottom);
+      if (top >= bottom) throw Error("Expected the draft under the first result");
+      const x = box.left + box.width / 2;
+      const y = (top + bottom) / 2;
+      if (document.elementFromPoint(x, y)?.closest("button") !== first)
+        throw Error("The marker intercepted the first result");
+      return [x, y];
+    });
+    await page.mouse.move(...overlap);
+    await page.mouse.wheel(0, 54);
+    await page.waitForFunction(() => document.querySelector(".results").scrollTop > 0);
+    assert.equal(await file.evaluate((code) => code.scrollTop), 0);
+    await results.evaluate((list) => {
+      list.scrollTop = 0;
+    });
+    await page.mouse.click(...overlap);
+    await visible(2, "countCalls");
+    assert.equal(await page.locator(".blurb").count(), 0);
+
+    // The name wraps below the start of the first line. Its columns
+    // have to survive the trip from repository search to the viewer.
+    await openFile(520, 385, true, "counts.ts");
+    await press("Control+Shift+f");
+    await page.getByLabel("Search in all files", { exact: true }).fill("countCalls");
+    await results.locator("button").first().waitFor();
+    await press("Enter");
+    await results.locator(".chosen").waitFor();
+    await visibleMatch(1);
+
+    // A change can resolve to the base side only after its row is loaded.
+    await openFile(520, 385, true, "dropped.ts");
+    await page.mouse.click(...(await point(page, "function dropped3", "dropped3")));
+    await press("w");
+    await results.locator("button").first().waitFor();
+    await press("Alt+ArrowDown");
+    await visibleMatch(3, "dropped3", "base");
+
+    // A single match can wrap over more than a screen of source.
+    await openFile(520, 385, true, "tall.ts");
+    await press("Control+Shift+f");
+    await page.getByLabel("Regular expression", { exact: true }).click();
+    const query = page.getByLabel("Search in all files", { exact: true });
+    await query.fill("^const item2.*");
+    await results.locator("button").first().waitFor();
+    await query.press("Escape");
+    await press("F8");
+    await results.locator(".chosen").waitFor({ state: "attached" });
+    await visibleMatch(1, "item2");
+    assert.ok(
+      await results.evaluate((list) => {
+        const row = list.querySelector(".chosen").getBoundingClientRect();
+        const panel = list.closest(".locations").getBoundingClientRect();
+        return (
+          row.top >= panel.top &&
+          row.bottom <= panel.bottom &&
+          !!document.elementFromPoint(row.left + row.width / 2, row.bottom - 2)?.closest(".chosen")
+        );
+      }),
+      "the wrapped match collapsed the results",
+    );
+
+    // Neither of these moves the Where used cursor.
+    for (const wrap of [false, true]) {
+      await openFile(520, 385, wrap, "counts.ts");
+      await findWithUses("countCalls(4)");
+      await press("Enter");
+      await visibleMatch(5);
+      await goToLine(1);
+      if (wrap) {
+        await goToLine(8);
+        await goToLine(51);
+        assert.ok(
+          await results.evaluate((list) => {
+            const panel = list.closest(".locations").getBoundingClientRect();
+            const first = list.querySelector("button").getBoundingClientRect();
+            return first.top >= panel.top && first.bottom <= panel.bottom;
+          }),
+          "a very long wrapped line collapsed the list",
+        );
+      }
+      await goToLine(1200);
+    }
+
+    // A fresh file has the offset but no rendered row at the far end.
+    // Find must move the list on the first jump there, just like Go to line.
+    await openFile(1280, 840, true, "counts.ts");
+    await findWithUses("countCalls(1199)");
+    await press("Enter");
+    await visibleMatch(1200);
+
+    // The keyboard can change the active row without moving the list cursor.
+    // Check a wrapped, indented change and the first visit to an uncached page.
+    for (const wrap of [false, true]) {
+      await openFile(520, 385, wrap, "counts.ts");
+      await uses();
+      await press("Alt+ArrowDown");
+      await visibleMatch(8);
+      await press("Home");
+      await visibleMatch(1);
+      await press("End");
+      await visibleMatch(1201);
+    }
+
+    // A newer jump can finish during either the lookup or the page read.
+    for (const [stage, key, newer] of [
+      ["page", "F8", 2],
+      ["page", "Control+g", 4],
+      ["lookup", "F8", 2],
+      ["lookup", "Control+g", 4],
+      ["page", "Home", 1],
+      ["page", "Alt+ArrowDown", 8],
+      ["page", "Shift+ArrowDown", 3],
+    ]) {
+      const path = "**/owner/file_rows";
+      const destination = (req) => {
+        const { path, offset, limit } = req.postDataJSON();
+        return path === "counts.ts" && offset < 1200 && offset + limit >= 1200;
+      };
+      const hold = (req) =>
+        req.url().endsWith("/owner/file_rows") &&
+        (stage === "lookup" ? req.postDataJSON().lines?.[0][0] === 1200 : destination(req));
+      const release = Promise.withResolvers();
+      const held = Promise.withResolvers();
+      const wait = async (route) => {
+        if (hold(route.request())) {
+          held.resolve();
+          await release.promise;
+        }
+        await route.continue();
+      };
+      // Install routing before opening the file. Wait for the paused request
+      // itself, so a response cannot slip through while routing is enabled.
+      await page.route(path, wait);
+      try {
+        await openFile(520, 385, true, "counts.ts");
+        await findWithUses("countCalls(1199)");
+        if (key !== "F8" && key !== "Control+g") {
+          await press("F8");
+          await visible(2, "countCalls");
+        }
+        await press("Enter");
+        const timeout = setTimeout(() => held.reject(Error(`Missing Find ${stage}`)), 5000);
+        await held.promise.finally(() => clearTimeout(timeout));
+        if (key === "Control+g") await goToLine(newer);
+        else {
+          await press(key);
+          if (key === "F8") await visible(2, "countCalls");
+          else await visibleMatch(newer);
+        }
+        const loaded = page.waitForResponse(
+          (r) => r.url().endsWith("/owner/file_rows") && destination(r.request()),
+        );
+        release.resolve();
+        await (await loaded).finished();
+        await painted();
+        assert.equal(
+          await file.locator(".row.active [data-side=head] .number").textContent(),
+          String(newer),
+          `a late Find ${stage} replaced ${key}'s jump to line ${newer}`,
+        );
+        if (key === "Shift+ArrowDown")
+          assert.ok(await page.evaluate(() => CSS.highlights.get("selection")?.size > 0));
+      } finally {
+        release.resolve();
+        await page.unroute(path, wait);
+      }
+    }
+
+    await open(1280, 840, false);
+    await press("Shift+F8");
+    await visible(51);
+    await open(1280, 840, true);
+    await press("Escape");
+    await page.mouse.dblclick(...(await point(page, "tally(16)", "tally")));
+    await point(page, "tally(16)", "args");
+    await press("w");
+    await page.locator(".locationHeader").filter({ hasText: "Where used · tally" }).waitFor();
+    assert.ok(
+      await file.evaluate((code) => {
+        const selected = CSS.highlights.get("selection")?.values().next().value;
+        if (selected?.toString() !== "tally") return false;
+        const box = selected.getBoundingClientRect();
+        return (
+          document
+            .elementFromPoint((box.left + box.right) / 2, box.bottom - 1)
+            ?.closest(".code") === code
+        );
+      }),
+      "the selected name takes precedence over the pointer on a wrapped line",
+    );
+    await results
+      .locator("button")
+      .filter({ has: page.locator("small").filter({ hasText: /^17$/ }) })
+      .click();
+    await visible(17);
+    // Keyboard movement can highlight a name with no hover information.
+    await openFile(1280, 840, true, "unresolved.ts");
+    // Right steps through parsed names once the file's links have arrived.
+    // Before that, it can also stop at words inside the quoted string.
+    await point(page, "function runTask", "api");
+    await press("Home");
+    for (let i = 0; i < 16; i++) await press("ArrowDown");
+    for (let i = 0; i < 5; i++) await press("ArrowRight");
+    await press("w");
+    await page.locator(".locationHeader").filter({ hasText: "Where used · loadData" }).waitFor();
+    assert.ok(
+      await file.evaluate((code) => {
+        const name = CSS.highlights.get("selection")?.values().next().value;
+        if (name?.toString() !== "loadData") return false;
+        const box = name.getBoundingClientRect();
+        return [box.top + 1, box.bottom - 1].every(
+          (y) =>
+            document.elementFromPoint((box.left + box.right) / 2, y)?.closest(".code") === code,
+        );
+      }),
+      "the list covered the unresolved keyboard target",
+    );
+    // Either the source or the destination can be painted before its links.
+    let heldPath = "locations.ts";
+    const release = Promise.withResolvers();
+    const wait = async (route) => {
+      const input = route.request().postDataJSON();
+      if (input.path !== heldPath || input.side !== "head" || input.action !== "links")
+        return route.continue();
+      await release.promise;
+      await route.continue();
+    };
+    const pending = async (route) => {
+      const input = route.request().postDataJSON();
+      if (input.path !== heldPath || !input.navigation) return route.continue();
+      const response = await route.fetch();
+      const [rows, tail] = (await response.text()).trim().split("\n");
+      const links = JSON.parse(tail);
+      links.head = { links: [], pending: true, incomplete: true, next: null };
+      await route.fulfill({ response, body: `${rows}\n${JSON.stringify(links)}\n` });
+    };
+    await page.route("**/owner/file_rows", pending);
+    await page.route("**/owner/navigation", wait);
+    try {
+      await openFile(520, 385, true, heldPath);
+      const box = await nameBox(file, "tally(5)", "tally", "head");
+      await page.mouse.move(box.x, box.bottom - 1);
+      await press("w");
+      await results.locator("button").first().waitFor();
+      assert.ok(
+        await file.evaluate(
+          (code, { x, top, bottom }) =>
+            !CSS.highlights.has("follow") &&
+            [top + 1, bottom - 1].every(
+              (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
+            ),
+          box,
+        ),
+        "the list clipped the pointed name before links arrived",
+      );
+      // The name crosses a visual line at a word boundary. Hold the
+      // file's links back while the individual lookup completes.
+      heldPath = "wrapped.ts";
+      await openFile(520, 385, true, heldPath);
+      const pieces = await file
+        .locator('.row[data-row="5"] [data-side="head"] .source')
+        .evaluate((node) => {
+          const name = "runQuery$withSignature";
+          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+            const start = t.data.indexOf(name);
+            if (start < 0) continue;
+            const range = document.createRange();
+            range.setStart(t, start);
+            range.setEnd(t, start + name.length);
+            return [...range.getClientRects()].map((r) => r.toJSON());
+          }
+          throw Error("Missing wrapped method");
+        });
+      assert.ok(pieces.length > 1);
+      await page.mouse.move(pieces[0].left + 24, pieces[0].top + 6);
+      await press("w");
+      await results.locator("button").first().waitFor();
+      assert.ok(
+        await file.evaluate(
+          (code, pieces) =>
+            !CSS.highlights.has("follow") &&
+            pieces.every(({ left, right, top, bottom }) =>
+              [left + 1, right - 1].every((x) =>
+                [top + 1, bottom - 1].every(
+                  (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
+                ),
+              ),
+            ),
+          pieces,
+        ),
+        "the result list covered part of a wrapped identifier",
+      );
+      heldPath = "calls.ts";
+      await open(1280, 840, true, "reader.ts");
+      await press("F8");
+      await page.locator('.code[aria-label="calls.ts"] .row.active[data-row="16"]').waitFor();
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+      assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
+      release.resolve();
+      await page.waitForFunction(
+        () => CSS.highlights.get("follow")?.values().next().value?.toString() === "readTitle",
+      );
+      await visible(17, "readTitle");
+    } finally {
+      release.resolve();
+      await page.unroute("**/owner/file_rows", pending);
+      await page.unroute("**/owner/navigation", wait);
+    }
+    await open(520, 385, false);
+    for (let line = 2; line <= 11; line++) {
+      await press("F8");
+      await visible(line);
+    }
+    await open(520, 385, false);
+    await press("Escape");
+    const [x, y] = await point(page, "tally(5)", "tally");
+    // Trigger at the bottom of a glyph. The panel must clear its whole height.
+    await page.mouse.move(x, y + 7);
+    await press("w");
+    await results.locator("button").first().waitFor();
+    assert.ok(
+      await file.evaluate((code) => {
+        const box = CSS.highlights.get("follow")?.values().next().value?.getBoundingClientRect();
+        return (
+          box &&
+          document.elementFromPoint((box.left + box.right) / 2, box.top + 1)?.closest(".code") ===
+            code
+        );
+      }),
+      "the list clipped the top of the pointed name",
+    );
+  } finally {
+    await resize(...(window ? original : [original.width, original.height]));
   }
 }
 

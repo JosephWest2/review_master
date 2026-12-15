@@ -26,7 +26,7 @@ export interface CodeTarget extends Point {
 }
 export interface Viewer {
   rows: Rows;
-  rect(row: number): DOMRect;
+  rect(row: number, columns?: Interval): DOMRect;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;
   matches(hits: Hit[], selected?: Hit): void;
@@ -35,7 +35,7 @@ export interface Viewer {
   selected(): Selection | undefined;
   position(): Position | undefined;
   context(refresh: () => void): object;
-  jump(row: number, side?: Side, column?: number): void;
+  jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
   focus(): void;
   change(direction: number): void;
   destroy(): void;
