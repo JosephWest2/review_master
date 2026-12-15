@@ -1122,7 +1122,9 @@ export function renderCode(
   host.addEventListener(
     "wheel",
     (event) => {
-      if (!event.ctrlKey) wheelScale = devicePixelRatio;
+      // Keep the scale that started the animation, even when the next
+      // notch arrives at the new scale before the resize observer runs.
+      if (!event.ctrlKey) wheelScale ??= devicePixelRatio;
     },
     { passive: true, signal },
   );

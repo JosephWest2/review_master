@@ -706,7 +706,16 @@ async function installed(t, phase) {
       if (moving) {
         // With coarse wheel input Chromium animates the 180 CSS pixels.
         // Reset as soon as the source starts moving, with line 201 still visible.
-        const start = await wrapped.evaluate((el) => el.scrollTop);
+        const start = await wrapped.evaluate((el) => {
+          // More wheel input can arrive at the new scale before the
+          // resize observer has dealt with the original scroll.
+          window.addEventListener(
+            "resize",
+            () => el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 })),
+            { once: true },
+          );
+          return el.scrollTop;
+        });
         await app.evaluate(({ BrowserWindow }) => {
           BrowserWindow.getAllWindows()[0].webContents.sendInputEvent({
             type: "mouseWheel",
