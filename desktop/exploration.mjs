@@ -533,20 +533,24 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   // share the same small header. Visible text must stay in its button.
   const viewport = page.viewportSize();
   const label = "Approve after addressing minor concerns";
-  const pending = agent("submit", {
-    repo,
-    head: "HEAD",
-    title: "Check the compact header",
-    mode: "blocking",
-    options: [
-      { id: "ok", label },
-      { id: "other", label: "Seen" },
-    ],
-    items: [{ path }],
-  });
-  run(".");
-  await pair();
-  await page.locator(".waiting button").filter({ hasText: "Check the compact header" }).click();
+  async function openPending(title) {
+    const pending = agent("submit", {
+      repo,
+      head: "HEAD",
+      title,
+      mode: "blocking",
+      options: [
+        { id: "ok", label },
+        { id: "other", label: "Seen" },
+      ],
+      items: [{ path }],
+    });
+    run(".");
+    await pair();
+    await page.locator(".waiting button").filter({ hasText: title }).click();
+    return pending;
+  }
+  const pending = await openPending("Check the compact header");
   const back = button("Back to repository");
   await back.waitFor();
   agent("revise", { review_id: pending.review_id, head: "HEAD", notes: "Second pass" });
@@ -630,6 +634,32 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await page.goto(pending.url);
   await header.getByText("Unsent", { exact: true }).waitFor();
   assert.equal(await header.locator(".answerDivider").count(), 0);
+
+  // A long delivered answer shares the unwrapped header with both links.
+  run("config", "set", "review.undo_ms=0");
+  try {
+    await page.setViewportSize({ width: 916, height: 740 });
+    const saved = await openPending("Check the delivered answer");
+    await back.waitFor();
+    agent("revise", { review_id: saved.review_id, head: "HEAD", notes: "Another revision" });
+    await newer.waitFor();
+    await page.keyboard.press("r");
+    await page.keyboard.press("1");
+    await page.locator("dialog button[type=submit]").click();
+    await header.locator(".response").filter({ hasText: label }).waitFor();
+    await back.waitFor();
+    await newer.waitFor();
+    assert.ok(
+      await header.evaluate(
+        (bar) =>
+          bar.scrollWidth <= bar.clientWidth + 1 &&
+          bar.querySelector("h1").clientWidth > 32 &&
+          bar.querySelector(".response").clientWidth > 52,
+      ),
+    );
+  } finally {
+    run("config", "unset", "review.undo_ms");
+  }
   await page.setViewportSize(viewport);
   assert.deepEqual(errors, []);
 }

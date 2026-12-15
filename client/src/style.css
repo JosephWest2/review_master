@@ -288,9 +288,9 @@ header {
   flex: none;
   background: var(--edge);
 }
-/* Keep short answers intact. Longer labels can still elide. */
+/* Reserve enough for a short answer. A longer one shares the row with the title. */
 .top .response {
-  flex-shrink: 0;
+  min-width: 7rem;
   max-width: min(50%, 24rem);
 }
 .top .hold {
