@@ -1118,6 +1118,19 @@ export function renderCode(
     },
     { signal },
   );
+  // Chromium keeps the rest of a wheel gesture latched to the old
+  // scroll container. These events reach the reader but cannot scroll
+  // it. A non-passive listener makes the next gesture's first event
+  // cancelable, so native scrolling takes over again at that boundary.
+  function finishWheel(event: WheelEvent) {
+    if (event.cancelable) {
+      host.removeEventListener("wheel", finishWheel);
+      return;
+    }
+    if (event.ctrlKey || event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL) return;
+    if (event.shiftKey && !event.deltaX) host.scrollBy(event.deltaY, 0);
+    else host.scrollBy(event.deltaX, event.deltaY);
+  }
   let wheelScale: number | undefined;
   host.addEventListener(
     "wheel",
@@ -1147,6 +1160,7 @@ export function renderCode(
     const line = parseFloat(getComputedStyle(host).lineHeight);
     if (moving) {
       host.style.display = display;
+      host.addEventListener("wheel", finishWheel, { passive: false, signal });
       wheelScale = undefined;
     }
     let pinnedOffset = 0;

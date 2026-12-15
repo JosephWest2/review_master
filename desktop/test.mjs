@@ -752,6 +752,23 @@ async function installed(t, phase) {
     await draft.locator("textarea").waitFor();
     assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
     await page.keyboard.press("Escape");
+    if (moving) {
+      // sendInputEvent starts a fresh gesture. Model the noncancelable
+      // notches still being delivered to the old scroll container.
+      const travel = await wrapped.evaluate((el) => {
+        const start = el.scrollTop;
+        for (let i = 0; i < 8; i++) {
+          el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
+        }
+        const continued = el.scrollTop;
+        // A new native gesture must not get a second scroll from the reader.
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, cancelable: true }));
+        return [continued - start, el.scrollTop - continued];
+      });
+      assert.deepEqual(travel, [960, 0]);
+      await painted();
+      assert.equal(await wrapped.locator('.row.active[data-row="200"]').count(), 0);
+    }
     if (!compact) await zoomAndLayout("0", 1);
   }
   await page.keyboard.press("y");
