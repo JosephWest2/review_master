@@ -226,9 +226,16 @@ Count all three.`,
   // A label, id or position cannot give one choice a different meaning or emphasis.
   const labels = submission.options.map((option) => option.label);
   const details = submission.options.map((option) => option.detail);
-  await find(".summary .option .markdown").last().waitFor();
-  assert.deepEqual(await find(".summary .option bdi").allTextContents(), labels);
-  assert.deepEqual(await find(".summary .option .markdown").allTextContents(), details);
+  async function checkOptions(container) {
+    // Each description renders independently. The last one present can
+    // still be the only one when the second Markdown reply is delayed.
+    const options = find(`${container} .option`);
+    const descriptions = options.locator(".markdown");
+    await descriptions.nth(details.length - 1).waitFor();
+    assert.deepEqual(await options.locator("bdi").allTextContents(), labels);
+    assert.deepEqual(await descriptions.allTextContents(), details);
+  }
+  await checkOptions(".summary");
   const choices = find(".answers button");
   assert.deepEqual(await choices.allTextContents(), labels);
   assert.deepEqual(await choices.evaluateAll((buttons) => buttons.map((b) => b.title)), details);
@@ -241,7 +248,7 @@ Count all three.`,
   await button("Make blocking").click();
   await badge.waitFor();
   assert.equal(read().mode, "blocking");
-  assert.deepEqual(await find(".summary .option .markdown").allTextContents(), details);
+  await checkOptions(".summary");
   // The agent completes the action while the reader is still pressing it.
   // Releasing must not activate the opposite action that has just appeared.
   const amendments = [];
@@ -271,16 +278,18 @@ Count all three.`,
   }
   page.off("request", recordMode);
   await page.mouse.move(0, 0);
-  const colors = await choices.evaluateAll((buttons) =>
-    buttons.map((button) => getComputedStyle(button).backgroundColor),
+  const emphasis = await choices.evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const { backgroundColor, borderColor, color, fontWeight } = getComputedStyle(button);
+      return { backgroundColor, borderColor, color, fontWeight };
+    }),
   );
-  assert.equal(new Set(colors).size, 1);
+  assert.equal(emphasis.length, labels.length);
+  assert.deepEqual(emphasis[0], emphasis[1]);
   await press("Escape");
   await find(".answers button").first().click();
   assert.equal(await button("Record response").isDisabled(), true);
-  await find("dialog .option .markdown").last().waitFor();
-  assert.deepEqual(await find("dialog .option bdi").allTextContents(), labels);
-  assert.deepEqual(await find("dialog .option .markdown").allTextContents(), details);
+  await checkOptions("dialog");
   assert.deepEqual(await find("dialog .option kbd").allTextContents(), ["1", "2"]);
   await find("dialog .option").last().click();
   assert.equal(await button("Record response").isDisabled(), true);
