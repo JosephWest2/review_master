@@ -486,10 +486,30 @@ or with any comparison.
   leaves you in the file.
 - **Documentation** appears with the underline when you point at a resolved
   name or move to it with the left or right arrow. The card shows the signature,
-  how the viewer found it and any attached documentation. It sits 16 pixels to
-  the right of the visible source in that pane, aligned with the line. If it
-  cannot fit there, a shorter card floats above the code. At the top of a small
-  window it can go below the name to keep it visible. The card ignores clicks
+  how the viewer found it, the owner when known, the path and line, and any
+  attached documentation. Recognizable declaration tokens use the source colors.
+  The text keeps its original spelling and spacing. Offline references show
+  the bundled version and origin.
+
+  The excerpt separates paragraphs, headings, lists and fenced examples. It
+  shows inline code and emphasis, and gives parameters, returns and exceptions
+  their own lines. Code can contain punctuation such as `*.rs` inside
+  emphasis. File patterns such as `**/*.txt` and `"*.py"` keep their wildcards.
+  Names such as `__init__`, HTML, links and images stay as text.
+  Fenced examples can include options such as `rust,no_run`. An unfinished
+  example runs to the end of the excerpt. The reader understands common
+  JSDoc and Javadoc tags, including optional parameters with array defaults.
+  PHPDoc and unrecognized tags stay literal.
+
+  Long signatures wrap. In a short window the card keeps the location in
+  view and brings the recognized function name into the visible part of
+  the declaration. Longer comments show their first few lines. Follow the
+  name to read the full comment in the source.
+
+  The card sits 16 pixels to the right of the visible source in that pane,
+  aligned with the line. If it cannot fit there, a shorter card floats above
+  the code. At the top of a small window it can go below the name to keep it
+  visible. The card ignores clicks
   and leaves wrapping and selection alone. Selecting the name, moving it
   by scrolling, leaving the viewer or losing focus hides the card. Pointing at a name as
   scrolling finishes shows its card at the new position. The card stays visible
