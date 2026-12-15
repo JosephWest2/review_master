@@ -186,7 +186,27 @@ export function renderCode(
   function focus() {
     host.focus({ preventScroll: true });
   }
-  function position() {
+  function position(): Position | undefined {
+    // Peek shows a single saved side. Each row maps directly to a line,
+    // even if the page requested by End is still in flight during reflow.
+    const source = rows.input.source_side;
+    if (source && total) {
+      const row = heights.row(host.scrollTop);
+      return {
+        side: source,
+        line: row + 1,
+        offset: host.scrollTop - heights.top(row),
+        left: host.scrollLeft,
+        active: visible(active)
+          ? {
+              side: source,
+              line: active + 1,
+              column,
+              offset: host.scrollTop - heights.top(active),
+            }
+          : undefined,
+      };
+    }
     const current = visible(active) ? rows.data.get(active) : undefined;
     const selected = current?.[side];
     const top = host.scrollTop;

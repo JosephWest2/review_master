@@ -272,11 +272,28 @@ export async function scrollPeek(page, review, window) {
         await point(page, "cost =", "subtotal", "head", main);
         await press("v");
         await marked.waitFor();
-        await press("End");
-        await active(20000);
-        await press("Control+f");
-        await query.waitFor();
-        await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
+        // Keep the last page in flight while Find rebuilds Changes only.
+        const held = changes ? await holdPeekRows(page, false) : undefined;
+        try {
+          const requested =
+            changes &&
+            page.waitForRequest((request) => {
+              if (!request.url().endsWith("/owner/file_rows")) return false;
+              const body = request.postDataJSON();
+              return body.source_side && body.offset > 15000;
+            });
+          await press("End");
+          if (changes) await requested;
+          else await active(20000);
+          await press("Control+f");
+          await query.waitFor();
+          await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
+        } finally {
+          if (held) {
+            await held.evaluate((resume) => resume());
+            await held.dispose();
+          }
+        }
         await active(20000);
         await page.keyboard.type("x");
         assert.equal(await query.inputValue(), "x");
@@ -568,6 +585,32 @@ async function placement(page, main, pane, resize) {
 
 // Hold a real reply until the view is gone. Check cancellation itself as
 // well as the visible result after the late response has been released.
+function holdPeekRows(page, first) {
+  return page.evaluateHandle((first) => {
+    const original = window.fetch;
+    const gate = Promise.withResolvers();
+    let pending;
+    window.fetch = async (path, init) => {
+      if (path === "/owner/file_rows") {
+        const body = JSON.parse(init.body);
+        if (body.source_side && (first ? body.navigation : body.offset > 15000)) {
+          window.fetch = original;
+          pending = init.signal;
+          const response = await original(path, init);
+          await gate.promise;
+          return response;
+        }
+      }
+      return original(path, init);
+    };
+    return () => {
+      window.fetch = original;
+      gate.resolve();
+      return pending?.aborted;
+    };
+  }, first);
+}
+
 async function cancellation(page, pane, main, previous) {
   await page.locator(".readingSurface > .canvas > .code:not(.wrap) #row-0").waitFor();
   await main.evaluate((node) => {
@@ -585,29 +628,7 @@ async function cancellation(page, pane, main, previous) {
       await press("v");
       await pane.locator(".range").waitFor();
     }
-    const held = await page.evaluateHandle((first) => {
-      const original = window.fetch;
-      const gate = Promise.withResolvers();
-      let pending;
-      window.fetch = async (path, init) => {
-        if (path === "/owner/file_rows") {
-          const body = JSON.parse(init.body);
-          if (body.source_side && (first ? body.navigation : body.offset > 15000)) {
-            window.fetch = original;
-            pending = init.signal;
-            const response = await original(path, init);
-            await gate.promise;
-            return response;
-          }
-        }
-        return original(path, init);
-      };
-      return () => {
-        window.fetch = original;
-        gate.resolve();
-        return pending?.aborted;
-      };
-    }, action === "v");
+    const held = await holdPeekRows(page, action === "v");
     let cancelled;
     try {
       const requested = page.waitForRequest((r) => {
