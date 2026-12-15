@@ -1,4 +1,11 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import {
   type Choice,
   checked,
@@ -36,31 +43,41 @@ export function AnswerButtons(props: {
     </For>
   );
 }
-export function Hold(props: { entry: Entry; undo: () => void }) {
+export function Hold(props: {
+  entry: Entry;
+  undo: () => void;
+  children?: JSX.Element;
+}) {
   const [now, setNow] = createSignal(Date.now());
   const timer = setInterval(() => setNow(Date.now()), 250);
   onCleanup(() => clearInterval(timer));
   const held = () => props.entry.held;
   const left = () => Math.ceil(((held()?.due ?? 0) - now()) / 1000);
   return (
-    <div class="hold">
-      <span class="cut">
-        <Show when={held()}>
-          {(h) => (
-            <>
-              {h().response.option.label} · r{h().response.revision}
-            </>
-          )}
+    <>
+      <Show when={left() > 0}>{props.children}</Show>
+      <div class="hold">
+        <span class="cut">
+          <Show when={held()}>
+            {(h) => (
+              <>
+                <span class="heldLabel" title={h().response.option.label}>
+                  {h().response.option.label}
+                </span>
+                <span> · r{h().response.revision}</span>
+              </>
+            )}
+          </Show>
+        </span>
+        <Show when={held()?.due} fallback={<span>Unsent</span>}>
+          <Show when={left() > 0} fallback={<span>Awaiting delivery</span>}>
+            <button type="button" class="link" onClick={props.undo}>
+              Undo · {left()}s
+            </button>
+          </Show>
         </Show>
-      </span>
-      <Show when={held()?.due} fallback={<span>Unsent</span>}>
-        <Show when={left() > 0} fallback={<span>Awaiting delivery</span>}>
-          <button type="button" class="link" onClick={props.undo}>
-            Undo · {left()}s
-          </button>
-        </Show>
-      </Show>
-    </div>
+      </div>
+    </>
   );
 }
 

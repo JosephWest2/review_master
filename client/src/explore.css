@@ -1,5 +1,5 @@
 .waiting {
-  border-bottom: 1px solid var(--line);
+  background: var(--raised);
   padding-bottom: 0.6rem;
   max-height: 23%;
   overflow: auto;
@@ -13,7 +13,7 @@
 }
 .startList {
   color: var(--muted);
-  border-bottom: 1px solid var(--line);
+  background: var(--raised);
   padding-block: 0.75rem;
 }
 .toolbar .selector {

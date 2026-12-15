@@ -47,8 +47,11 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   sets the options. The two in the picture are examples. See [Responding](#responding).
   The header has no counters or indication of whether an agent is listening. Only blocking
   reviews carry a mark, both here and in the launcher.
-- **Summary.** The *Summary* button, beside the response options, shows and hides the summary of
-  the whole review. It opens as a box at the top right, under the header and over everything
+- **Summary.** The document icon and *Summary* label show and hide the summary of the whole
+  review. They light up while it is open. A vertical divider separates this control from the
+  answers, *Respond* or *Undo*. It disappears when no response action is available.
+  When space is tight, the summary keeps its icon, the held label shortens to keep
+  *Undo* visible and the revision link keeps the new number. The summary opens at the top right, under the header and over everything
   else there, the assistant included. The box is big enough to read a real summary, with
   headings and lists, and scrolls if the summary is longer. It is not a card over the code
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
@@ -104,8 +107,11 @@ The desktop window uses the review header or launcher as its title bar. Drag the
 or empty space to move the window. The system window controls stay clear of the review
 actions and search field, including when you zoom. If the review actions scroll
 sideways, you can still drag the window by the text above the scrollbar.
-The launcher list scrolls below
-the header. In narrow windows its search field and Back to code move below the
+Background colors separate the sidebar, file toolbar, source and scrollbar. The
+scrollbar thumb darkens or lightens on hover and while dragging. Focus rings,
+the active line marker and the separator between comparison sides remain visible.
+
+The launcher list scrolls below the header. In narrow windows its search field and Back to code move below the
 window controls. Fullscreen and browser tabs use the regular header.
 
 `l` opens the launcher. The repositories column filters reviews. Use `rvw .` to explore a

@@ -400,6 +400,34 @@ export async function viewerActions(
   const row = (text) => code.locator(".source").filter({ hasText: text }).first();
   const press = (key) => page.keyboard.press(key);
   await row("new value").waitFor();
+  // The file tree and the scrollbar are distinct from the source by
+  // their surfaces. Check the rendered styles, including the thumb.
+  const surfaces = await page.evaluate(() => {
+    const style = (selector) => getComputedStyle(document.querySelector(selector));
+    const background = (selector) => style(selector).backgroundColor;
+    return {
+      edges: [
+        style(".top").borderBottomWidth,
+        style("aside").borderRightWidth,
+        style(".toolbar").borderBottomWidth,
+        style(".marks").borderLeftWidth,
+        style(".viewport").borderTopWidth,
+        style(".viewport").borderBottomWidth,
+        style("footer").borderTopWidth,
+      ],
+      paper: background("html"),
+      tree: background("aside"),
+      track: background(".marks"),
+      thumb: background(".viewport"),
+    };
+  });
+  assert.ok(
+    surfaces.edges.every((width) => width === "0px"),
+    JSON.stringify(surfaces),
+  );
+  assert.notEqual(surfaces.tree, surfaces.paper);
+  assert.notEqual(surfaces.track, surfaces.paper);
+  assert.notEqual(surfaces.thumb, surfaces.track);
   await report(
     page,
     () => row("new value").dblclick(),
