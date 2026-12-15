@@ -305,7 +305,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const respond = async (label, note) => {
     await find(".top .answer").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
-    await button("Send response").click();
+    await button("Record response").click();
   };
   const delivered = (cursor, revision, id, note) => {
     const result = agent("wait", { reviews: [review_id], until: "response", cursor });

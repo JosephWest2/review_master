@@ -297,6 +297,14 @@ export async function browserComments(page, { agent, review, path, common, remov
   await page.getByText("Comment on review", { exact: true }).click();
   await post("Whole review");
   assert.ok(!author().some((t) => t.comments[0].body.startsWith("Whole")));
+  await feedback.filter({ hasText: "2 held" }).waitFor();
+  await code.focus();
+  await press("r");
+  await page
+    .getByText("Agents can read your 2 held comments once this response is recorded.")
+    .waitFor();
+  await press("Escape");
+  assert.ok(!author().some((t) => t.comments[0].body.startsWith("Whole")));
   await feedback.click();
   await page.getByRole("button", { name: "Publish held comments (2)" }).click();
   await feedback.filter({ hasNotText: "held" }).waitFor();
