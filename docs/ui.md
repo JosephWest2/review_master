@@ -563,7 +563,8 @@ In all-files search the results appear below the centered card. On short screens
 options scroll within the card to leave room for the first result.
 
 Press `Enter` or click a result to follow it. The card moves to the top center of the code pane,
-over the file toolbar, leaving the first line readable. When zoom leaves too little
+over the file toolbar. The reader scrolls to show the whole wrapped match if it fits,
+or the beginning of a taller match. When zoom leaves too little
 space for a result beside the match, the list can use the remaining toolbar space
 below the card. The card stays centered when you toggle the sidebar.
 Press the search shortcut again or choose *Search options* to

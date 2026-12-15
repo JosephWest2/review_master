@@ -109,7 +109,10 @@ export function renderCode(
     lastColumn: restored.lastColumn,
     whole: false,
   };
-  function destinationBounds(columns?: Interval) {
+  function destinationBounds(
+    columns?: Interval,
+    limit = host.clientHeight / 2,
+  ) {
     const line = lines.get(active);
     const cell = rows.data.get(active)?.[side];
     if (!line || !cell) return;
@@ -121,9 +124,9 @@ export function renderCode(
         first,
         end,
       )?.getBoundingClientRect();
-      // A match, name or entire line can fill the viewport. Keep its
-      // beginning visible and leave room to use the list.
-      if (!ink || ink.height <= host.clientHeight / 2) return ink;
+      // Reserve half the pane when positioning a list. When scrolling,
+      // reveal the entire match if it fits, even across several wraps.
+      if (!ink || ink.height <= limit) return ink;
       return sourceRange(
         line,
         side,
@@ -631,13 +634,15 @@ export function renderCode(
   function revealDestination() {
     if (wrap) {
       // The logical row can start in view but wrap past the bottom.
-      const ink = destinationBounds();
+      const ink = destinationBounds(undefined, host.clientHeight);
       const box = host.getBoundingClientRect();
       if (
         ink &&
         (ink.top < box.top || ink.bottom > box.top + host.clientHeight)
       ) {
-        host.scrollTop += ink.top - box.top - host.clientHeight * 0.25;
+        const room = Math.max(0, host.clientHeight - ink.height);
+        host.scrollTop +=
+          ink.top - box.top - Math.min(host.clientHeight * 0.25, room / 2);
         draw();
       }
     }

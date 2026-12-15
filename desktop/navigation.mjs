@@ -1137,11 +1137,17 @@ export async function visibleDestinations(page, review, window) {
     await checkFindCard(all, true);
 
     // Keep the first result clickable before Enter, including at 200% zoom.
-    for (const zoom of [1, 2]) {
-      await openFile(zoom === 1 ? 520 : 600, zoom === 1 ? 385 : 520, true, "counts.ts");
+    // In the shortest pane the name wraps past the bottom. Its first
+    // character is already visible, but the following wrap must fit too.
+    for (const [zoom, height] of [
+      [1, 385],
+      [2, 520],
+      [2, 490],
+    ]) {
+      await openFile(zoom === 1 ? 520 : 600, height, true, "counts.ts");
       if (zoom === 2) {
         if (window) await window.evaluate((w) => w.webContents.setZoomFactor(2));
-        else await resize(300, 260);
+        else await resize(300, height / zoom);
       }
       try {
         await press("Control+Shift+f");

@@ -310,15 +310,15 @@ main:has(> .findBar:not(.pinned) .searchScope) {
   }
   & .locations {
     top: auto;
-    bottom: 0.7rem;
-    /* Leave room for the footer and the gap above the list. */
+    bottom: 0.2rem;
+    /* Allow 2rem for the footer and 0.5rem for the gaps around the list. */
     max-height: min(
       max(46%, 13rem),
       32rem,
       50dvh -
       var(--find-height) /
       2 -
-      3rem
+      2.5rem
     );
   }
   & .locationHeader {
