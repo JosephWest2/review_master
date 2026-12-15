@@ -565,7 +565,10 @@ with or without parentheses. A local declared in a Java instance or static
 initializer belongs to that block. An anonymous object’s fields, methods
 and member types belong to its own body, whether it appears in a method,
 a constructor, a field declaration or an initializer block. A method there
-can read a field declared later in the same body.
+can read a field declared later in the same body. When the viewer can’t
+resolve a receiver such as `task` in `task.read()` or `task::read`, the
+candidate list can still include a matching anonymous member in that file.
+This also applies to a field access or a call directly on `new Object() { … }`.
 
 When one declaration remains after applying those scopes, a value read
 such as `return count;` needs a value declared in the same class body.
@@ -637,7 +640,9 @@ make the declaration explicit, so the viewer looks for the method on
 Navigation checks lexical types and type parameters, single-type imports,
 the same package and, with a complete index, a single package wildcard.
 Spaces, line breaks and comments around the dots in a package or import
-leave its identity unchanged. If the package name is unreadable, a
+leave its identity unchanged. A type parameter or an inherited member type
+can still hide the imported or same-package type. In that case, pointing
+at the type name itself also gives candidates. If the package name is unreadable, a
 possible sibling keeps the call on the list.
 
 Without a package declaration, a sibling in the same directory can

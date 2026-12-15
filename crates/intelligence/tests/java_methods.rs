@@ -2535,3 +2535,119 @@ fn explicit_this_checks_a_newly_exposed_overload() {
         }";
     ranked_lines(&index(source, &[]), source, "this.read", &[3, 1]);
 }
+
+#[test]
+fn normalized_packages_and_imports_do_not_override_hidden_types() {
+    for (header, package) in [
+        ("package lib . pkg;", "lib.pkg"),
+        ("package /* comment */ lib.pkg;", "lib.pkg"),
+        ("package lib.pkg;", "lib . pkg"),
+        ("package app; import lib . pkg.Entry;", "lib.pkg"),
+        ("package app; import lib . pkg.*;", "lib.pkg"),
+    ] {
+        let entry = format!("package {package};\npublic class Entry<K,V> {{}}");
+        let files = [("lib/pkg/Entry.java", entry.as_str())];
+        for (declaration, site) in [
+            (
+                "abstract class Use implements java.util.Map<String,String> { void get(Entry<String,String> item) {} }",
+                "Entry<String",
+            ),
+            (
+                "abstract class Use implements java.util.Map<String,String> { Object c = Entry /* key */.comparingByKey(); }",
+                "Entry /* key */",
+            ),
+            ("class Use<Entry> { void get(Entry item) {} }", "Entry item"),
+            (
+                "class Use { <Entry> void get(Entry item) {} }",
+                "Entry item",
+            ),
+        ] {
+            let source = format!("{header}\n{declaration}");
+            let mut idx = index(&source, &files);
+            ranked_lines(&idx, &source, site, &[2]);
+            idx.incomplete = true;
+            for answer in answers(&idx, &source, site) {
+                assert!(
+                    matches!(&answer, Answer::Matches { badge: Badge::BestMatches, targets, truncated: false }
+                    if targets.len() == 1 && targets[0].path == files[0].0 && targets[0].span.line == 2),
+                    "{site}: {answer:?}"
+                );
+            }
+        }
+        let source = format!("{header}\nclass Use {{ Entry item; }}");
+        for answer in answers(&index(&source, &files), &source, "Entry item") {
+            assert!(matches!(answer, Answer::Jump { target, .. } if target.path == files[0].0));
+        }
+    }
+}
+
+#[test]
+fn initializer_receivers_keep_anonymous_members_as_candidates() {
+    for modifier in ["", "static"] {
+        for (member, use_site, site) in [
+            ("String read;", "String s = task.read;", "task.read"),
+            (
+                "String read() { return null; }",
+                "task.read();",
+                "task.read",
+            ),
+            (
+                "String read() { return null; }",
+                "java.util.function.Supplier<String> s = task::read;",
+                "read;",
+            ),
+        ] {
+            let source = format!(
+                "class Use {{ {modifier} {{
+                var task = new Object() {{ {member} }};
+                {use_site}
+            }} }}"
+            );
+            let mut idx = index(&source, &[]);
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                ranked_lines(&idx, &source, site, &[2]);
+            }
+        }
+        let source = format!(
+            "class Base {{ String read() {{ return null; }} }}
+            class Use {{
+                int read() {{ return 0; }}
+                int read(int i) {{ return i; }}
+                {modifier} {{
+                    new Base() {{
+                        String read() {{ return null; }}
+                        String get() {{ return this.read(); }}
+                    }}.read().trim();
+                }}
+            }}"
+        );
+        let mut idx = index(&source, &[]);
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            ranked_lines(&idx, &source, "}.read", &[1, 3, 4, 7]);
+            ranked_lines(&idx, &source, "this.read", &[3, 4, 7, 1]);
+        }
+    }
+}
+
+#[test]
+fn inherited_annotation_types_hide_normalized_imports() {
+    for annotation in ["Entry", "Entry()"] {
+        let source = format!(
+            "package app; import lib . pkg.Entry;
+             interface Base {{ @interface Entry {{}} }}
+             class Use implements Base {{
+                @{annotation} void run() {{}}
+             }}"
+        );
+        let idx = index(
+            &source,
+            &[(
+                "lib/pkg/Entry.java",
+                "package lib.pkg; public @interface Entry {}",
+            )],
+        );
+        ranked_lines(&idx, &source, &format!("{annotation} void"), &[2, 1]);
+    }
+}

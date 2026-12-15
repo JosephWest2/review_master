@@ -259,6 +259,9 @@ pub(super) struct Facts {
     // Initializer locals and anonymous members can leave a single
     // apparent match outside their actual scope.
     pub(super) narrowed_names: Vec<(Name, Range<u32>)>,
+    // Slots in the file's per-name definitions, sorted by name. A receiver
+    // can reach an anonymous member outside its lexical scope.
+    pub(super) local_members: Vec<(Name, u32)>,
     disjoint: Vec<(u32, u32)>,
     bases: Vec<Bases>,
     // Sorted by alias. The file limit is 1024 imports.
@@ -527,6 +530,7 @@ impl Facts {
             + self.calls.capacity() * size_of::<Call>()
             + self.type_shadows.capacity() * size_of::<(Name, Range<u32>)>()
             + self.narrowed_names.capacity() * size_of::<(Name, Range<u32>)>()
+            + self.local_members.capacity() * size_of::<(Name, u32)>()
             + self.disjoint.capacity() * size_of::<(u32, u32)>()
             + self.imports.capacity() * size_of::<(u16, bool)>()
     }
@@ -736,6 +740,7 @@ impl Facts {
     ) {
         self.imports
             .sort_unstable_by_key(|&(i, _)| &imports[i as usize].alias);
+        self.local_members.sort_unstable();
         self.type_shadows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         self.narrowed_names
             .sort_unstable_by(|(a, x), (b, y)| (a, x.start).cmp(&(b, y.start)));
@@ -827,6 +832,20 @@ impl File {
                 && (d.local || d.owner.is_some())
                 && d.scope.contains(&byte)
                 && (!d.local || self.symbols.names[d.pos as usize].byte <= byte)
+        })
+    }
+
+    pub(super) fn java_local_members<'a>(
+        &'a self,
+        name: &'a Name,
+    ) -> impl Iterator<Item = &'a Definition> {
+        self.symbols.java.iter().flat_map(move |facts| {
+            let members = &facts.local_members;
+            let start = members.partition_point(|(key, _)| key < name);
+            members[start..]
+                .iter()
+                .take_while(move |(key, _)| key == name)
+                .map(move |(_, slot)| &self.symbols.definitions[name][*slot as usize])
         })
     }
 

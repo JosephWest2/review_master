@@ -250,8 +250,13 @@ impl Index {
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
                 if g == Java
-                    && let [(_, d)] = hits.as_slice()
-                    && !f.java_this_target(n, d)
+                    && match hits.as_slice() {
+                        [] => false,
+                        [(_, d)] => !f.java_this_target(n, d),
+                        _ => f
+                            .java_local_members(&n.name)
+                            .any(|d| f.java_this_member(n, d)),
+                    }
                 {
                     return self.ranked(f, n, known, expand, Some(owner));
                 }
@@ -316,10 +321,20 @@ impl Index {
                     }
                 }
             }
-        } else {
-            if let Some(result) = self.lexical(f, n, known) {
-                return result;
+        } else if let Some(result) = self.lexical(f, n, known) {
+            // A type parameter or inherited member can hide a package
+            // sibling or import. Check the proposed target, since a type
+            // can also occur as a qualifier or an annotation name.
+            if g == Java
+                && n.kind == OccurrenceKind::Reference
+                && let Answer::Jump { target, .. } = &result
+                && target.kind == Some(Kind::Type)
+                && (target.path != f.path || target.container.is_none())
+                && self.java_type_may_be_hidden(f, n)
+            {
+                return self.ranked(f, n, known, expand, None);
             }
+            return result;
         }
         self.ranked(f, n, known, expand, hint)
     }
@@ -572,24 +587,31 @@ impl Index {
     ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
-        // Neither local Java members nor JS member replacements appear
-        // in the snapshot index. Keep visible ones in the ranked list.
-        let bare_java = g == Grammar::Java && n.role == Role::Call && n.receiver.is_none();
-        let java_this = g == Grammar::Java && n.receiver.as_deref() == Some("this");
-        let mut replacements = (bare_java
-            || java_this
-            || family(g) == Grammar::Typescript && n.receiver.is_some())
-        .then(|| f.named(name))
-        .into_iter()
-        .flatten()
-        .filter(|d| {
-            d.local
-                && d.scope.contains(&n.byte)
-                && (bare_java && d.kind == Kind::Function
-                    || java_this && f.java_this_member(n, d)
-                    || d.js_member && f.symbols.names[d.pos as usize].receiver == n.receiver)
-        })
-        .peekable();
+        // A local Java member can be reached through the object even
+        // outside its body. Bare calls and this still require that scope.
+        let java = g == Grammar::Java
+            && (n.role == Role::Call || n.role == Role::Read && n.receiver.is_some());
+        let members = java
+            .then(|| f.java_local_members(&n.name))
+            .into_iter()
+            .flatten()
+            .filter(|d| match n.receiver.as_deref() {
+                None => d.kind == Kind::Function && d.scope.contains(&n.byte),
+                Some("this") => f.java_this_member(n, d),
+                Some(_) => true,
+            });
+        let mut replacements = (family(g) == Grammar::Typescript && n.receiver.is_some())
+            .then(|| f.named(name))
+            .into_iter()
+            .flatten()
+            .filter(|d| {
+                d.local
+                    && d.js_member
+                    && d.scope.contains(&n.byte)
+                    && f.symbols.names[d.pos as usize].receiver == n.receiver
+            })
+            .chain(members)
+            .peekable();
         if !known && replacements.peek().is_none() {
             return if !self.incomplete
                 && let Some(key) = builtin(f, n)

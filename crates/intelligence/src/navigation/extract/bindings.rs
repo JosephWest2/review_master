@@ -990,6 +990,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         } else {
             owner.map(|s| intern(pool, s))
         };
+        if local
+            && anonymous_body.is_some()
+            && matches!(kind, Variable | Function)
+            && let Some(java) = &mut out.java
+        {
+            let slot = out.definitions.get(&n.name).map_or(0, Vec::len);
+            java.local_members.push((n.name.clone(), slot as u32));
+        }
         Some(Definition {
             kind,
             pos: 0,
