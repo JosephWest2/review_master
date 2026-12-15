@@ -87,6 +87,8 @@ rvw --session walkthrough submit --head HEAD --items '[{"section":"Start here","
 Run `rvw open rv_1`, replacing `rv_1` with the returned `review_id`. You can also open
 the returned `url` in a paired browser.
 
+- Select a reading-list item to see the marked range with context above it. For a long
+  range the reader keeps the first line in view.
 - Press `Ctrl-P` to find a file, `Ctrl-F` to search it and `Ctrl-Shift-F` to search the snapshot.
 - Point at a resolved name to see its signature and any documentation attached to its
   definition. The card appears beside the source or above it in a narrow pane.
