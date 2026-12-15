@@ -42,19 +42,24 @@ function LocationPanel(props: {
       from.line === target.cell.line
         ? from.columns
         : undefined;
-    const line = viewer && target && viewer.rect(target.row, columns);
+    // If a full result fits below the Find card in the toolbar, we can
+    // keep the entire wrapped match clear, even when it fills the pane.
+    const card = panel.closest("main")?.querySelector(".findBar.pinned");
+    const spare =
+      area && card ? area.top - card.getBoundingClientRect().bottom : 0;
+    // A result jump also scrolls the chosen button into view. With a
+    // passive list (for instance Go to Line during Where used), keep room
+    // for the list if the destination is taller than the entire viewport.
+    const limit =
+      spare < 32 ? undefined : l.index() >= 0 ? Infinity : area?.height;
+    const line = viewer && target && viewer.rect(target.row, columns, limit);
     const above = line && area ? line.top - area.top : 0;
     const below = line && area ? area.bottom - line.bottom : 0;
     panel.classList.toggle("above", above > below);
-    // At high zoom the wrapped toolbar can leave less than one result
-    // beside the match. Use its spare space below the docked Find card.
-    const card =
-      area && line && Math.max(above, below) < 50
-        ? panel.closest("main")?.querySelector(".findBar.pinned")
-        : undefined;
-    const spare =
-      area && card ? area.top - card.getBoundingClientRect().bottom : 0;
-    panel.classList.toggle("overToolbar", spare >= 32);
+    panel.classList.toggle(
+      "overToolbar",
+      spare >= 32 && !!line && Math.max(above, below) < 50,
+    );
     panel.style.setProperty("--toolbar-room", `${spare}px`);
     // Leave the whole line clear even when a short window or zoom
     // makes the normal panel taller than half the reading area.

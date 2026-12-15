@@ -124,8 +124,8 @@ export function renderCode(
         first,
         end,
       )?.getBoundingClientRect();
-      // Reserve half the pane when positioning a list. When scrolling,
-      // reveal the entire match if it fits, even across several wraps.
+      // Reserve half the pane for a list unless it has space outside
+      // the source. For larger destinations keep the first wrap clear.
       if (!ink || ink.height <= limit) return ink;
       return sourceRange(
         line,
@@ -163,10 +163,10 @@ export function renderCode(
     }
     return bounds(span[0], span[1] + 1);
   }
-  function rect(row: number, columns?: Interval) {
+  function rect(row: number, columns?: Interval, limit?: number) {
     // A followed name can be several visual lines into a wrapped row.
     if (row === active && wrap) {
-      const ink = destinationBounds(columns);
+      const ink = destinationBounds(columns, limit);
       if (ink?.height) return ink;
     }
     const box = host.getBoundingClientRect();

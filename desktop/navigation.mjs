@@ -1210,6 +1210,23 @@ export async function visibleDestinations(page, review, window) {
       }
     }
 
+    // A match can use more than half the pane and still fit. In that
+    // case the list needs the spare space above the source.
+    await openFile(600, 550, true, "wrapped.ts");
+    if (window) await window.evaluate((w) => w.webContents.setZoomFactor(2));
+    else await resize(300, 275);
+    try {
+      const word = "runQuery$withSignature";
+      await press("Control+Shift+f");
+      await all.fill(word);
+      await results.locator("button").first().waitFor();
+      await all.press("Enter");
+      await results.locator(".chosen").waitFor();
+      await visibleMatch(6, word);
+    } finally {
+      if (window) await window.evaluate((w) => w.webContents.setZoomFactor(1));
+    }
+
     // A change can resolve to the base side only after its row is loaded.
     await openFile(520, 385, true, "dropped.ts");
     await page.mouse.click(...(await point(page, "function dropped3", "dropped3")));
