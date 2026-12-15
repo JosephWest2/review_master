@@ -259,7 +259,10 @@ async function nameBox(scope, line, name, side) {
       range.setStart(text, i);
       range.setEnd(text, i + name.length);
       const box = range.getBoundingClientRect();
-      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom };
+      const fragments = [...range.getClientRects()]
+        .filter((r) => r.width && r.height)
+        .map((r) => [r.left + r.width / 2, r.top + r.height / 2]);
+      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom, fragments };
     }
     throw Error("No such name in source");
   }, name);
@@ -1062,9 +1065,9 @@ export async function visibleDestinations(page, review, window) {
     const name = await nameBox(active, word, word, side);
     assert.ok(
       await file.evaluate(
-        (code, { x, top, bottom }) =>
-          [top + 1, bottom - 1].every(
-            (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
+        (code, { x, top, bottom, fragments }) =>
+          [[x, top + 1], ...fragments, [x, bottom - 1]].every(
+            ([cx, cy]) => document.elementFromPoint(cx, cy)?.closest(".code") === code,
           ),
         name,
       ),
@@ -1393,7 +1396,12 @@ export async function visibleDestinations(page, review, window) {
       if (!window) continue;
       // At 200% the scroll can require half a CSS pixel. At 125% the
       // available gap and needed movement can differ by roundoff.
-      const sizes = [[1280, scope === "file" ? 647 : 607, 2]];
+      // At 110% and 175% a result fits only with the painted borders.
+      const sizes = [
+        [1280, scope === "file" ? 647 : 607, 2],
+        [704, scope === "file" ? 353 : 331, 1.1],
+        [1120, scope === "file" ? 560 : 525, 1.75],
+      ];
       if (scope === "file") sizes.push([800, 404, 1.25], [800, 400, 1.25]);
       for (const [width, height, zoom] of sizes) {
         await openFile(width, height, true, "tall.ts");

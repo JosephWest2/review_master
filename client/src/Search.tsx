@@ -51,7 +51,12 @@ function LocationPanel(props: {
     // the gap below the last wrap may be enough for a selected result.
     // One 28px result and the list's two borders. In a tight gap the
     // list insets shrink before any part of a fitting match is covered.
-    const minList = 30;
+    // At fractional zoom a 1px border may occupy less than a CSS pixel.
+    const style = getComputedStyle(panel);
+    const minList =
+      28 +
+      Number.parseFloat(style.borderTopWidth) +
+      Number.parseFloat(style.borderBottomWidth);
     let line =
       viewer &&
       target &&
