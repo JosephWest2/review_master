@@ -820,6 +820,11 @@ async function installed(t, phase) {
   // The inactive review status occupies the same slot as a delivered answer.
   const resultLabel = top.locator(".response");
   await resultLabel.waitFor();
+  // Font metrics vary by platform. Exercise a status wider than the
+  // minimum space reserved for a short answer.
+  await resultLabel.evaluate((node) => {
+    node.style.letterSpacing = "0.1em";
+  });
   assert.ok(
     await resultLabel.evaluate(
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,

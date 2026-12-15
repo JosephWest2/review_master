@@ -293,6 +293,10 @@ header {
   min-width: 7rem;
   max-width: min(50%, 24rem);
 }
+/* Fixed status labels can be wider than the short-answer allowance. */
+.top .statusOnly {
+  min-width: min-content;
+}
 .top .hold {
   min-width: min-content;
   gap: 0.35rem;

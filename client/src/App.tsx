@@ -1159,7 +1159,10 @@ export function App() {
                       when={canAnswer() && !entry()?.held}
                       fallback={
                         <Show when={!entry()?.held}>
-                          <span class="response cut">
+                          <span
+                            class="response cut"
+                            classList={{ statusOnly: !data().response }}
+                          >
                             {data().response?.option.label ?? review()?.status}{" "}
                             · r{num()}
                           </span>
