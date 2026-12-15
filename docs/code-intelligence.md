@@ -328,15 +328,15 @@ How it looks in the viewer is in [ui.md](ui.md#markdown).
 
 ## Go to definition, in tiers
 
-The MVP uses [tier 0](#tier-0-the-parser) on both sides of a comparison. The
-diagram includes two proposed ways to refine an answer. A precise index and a
-live language server are future work. Most of the lookup happens before a
-keypress. See [what is computed when](#what-is-computed-when).
+The [parser](#tier-0-the-parser) runs on both sides of a comparison. An
+[attached SCIP index](#tier-1-a-precise-index) can answer for individual
+occurrences before the parser finishes. Each side can have its own index.
+See [what is computed when](#what-is-computed-when).
 
 ```mermaid
 flowchart TB
-    click1["You invoke go-to-definition on a name"] --> q1{"Precise index or language server<br/>covers this file?"}
-    q1 -->|"yes"| p1["Use it<br/>result marked precise"]
+    click1["Open a file"] --> q1{"Attached index covers this name?"}
+    q1 -->|"yes"| p1["Show its definition, alternatives or library information<br/>marked SCIP"]
     q1 -->|"no"| m1{"Used as a member, like x.name,<br/>with a receiver of unknown type?"}
     m1 -->|"yes"| s5
     m1 -->|"no"| s1{"Bound in an enclosing scope<br/>in this file?"}
@@ -356,34 +356,17 @@ flowchart TB
 
 ### What is computed when
 
-Go-to-definition has to feel instant, so the work is moved ahead of the request in three stages.
+The reader prepares answers before you ask to follow a name.
 
 | When | What is done | Cost |
 | --- | --- | --- |
 | **Indexing**, in the background, once per file version | Parsing. Extracting definitions, scopes, imports and type relations. Adding names to the name index. | The expensive part. Cached by content id and never repeated. |
-| **When a file is served to the viewer** | Every identifier in that file is resolved through the steps in the diagram. The answers follow the file's tokens in the same response, so they never hold up the first paint. For a name matched by name alone, what is sent is that fact and not the candidates. | A few lookups per identifier in data that is already in memory. Done for the open file, and ahead of time for the next item in the reading list. |
-| **When you press the key** | The client reads the answer it already has and navigates. | No request to the daemon, except for a name-only match, whose list of candidates is one lookup. |
+| **When a file is served to the viewer** | Resolve each occurrence, including ranked alternatives. Send links after the first rows, with shared lists for repeated lookups. | Only for the open file and the next prefetched reading-list item. |
+| **When you point** | Show the signature, documentation or up to five alternatives. On a cold file show progress and advance any pending refresh for both sides. | Local hit testing. The first hover over a name can wake a waiting refresh. No request per pointer move. |
+| **When you press `g` or `v`** | Follow the same definition or show the full ranked list. While a provisional answer settles, wait for the file’s links, cancelling if you move away. | No second definition lookup. Opening a destination can fetch rows. |
 
-So the decision steps in the diagram do run per identifier, but they run when the file is loaded,
-not when you ask, and each step is a lookup in a table that indexing already built. Nothing is
-parsed or searched at that point.
-
-Two cases still go to the daemon when you ask, and each is a single lookup with a budget of
-50 ms:
-
-- **A file whose answers are not ready yet**, for example one opened a moment ago in a large
-  repository.
-- **A name matched by name alone.** The file's answers record that it is a name-only match. The
-  list of candidates is fetched when you ask, which also means it is current while the
-  background index is still filling.
-
-Having the answers in the client is what makes pointing work. There is no text cursor: the code
-under the mouse pointer is what a key acts on ([ui.md](ui.md#pointing-not-a-cursor)). As the
-pointer moves, a name that resolves is underlined, so you see what can be followed before you ask,
-and its signature and documentation appear without a request.
-
-A precise index or a language server, when one is in use, feeds the same per-file answers. A live
-language server is the exception: it answers when asked, and its speed is its own.
+**Where used** is a separate, paged lookup. Attached occurrences use the
+indexer's symbol identity. The parser searches syntactically for other names.
 
 ### Tier 0: the parser
 
@@ -935,34 +918,55 @@ Go's and TypeScript's would need a separate kind of evidence.
 
 ### Tier 1: a precise index
 
-This proposal would let the daemon use an index attached by an agent, find a
-local index or ask a tool on the machine to build one. The sections below
-describe the proposed behavior.
+An agent or a person can supply a prebuilt binary [SCIP index](https://github.com/scip-code/scip/blob/main/scip.proto).
+Run these commands from the repository using the build's commit. The export can live
+outside the repository. The [MCP tools](mcp-api.md#attaching-a-code-index) work the same way.
 
-An agent with a working build could run an indexer for the head commit and
-attach the result. The proposed command is `rvw index attach`. The proposed
-format is SCIP, which has indexers for several of the languages above.
+```sh
+rvw index attach HEAD /path/to/index.scip
+rvw . --at HEAD
+rvw index detach HEAD
+```
 
-The daemon stores the index against the commit. Where it covers a file, go-to-definition and
-find-references are exact, including method calls resolved through types, and hover can show
-documentation and inferred types. Where it does not, tier 0 answers.
+The daemon converts the export into a local SQLite database. After a successful attach,
+the original file can be removed. Replacing an attachment publishes the new database
+only after the import succeeds. Readers pick up changes without reopening the file.
+Each active side can keep one decoded file of up to 8 MiB in memory. Attaching,
+removing or replacing an index clears that cache and keeps the parser warm.
 
-An index is only as good as the tree it was built from. On attach, the daemon samples occurrences
-from the index and checks them against the blobs at that commit. An index built from a different or
-dirty tree fails the check and is refused. A sample catches the wrong tree and can miss a change in
-one place, so each file is also checked in full the first time it is served: every place the index
-names in it has to hold the name the index says. A file that fails falls back to tier 0. An index covers one commit, so the base side of a diff
-uses tier 0 unless a second index is attached for it.
+**Which snapshot gets the answers.** The repository, commit and full saved tree must
+match. A clean `WORKTREE` can use its commit's attachment. A dirty worktree needs
+its own export, attached with `WORKTREE` while that tree is still current. Even a
+change outside the open file can change a binding. Base and head therefore need
+separate attachments when they differ. The same rules apply to saved reviews,
+exploration and later reads after a daemon restart.
 
-Attaching is a CLI command (`rvw index attach`), not an MCP tool, because it is rare and would
-otherwise sit in every agent's tool list.
+**What is checked.** Paths must be relative to the repository root and name regular
+saved UTF-8 files. The importer reads the saved blobs, ignoring the exporter's machine
+paths. It checks embedded source text when supplied, converts UTF-8, UTF-16 or UTF-32
+positions to the reader's scalar columns, and checks range boundaries. Without embedded
+source it checks available declaration spellings and drops mismatching references such as
+unverified aliases. These checks cannot prove that a textless export was built from
+the right revision. Supply the exact tree and build configuration used by the indexer.
 
-This moves the expensive part, having a compiled project, to the place where one already exists.
+**What is displayed.** A single definition can be followed or peeked. Multiple
+definitions of one symbol stay a list with each declaration's source line.
+External symbols can carry a qualified name,
+signature and documentation without a source destination. Available bundled help
+is kept when an external symbol carries only a name. Documentation can vary per use.
+`w` lists definitions first and then uses, with source excerpts, in pages of 64.
+Local symbol numbers are scoped to a single document. Missing entries, conflicting
+overlapping ranges and unsupported spans fall back to parser navigation.
+
+The import accepts one file up to 128 MiB, up to 16 MiB per top-level record,
+100,000 documents, 500,000 symbols and two million occurrences. It covers names
+on one line. A partial export may omit whole files. The reader never invokes the
+indexer or needs the language's toolchain.
 
 #### Using what is already there
 
-Precision should not need a command when the means for it are already on the machine. When a
-snapshot is opened, the daemon looks for two things.
+This is proposed work. Currently only explicitly attached SCIP files are used.
+A future version could look for two things when opening a snapshot.
 
 **An index file that already exists.** If the repository or working tree contains an index in a
 standard format (a SCIP or LSIF file in the usual place), the daemon uses it without being asked.

@@ -18,6 +18,8 @@ export function codeFixture(root, env, rvw) {
   const file = (path, body) => writeFileSync(join(repo, path), body);
   file("extra.ts", "export function find() {}\nexport function only() {}\n");
   file("more.ts", "export function find() {}\n");
+  for (let n = 1; n <= 7; n++)
+    file(`choice${n}.ts`, `export function pick(option: Option${n}) {}\n`);
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
   file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
@@ -200,7 +202,7 @@ foreign = "1"
         "  const local = input;",
         `  /* 🍐 */ math.compute(local + ${n});`,
         "  obj.find();",
-        "  obj.only();",
+        "  obj.only(); obj.pick();",
         "remote();",
         "/** Doubles the argument. */",
         "function twice(x: number) { return x * 2; }",
@@ -535,6 +537,8 @@ export async function followNames(page) {
       .hover();
     assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await point(page, "remote()", "remote");
+    await card.filter({ hasText: "External" }).waitFor();
+    assert.match(await card.textContent(), /remote.*external/i);
     await press("g");
     await page
       .locator(".followMessage")
@@ -551,12 +555,21 @@ export async function followNames(page) {
     for (const [name, key, n] of [
       ["find", "g", 2],
       ["only", "v", 1],
+      ["pick", "g", 7],
     ]) {
       await point(page, `obj.${name}`, name);
+      await card.locator(".candidateRow").first().waitFor();
+      assert.equal(await card.locator(".candidateRow").count(), Math.min(5, n));
+      if (n > 5) assert.match(await card.textContent(), /Showing 5 of 7/);
+      assert.match(await card.textContent(), /Possible definitions/);
+      const paths = await card.locator(".candidatePath bdi").allTextContents();
       const before = await readingPosition(page);
       await press(key);
       await page.locator(".locations .provenance").filter({ hasText: "Best matches" }).waitFor();
       assert.equal(await page.locator(".results button").count(), n);
+      const choices = await page.locator(".results button").allTextContents();
+      for (const [i, path] of paths.entries()) assert.ok(choices[i].includes(path));
+      assert.ok(!requests.includes("definition"), "Go and Peek reuse the hover choices");
       assert.equal(await page.locator(".code").getAttribute("aria-label"), "main.ts");
       await checkOverlay(before);
       if (key === "v") await press("Escape");
@@ -784,9 +797,10 @@ async function scrollPlacement(page, review) {
   }
 }
 
-// Wheel into a gap before the opening range. The previous calculation
-// leaves room beside it, but the longer comment needs a compact card.
-async function latePlacement(page, review, compact) {
+// When earlier rows load, the card makes room for the calculation just
+// above the name. The distant wrapped comment must not push it off to the
+// top of the window. scrollPlacement covers a long line beside the card.
+async function latePlacement(page, review, wrap) {
   const original = page.viewportSize();
   const release = Promise.withResolvers();
   const path = "**/owner/file_rows";
@@ -802,8 +816,8 @@ async function latePlacement(page, review, compact) {
     const code = page.locator('.code[aria-label="late.ts"]');
     await code.locator("#row-200").waitFor();
     const wrapped = await code.evaluate((el) => el.classList.contains("wrap"));
-    if (wrapped !== compact) await page.keyboard.press("y");
-    const active = page.locator(compact ? ".code.wrap" : ".code:not(.wrap)");
+    if (wrapped !== wrap) await page.keyboard.press("y");
+    const active = page.locator(wrap ? ".code.wrap" : ".code:not(.wrap)");
     // Start at the request boundary so the wheel exposes the same gap
     // before row 200 regardless of how much context the item opened with.
     const top = await active.evaluate((el) => {
@@ -811,7 +825,7 @@ async function latePlacement(page, review, compact) {
       return el.scrollTop;
     });
     await active.hover();
-    await page.mouse.wheel(0, compact ? -350 : -150);
+    await page.mouse.wheel(0, wrap ? -350 : -150);
     await page.waitForFunction((top) => document.querySelector(".code").scrollTop < top, top);
     const [, y] = await point(page, "total + fee", "fee");
     const card = await page.locator(".signature:not(.aboveSource)").elementHandle();
@@ -830,9 +844,9 @@ async function latePlacement(page, review, compact) {
     });
     assert.ok(result.connected);
     assert.ok(Math.abs(result.y - y) < 1);
-    assert.equal(result.compact, compact);
-    if (!compact) assert.equal(result.gap, 16);
-    if (wrapped !== compact) await page.keyboard.press("y");
+    assert.equal(result.compact, false);
+    assert.equal(result.gap, 16);
+    if (wrapped !== wrap) await page.keyboard.press("y");
   } finally {
     release.resolve();
     await page.unroute(path, hold);
@@ -1110,6 +1124,41 @@ export async function visibleDestinations(page, review, window) {
     await uses();
   }
   try {
+    // The hover can fit only part of the list here. Keep each declaration
+    // and its path together, and leave the pointed name unobstructed.
+    await resize(500, 380);
+    await page.goto(review.items[0].url);
+    const pick = page.locator("[data-side=head] .source").filter({ hasText: "obj.pick" }).first();
+    await pick.waitFor();
+    if (await page.locator(".code.split").count()) await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await pick.evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" }));
+    await painted();
+    await point(page, "obj.pick", "pick");
+    const preview = page.locator(".signature.candidateCard");
+    await preview.filter({ hasText: "of 7" }).waitFor();
+    const shown = await preview.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+      const frame = el.querySelector(".candidateRows").getBoundingClientRect();
+      const rows = Array.from(el.querySelectorAll(".candidateRow")).filter(
+        (row) => row.offsetHeight,
+      );
+      return {
+        count: rows.length,
+        fits:
+          box.top >= 0 &&
+          box.bottom <= innerHeight &&
+          (box.bottom <= name.top || box.top >= name.bottom || box.left > name.right) &&
+          rows.every((row) => row.getBoundingClientRect().bottom <= frame.bottom),
+      };
+    });
+    assert.ok(shown.count > 0 && shown.count < 5 && shown.fits, JSON.stringify(shown));
+    assert.ok((await preview.textContent()).includes(`Showing ${shown.count} of 7`));
+    await press("g");
+    await results.locator("button").first().waitFor();
+    assert.equal(await results.locator("button").count(), 7);
+
     await openFile(1280, 840, false, "contrast.ts");
     await press("Control+f");
     const price = page.getByLabel("Search in the file", { exact: true });
@@ -1503,33 +1552,36 @@ export async function lateAnswers(page, review) {
     if (action === "links" && side === "head") {
       if (offset) {
         resumed = true;
+        pause.resolve();
+        await release.promise;
         return route.continue();
       }
       const response = await route.fetch();
       const batch = await response.json();
       if (!batch.pending) {
-        batch.links = batch.links.slice(0, 2);
-        batch.next = 2;
+        batch.links = batch.links.filter((link) => link.line < 6);
+        batch.next = batch.links.length;
       }
       return route.fulfill({ response, json: batch });
     }
-    if (action === "definition") {
-      const response = await route.fetch();
-      pause.resolve();
-      await release.promise;
-      return route.fulfill({ response });
-    }
+    assert.notEqual(action, "definition", "Go should reuse the file's pending lookup");
     return route.continue();
   });
   try {
     await page.goto(review.items[0].url);
-    await point(page, "obj.find", "find");
+    await pause.promise;
+    await moveToName(page, "obj.find", "find", "head");
+    await page.locator(".signature").filter({ hasText: "Resolving" }).waitFor();
     assert.equal(resumed, true);
     await page.keyboard.press("g");
-    await pause.promise;
+    assert.equal(await page.locator(".followMessage").count(), 0);
     await point(page, "math.compute", "compute");
     assert.equal(await page.locator(".documentation").textContent(), "Adds 2 to <value> 🍐");
     release.resolve();
+    await point(page, "obj.find", "find");
+    await page.locator(".candidateRow").first().waitFor();
+    assert.equal(await page.locator(".locations").count(), 0);
+    await point(page, "math.compute", "compute");
     await page.keyboard.press("v");
     await page.locator(".peek").filter({ hasText: "return value + 2" }).waitFor();
     assert.equal(await page.locator(".locations").count(), 0);
@@ -1739,7 +1791,9 @@ export async function bundledReferences(page, { review, repo }, window) {
     await point(page, ".count()", "count");
     await rustCard("count", false);
     await moveToName(page, "data.chars()", "chars", "head");
-    await card.waitFor({ state: "hidden" });
+    await card.locator(".provenance").filter({ hasText: "Unresolved" }).waitFor();
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
+    assert.match(await card.textContent(), /chars.*No definition found/);
     assert.deepEqual(requests, []);
     page.off("request", listen);
     await point(page, ".chars()", "chars");
@@ -1762,7 +1816,9 @@ export async function bundledReferences(page, { review, repo }, window) {
         await card.locator(".provenance").filter({ hasText: "Rust 1.95" }).waitFor();
         assert.ok((await card.locator("code").textContent()).includes(`::${method}(`));
         await moveToName(page, "description.chars()", method, "head");
-        await card.waitFor({ state: "hidden" });
+        await card.locator(".provenance").filter({ hasText: "Unresolved" }).waitFor();
+        assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
+        assert.equal(await card.locator("code").textContent(), method);
       }
     }
     await press("s");

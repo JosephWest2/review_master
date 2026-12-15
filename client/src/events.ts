@@ -11,6 +11,8 @@ export interface Notice {
 }
 
 interface Update {
+  indexes: number;
+  index_repo?: string;
   show?: ShowAction;
   annotations: number;
   registered: boolean;
@@ -27,7 +29,9 @@ export async function stream(
   notice: (n: Notice) => void,
   connection: (message: string) => void,
   session: ViewerSession,
+  indexesChanged: (repo?: string) => void,
 ) {
+  let indexes = 0;
   let version: number | undefined;
   const cursor = sessionStorage.getItem("rvw.after");
   let after = cursor === null ? undefined : Number(cursor);
@@ -38,7 +42,7 @@ export async function stream(
       const view = session.view;
       const data: Update = await request<Update>(
         "events",
-        { version, after, view, annotations: session.epoch() },
+        { version, after, view, annotations: session.epoch(), indexes },
         signal,
       );
       if (signal.aborted) return;
@@ -50,6 +54,10 @@ export async function stream(
         data.registered,
       );
       if (version !== data.version || retry > 250) await refresh();
+      if (indexes !== data.indexes || retry > 250) {
+        indexes = data.indexes;
+        indexesChanged(data.index_repo);
+      }
       for (const event of data.events) notice(event);
       after = data.after;
       sessionStorage.setItem("rvw.after", String(after));

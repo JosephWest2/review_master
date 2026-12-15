@@ -1136,7 +1136,17 @@ export function renderCode(
     options.position?.offset === undefined
   )
     revealDestination();
-  rows.links.watch(rows.input, page, markName, signal, options.fail);
+  rows.links.watch(
+    rows.input,
+    page,
+    () => {
+      markName();
+      const cell = rows.data.get(active)?.[side];
+      if (cell) options.report(cell.line, side);
+    },
+    signal,
+    options.fail,
+  );
   window.addEventListener(
     "blur",
     () => {

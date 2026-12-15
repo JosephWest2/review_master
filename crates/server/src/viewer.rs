@@ -33,6 +33,8 @@ pub(super) struct Viewer {
     capacity: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
     background: navigation::Background,
+    importing: Arc<tokio::sync::Semaphore>,
+    indexes: tokio::sync::watch::Sender<(u64, String)>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
 }
 
@@ -44,6 +46,8 @@ impl Default for Viewer {
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             cache: Default::default(),
             background: Default::default(),
+            importing: Arc::new(tokio::sync::Semaphore::new(1)),
+            indexes: tokio::sync::watch::channel((0, String::new())).0,
             quotes: Default::default(),
         }
     }
@@ -67,6 +71,43 @@ fn read_error(e: anyhow::Error) -> Error {
 }
 
 impl Api {
+    pub(crate) async fn change_index(
+        &self,
+        scope: String,
+        at: String,
+        file: Option<std::path::PathBuf>,
+    ) -> Result<Value> {
+        let viewer = self.viewer.clone();
+        let permit = viewer
+            .importing
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| invalid("Another SCIP import is in progress"))?;
+        let code = self.code.clone();
+        let directory = self.directory.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let reader = code.reader(&scope).map_err(read_error)?;
+            let snapshot = reader.snapshot(&at).map_err(read_error)?;
+            let result =
+                crate::scip::change(&directory, &scope, &reader, &snapshot, file.as_deref())
+                    .map_err(|e| invalid(format!("{e:#}")));
+            if let Ok(value) = &result
+                && value["removed"] != false
+            {
+                viewer.background.invalidate(&scope);
+                viewer.indexes.send_modify(|(version, repo)| {
+                    *version += 1;
+                    *repo = scope;
+                });
+            }
+            trim();
+            result
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
     pub(super) async fn viewer_request(&self, name: &str, mut input: Value) -> Result<Response> {
         // Keep the permit in the blocking task even on disconnect.
         let permit = self
@@ -93,6 +134,7 @@ impl Api {
             .map_err(|_| invalid("Cannot render Markdown"))?;
         }
         let (scope, revision) = self.viewer_subject(fields).await?;
+        let directory = self.directory.clone();
         let tree = name == "file_tree";
         let lookup = name == "navigation";
         let stream_rows = name == "file_rows"
@@ -110,7 +152,7 @@ impl Api {
             }
             let job = viewer
                 .background
-                .schedule(scope, &reader, &revision, !tree)?;
+                .schedule(scope, &reader, &revision, !tree, directory)?;
             if lookup {
                 let _permit = permit;
                 job.request(decode(input)?).map(reply)

@@ -43,6 +43,57 @@
   gap: 0.45rem 0.6rem;
   overflow-wrap: anywhere;
 }
+.signature.candidateCard {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.45rem;
+  width: min(29rem, 100vw - 16px);
+}
+.candidateHeading,
+.candidateFoot,
+.candidateOpen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.candidateHeading code {
+  color: var(--strong);
+  font: 550 1rem var(--mono);
+}
+.candidateRows {
+  min-height: 0;
+  overflow: hidden;
+}
+.candidateRow {
+  border-top: 1px solid var(--edge);
+  padding: 0.35rem 0;
+}
+.candidateRow code {
+  display: block;
+  font: 0.92rem / 1.4 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.candidatePath,
+.candidateFoot {
+  display: flex;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.candidatePath bdi {
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+.candidateOpen {
+  gap: 0.3rem;
+  color: var(--ink);
+}
+.candidateFoot {
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--edge);
+}
 .symbolCard .declaration,
 .symbolCard .documentation {
   grid-column: 1 / -1;

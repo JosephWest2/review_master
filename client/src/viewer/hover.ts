@@ -1,9 +1,10 @@
 import type { Side } from "../api";
 import { reference } from "../reference";
-import { badges, type Link } from "./links";
+import { type Answer, badges, type Link } from "./links";
+import { element } from "./paint";
 import type { Rows } from "./rows";
-import { shade } from "./selection";
-import { signatureCard } from "./signature";
+import { sourceRange } from "./selection";
+import { signatureCard, signatureCode } from "./signature";
 import type { CodeTarget } from "./target";
 
 // Measure the ink, since the source elements fill their cells. Keep the
@@ -24,30 +25,58 @@ function place(
   const right = Math.min(view.left + host.clientWidth, pane.right) - 8;
   const top = view.top + 6;
   const bottom = view.top + host.clientHeight - 6;
-  const width = Math.min(320, innerWidth - 16);
+  // Alternatives are one-line previews. They can use a narrower gap than
+  // a full signature, keeping the list beside the name in wide files.
+  const candidate = hint.classList.contains("candidateCard");
+  const width = Math.min(candidate ? 260 : 320, innerWidth - 16);
+  if (candidate) {
+    hint.style.minWidth = `${width}px`;
+    showChoices(hint, 5);
+  }
   const clamp = (x: number, low: number, high: number) =>
     Math.max(low, Math.min(x, high));
   const y = (box.top + box.bottom) / 2;
   const measure = document.createRange();
-  let edge = box.right;
   const selector = host.classList.contains("split")
     ? `[data-side=${cell.dataset.side}] .source`
     : ".source";
-  for (const row of lines.values()) {
-    if (edge + 16 + width > right) break;
-    const rect = row.getBoundingClientRect();
-    if (rect.bottom <= view.top || rect.top >= view.bottom) continue;
-    const source = row.querySelector(selector);
-    if (!source) continue;
-    measure.selectNodeContents(source);
-    edge = Math.max(edge, measure.getBoundingClientRect().right);
+  function rightEdge(from: number, to: number) {
+    let edge = box.right;
+    for (const row of lines.values()) {
+      if (edge + 16 + width > right) break;
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom <= from || rect.top >= to) continue;
+      const source = row.querySelector(selector);
+      if (!source) continue;
+      measure.selectNodeContents(source);
+      edge = Math.max(edge, measure.getBoundingClientRect().right);
+    }
+    return edge;
   }
-  // Fit the declaration and its location before measuring the card's height.
+  // Prefer a consistent right edge as the pointer moves. A distant long
+  // line needn't force a card above the file if it fits beside nearby rows.
+  let edge = rightEdge(view.top, view.bottom);
+  let offset = 24;
+  if (
+    right - left >= 2 * width &&
+    right - edge - 16 < width &&
+    right - box.right - 16 >= width
+  ) {
+    hint.style.maxWidth = `${width}px`;
+    const height = hint.offsetHeight;
+    // A tall choices list can extend up or down from the name. At its
+    // narrowest width it needs the most vertical space.
+    for (offset of [24, height / 2, height - 24]) {
+      const start = clamp(y - offset, top, bottom - height);
+      edge = rightEdge(start - 8, start + height + 8);
+      if (right - edge - 16 >= width) break;
+    }
+  }
   const room = right - edge - 16;
   if (room >= width) hint.style.maxWidth = `${room}px`;
   if (room >= width && bottom - top >= hint.offsetHeight) {
     const height = hint.offsetHeight;
-    const y0 = clamp(y - 24, top, bottom - height);
+    const y0 = clamp(y - Math.min(offset, height - 12), top, bottom - height);
     hint.style.left = `${edge + 16}px`;
     hint.style.top = `${y0}px`;
     hint.style.setProperty("--tip", `${clamp(y - y0, 12, height - 12)}px`);
@@ -73,8 +102,21 @@ function place(
   hint.style.top = under >= above ? `${below}px` : "6px";
   const space = Math.max(under, above) - 6;
   if (height <= space) return;
-  hint.style.height = `${Math.max(0, space)}px`;
+  if (candidate) {
+    // Never show half a declaration without its location at the lower edge.
+    const choices = hint.querySelector<HTMLElement>(".candidateRows");
+    if (!choices) return;
+    const end = choices.getBoundingClientRect().bottom + space - height;
+    const shown = Array.from(choices.children).filter(
+      (row) => row.getBoundingClientRect().bottom <= end,
+    ).length;
+    showChoices(hint, shown);
+    if (under < above)
+      hint.style.top = `${Math.max(6, above - hint.offsetHeight)}px`;
+    return;
+  }
 
+  hint.style.height = `${Math.max(0, space)}px`;
   // In a short viewport the declaration itself can run out of space.
   // Scroll only its own box, leaving the source and the path in place.
   const code = hint.querySelector<HTMLElement>(".declaration");
@@ -103,10 +145,14 @@ function sameHover(a: Link, b: Link) {
     a.columns[1] !== b.columns[1]
   )
     return false;
-  if (a.answer.kind === "outside" && b.answer.kind === "outside")
-    return a.answer.reference === b.answer.reference;
+  if (a.provisional !== b.provisional || a.documentation !== b.documentation)
+    return false;
+  if (a.answer === b.answer) return true;
   if (a.answer.kind !== "jump" || b.answer.kind !== "jump")
-    return a.answer.kind === b.answer.kind;
+    return (
+      a.answer.kind === b.answer.kind &&
+      JSON.stringify(a.answer) === JSON.stringify(b.answer)
+    );
   const x = a.answer.target;
   const y = b.answer.target;
   return (
@@ -119,6 +165,119 @@ function sameHover(a: Link, b: Link) {
     a.answer.badge === b.answer.badge &&
     a.documentation === b.documentation
   );
+}
+
+function showChoices(card: HTMLElement, limit: number) {
+  const rows = card.querySelectorAll<HTMLElement>(".candidateRow");
+  const visible = Math.min(rows.length, limit);
+  rows.forEach((row, i) => {
+    row.hidden = i >= visible;
+  });
+  const summary = card.querySelector<HTMLElement>("[data-total]");
+  const total = summary?.dataset.total;
+  if (!summary || !total) return;
+  summary.textContent =
+    visible && String(visible) !== total
+      ? `Showing ${visible} of ${total}`
+      : `${total} possible ${total === "1" ? "match" : "matches"}`;
+}
+
+function alternatives(
+  name: string,
+  answer: Extract<Answer, { kind: "matches" }>,
+  pending: boolean,
+) {
+  const card = element("div", "candidateCard");
+  const header = element("div", "candidateHeading");
+  const count = answer.targets.length;
+  header.append(
+    element("code", "cut", name),
+    element(
+      "span",
+      "provenance",
+      answer.badge === "scip"
+        ? "SCIP · Multiple definitions"
+        : "Possible definitions",
+    ),
+  );
+  const choices = element("div", "candidateRows");
+  for (const target of answer.targets.slice(0, 5)) {
+    const row = element("div", "candidateRow");
+    const code = signatureCode(
+      target.signature || target.container || name,
+      target.path.split(".").pop(),
+    );
+    const at = element("div", "candidatePath");
+    at.append(
+      element("bdi", "cut", target.path),
+      element("span", "", `:${target.line}`),
+    );
+    row.append(code, at);
+    choices.append(row);
+  }
+  const footer = element("div", "candidateFoot");
+  const summary = element("span", "");
+  if (pending) summary.textContent = "Searching snapshot…";
+  else summary.dataset.total = `${count}${answer.truncated ? "+" : ""}`;
+  footer.append(summary);
+  const open = element("span", "candidateOpen");
+  open.append(element("kbd", "", "g"), " Show list");
+  footer.append(open);
+  card.append(header, choices, footer);
+  return card;
+}
+
+function preview(link: Link, name: string, path: string, language?: string) {
+  const a = link.answer;
+  switch (a.kind) {
+    case "matches":
+      return alternatives(name, a, !!link.provisional);
+    case "outside":
+      return signatureCard(
+        reference(a.reference) ?? {
+          form: a.statement || name,
+          tag: "External",
+          origin: a.path
+            ? `${a.path} · ${a.line}`
+            : "Defined outside this repository",
+          language,
+        },
+      );
+    case "external":
+      return signatureCard({
+        form: a.signature || name,
+        tag: "SCIP · External",
+        origin: a.origin || "No definition in this snapshot",
+        help: link.documentation,
+        language,
+      });
+    case "jump":
+      return signatureCard({
+        form: a.target.signature || name,
+        tag: link.provisional ? "Checking…" : badges[a.badge],
+        origin: `${a.target.path} · ${a.target.line}`,
+        help: link.documentation,
+        path: a.target.path,
+        language: a.target.path === path ? language : undefined,
+        container: a.target.container,
+      });
+    case "none":
+      if (!link.provisional)
+        return signatureCard({
+          form: name,
+          tag: "Unresolved",
+          origin: "No definition found · w Where used",
+          language,
+        });
+      break;
+    default:
+      break;
+  }
+  return signatureCard({
+    form: name,
+    tag: "Resolving…",
+    origin: "Looking for definitions in this snapshot",
+  });
 }
 
 // Use the same scalar-to-DOM mapping as selection, including names
@@ -165,9 +324,11 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   function show(target: CodeTarget | undefined, rest: boolean) {
     const node = target && lines.get(target.row);
     if (!target || !node) return clear();
-    const { row, side, column, cell } = target;
-    const link = rows.links.at(side, cell.line, column);
-    if (!link || link.answer.kind === "none") return clear();
+    const { side, column, cell } = target;
+    const link = rest
+      ? rows.links.hover(target)
+      : rows.links.at(side, cell.line, column);
+    if (!link) return clear();
     const [first, end] = link.columns;
     if (
       last?.node === node &&
@@ -183,54 +344,35 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         hint.classList.remove("aboveSource");
         hint.style.width = "";
         hint.style.height = "";
+        hint.style.maxWidth = "";
         place(hint, range, lines);
       }
       return;
     }
     clear();
-    const layer = shade(
-      rows,
-      lines,
-      {
-        anchor: { row, side, column: first },
-        focus: { row, side, column: end + 1 },
-        whole: false,
-      },
-      "follow",
-    );
-    const range = layer?.values().next().value as Range | undefined;
+    const range = sourceRange(node, side, cell.text, first, end + 1);
+    if (!range) return;
+    // A syntax token can give a pending card a position, but only an
+    // actual navigation answer gets an underline.
+    if (link.answer.kind !== "name_only" && link.answer.kind !== "none")
+      CSS.highlights.set("follow", new Highlight(range));
     last = { node, side, link, rest };
-    const answer = link.answer;
     if (!rest) return;
-    const card =
-      answer.kind === "outside"
-        ? reference(answer.reference)
-        : answer.kind === "jump" && answer.target.signature
-          ? {
-              form: answer.target.signature,
-              tag: badges[answer.badge],
-              origin: `${answer.target.path} · ${answer.target.line}`,
-              help: link.documentation,
-              path: answer.target.path,
-              language:
-                answer.target.path === target.path
-                  ? (rows.page?.[side].language ?? undefined)
-                  : undefined,
-              container: answer.target.container,
-            }
-          : undefined;
-    if (!card) return;
     const display = () => {
       pending = undefined;
       if (
-        !range ||
         !node.isConnected ||
         !document.hasFocus() ||
         document.querySelector("dialog[open], .blurb, .peek")
       )
         return;
 
-      const hint = signatureCard(card);
+      const hint = preview(
+        link,
+        range.toString(),
+        target.path,
+        rows.page?.[side].language ?? undefined,
+      );
       hint.classList.add("signature");
       hint.role = "tooltip";
       document.body.append(hint);

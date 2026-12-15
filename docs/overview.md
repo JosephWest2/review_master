@@ -118,9 +118,11 @@ from the returned cursor after each reply or timeout. Stored state is the
 source of truth and events are only notifications, so an agent that missed events can always read
 the current state. See [mcp-api.md](mcp-api.md).
 
-**4. Navigation comes in tiers.** A parser-based tier works for every review with no setup. It is
-fast, and it is honest about ambiguity: when a name has several possible definitions it shows a
-ranked list. Both prebuilt indexes and a live language server are possible future extensions.
+**4. Navigation comes in tiers.** The parser works for every review with no setup.
+Hovering an ambiguous name previews the most likely definitions. An agent can
+[attach a prebuilt SCIP index](code-intelligence.md#tier-1-a-precise-index)
+for precise definitions, documentation and uses on the matching snapshot.
+Local generation and a live language server are possible future extensions.
 The [navigation measurements](measurements.md#navigation) show where the current approach works.
 
 **5. The client is thin and read-only.** There is no editing, so the client needs little of an
@@ -224,7 +226,7 @@ The table summarises six choices and links to the reasoning behind each.
 | --- | --- | --- |
 | [D1](decisions.md#d1-application-shell) | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | **Decided 2026-12-12.** Electron, as a thin window around the web client the daemon serves. Part of the MVP. The client also opens in a browser. |
 | [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | **Decided 2026-12-12.** The custom renderer, fed by rows the daemon computes. CodeMirror 6 remains the fallback if the renderer cannot meet the scroll and pointer budgets. |
-| [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are future options. See the [measured results](measurements.md#navigation). |
+| [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Agents can attach a [prebuilt SCIP index](code-intelligence.md#tier-1-a-precise-index). Building one locally and running a language server are future options. See the [measured results](measurements.md#navigation). |
 | [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for your response. Local Git hooks can use `rvw gate` to check for a specific answer on a specific review, revision and tree. |
 | [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A feedback call waits up to 45 seconds by default. The cost of waiting in each client is still open. |
 | [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | Planned for a later release. You would choose from a coding agent you already use (run through its own client, on your subscription), the API key in your environment, a local model, or a pasted key. Nothing is used until you pick. The coding-agent option depends on each agent's terms. |

@@ -28,9 +28,14 @@ function location(
       ...(side === "base" ? { base_lines: lines } : { lines }),
     },
     preview:
+      target.excerpt ??
       target.signature ??
       [name, `column ${target.columns[0]}`].filter(Boolean).join(" · "),
-    reason: [target.container, target.changed && "Changed"]
+    reason: [
+      badge === "scip_uses" && target.kind === "declaration" && "Definition",
+      target.container,
+      target.changed && "Changed",
+    ]
       .filter(Boolean)
       .join(" · "),
     column: target.columns[0],
@@ -97,8 +102,7 @@ export function followCode(
     if (!v || !point) return;
     const at = snapshot();
     const { cell, path, side } = point;
-    const { link, column, incomplete, complete, pending } =
-      v.rows.links.name(point);
+    const { link, column, complete } = v.rows.links.name(point);
     const origin = originFor(column);
     const uses = action === "references";
     const controller = new AbortController();
@@ -116,20 +120,28 @@ export function followCode(
       request<Lookup>("navigation", { ...input, offset }, signal);
     try {
       let result: Lookup;
-      if (!uses && !pending && link && link.answer.kind !== "name_only") {
-        result = {
-          answer: link.answer,
-          pending: false,
-          incomplete: !!incomplete,
-        };
-      } else if (complete && !link) {
+      if (complete && !link) {
         setMessage("Point at a name or use the arrow keys to select one.");
         return;
+      }
+      if (!uses) {
+        const current = await v.rows.links.definition(
+          side,
+          cell.line,
+          column,
+          signal,
+        );
+        if (signal.aborted) return;
+        if (!current) {
+          setMessage("Point at a name or use the arrow keys to select one.");
+          return;
+        }
+        result = current;
       } else {
         result = await lookup();
         let retry = 125;
         while (result.pending && !signal.aborted) {
-          setMessage("Indexing this snapshot…");
+          setMessage("Finding uses…");
           await new Promise((resolve) => setTimeout(resolve, retry));
           if (signal.aborted) return;
           retry = Math.min(1500, retry * 2);
@@ -217,6 +229,12 @@ export function followCode(
         if (uses && answer.truncated) list.more = more;
         task = undefined;
         lists.show(list);
+      } else if (answer.kind === "external") {
+        setMessage(
+          [answer.origin || name, "No definition in the attached index"].join(
+            " · ",
+          ),
+        );
       } else if (answer.kind === "outside") {
         const card = reference(answer.reference);
         if (!uses && !result.incomplete && !result.pending && card?.source) {

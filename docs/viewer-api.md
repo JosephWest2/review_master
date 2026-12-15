@@ -146,11 +146,16 @@ decoded stream on newlines, since a network chunk can end anywhere.
    offset, layout and filters. Base is null without a comparison. Use `path`
    from the first record for head, and `previous ?? path` for base.
 
-Each side is `{links,docs,pending,incomplete,next}`. Links are sorted by source
+Each side is `{links,docs,candidates,scip,pending,incomplete,next}`. Links are sorted by source
 position. A link has `line`, `columns:[first,last]` and `answer`. Use the same
 inclusive scalar coordinates as tokens. PHP variable names start after the dollar
 sign. Look up the pointed name locally, with no request on pointer movement.
 For a single jump, the target already includes the signature for hover.
+`scip` is true when the file has answers from an attached index. A
+`candidates` answer refers by zero-based `id` to a `matches` answer in the
+page's `candidates` array. Expand it on receipt, before combining pages.
+The order is the same for hover, Go and Peek. A point query returns the
+expanded answer directly.
 An optional `doc` on the link is a zero-based index into `docs`, an array of
 plain text excerpts with line breaks. Each side and continuation page has its own array.
 Resolve these indices before appending links. Repeated references share an
@@ -168,11 +173,12 @@ revision, comparison, side, path, source line and scroll position.
 
 - `pending` means the side is indexing. The first record is usable even if links
   are still empty. Refresh with the links action below, replacing provisional
-  answers. A key press can request just one definition while waiting.
+  answers. A first hover can advance a pending refresh. A key press uses the
+  same links. Attached answers are already usable while the parser is busy.
 - `incomplete` means the list may omit candidates. This is true while pending
   and can remain true if a reader or parser limit was hit or a source file
   contains NUL bytes or invalid UTF-8. Stop refreshing when pending clears.
-  Unparsed files have no links.
+  An unparsed file can still have attached links.
 - `next` is null unless the reply reached 4 MiB or the 40 ms work slice for one
   side. Continue in the background with the links action and that identifier
   offset. Restart at zero if the index was rebuilt. Do not wait for continuation
@@ -194,12 +200,13 @@ without a comparison is an error.
 - `action:"links"` returns the side object above. Omit line and column. Optional
   `offset` starts at zero.
 - `action:"definition"` returns `{pending,incomplete,columns,answer}` for a
-  positive source line and column. Use it for a name-only list or a missing
-  answer. The inclusive scalar `columns` cover the queried name, so a floating
+  positive source line and column. The inclusive scalar `columns` cover the queried name, so a floating
   list can leave all its wrapped lines visible even before the file's links
   arrive. A position between names gives `none` and null `columns`.
 - `action:"references"` takes the same point and returns the same envelope with
-  syntactic uses, changed files first. When truncated, increase `offset` by the
+  syntactic uses, changed files first, or attached uses of that exact symbol,
+  definitions first, with `excerpt` text and `kind:"declaration"` on definitions.
+  When truncated, increase `offset` by the
   number received to page through uses. Reset paging when indexing finishes.
 
 An answer's `kind` determines the action.
@@ -208,20 +215,26 @@ An answer's `kind` determines the action.
 | --- | --- |
 | `jump` | `badge`, `target`. Follow that location. |
 | `matches` | `badge`, ordered `targets`, `truncated`. Show a list even for one target. Up to 64 per reply. Definition lists keep the top 64. |
-| `name_only` | Fetch the ranked list on demand. Only present in file links. |
+| `candidates` | `id` in the page's list dictionary. Only present in file links. |
+| `external` | Attached symbol with an `origin` and optional `signature` or link documentation. Show the information without offering a source jump. |
 | `outside` | Show “Defined outside this repository” with the import's `statement`, `path` and `line`. Built-ins have a description and null path and line. Optional `reference` is a [bundled catalog](offline-reference.md) key such as `python.sum` or `statistics.mean`. Only use it on a settled, complete index. Unknown keys keep the outside message. Known keys provide a card and, where available, read-only source for Peek and Go to definition. |
-| `none` | No known target. Do not underline. |
+| `none` | No known target. Show Unresolved on a known name and leave it without an underline. |
 
 Badge labels are `scoped` (Scoped), `resolved` (Resolved), `best_matches` (Best
-matches) and `syntactic` (Syntactic uses). A location has `path`, `line`,
-`columns` and `changed` (file in the comparison). Definitions also have `kind`,
-`signature` and optionally `container`. Render all strings as text. Locations
+matches), `syntactic` (Syntactic uses), `scip` (SCIP) and `scip_uses` (SCIP uses). A location has `path`, `line`,
+`columns` and `changed` (file in the comparison). Definitions can include `kind`,
+`signature` and `container`. Render all strings as text. Locations
 inherit the request's snapshot selector and side. Use `[[line,line]]`
 in `lines` or `base_lines` for the shared location list. Keep the head and base
 answer sets separate even for unchanged rows. A different import destination can
 change an answer without changing the displayed file. A working-tree refresh gives
 the client a new selector. Discard outstanding lookups and reopen the row stream
 for that selector. Location lists retain the selector that produced them.
+
+The viewer passes the last `indexes` counter to `events`. After a single change,
+`index_repo` identifies the affected repository. If the viewer missed several
+changes, it refreshes regardless of repository. Refreshing links invalidates
+cached navigation answers while keeping rows, reading position and comparison intact.
 
 ## markdown
 

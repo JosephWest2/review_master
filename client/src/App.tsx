@@ -27,7 +27,7 @@ import {
   transient,
   type View,
 } from "./api";
-import { Code, markdown, openRows } from "./Code";
+import { Code, markdown, openRows, refreshIndexes } from "./Code";
 import { type Command, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
 import { Explorer, type ExplorerActions } from "./Explorer";
@@ -1109,7 +1109,14 @@ export function App() {
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     const controller = new AbortController();
-    stream(controller.signal, refresh, setting, setOffline, session);
+    stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
+      const affected = !repo || repo === scope();
+      if (affected) {
+        follow.close();
+        if (locations.list()?.badge) locations.show();
+      }
+      refreshIndexes(viewer(), affected);
+    });
     open(history.state ?? link(), "startup");
     onCleanup(() => {
       navigation++;

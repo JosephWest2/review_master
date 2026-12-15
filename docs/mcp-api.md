@@ -997,6 +997,23 @@ To leave notes on code, and to clear them:
 { "repo": "/work/app", "set": "Transaction system", "clear": true }
 ```
 
+### Attaching a code index
+
+Use `attach_index` to supply prebuilt [SCIP navigation](code-intelligence.md#tier-1-a-precise-index)
+for reviews and explorations of a snapshot. Give the absolute local paths to
+the repository and export and the revision used to produce the export.
+
+```json
+{"repo":"/work/project","commit":"HEAD","file":"/work/exports/index.scip"}
+```
+
+The result includes the resolved `commit`, `tree`, generating `tool`, and the counts
+of `documents` and usable `occurrences`. A failed import leaves an earlier attachment in
+place. `detach_index` takes `repo` and `commit`, and returns `commit`, `tree` and `removed`.
+For either operation use a commit id, a Git revision, or `WORKTREE` for the current
+working tree. Keep the export outside the working tree when indexing dirty files.
+The command line accepts relative paths and defaults to the current repository.
+
 ## How feedback reaches the agent
 
 Agents can wait for feedback or pick it up later. A third option, callbacks, is planned.
@@ -1222,7 +1239,8 @@ also put `--session NAME` before the command.
 | `rvw assistant connect --from-env <NAME>` | **Planned.** Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
 | `rvw gate <commit> --review <id> --revision <number> --option <id>` | Exits 0 if this exact answer was delivered on the latest revision of this review, its eligible head tree matches the commit in this repository, the review was never withdrawn and no blocking review of the tree is pending. See [D4](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `schema`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
-| `rvw index attach <commit> <file>` | **Planned.** Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
+| `rvw index attach <commit> <file> [--repo DIR]` | Attach or replace a [prebuilt SCIP index](#attaching-a-code-index). |
+| `rvw index detach <commit> [--repo DIR]` | Remove the attachment and refresh parser answers. |
 
 The command is `rvw`. `rvm` was considered and rejected because it is Ruby Version Manager's command.
 
@@ -1245,7 +1263,7 @@ Rows marked *Planned* describe possible future interfaces.
 | The viewer: context, show, annotate | Yes | Yes |
 | *Planned.* Reading code at a snapshot (the read tools in [assistant.md](assistant.md#how-it-works)) | Yes, when the set is turned on | `rvw code <operation>`, for example `rvw code search` |
 | Settings history and undo, the settings schema, `rvw guidance show` | No | Yes |
-| *Planned.* Attaching an index | No | `rvw index attach` |
+| Attach or remove a prebuilt SCIP index | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
 | *Planned.* Connecting the assistant from the shell | No | `rvw assistant connect --from-env` |
 | The gate | No. It is run by a hook or a script | Yes |
 | Installing, uninstalling, managing browser sessions, starting or stopping the daemon, opening the UI | No. These are done by a person or a script, and are not part of what an agent is offered | Yes |

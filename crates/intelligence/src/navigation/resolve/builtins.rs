@@ -98,7 +98,7 @@ impl Index {
                 let Answer::Jump {
                     badge: Badge::Scoped,
                     target,
-                } = self.resolve(f, site, false)
+                } = self.resolve(f, site, Expansion::Names)
                 else {
                     return None;
                 };
@@ -141,7 +141,7 @@ impl Index {
                     && !extension
                     && !shadowed("Iterator", n)
                     && matches!(
-                        self.resolve(f, chars, false),
+                        self.resolve(f, chars, Expansion::Names),
                         Answer::Outside {
                             reference: Some("rust.str::chars"),
                             ..

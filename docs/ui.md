@@ -461,9 +461,10 @@ job.
 
 **The target** is what a key acts on. It is the code under the pointer: the token, the line it is
 on, and the function or type around it. The viewer shows it as you move: the line is lightly
-marked, and a name that can be followed is underlined. The answers for every name in the file
-arrived with the file ([code-intelligence.md](code-intelligence.md#what-is-computed-when)), so
-showing the target takes no request and keeps up with the pointer.
+marked, and a name that can be followed is underlined. The viewer
+[loads answers with the file](code-intelligence.md#what-is-computed-when).
+Pointing at a name can bring a pending refresh forward. Once the answers
+are ready, moving between names needs no requests.
 
 The target is the first of these that applies:
 
@@ -538,6 +539,15 @@ or with any comparison.
   The text keeps its original spelling and spacing. Offline references show
   the bundled version and origin.
 
+  For an uncertain name, **Possible definitions** previews up to five ranked
+  choices with signatures and locations. Press `g` for the full list in the
+  same order. The preview shows fewer choices when the window is too short
+  for five complete rows. A single possible match still needs a choice. While the index
+  is warming up, pointing at a name advances the lookup. A resolving card
+  or provisional choices update under the stationary pointer. A known name
+  without a target shows **Unresolved** without an underline. Plain text,
+  whitespace and comments do not get a speculative destination.
+
   The excerpt separates paragraphs, headings, lists and fenced examples. It
   shows inline code and emphasis, and gives parameters, returns and exceptions
   their own lines. Code can contain punctuation such as `*.rs` inside
@@ -557,7 +567,8 @@ or with any comparison.
   name to read the full comment in the source.
 
   The card sits 16 pixels to the right of the visible source in that pane,
-  aligned with the line. If it cannot fit there, a shorter card floats above
+  aligned with the line. In a wide pane, a long line well away from the card
+  can extend farther right. If the card cannot fit, a shorter card floats above
   the code. At the top of a small window it can go below the name to keep it
   visible. The card ignores clicks
   and leaves wrapping and selection alone. Selecting the name, moving it
@@ -575,6 +586,10 @@ or with any comparison.
   in place. While the setting loads, only the card waits. If the read fails,
   the viewer uses the last known delay or the default on startup.
   See [D35](decisions.md#d35-documentation-beside-the-code).
+- **SCIP** in the status line indicates [attached navigation](code-intelligence.md#tier-1-a-precise-index)
+  on this side of the file. Hover shows any supplied signature and documentation.
+  **SCIP · External** can show a library identity even when its source is absent.
+  Attaching or removing an index refreshes answers in place.
 - **Scoped** and **Resolved** identify answers found through local scope and
   cross-file resolution. A single such definition opens directly. Several answers
   open in the location list with signatures and paths, in the order returned by
@@ -588,7 +603,9 @@ or with any comparison.
 - **Peek** with `v` opens an excerpt on the same side below the code. Open the
   definition from there or press `Escape` to close it. An ambiguous name offers
   the same list as `g`.
-- **Where used** with `w` opens **Syntactic uses** in the location list. Changed
+- **Where used** with `w` opens **SCIP uses** for an indexed symbol, with
+  definitions marked first and source excerpts beside locations. Otherwise
+  it shows **Syntactic uses** in the location list. Changed
   files come first. Uses show the name and column, and may include other symbols
   with the same name. *More uses* fetches the next page. Use `F8` and `Shift-F8`
   to step through results.

@@ -148,10 +148,9 @@ because the code viewer does not depend on it.
 always on, an optional precise index (SCIP), and an optional live language server. When the parser
 tier is unsure, it shows a ranked list.
 
-The precise index should not need a command where the means for it already exist. An index file
-already in the project is used automatically. Where a language tool and a built project are already
-on the machine, building an index is offered in one click, because it can be slow and can run the
-project's code. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there).
+The daemon accepts an explicitly attached SCIP file from the command line or
+MCP. It does not run a build. Generating a local index and managing a language
+server are later options. See [how the tiers work](code-intelligence.md#tier-1-a-precise-index).
 
 **Why not only a language server.** It needs a checkout and usually a build, takes time to warm up,
 covers one snapshot, and may run code from the change under review.
