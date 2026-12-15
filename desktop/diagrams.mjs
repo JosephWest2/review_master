@@ -59,7 +59,26 @@ export async function diagrams(page, root, { agent, path: plain }) {
     ]);
     const doc = page.locator(".document");
     const chartImage = doc.getByRole("img", { name: "Review process" });
-    await chartImage.waitFor();
+    try {
+      await chartImage.waitFor();
+    } catch (error) {
+      // Distinguish a missing frame from a source fallback or a mislabeled
+      // drawing. Keep the failure report independent of the document text.
+      const state = await doc
+        .evaluate(
+          (el) => ({
+            visibility: document.visibilityState,
+            frame: !!document.querySelector(".diagram-frame"),
+            drawings: el.querySelectorAll(".md-diagram canvas").length,
+            sources: el.querySelectorAll("pre").length,
+          }),
+          undefined,
+          { timeout: 500 },
+        )
+        .catch(() => null);
+      console.error("Diagram load", response.status(), state);
+      throw error;
+    }
     const policy = response.headers()["content-security-policy"];
     assert.match(policy, /default-src 'none'/);
     assert.match(policy, /sandbox allow-scripts;/);
