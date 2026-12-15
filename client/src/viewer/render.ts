@@ -515,7 +515,9 @@ export function renderCode(
     }
     if (wrap && dirty) {
       const anchor =
-        pinned && visible(active)
+        // There is no visible row when zoom temporarily hides all code.
+        // Keep the keyboard destination as the anchor until the pane returns.
+        pinned && (!viewport || visible(active))
           ? active
           : pointer
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)

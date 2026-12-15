@@ -636,21 +636,37 @@ async function installed(t, phase) {
   if (!(await wrapped.evaluate((el) => el.classList.contains("wrap"))))
     await page.keyboard.press("y");
   await page.locator(".code.wrap").waitFor();
-  await page.mouse.move(790, 450);
-  await page.keyboard.press("Home");
-  await page.keyboard.press("Control+g");
-  await page.getByLabel("Line number").fill("201");
-  await page.keyboard.press("Enter");
-  await wrapped.locator('.row.active[data-row="200"]').waitFor();
-  await zoom("=", 1.1);
-  await zoom("=", 1.25);
-  await page.keyboard.press("c");
-  await draft.locator("textarea").waitFor();
-  assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
-  await page.keyboard.press("Escape");
-  await zoom("0", 1);
+  const zoomAndLayout = async (key, scale) => {
+    await zoom(key, scale);
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  };
+  for (const compact of [false, true]) {
+    if (compact) {
+      // At extreme zoom the controls can take up the entire window.
+      await window.evaluate((w) => w.setContentSize(960, 720));
+      await page.waitForFunction(() => innerWidth <= 960);
+    }
+    await page.mouse.move(...(compact ? [660, 390] : [790, 450]));
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Control+g");
+    await page.getByLabel("Line number").fill("201");
+    await page.keyboard.press("Enter");
+    await wrapped.locator('.row.active[data-row="200"]').waitFor();
+    await zoomAndLayout("=", 1.1);
+    await zoomAndLayout("=", 1.25);
+    if (compact) {
+      for (const scale of [1.5, 1.75, 2, 2.5, 3, 4, 5]) await zoomAndLayout("=", scale);
+      await zoomAndLayout("0", 1);
+    }
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
+    await page.keyboard.press("Escape");
+    if (!compact) await zoomAndLayout("0", 1);
+  }
   await page.keyboard.press("y");
-  await window.evaluate((w) => w.setContentSize(960, 720));
   await page.goto(code.review.items[4].url);
   const pane = page.locator('.code[aria-label="scroll.ts"]');
   await pane.locator(".row").first().waitFor();
