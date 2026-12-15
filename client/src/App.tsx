@@ -40,11 +40,10 @@ import { Selectors } from "./Selectors";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Launcher } from "./Launcher";
-import { Markdown } from "./Markdown";
 import { itemPlace, link, type Place, remember } from "./navigation";
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
-import { AddItem, Reading } from "./Reading";
+import { AddItem, Note, Reading } from "./Reading";
 import { type FileInfo, query } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
@@ -1373,17 +1372,11 @@ export function App() {
                   <div class="banner">The submitted base also changed.</div>
                 </Show>
                 <Show when={current()?.note}>
-                  <div class="note" classList={{ expanded: expanded() }}>
-                    <Markdown text={current()?.note ?? ""} />
-                    <button
-                      type="button"
-                      aria-expanded={expanded()}
-                      onClick={() => setExpanded(!expanded())}
-                    >
-                      <Icon name="down" />
-                      {expanded() ? "Collapse" : "Expand"}
-                    </button>
-                  </div>
+                  <Note
+                    text={current()?.note ?? ""}
+                    expanded={expanded()}
+                    expand={setExpanded}
+                  />
                 </Show>
                 <Show when={watchError()}>
                   <div class="banner">{watchError()}</div>

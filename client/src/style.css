@@ -538,9 +538,6 @@ main {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
 }
-.note {
-  min-height: 2.3rem;
-}
 .note,
 .banner {
   flex: none;
@@ -551,6 +548,16 @@ main {
   font-size: 0.93rem;
   overflow: auto;
   max-height: 32%;
+}
+.note {
+  align-items: start;
+  min-height: 2.3rem;
+}
+.note.expandable {
+  cursor: pointer;
+}
+.note:not(.expanded) {
+  overflow: clip;
 }
 .note > div {
   flex: 1;
@@ -563,10 +570,7 @@ main {
   position: sticky;
   top: 0;
 }
-.note.expanded {
-  align-items: start;
-}
-.expanded button svg {
+.note.expanded button svg {
   transform: rotate(180deg);
 }
 .empty {
@@ -1136,17 +1140,14 @@ textarea {
     max-width: 100%;
   }
 }
-.note:not(.expanded) .markdown {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+
+.note.expandable:not(.expanded) .markdown {
+  max-height: var(--note-line, 1lh);
+  overflow: clip;
 }
-.note:not(.expanded) .markdown * {
-  display: inline;
-  margin: 0;
-  padding-block: 0;
-  white-space: nowrap;
+.note.measuring button {
+  position: absolute;
 }
-.note:not(.expanded) .markdown p::after {
-  content: " ";
+.note .md-link {
+  cursor: text;
 }
