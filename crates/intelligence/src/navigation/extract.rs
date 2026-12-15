@@ -353,6 +353,7 @@ impl Grammar {
         let js = resolve::family(self) == Grammar::Typescript;
         let mut write_keys = HashSet::new();
         let mut call_writes = HashMap::new();
+        let mut uncertain_call_end = 0;
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
         let mut binding_scopes = HashMap::new();
@@ -409,8 +410,34 @@ impl Grammar {
                 {
                     out.js_derived.insert(name.start_byte() as u32);
                 }
-                if matches!(kind, "call_expression" | "new_expression") {
-                    javascript_call_writes(&site, &mut call_writes, &mut write_keys, &mut methods)?;
+                if matches!(kind, "call_expression" | "new_expression")
+                    && javascript_call_writes(
+                        &site,
+                        &mut call_writes,
+                        &mut write_keys,
+                        &mut methods,
+                    )?
+                {
+                    uncertain_call_end = uncertain_call_end.max(node.end_byte());
+                }
+                // If a computed invocation was too ambiguous to finish, any
+                // visible receiver (or its prototype) could have been written.
+                // The cursor already visits each once. Keep known declarations
+                // and don't manufacture new ones from speculative arguments.
+                if node.start_byte() < uncertain_call_end
+                    && matches!(
+                        kind,
+                        "identifier" | "shorthand_property_identifier" | "this" | "super"
+                    )
+                {
+                    let pending = call_writes.entry(node.id()).or_default();
+                    for prototype in [false, true] {
+                        pending.push(JavascriptWrite::Members {
+                            prototype,
+                            keys: Arc::from([None]),
+                            declare: false,
+                        });
+                    }
                 }
                 // Quoted and computed class keys are not identifier nodes.
                 if matches!(field, "name" | "property")
@@ -930,8 +957,13 @@ struct JavascriptChoices {
     // Across all decoded alternatives, could a call supply an explicit this?
     explicit_receiver: bool,
     owner_depth: usize,
-    // A bind call that returned a function on this interpretation.
-    bound_callee: Option<usize>,
+    computed_invocation: bool,
+    // A returned bound function belongs to the call that produced it.
+    // Its bind property can be several wrappers away (bind.call, etc.).
+    bound_call: Option<usize>,
+    // Re-entering an owner to invoke it must use the same interpretation
+    // of each computed method that produced that owner.
+    methods: Vec<(usize, Option<&'static str>)>,
     opaque_owner: Option<usize>,
 }
 
@@ -955,7 +987,8 @@ impl JavascriptChoices {
         self.path.resize(depth + 1, 0);
         self.path[depth] += 1;
         self.depth = 0;
-        self.bound_callee = None;
+        self.bound_call = None;
+        self.methods.clear();
         self.opaque_owner = None;
         true
     }
@@ -1324,6 +1357,7 @@ struct JavascriptArgs<'t> {
 }
 
 struct Invocation<'t> {
+    call_id: usize,
     construct: bool,
     function: Node<'t>,
     this_arg: Option<Node<'t>>,
@@ -1381,6 +1415,7 @@ impl<'t> Invocation<'t> {
             }
         }
         Some(Self {
+            call_id: call.id(),
             construct,
             function,
             this_arg: None,
@@ -1415,10 +1450,14 @@ impl<'t> Invocation<'t> {
         loop {
             *budget = budget.checked_sub(1)?;
             let callee = choices.value(self.function);
+            choices.computed_invocation |= callee.child_by_field_name("index").is_some_and(|key| {
+                !methods::scalar_key(key) && javascript_literal_key(key).is_none()
+            });
             if matches!(callee.kind(), "call_expression" | "new_expression") {
                 let mut inner = Self::new(callee, source, choices, saved)?;
                 self.later.push((self.this_arg, self.args));
                 inner.later = self.later;
+                inner.call_id = self.call_id;
                 self = inner;
                 continue;
             }
@@ -1475,23 +1514,15 @@ impl<'t> Invocation<'t> {
                         .child_by_field_name("index")
                         .is_some_and(|k| !methods::scalar_key(k))
                 {
-                    let alternatives: &[_] = if choices.bound_callee == Some(callee.id()) {
-                        // This is the same computed key we just decoded while
-                        // resolving the owner. It has already selected bind.
-                        &[Some("bind")]
-                    } else if builtin == Some("Reflect") {
+                    let alternatives: &[_] = if builtin == Some("Reflect") {
                         &[None, Some("apply")]
                     } else if builtin == Some("Object")
-                        || object.child_by_field_name("function").is_some_and(|f| {
-                            choices.bound_callee == Some(javascript_value(f).id())
-                        })
+                        || choices.bound_call == Some(object.id())
                         || saved.get(object, source).is_some()
-                        // A projected accessor still needs a key and a
-                        // function. Don't expand empty call chains as if
-                        // every intermediate result were a bound writer.
-                        || (object.kind() != "call_expression"
-                            || !self.later.is_empty()
-                            || self.args.may_define_accessor())
+                        // An opaque call did not return a helper on this
+                        // path. Re-decoding its computed inputs as possible
+                        // accessors would replay the entire chain.
+                        || (object.kind() != "call_expression" || self.this_arg.is_some())
                             && saved.possible_accessor(object, source)
                         || javascript_member_name(object, source).is_some_and(javascript_helper)
                     {
@@ -1499,7 +1530,15 @@ impl<'t> Invocation<'t> {
                     } else {
                         &[None]
                     };
-                    method = alternatives[choices.pick(alternatives.len())];
+                    method = if let Some((_, selected)) =
+                        choices.methods.iter().find(|(id, _)| *id == callee.id())
+                    {
+                        *selected
+                    } else {
+                        let selected = alternatives[choices.pick(alternatives.len())];
+                        choices.methods.push((callee.id(), selected));
+                        selected
+                    };
                     indirect |= method.is_some();
                 }
                 choices.explicit_receiver |= matches!(method, Some("call" | "apply" | "bind"))
@@ -1517,7 +1556,7 @@ impl<'t> Invocation<'t> {
                             let Some((_, suffix)) = self.later.pop() else {
                                 // An outer computed subscript can still invoke
                                 // this bound function via call, apply or bind.
-                                choices.bound_callee = Some(callee.id());
+                                choices.bound_call = Some(self.call_id);
                                 return None;
                             };
                             suffix
@@ -1702,12 +1741,13 @@ type CallWrites<'t> = HashMap<usize, Vec<JavascriptWrite<'t>>>;
 
 // The cursor visits outer calls first. Move writes to the returned object
 // down to its target, keeping the inner call's own writes as well.
+// Return true when the cursor must conservatively mark possible receivers.
 fn javascript_call_writes<'t>(
     site: &Site<'_, 't, '_>,
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
     methods: &mut methods::Collector<'_>,
-) -> Result<(), Limit> {
+) -> Result<bool, Limit> {
     let saved = &methods.saved;
     let mut choices = JavascriptChoices::default();
     let mut returned = None;
@@ -1733,7 +1773,7 @@ fn javascript_call_writes<'t>(
             {
                 methods.uncertain = true;
             }
-            javascript_record_call(
+            if let Err(limit) = javascript_record_call(
                 call,
                 site.source,
                 saved,
@@ -1741,17 +1781,23 @@ fn javascript_call_writes<'t>(
                 writes,
                 marked,
                 &mut budget,
-            )?;
+            ) && budget != 0
+            {
+                return Err(limit);
+            }
         }
         if budget == 0 {
-            return Err(Limit::Captures);
+            if !choices.computed_invocation {
+                return Err(Limit::Captures);
+            }
+            methods.uncertain = true;
         }
-        if !choices.advance() {
+        if budget == 0 || !choices.advance() {
             methods.explicit_receiver |= choices.explicit_receiver;
             // An opaque call has no known target to forward to.
             let Some(outer) = returned else {
                 writes.remove(&site.node.id());
-                return Ok(());
+                return Ok(budget == 0);
             };
             // Several alternatives can reach the same receiver. Forward
             // outer writes once, retaining declarations if any known call
@@ -1778,7 +1824,7 @@ fn javascript_call_writes<'t>(
                     writes.entry(id).or_default().extend(pending);
                 }
             }
-            return Ok(());
+            return Ok(budget == 0);
         }
     }
 }
@@ -1893,6 +1939,11 @@ fn javascript_assign_keys<'t>(
                     .iter()
                     .filter_map(|field| object.child_by_field_name(field)),
             );
+            continue;
+        }
+        // The call interpretation of bound[key](null, []) passes
+        // the empty apply list as a source. It has no enumerable keys.
+        if object.kind() == "array" && object.named_child_count() == 0 {
             continue;
         }
         if object.kind() != "object" {

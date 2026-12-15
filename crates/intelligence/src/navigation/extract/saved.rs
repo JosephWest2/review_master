@@ -244,6 +244,41 @@ impl<'s> SavedWriters<'s> {
         })
     }
 
+    // A chain of ordinary computed calls cannot start returning helpers
+    // halfway through. Walk to its root without using one owner frame per
+    // subscript. Each call is still visited separately for its own writes.
+    fn opaque_chain(&self, mut call: Node<'_>, source: &str) -> bool {
+        for _ in 0..JAVASCRIPT_CALL_BUDGET {
+            let Some(function) = call.child_by_field_name("function") else {
+                return false;
+            };
+            let function = javascript_value(function);
+            if function.kind() == "identifier" {
+                return &source[function.byte_range()] != "Object"
+                    && self.get(function, source).is_none();
+            }
+            if function.kind() != "subscript_expression" {
+                return false;
+            }
+            let Some(object) = function.child_by_field_name("object") else {
+                return false;
+            };
+            call = javascript_value(object);
+            match call.kind() {
+                "string" | "number" | "template_string" | "array" | "object" => return true,
+                "identifier" => {
+                    return !matches!(
+                        &source[call.byte_range()],
+                        "Object" | "Reflect" | "globalThis" | "window" | "self" | "global"
+                    ) && self.find(call, source).is_none();
+                }
+                "call_expression" => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
     // Decoding a method owner can in turn decode another call. Bound
     // that stack separately from the work shared by all alternatives.
     pub(super) fn owner<'t>(
@@ -260,7 +295,7 @@ impl<'s> SavedWriters<'s> {
         // A computed call checks its receiver as both a global qualifier
         // and a method owner. An opaque result stays opaque on this path.
         // Avoid decoding the entire inner call chain a second time.
-        if choices.opaque_owner == Some(node.id()) {
+        if choices.opaque_owner == Some(node.id()) || self.opaque_chain(node, source) {
             return node;
         }
         if choices.owner_depth == 16 {

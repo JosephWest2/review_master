@@ -2747,3 +2747,151 @@ d.§start();",
         );
     }
 }
+
+#[test]
+fn computed_invocations_follow_the_result_of_indirect_bind() {
+    for path in PATHS {
+        for target in [
+            "Object.bind.call(Object, null, d)[k]()",
+            "Function.prototype.bind.call(Object, null, d)[k]()",
+            "Object.bind.apply(Object, [null, d])[k]()",
+            "Object.bind.bind(Object)(null, d)[k]()",
+            "Reflect.apply(Object.bind, Object, [null, d])[k]()",
+            "Object.bind.call(Object, null)[a](null, [d])",
+            "Object.bind.call(Object, null, d)[a]()",
+            "Object[b].call(Object, null, d)[k]()",
+            "Object.bind[k](Object, null, d)[k]()",
+            "Object.bind.call(Object, null, d)['call']()",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nconst k='call', a='apply', b='bind'; {target}.start = () => 1;\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+        for (call, lines) in [
+            (
+                "Object.assign.bind.call(Object.assign, null, d, {start(){}})[k]()",
+                &[1, 3][..],
+            ),
+            (
+                "Object.assign.bind.apply(Object.assign, [null, d])[a](null, [{start(){}}])",
+                &[1, 3],
+            ),
+            (
+                "Reflect.set.bind.call(Reflect.set, null, d, 'start', ()=>1)[k]()",
+                &[1],
+            ),
+            (
+                "Object.defineProperty.bind.call(Object.defineProperty, null, d, 'start', {value:()=>1})[k]()",
+                &[1],
+            ),
+            (
+                "d.__defineGetter__.bind.call(d.__defineGetter__, d, 'start', ()=>()=>1)[k]()",
+                &[1],
+            ),
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nconst k='call', a='apply'; {call};\nd.start();"
+                ),
+                lines,
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_computed_bind_keeps_the_visible_target() {
+    for path in PATHS {
+        for call in [
+            "Object.bind(null,d)[b]()[k]().start=()=>1",
+            "Object.bind.call(Object,null,d)[b]()[a]().start=()=>1",
+            "Object[b](null,d)[b]()[b]()[k]().start=()=>1",
+            "Object.assign.bind(null,d)[b](null,{start(){}})[k]()",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nconst b='bind', k='call', a='apply'; {call};\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_computed_calls_preserve_navigation_with_and_without_a_write() {
+    for path in PATHS {
+        for chain in [
+            r#"const i="replace"; "test"[i]("a","b")[i]("b","c")[i]("c","d")[i]("d","e");"#
+                .to_string(),
+            format!(
+                "const i='f'; function factory(){{return {{f(){{return this}}}}}} factory(){};",
+                "[i](1,2)".repeat(24)
+            ),
+            format!("factory(){}.other = 1;", "[i]()".repeat(32)),
+        ] {
+            let source =
+                format!("class Device {{ start() {{}} }}\nconst d = new Device();\n{chain}");
+            replacement(
+                path,
+                &format!("{source} d.start=()=>1;\nd.start();"),
+                &[1, 3],
+            );
+            check(path, &format!("{source}\nd.§start();"), &[1]);
+        }
+    }
+}
+
+#[test]
+fn exhausting_computed_choices_keeps_symbols_and_blocks_uncertain_jumps() {
+    for path in PATHS {
+        let chain = "[b]()".repeat(18);
+        for (target, line) in [
+            ("d", "d.start();"),
+            ("Device.prototype", "new Device().start();"),
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nconst b='bind', k='call'; Object.bind(null,{target}){chain}[k]().start=()=>1;\n{line}"
+                ),
+                &[1, 3],
+            );
+        }
+        replacement(
+            path,
+            &format!(
+                "class Device {{ start() {{}}\nrun() {{ const b='bind', k='call'; Object.bind(null,this){chain}[k]().start=()=>1;\nthis.start(); }} }}"
+            ),
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn indirect_bind_without_a_replacement_keeps_the_method() {
+    for path in PATHS {
+        for call in [
+            "Object.bind.call(Object, null, d)[k]()",
+            "Object.assign.bind.call(Object.assign, null, d, {start(){}})",
+            "Object.assign.bind.call(Object.assign, null, d, {other(){}})[k]()",
+            "Object.assign.bind.call(Object.assign, null, d, {other(){}})[b]()[k]()",
+            "Object.assign.bind.call(Object.assign, null, d, {other(){}})[a](null, [])",
+            "Object.bind.call(Object, null, d)[k]().other = 1",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\nconst k='call', a='apply', b='bind'; {call};\nd.§start();"
+                ),
+                &[1],
+            );
+        }
+    }
+}

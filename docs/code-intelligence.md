@@ -1011,12 +1011,19 @@ visible argument.
 Navigation checks the possible functions and argument lists in a call.
 For example, `Object.assign(...(ok ? [api, patch] : []))` can change
 `api`, while `Object.assign(...(ok ? [api] : [{}, patch]))` cannot.
-Each branch keeps its own arguments. Calls with more alternatives or
-nested wrappers than the extraction limit allows leave the file unindexed.
+Each branch keeps its own arguments. Repeated computed calls on an opaque
+result, such as `factory()[key]()[key]()`, do not require guessing a helper
+at every step. If a computed invocation still exhausts the call budget,
+navigation keeps the file and its known declarations, treats visible receivers
+in the call as possible write targets and withholds instance method jumps
+for that file. Other calls with more alternatives or nested wrappers than
+the extraction limit allows leave the file unindexed.
 
 Creating a bound function performs no write. When the same expression invokes
 it, as in `Object.assign.bind(null, api)(patch)`, navigation combines the
-bound arguments with the arguments of the call. An opaque applied list can
+bound arguments with the arguments of the call. This also covers a bound
+function produced indirectly, as in `Object.bind.call(Object, null, api)[key]()`,
+where the key could select `call`, `apply` or another `bind`. An opaque applied list can
 still supply unknown sources for a bound target. Navigation does not follow
 a bound function stored in a variable. Saving a bound write helper can
 therefore disable instance method jumps for the file. Navigation cannot
