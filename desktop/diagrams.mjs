@@ -35,24 +35,28 @@ const file = [
 // contain private text, including in parser errors, so do not log messages.
 function traceDiagram() {
   if (location.pathname !== "/diagram.html") return;
-  performance.mark("frame");
-  window.addEventListener("error", () => performance.mark("error"));
-  document.addEventListener("securitypolicyviolation", () => performance.mark("policy"));
-  window.addEventListener("load", () => performance.mark("loaded"));
-  window.addEventListener("message", () => performance.mark("requested"));
+  // Emit only fixed milestones while the frame is alive. Its timeout
+  // removes the whole document, including its performance entries.
+  const mark = (name) => console.debug(`diagram:${name}`);
+  mark("frame");
+  document.addEventListener("DOMContentLoaded", () => mark("parsed"));
+  window.addEventListener("error", () => mark("error"));
+  document.addEventListener("securitypolicyviolation", () => mark("policy"));
+  window.addEventListener("load", () => mark(window.mermaid ? "loaded" : "no-library"));
+  window.addEventListener("message", () => mark("requested"));
   const decode = HTMLImageElement.prototype.decode;
   HTMLImageElement.prototype.decode = function () {
-    performance.mark("decode");
+    mark("decode");
     return decode.call(this);
   };
   const bitmap = window.createImageBitmap;
   window.createImageBitmap = function (...args) {
-    performance.mark("bitmap");
+    mark("bitmap");
     return bitmap.apply(this, args);
   };
   const send = MessagePort.prototype.postMessage;
   MessagePort.prototype.postMessage = function (...args) {
-    performance.mark(args[0]?.bitmap instanceof ImageBitmap ? "drawing" : "fallback");
+    mark(args[0]?.bitmap instanceof ImageBitmap ? "drawing" : "fallback");
     return send.apply(this, args);
   };
 }
@@ -73,13 +77,36 @@ export async function diagrams(page, root, { agent, path: plain }) {
   });
   unlinkSync(join(repo, path));
   const requests = [];
-  const record = (request) => requests.push(new URL(request.url()));
+  const stages = [];
+  let start = 0;
+  const add = (name) => {
+    if (start && stages.length < 36) stages.push([name, Math.round(performance.now() - start)]);
+  };
+  // Neither the diagram nor the parser's diagnostics belong in a test log.
+  const trace = (message) => {
+    const step =
+      /^diagram:(frame|error|policy|parsed|loaded|no-library|requested|decode|bitmap|drawing|fallback)$/.exec(
+        message.text(),
+      );
+    if (step) add(step[1]);
+  };
+  const record = (request) => {
+    const url = new URL(request.url());
+    requests.push(url);
+    if (url.pathname === "/diagram.html") add("fetch");
+  };
+  const finished = (request) => {
+    if (request.url().endsWith("/diagram.html")) add("received");
+  };
   page.on("request", record);
+  page.on("requestfinished", finished);
+  page.on("console", trace);
   try {
     await page.goto(review.items[0].url);
     await page.locator(".note pre").waitFor();
     assert.ok(!requests.some((r) => r.pathname.includes("diagram")));
-    const trace = await page.addInitScript(traceDiagram);
+    const tracing = await page.addInitScript(traceDiagram);
+    start = performance.now();
     const [response] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith("/diagram.html")),
       page.goto(review.items[1].url),
@@ -103,36 +130,6 @@ export async function diagrams(page, root, { agent, path: plain }) {
           { timeout: 500 },
         )
         .catch(() => null);
-      const stages = await page
-        .frameLocator(".diagram-frame")
-        .locator("html")
-        .evaluate(
-          () => {
-            const names = [
-              "frame",
-              "policy",
-              "error",
-              "loaded",
-              "requested",
-              "decode",
-              "bitmap",
-              "drawing",
-              "fallback",
-            ];
-            return {
-              ready: document.readyState,
-              library: !!window.mermaid,
-              steps: performance
-                .getEntriesByType("mark")
-                .filter((m) => names.includes(m.name))
-                .slice(0, 24)
-                .map((m) => m.name + " " + Math.round(m.startTime)),
-            };
-          },
-          undefined,
-          { timeout: 500 },
-        )
-        .catch(() => null);
       console.error(
         "Diagram load",
         response.status(),
@@ -142,7 +139,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
       );
       throw error;
     }
-    await trace.dispose();
+    await tracing.dispose();
     const policy = response.headers()["content-security-policy"];
     assert.match(policy, /default-src 'none'/);
     assert.match(policy, /sandbox allow-scripts;/);
@@ -179,6 +176,8 @@ export async function diagrams(page, root, { agent, path: plain }) {
     assert.ok(!requests.some((r) => r.hostname === "example.invalid"));
   } finally {
     page.off("request", record);
+    page.off("requestfinished", finished);
+    page.off("console", trace);
     agent("withdraw", { review_id: review.review_id });
   }
 }
