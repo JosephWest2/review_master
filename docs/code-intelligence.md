@@ -506,7 +506,10 @@ and `super` can have different meanings at the same call. Navigation keeps
 lists for each affected tree. A separate `examples/` target leaves the
 library's `src/` tree alone. An enabled `build.rs` can reach the same
 files through `mod src;` or `mod src { ... }`, even when the manifest
-doesn't mention the script. With `autolib = false`, an implicit
+doesn't mention the script. A helper loaded with `#[path = "setup.rs"]`
+can also declare `mod src;` beside `setup.rs`. Navigation accounts for
+children relative to a redirected file's directory.
+With `autolib = false`, an implicit
 `src/lib.rs` cannot establish ownership. Navigation also
 checks skipped Rust blobs for possible source paths. An unreadable source
 or manifest, an alias for `include!`, a path that needs escape processing,
@@ -822,9 +825,12 @@ An import or constant introduced that way can also hide a parameter.
 The item can come from tokens passed to the macro or from another macro
 it invokes. A qualified macro can be a re-export under another name.
 Its last path component alone cannot establish what it expands to.
-With `#[macro_use]`, even an unqualified statement macro in a child
-module can refer to a renamed or unindexed rule. Navigation keeps the
-list when that macro could hide the receiver.
+A macro in an enclosing module can generate a rule or alias that has
+no declaration under the name used in the block. For a receiver that
+could be hidden, navigation needs a direct, unconditional rule in the
+same file and checks both the rule and the invocation for possible items.
+A file-level invocation or `#[macro_use]` can leave the rule uncertain.
+The `self` keyword cannot be rebound this way.
 A macro used as a value leaves the binding alone.
 
 Rust treats canonically equivalent Unicode identifiers as the same name.
@@ -838,7 +844,8 @@ of known local types and modules. For imports that could
 supply a trait, it reuses the check for a method name until a visible
 scope changes. It keeps a separate answer for an owned value calling a
 shared method, where only a consuming trait method can come first.
-Each call still checks its binding, receiver,
+For a field it reuses the type and access check for that owner declaration
+and field name. Each call still checks its binding, receiver, method
 visibility and argument count. A later batch starts with an empty cache.
 
 This identifies the declaration in the saved source. It does not predict

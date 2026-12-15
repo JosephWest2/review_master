@@ -11,6 +11,8 @@ struct Candidates<'a> {
     foreign: Vec<Hit<'a>>,
     imports: [ImportCheck; 2],
 }
+type Receiver<'a> = (Hit<'a>, RustReceiver);
+
 #[derive(Default)]
 pub(in crate::navigation) struct MethodCache<'a> {
     names: HashMap<&'a str, Option<Candidates<'a>>>,
@@ -20,6 +22,8 @@ pub(in crate::navigation) struct MethodCache<'a> {
     possible_traits: Option<Vec<TraitImport<'a>>>,
     // The last annotation, keyed by the actual declaration in this file.
     binding: Option<(u32, Hit<'a>)>,
+    // The caller (and therefore field visibility) is fixed for the batch.
+    fields: HashMap<(&'a str, u32, &'a str), Option<Receiver<'a>>>,
 }
 
 struct TraitImport<'a> {
@@ -52,12 +56,13 @@ impl<'a> Candidates<'a> {
         // A generated constant, static or import can hide even a parameter
         // before the invocation. The self keyword cannot be rebound.
         if call.statement_macro
-            && (index.rust_macro_imports(f)
+            && (f.symbols.rust_file_macro
+                || index.rust_macro_imports(f)
                 || f.symbols.rust_block_macros.iter().any(|m| {
                     m.scope.contains(&n.byte)
                         && m.name.as_ref().is_none_or(|name| {
                             index.noncanonical_rust_names.contains(&**name)
-                                || index.rust_item_macros.contains(name)
+                                || !f.rust_non_item_macro(name, m.byte)
                         })
                 }))
         {
@@ -226,6 +231,16 @@ impl File {
         self.named(name).chain(self.named(&format!("r#{name}")))
     }
 
+    // A rule or alias generated in an enclosing module need not have a
+    // definition under this spelling. Require a direct rule in scope at the invocation.
+    fn rust_non_item_macro(&self, name: &str, at: u32) -> bool {
+        unique(self.rust_named(name).filter(|d| d.kind == Kind::Macro)).is_some_and(|d| {
+            d.rust == RustDecl::NonItemMacro
+                && d.scope.contains(&at)
+                && self.symbols.names[d.pos as usize].byte < at
+        })
+    }
+
     // A let takes effect after its initializer. A later binding without an
     // annotation still hides the earlier one, including in a nested pattern.
     fn rust_binding(&self, name: &str, n: &Occurrence, function: u32) -> Option<&Definition> {
@@ -373,25 +388,34 @@ impl Index {
     pub(in crate::navigation) fn record_rust_redirect(&mut self, path: &str, target: &RustPath) {
         self.redirected_rust_roots
             .insert(source_root(path).to_owned());
-        let mut dir = directory(path);
-        // Within an inline module foo.rs owns foo/, just like foo/mod.rs.
-        if target.inline
-            && !matches!(
-                path.rsplit('/').next(),
-                Some("mod.rs" | "lib.rs" | "main.rs")
-            )
-        {
-            dir = path.strip_suffix(".rs").unwrap_or(dir);
-        }
         let Some(literal) = &target.literal else {
             self.unknown_rust_path = true;
             return;
         };
-        let Some(target) = modules::relative(dir, literal) else {
-            self.unknown_rust_path = true;
-            return;
+        let mut record = |dir: &str| {
+            let Some(resolved) = modules::relative(dir, literal) else {
+                self.unknown_rust_path = true;
+                return;
+            };
+            // An inline module names its child directory. A redirected
+            // file can declare children beside itself, just like mod.rs.
+            self.redirect_rust_path(if target.directory {
+                &resolved
+            } else {
+                directory(&resolved)
+            });
         };
-        self.redirect_rust_path(&target);
+        // Inside an inline module, foo.rs normally owns foo/. As a crate
+        // root (including build.rs) or a redirected helper, the same file
+        // owns its containing directory. Either context may apply.
+        record(directory(path));
+        if target.inline
+            && !path.ends_with("/mod.rs")
+            && path != "mod.rs"
+            && let Some(stem) = path.strip_suffix(".rs")
+        {
+            record(stem);
+        }
     }
 
     fn redirect_rust_path(&mut self, target: &str) {
@@ -630,10 +654,10 @@ impl Index {
         &'a self,
         f: &'a File,
         n: &Occurrence,
-        receiver: &str,
+        receiver: &'a str,
         function: u32,
         cache: &mut MethodCache<'a>,
-    ) -> Option<(Hit<'a>, RustReceiver)> {
+    ) -> Option<Receiver<'a>> {
         let (local, field) = receiver
             .split_once('.')
             .map_or((receiver, None), |(a, b)| (a.trim(), Some(b.trim())));
@@ -643,8 +667,7 @@ impl Index {
             return None;
         }
         let binding = f.rust_binding(local, n, function)?;
-        let mut mode = binding.rust.receiver()?;
-        let (mut owner, mut ty) = match cache.binding {
+        let (owner, ty) = match cache.binding {
             Some((pos, hit)) if pos == binding.pos => hit,
             _ => {
                 let hit = self.rust_type(f, binding)?;
@@ -652,22 +675,26 @@ impl Index {
                 hit
             }
         };
-        if let Some(field) = field {
-            let at = owner.symbols.names[ty.pos as usize].byte;
-            let property = unique(
-                owner
-                    .rust_named(field)
-                    .filter(|d| d.kind == Kind::Field && d.scope.contains(&at)),
-            )?;
-            // Rust can dereference past an inaccessible field to a
-            // different field of the same name.
-            if !owner.rust_visible(property.visibility, f, source_root(&f.path)) {
-                return None;
-            }
-            mode = property.rust.receiver()?;
-            (owner, ty) = self.rust_type(owner, property)?;
-        }
-        Some(((owner, ty), mode))
+        let Some(field) = field else {
+            return Some(((owner, ty), binding.rust.receiver()?));
+        };
+        *cache
+            .fields
+            .entry((&owner.path, ty.pos, field))
+            .or_insert_with(|| {
+                let at = owner.symbols.names[ty.pos as usize].byte;
+                let property = unique(
+                    owner
+                        .rust_named(field)
+                        .filter(|d| d.kind == Kind::Field && d.scope.contains(&at)),
+                )?;
+                // Rust can dereference past an inaccessible field to a
+                // different field of the same name.
+                if !owner.rust_visible(property.visibility, f, source_root(&f.path)) {
+                    return None;
+                }
+                Some((self.rust_type(owner, property)?, property.rust.receiver()?))
+            })
     }
 
     pub(super) fn rust_method<'a>(

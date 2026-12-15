@@ -109,7 +109,7 @@ enum RustDecl {
     ImportedSharedMethod(u8),
     ImportedMutMethod(u8),
     TraitMethod(RustReceiver),
-    ItemMacro,
+    NonItemMacro,
     // A concrete owner can rule out a competitor even when the method
     // itself (e.g. a trait override) is never a target.
     Competitor,
@@ -161,6 +161,7 @@ struct RustDependency {
 }
 
 struct RustMacro {
+    byte: u32,
     scope: std::ops::Range<u32>,
     // Imports can rename the rule, so a spelling check cannot exclude it.
     name: Option<Name>,
@@ -169,6 +170,7 @@ struct RustMacro {
 struct RustPath {
     literal: Option<Box<str>>,
     inline: bool,
+    directory: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -431,7 +433,6 @@ pub struct Index {
     rust_packages: HashMap<String, HashMap<String, RustDependency>>,
     rust_libraries: HashMap<String, String>,
     unknown_rust_path: bool,
-    rust_item_macros: HashSet<Name>,
     noncanonical_rust_names: HashSet<String>,
     pub incomplete: bool,
 }
@@ -473,14 +474,6 @@ impl Index {
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
         for (name, defs) in &symbols.definitions {
-            if symbols.grammar == Grammar::Rust
-                && defs.iter().any(|d| d.rust == RustDecl::ItemMacro)
-            {
-                self.rust_item_macros.insert(
-                    name.strip_prefix("r#")
-                        .map_or_else(|| name.clone(), Name::from),
-                );
-            }
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {
                     d.kind == Kind::Field

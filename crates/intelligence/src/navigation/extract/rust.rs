@@ -178,6 +178,7 @@ impl Imports {
                 && !self.imported_prefix(name, expr.start_byte() as u32))
             .then(|| intern(pool, name));
             symbols.rust_block_macros.push(RustMacro {
+                byte: expr.start_byte() as u32,
                 scope: range(node),
                 name,
             });
@@ -458,6 +459,7 @@ impl<'s> Site<'_, '_, 's> {
         symbols.rust_paths.push(RustPath {
             literal,
             inline: false,
+            directory: false,
         });
     }
 
@@ -500,6 +502,7 @@ impl<'s> Site<'_, '_, 's> {
             symbols.rust_paths.push(RustPath {
                 literal: None,
                 inline: false,
+                directory: false,
             });
         }
     }
@@ -519,6 +522,7 @@ impl<'s> Site<'_, '_, 's> {
                 symbols.rust_paths.push(RustPath {
                     literal: None,
                     inline: true,
+                    directory: false,
                 });
                 return;
             }
@@ -527,6 +531,17 @@ impl<'s> Site<'_, '_, 's> {
                 prefix.push('/');
             }
         }
+        // On an inline module the literal names its child directory. On
+        // an external module it names a file whose siblings can be children.
+        let directory = self
+            .ancestors
+            .last()
+            .and_then(|attr| {
+                std::iter::successors(attr.node.next_named_sibling(), |n| n.next_named_sibling())
+                    .take(64)
+                    .find(|n| !n.is_extra() && n.kind() != "attribute_item")
+            })
+            .is_some_and(|n| n.kind() == "mod_item" && n.child_by_field_name("body").is_some());
         let mut pending = vec![self.node];
         while let Some(node) = pending.pop() {
             for child in node.named_children(&mut node.walk()) {
@@ -548,6 +563,7 @@ impl<'s> Site<'_, '_, 's> {
                 symbols.rust_paths.push(RustPath {
                     literal,
                     inline: !prefix.is_empty(),
+                    directory,
                 });
             }
         }
@@ -563,8 +579,10 @@ impl<'s> Site<'_, '_, 's> {
             return;
         };
         if def.kind == Kind::Macro && edge.node.kind() == "macro_definition" {
-            if may_emit_item(&self.source[edge.node.byte_range()]) {
-                def.rust = RustDecl::ItemMacro;
+            if !conditional(edge.node, self.source)
+                && !may_emit_item(&self.source[edge.node.byte_range()])
+            {
+                def.rust = RustDecl::NonItemMacro;
             }
             return;
         }

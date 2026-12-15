@@ -441,6 +441,54 @@ mod tests {
     }
 
     #[test]
+    fn redirected_helpers_can_have_children_next_to_their_own_file() {
+        let caller = "src/caller.rs";
+        for (script, helper, direct) in [
+            (
+                r#"#[path = "setup.rs"] mod setup;"#,
+                "mod src { pub mod caller; }",
+                false,
+            ),
+            (
+                r#"#[cfg_attr(all(), path = "./setup.rs")] mod other;"#,
+                "mod src;",
+                false,
+            ),
+            (
+                r#"mod aux { #[path = "../setup.rs"] mod setup; }"#,
+                "mod src;",
+                false,
+            ),
+            (r#"include!("setup.rs");"#, "mod src;", false),
+            ("mod setup;", "mod src { pub mod caller; }", true),
+        ] {
+            let build = format!(
+                "pub struct A; impl A {{ pub fn respond(&self) -> bool {{ true }} }} {script} fn main() {{}}"
+            );
+            rust_answer(
+                &[
+                    (
+                        "Cargo.toml",
+                        "[package]\nname='app'\nversion='0.1.0'\nedition='2024'",
+                    ),
+                    ("build.rs", &build),
+                    ("setup.rs", helper),
+                    ("setup/src/caller.rs", ""),
+                    ("aux/placeholder.rs", ""),
+                    (
+                        "src/lib.rs",
+                        "mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    ("src/mod.rs", "pub mod caller;"),
+                    (caller, "fn check(x: &crate::A) { x.respond(); }"),
+                ],
+                caller,
+                direct.then_some("src/lib.rs"),
+            );
+        }
+    }
+
+    #[test]
     fn a_dependency_key_alone_cannot_identify_the_imported_library() {
         let caller = "app/src/lib.rs";
         for (key, first_name, second_name, direct) in [

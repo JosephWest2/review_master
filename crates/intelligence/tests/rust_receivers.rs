@@ -1399,6 +1399,95 @@ fn an_item_macro_can_change_a_type_even_before_its_invocation() {
 }
 
 #[test]
+fn a_generated_rule_or_alias_can_hide_a_receiver_in_a_descendant() {
+    let models = "struct A; impl A { fn respond(&self) -> u8 { 1 } }
+                  struct B; impl B { fn respond(&self) -> bool { true } }";
+    for generator in [
+        "macro_rules! define { () => { macro_rules! replace { () => { const x: B = B; } } } } define!();",
+        "macro_rules! define { ($m:ident) => { macro_rules! $m { () => { static x: B = B; } } } } define!{replace}",
+        "macro_rules! original { () => { const x: B = B; } }
+         pub(crate) use original;
+         macro_rules! define { () => { use crate::original as replace; } } define!();",
+    ] {
+        for body in [
+            "replace!(); let _: bool = x.respond();",
+            "let _: bool = x.respond(); replace!();",
+        ] {
+            let caller = format!("{models} fn check(x: &A) {{ {body} }}");
+            let local = format!("{generator} {caller}");
+            uncertain(&[(LIB, &local)], LIB, 2);
+            let child = "src/check.rs";
+            let parent = format!("{generator} mod check;");
+            uncertain(&[(LIB, &parent), (child, &caller)], child, 2);
+        }
+    }
+    let caller = "src/work/inner/check.rs";
+    let parent = "mod inner {
+        macro_rules! define { () => { macro_rules! replace { () => { const x: B = B; } } } }
+        define!(); mod check;
+    }";
+    let src = format!("{models} fn run(x: &A) {{ replace!(); x.respond(); }}");
+    for file in ["src/work.rs", "src/work/mod.rs"] {
+        uncertain(
+            &[(LIB, "mod work;"), (file, parent), (caller, &src)],
+            caller,
+            2,
+        );
+    }
+    let src = format!(
+        "{models}
+        macro_rules! observe {{ () => {{ () }} }}
+        fn run(x: &A) {{ observe!(); x.respond(); }}"
+    );
+    check(&index(&[(LIB, &src)]), LIB, &src, &[Some((LIB, 1, "A"))]);
+}
+
+#[test]
+fn a_harmless_local_rule_must_be_in_scope_at_the_invocation() {
+    let src = "struct A; impl A { fn respond(&self) {} }
+        fn run(x: &A) {
+            macro_rules! observe { () => { () } }
+            observe!(); x.respond();
+            { x.respond(); observe!(); }
+        }
+        fn other(x: &A) { observe!(); x.respond(); }";
+    let root =
+        "macro_rules! define { () => { macro_rules! observe { () => { const x: B = B; } } } }
+        define!(); mod child;";
+    let path = "src/child.rs";
+    let child = format!("{src} struct B; impl B {{ fn respond(&self) {{}} }}");
+    let a = Some((path, 1, "A"));
+    check(
+        &index(&[(LIB, root), (path, &child)]),
+        path,
+        &child,
+        &[a, a, None],
+    );
+}
+
+#[test]
+fn a_cached_field_belongs_to_one_declaration_and_one_field_name() {
+    let src = "mod a; mod b;
+        fn run(x: a::Holder, y: b::Holder) {
+            x.item.respond(); y.item.respond(); x.other.respond();
+            y.other.respond(); x.item.respond(); y.item.respond();
+        }";
+    let a = "pub struct Holder { pub item: A, pub other: crate::b::B }
+             pub struct A; impl A { pub fn respond(&self) {} }";
+    let b = "pub struct Holder { pub item: B, other: crate::a::A }
+             pub struct B; impl B { pub fn respond(&self) {} }";
+    let idx = index(&[(LIB, src), ("src/a.rs", a), ("src/b.rs", b)]);
+    let first = Some(("src/a.rs", 2, "A"));
+    let second = Some(("src/b.rs", 2, "B"));
+    check(
+        &idx,
+        LIB,
+        src,
+        &[first, second, second, None, first, second],
+    );
+}
+
+#[test]
 fn an_item_macro_can_hide_a_parameter_even_with_an_exact_borrow() {
     for item in ["use crate::B as x;", "const x: B = B;", "static x: B = B;"] {
         let src = format!(
@@ -1566,6 +1655,7 @@ fn a_path_in_a_different_crate_can_share_the_callers_source() {
 enum Calls {
     Repeated,
     BlockImport,
+    Field,
     Distinct,
 }
 
@@ -1599,10 +1689,21 @@ fn repeated_typed_calls(
     if local {
         sinks.push_str("pub struct Event; impl Event { pub const OPEN: u32 = 0; }\n");
     }
-    let mut src = String::from("mod sinks;\n");
+    let (module, ty, field) = if calls == Calls::Field {
+        for i in 0..8192 {
+            sinks.push_str(&format!(
+                "pub struct Holder{i} {{ pub item: Sink{} }}\n",
+                i % 64
+            ));
+        }
+        ("pub mod sinks;", "Holder", "item.")
+    } else {
+        ("mod sinks;", "Sink", "")
+    };
+    let mut src = format!("{module}\n");
     if let Some(n) = imports {
         let group = (0..n)
-            .map(|i| format!("Sink{i}"))
+            .map(|i| format!("{ty}{i}"))
             .collect::<Vec<_>>()
             .join(", ");
         src.push_str(&format!("use crate::sinks::{{{group}}};"));
@@ -1620,7 +1721,7 @@ fn repeated_typed_calls(
             "sinks::"
         };
         src.push_str(&format!(
-            "pub fn submit_{k}({arg}{prefix}Sink{}) {{\n",
+            "pub fn submit_{k}({arg}{prefix}{ty}{}) {{\n",
             k % 64
         ));
         if local {
@@ -1632,7 +1733,7 @@ fn repeated_typed_calls(
             } else {
                 (10000 * k + i).to_string()
             };
-            src.push_str(&format!("    sink.{}({value});\n", name(k % 64, i)));
+            src.push_str(&format!("    sink.{field}{}({value});\n", name(k % 64, i)));
         }
         src.push_str(if local { "}\n" } else { "}\n\n" });
     }
@@ -1645,12 +1746,17 @@ fn repeated_typed_calls(
         times.push(start.elapsed());
         assert_eq!(
             links.len(),
-            if local { 98 * 4 } else { 0 }
-                + match imports {
-                    Some(16) => 9786,
-                    Some(64) => 9768,
-                    _ => 9801,
-                }
+            if local {
+                98 * 4
+            } else if calls == Calls::Field {
+                4704
+            } else {
+                0
+            } + match imports {
+                Some(16) => 9786,
+                Some(64) => 9768,
+                _ => 9801,
+            }
         );
         let mut methods = 0;
         for link in links {
@@ -1688,6 +1794,7 @@ fn repeated_typed_calls_resolve_within_the_file_budget() {
         (48, Calls::Repeated),
         (48, Calls::BlockImport),
         (48, Calls::Distinct),
+        (48, Calls::Field),
     ] {
         for imports in [None, Some(16), Some(64)] {
             let mut times = repeated_typed_calls(21, names, imports, calls);
