@@ -114,7 +114,9 @@ export async function diagrams(page, root, { agent, path: plain }) {
     const doc = page.locator(".document");
     const chartImage = doc.getByRole("img", { name: "Review process" });
     try {
-      await chartImage.waitFor();
+      // Cold start allows five seconds each for the frame and the first
+      // drawing. Allow one more second for the next visibility check.
+      await chartImage.waitFor({ timeout: 11_000 });
     } catch (error) {
       // Distinguish a missing frame from a source fallback or a mislabeled
       // drawing. Keep the failure report independent of the document text.
@@ -124,6 +126,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
             visibility: document.visibilityState,
             frame: !!document.querySelector(".diagram-frame"),
             drawings: el.querySelectorAll(".md-diagram canvas").length,
+            named: !!el.querySelector('.md-diagram canvas[aria-label="Review process"]'),
             sources: el.querySelectorAll("pre").length,
           }),
           undefined,

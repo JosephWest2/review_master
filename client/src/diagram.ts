@@ -25,7 +25,7 @@ function draw(source: string, signal: AbortSignal) {
       discard();
       finish(null);
     };
-    const timer = window.setTimeout(stop, 5000);
+    let timer: number;
     function finish(result: Drawing | null) {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
@@ -38,11 +38,17 @@ function draw(source: string, signal: AbortSignal) {
     // The sandbox has no same-origin permission, so its origin is opaque.
     // Pass a private reply channel directly to that window.
     const send = (target: HTMLIFrameElement) => {
+      if (target !== frame) return;
+      // Loading and parsing the bundled library is a one-time cost. Give
+      // the first diagram the same time to draw as each subsequent one.
+      clearTimeout(timer);
+      timer = window.setTimeout(stop, 5000);
       target.contentWindow?.postMessage(source, "*", [port2]);
     };
     if (frame) {
       send(frame);
     } else {
+      timer = window.setTimeout(stop, 5000);
       const child = document.createElement("iframe");
       child.sandbox.add("allow-scripts");
       child.setAttribute("aria-hidden", "true");

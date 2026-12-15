@@ -311,7 +311,8 @@ and task lists. The client draws the same events in files and review text.
   description pass back to the reader. Diagram links are inert.
   A failed render leaves the source in place. The same applies beyond 16,384
   UTF-16 code units, 256 graph edges, 8,192 pixels on either axis or eight million
-  pixels at natural size. The reader stops waiting after five seconds per block.
+  pixels at natural size. The reader allows up to five seconds to load the
+  local library, then up to five seconds to draw each block.
 - **Embedded HTML is not run.** A file in a repository is untrusted. A few harmless tags that
   READMEs commonly use are kept (line breaks, `details`, keyboard keys, images from the
   repository). Everything else is shown as text. Scripts, styles and frames never reach the page.
