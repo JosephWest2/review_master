@@ -3286,6 +3286,12 @@ fn a_field_from_the_named_owner_survives_the_cutoff_in_rank_order() {
         ),
         ("import static lib.Base.View;", "", "Base", "public"),
         ("", " extends lib.Base", "Base", "protected"),
+        (
+            "import lib.Outer.*; import java.util.*;",
+            " extends Base",
+            "Outer.Base",
+            "public",
+        ),
     ] {
         let source = format!(
             "package app; import zzz . pkg.View; {header}
@@ -3641,14 +3647,6 @@ fn lower_priority_imports_do_not_replace_possible_inherited_fields() {
             "class Child implements lib . Base {}",
         ),
     ] {
-        let source = format!(
-            "package app; {header}
-            class Use{base} {{ void run() {{
-                View /* call */.draw();
-                int x = View /* read */.x;
-                Runnable r = View /* reference */::draw;
-            }} }}"
-        );
         let (other, declaration) = if header.contains("pkg") {
             ("zzz/pkg/View.java", "package zzz.pkg; public class View {}")
         } else {
@@ -3657,52 +3655,132 @@ fn lower_priority_imports_do_not_replace_possible_inherited_fields() {
                 "package zzz; public class More { public static Object View; }",
             )
         };
-        for count in [1, 62, 63] {
-            let noise = (0..count)
-                .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
-                .collect::<String>();
-            let mut idx = index(
-                &source,
-                &[
-                    ("aaa/Other.java", &noise),
-                    (
-                        "lib/Base.java",
-                        "package lib; public interface Base { Real View = new Real(); class Real { public int x; public void draw() {} } }",
-                    ),
-                    ("lib/Child.java", &format!("package lib; public {child}")),
-                    (other, declaration),
-                ],
+        check_inherited_cutoff(
+            &format!("{header} class Use{base}"),
+            "",
+            ("lib/Child.java", &format!("package lib; public {child}")),
+            (other, declaration),
+        );
+    }
+}
+
+#[test]
+fn unresolved_inner_bases_precede_enclosing_fields() {
+    for (imports, base) in [
+        ("", "lib . Base"),
+        ("import lib.*; import java.util.*;", "Base"),
+        ("", "lib.Base"),
+        ("", "lib.Child"),
+    ] {
+        for outer in ["zzz.More", "zzz . More"] {
+            check_inherited_cutoff(
+                &format!("{imports} class Use extends {outer} {{ class Inner implements {base}"),
+                "}",
+                (
+                    "lib/Child.java",
+                    "package lib; public interface Child extends lib . Base {}",
+                ),
+                (
+                    "zzz/More.java",
+                    "package zzz; public class More { public static Object View; }",
+                ),
             );
-            let mut expected = (1..=count)
-                .map(|line| ("aaa/Other.java", line))
-                .collect::<Vec<_>>();
-            expected.push(("lib/Base.java", 1));
-            if count < 63 {
-                expected.push((other, 1));
+        }
+    }
+}
+
+#[test]
+fn a_written_owner_does_not_match_a_different_enclosing_class() {
+    for (imports, base) in [
+        ("", "lib . Base"),
+        ("import lib.*; import java.util.*;", "Base"),
+        ("", "lib.Base"),
+    ] {
+        for member in ["View", "*"] {
+            for (path, file, child) in [
+                (
+                    "Child",
+                    "lib/Child.java",
+                    format!("class Child implements {base} {{}}"),
+                ),
+                (
+                    "Parent.Child",
+                    "lib/Parent.java",
+                    format!("class Parent {{ public static class Child implements {base} {{}} }}"),
+                ),
+            ] {
+                check_inherited_cutoff(
+                    &format!("import static lib.{path}.{member}; class Use"),
+                    "",
+                    (file, &format!("package lib; {imports} public {child}")),
+                    (
+                        "lib/Z.java",
+                        "package lib; class Z { public static class Child { public static Object View; } }",
+                    ),
+                );
             }
-            for partial in [false, true] {
-                idx.incomplete = partial;
-                for site in ["View /* call", "View /* read", "View /* reference"] {
-                    let [link, lookup] = answers(&idx, &source, site);
-                    assert!(matches!(link, Answer::NameOnly));
-                    let Answer::Matches {
-                        badge: Badge::BestMatches,
-                        targets,
-                        truncated,
-                    } = lookup
-                    else {
-                        panic!("{lookup:?}")
-                    };
-                    assert_eq!(truncated, count == 63);
-                    assert_eq!(
-                        targets
-                            .iter()
-                            .map(|t| (t.path, t.span.line))
-                            .collect::<Vec<_>>(),
-                        expected,
-                        "{header} {base} {child} {partial} {site}"
-                    );
-                }
+        }
+    }
+}
+
+fn check_inherited_cutoff(
+    header: &str,
+    end: &str,
+    child: (&str, &str),
+    (other, declaration): (&str, &str),
+) {
+    let source = format!(
+        "package app; {header} {{ void run() {{
+        View /* call */.draw();
+        int x = View /* read */.x;
+        Runnable r = View /* reference */::draw;
+    }} }} {end}"
+    );
+    for count in [1, 62, 63] {
+        let noise = (0..count)
+            .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+            .collect::<String>();
+        let mut idx = index(
+            &source,
+            &[
+                ("aaa/Other.java", &noise),
+                (
+                    "lib/Base.java",
+                    "package lib; public interface Base { Real View = new Real(); class Real { public int x; public void draw() {} } }",
+                ),
+                child,
+                (other, declaration),
+            ],
+        );
+        let mut expected = (1..=count)
+            .map(|line| ("aaa/Other.java", line))
+            .collect::<Vec<_>>();
+        expected.push(("lib/Base.java", 1));
+        if count < 63 {
+            expected.push((other, 1));
+        }
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            for site in ["View /* call", "View /* read", "View /* reference"] {
+                let [link, lookup] = answers(&idx, &source, site);
+                assert!(matches!(link, Answer::NameOnly));
+                let Answer::Matches {
+                    badge: Badge::BestMatches,
+                    targets,
+                    truncated,
+                } = lookup
+                else {
+                    panic!("{lookup:?}")
+                };
+                assert_eq!(truncated, count == 63);
+                assert_eq!(
+                    targets
+                        .iter()
+                        .map(|t| (t.path, t.span.line))
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{header} {child:?} {partial} {site}"
+                );
             }
         }
     }

@@ -701,6 +701,12 @@ including a nested class. A static import through an enum or record can
 also name a field declared by one of its interfaces. A record component
 hides a field with the same name and can’t be statically imported.
 
+An inner class’s inherited fields take precedence over fields inherited by
+its enclosing classes. If an inner base is unresolved, an enclosing base
+can’t reserve a slot by spelling alone or through a resolved field.
+Owner names include every enclosing class, so a static import from
+`lib.Child` doesn’t favor a field declared in `lib.Z.Child`.
+
 Inherited fields take precedence over single static imports, which take
 precedence over static wildcards. If the viewer can’t check a base or an
 imported owner, a lower-priority field can’t claim the last slot, even

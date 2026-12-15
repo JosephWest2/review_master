@@ -733,7 +733,7 @@ impl Index {
             // when the written owner is missing or its bases are opaque.
             // Preserve the ordinary ranking ahead of wildcard types.
             if preferred.is_empty()
-                && !(matches!(visibility, UnknownStatic { .. } | UnknownBase)
+                && !(matches!(visibility, UnknownStatic { .. } | UnknownBase(_))
                     && java
                         .imports(&f.symbols.imports, name)
                         .any(|(_, is_static)| is_static))
@@ -800,7 +800,7 @@ impl Index {
         {
             let mut keep = match visibility {
                 Found(field) => [hits.iter().position(|(_, d)| std::ptr::eq(*d, field)), None],
-                UnknownStatic { .. } | UnknownBase => {
+                UnknownStatic { .. } | UnknownBase(_) => {
                     // The syntactic type matches already rank first. A
                     // normalized explicit import can still be a candidate.
                     let explicit = facts
@@ -828,7 +828,9 @@ impl Index {
                     // normalized import. Spelling only affects the list.
                     if let Some((i, _)) = fields.clone().find(|(_, (other, d))| {
                         d.owner.as_deref().is_some_and(|owner| {
-                            owners.contains(&(other.symbols.package.as_str(), owner))
+                            other
+                                .java_owner_prefix(d)
+                                .is_some_and(|prefix| owners.contains(&(prefix.as_ref(), owner)))
                         })
                     }) {
                         [Some(i), None]

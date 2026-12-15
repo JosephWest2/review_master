@@ -347,7 +347,7 @@ pub(super) enum FieldVisibility<'a> {
     Absent,
     Found(&'a Definition),
     UnknownStatic { single: bool },
-    UnknownBase,
+    UnknownBase(Option<usize>),
 }
 
 #[derive(Clone, Copy)]
@@ -658,15 +658,11 @@ impl Facts {
     ) -> Option<HashSet<(&'a str, &'a str)>> {
         let imports = &file.symbols.imports;
         let mut owners = HashSet::new();
-        // The package can end before an enclosing class name.
         // Bound speculative paths by the same budget as file imports.
         let mut remaining = 1024usize;
         let mut add = |path: &'a str, owner: &'a str| {
             remaining = remaining.checked_sub(1 + path.matches('.').count())?;
             owners.insert((path, owner));
-            for (dot, _) in path.match_indices('.') {
-                owners.insert((&path[..dot], owner));
-            }
             Some(())
         };
         // A written owner is useful only at the unresolved priority.
@@ -680,23 +676,22 @@ impl Facts {
             }
             return Some(owners);
         }
-        let mut next = self.base_at(site.byte);
-        while let Some(i) = next {
-            for name in &self.bases[i].names {
-                let name = name.as_deref()?;
-                if let Some((path, owner)) = name.rsplit_once('.') {
-                    add(path, owner)?;
-                } else {
-                    add(&file.symbols.package, name)?;
-                    for (import, _) in self
-                        .imports(imports, name)
-                        .chain(self.imports(imports, "*"))
-                    {
-                        add(&import.module, name)?;
-                    }
+        let FieldVisibility::UnknownBase(Some(i)) = visibility else {
+            return None;
+        };
+        for name in &self.bases[i].names {
+            let name = name.as_deref()?;
+            if let Some((path, owner)) = name.rsplit_once('.') {
+                add(path, owner)?;
+            } else {
+                add(&file.symbols.package, name)?;
+                for (import, _) in self
+                    .imports(imports, name)
+                    .chain(self.imports(imports, "*"))
+                {
+                    add(&import.module, name)?;
                 }
             }
-            next = self.bases[i].outer;
         }
         Some(owners)
     }
@@ -1031,6 +1026,33 @@ fn unique<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
 }
 
 impl File {
+    // Match the whole written path. A field's display owner alone
+    // cannot distinguish p.Child, p.A.Child and p.B.Child.
+    pub(super) fn java_owner_prefix(&self, field: &Definition) -> Option<Cow<'_, str>> {
+        let symbols = &self.symbols;
+        let facts = symbols.java.as_ref()?;
+        let body = facts.body_at(symbols.names[field.pos as usize].byte)?;
+        let mut outer = facts.bases[body].outer;
+        if outer.is_none() {
+            return Some(Cow::Borrowed(&symbols.package));
+        }
+        let mut parts = Vec::new();
+        while let Some(i) = outer {
+            let scope = &facts.bases[i];
+            let index = facts
+                .types
+                .binary_search_by_key(&scope.scope.start, |t| t.body)
+                .ok()?;
+            let byte = facts.types[index].byte;
+            let name = symbols.names.binary_search_by_key(&byte, |n| n.byte).ok()?;
+            parts.push(symbols.names[name].name.as_ref());
+            outer = scope.outer;
+        }
+        parts.push(&symbols.package);
+        parts.reverse();
+        Some(Cow::Owned(parts.join(".")))
+    }
+
     fn java_nested<'a>(
         &'a self,
         name: &str,
@@ -1566,9 +1588,9 @@ impl Index {
                 static_only: false,
             };
             match self.check_java_bases(from, site.byte, &mut remaining, Some(field)) {
-                Some(found @ Found(_)) => return found,
-                Some(_) => {}
-                None => return UnknownBase,
+                Some(Absent) => {}
+                Some(result) => return result,
+                None => return UnknownBase(None),
             }
         }
         // An unresolved single import may inherit the field. Search
@@ -1705,6 +1727,11 @@ impl Index {
             }
             if owner {
                 break;
+            }
+            // An unresolved inner base may hide an enclosing field.
+            // Only peers in this body can still claim the field slot.
+            if result.is_none() {
+                return Some(UnknownBase(Some(i)));
             }
             next = bases.outer;
         }
