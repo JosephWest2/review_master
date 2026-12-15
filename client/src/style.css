@@ -1075,8 +1075,12 @@ textarea {
     display: none;
   }
   .top {
+    padding: 0 0.5rem;
+  }
+  /* The desktop header stays in one draggable row beside the native controls. */
+  :root:not(.window-controls) .top {
     flex-wrap: wrap;
-    padding: 0.35rem 0.5rem;
+    padding-block: 0.35rem;
   }
   .top .hold {
     min-width: 0;
