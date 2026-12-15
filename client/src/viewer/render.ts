@@ -15,9 +15,38 @@ import {
   type Viewer,
 } from "./target";
 
+// The pointer stays in the same physical spot when the page zoom changes.
+// Read its current CSS coordinates even if there was no new pointer event.
+function pointerAt(e: PointerEvent) {
+  const x = e.clientX * devicePixelRatio;
+  const y = e.clientY * devicePixelRatio;
+  return {
+    get x() {
+      return x / devicePixelRatio;
+    },
+    get y() {
+      return y / devicePixelRatio;
+    },
+  };
+}
+
+// A sidebar click can replace the viewer without another mouse event.
+// Only the physical position outlives a renderer, never its code target.
+let mouse: ReturnType<typeof pointerAt> | undefined;
+function trackMouse(e: PointerEvent) {
+  if (e.pointerType === "mouse") mouse = pointerAt(e);
+}
+document.addEventListener("pointermove", trackMouse, true);
+document.addEventListener("pointerdown", trackMouse, true);
+document.addEventListener("pointerleave", () => {
+  mouse = undefined;
+});
+
 interface Options {
+  openingScale: number;
   wrap: boolean;
   start: number;
+  itemJump?: boolean;
   position?: Position;
   active?: number;
   snippet?: { side: Side; last: number };
@@ -69,16 +98,24 @@ export function renderCode(
       (page.after ? "head" : "base"),
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
-  let pointer: { x: number; y: number } | undefined;
+  let pointer: ReturnType<typeof pointerAt> | undefined;
+  let scale = options.openingScale;
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
   let openingScroll: number | undefined;
   let travel = 0,
     lastMove = 0;
-  let pinned: "jump" | "marker" | "change" | false = restored?.marker
-    ? "marker"
-    : "jump";
+  // An opening row supplies a keyboard starting point. Only an explicit
+  // destination has priority when a zoom uncovers the mouse over code.
+  let pinned: "opening" | "jump" | "marker" | "change" | false =
+    restored?.marker
+      ? "marker"
+      : options.itemJump ||
+          (options.position && !options.position.passive) ||
+          options.checkedSide
+        ? "jump"
+        : "opening";
   let blank = false;
   let nameTarget = false;
   let afterJump: (() => void) | undefined;
@@ -216,6 +253,9 @@ export function renderCode(
       return {
         line: cell.line,
         side: data?.head ? ("head" as const) : ("base" as const),
+        // Carry the viewport through layout changes without turning a
+        // default row or a hover into a deliberate keyboard destination.
+        passive: followsMouse(),
         baseId: page.before?.id,
         headAnchor,
         headOffset,
@@ -414,7 +454,23 @@ export function renderCode(
       return;
     }
   }
-  function draw() {
+  let height = host.clientHeight;
+  function draw(pinnedOffset = 0) {
+    // A zoom can redraw the source before the sidebar takes its new
+    // position. Keep the last target until we can hit-test that layout.
+    if (scale !== devicePixelRatio && !drag) pointer = undefined;
+    const viewport = host.clientHeight;
+    if (height !== viewport) {
+      hint.clear();
+      // Zoom can shrink the pane before the resize observer runs. Keep
+      // an explicit destination visible without fighting ordinary scrolling.
+      if (viewport && viewport < height && pinned && !followsMouse()) {
+        const bottom = heights.top(active) + heights.line;
+        if (bottom > host.scrollTop + viewport)
+          host.scrollTop = Math.ceil(bottom - viewport);
+      }
+      if (viewport) height = viewport;
+    }
     const atEnd = rail.atEnd();
     const y = host.scrollTop;
     if (y !== openingScroll || !pinned) openingScroll = undefined;
@@ -463,7 +519,9 @@ export function renderCode(
     }
     if (wrap && dirty) {
       const anchor =
-        pinned && visible(active)
+        // There is no visible row when zoom temporarily hides all code.
+        // Keep the keyboard destination as the anchor until the pane returns.
+        pinned && (!viewport || visible(active))
           ? active
           : pointer
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
@@ -476,7 +534,17 @@ export function renderCode(
       if (openingScroll !== undefined) {
         host.scrollTop = openingTop();
         openingScroll = missing < 0 ? undefined : host.scrollTop;
-      } else host.scrollTop = y + heights.top(anchor) - before;
+      } else {
+        const start = heights.top(anchor);
+        host.scrollTop =
+          pinnedOffset && anchor === active
+            ? start +
+              Math.min(
+                pinnedOffset,
+                Math.max(0, heights.top(anchor + 1) - start - heights.line),
+              )
+            : y + start - before;
+      }
       // Follow the same anchor unless the reader has already scrolled away.
       if (hintTop === y) hintTop = host.scrollTop;
       // Remeasuring wrapped rows can change the top row without scrolling.
@@ -490,7 +558,7 @@ export function renderCode(
       hint.layoutChanged();
     }
     rail.move();
-    if (pinned && !visible(active)) pinned = false;
+    if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) afterJump = undefined;
     if (pointer && !pinned) point(pointer.x, pointer.y);
     else announce();
@@ -706,6 +774,8 @@ export function renderCode(
     () => {
       dismissed = true;
       hint.hide();
+      // A command can arrive before the first frame at the new zoom.
+      refreshPointer();
     },
     { capture: true, signal },
   );
@@ -731,6 +801,25 @@ export function renderCode(
     },
     { signal },
   );
+  function followsMouse() {
+    return !pinned || (pinned === "opening" && !selection && !nameTarget);
+  }
+  function refreshPointer() {
+    if (signal.aborted || scale === devicePixelRatio) return;
+    scale = devicePixelRatio;
+    if (drag) return;
+    pointer = undefined;
+    // Keep a validated pointer even when a keyboard jump has priority.
+    // Scrolling the jump out of view should resume tracking the mouse.
+    // A covered position stays inactive when a panel later closes.
+    if (!mouse || !host.contains(document.elementFromPoint(mouse.x, mouse.y)))
+      return;
+    pointer = mouse;
+    if (followsMouse()) {
+      pinned = false;
+      point(pointer.x, pointer.y);
+    }
+  }
   host.addEventListener(
     "pointerleave",
     () => {
@@ -752,7 +841,7 @@ export function renderCode(
       if (e.metaKey || e.ctrlKey) {
         pinned = false;
         e.preventDefault();
-        pointer = { x: e.clientX, y: e.clientY };
+        pointer = pointerAt(e);
         point(e.clientX, e.clientY);
         if (at(e.clientX, e.clientY)) options.follow();
         return;
@@ -769,7 +858,7 @@ export function renderCode(
       active = p.row;
       side = p.side;
       column = p.column;
-      pointer = { x: e.clientX, y: e.clientY };
+      pointer = pointerAt(e);
       if (e.detail >= 2) {
         selection =
           e.detail === 2
@@ -802,7 +891,7 @@ export function renderCode(
   host.addEventListener(
     "pointermove",
     (e) => {
-      pointer = { x: e.clientX, y: e.clientY };
+      pointer = e.pointerType === "mouse" && mouse ? mouse : pointerAt(e);
       if (
         pinned &&
         origin &&
@@ -1064,28 +1153,35 @@ export function renderCode(
     { signal },
   );
   let width = host.clientWidth;
-  let height = host.clientHeight;
   const observer = new ResizeObserver(() => {
-    if (height !== host.clientHeight) {
-      height = host.clientHeight;
-      hint.clear();
-    }
+    if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = parseFloat(getComputedStyle(host).lineHeight);
+    let pinnedOffset = 0;
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
-      const anchor = pointer?.y ?? host.getBoundingClientRect().top;
-      const delta = anchor - host.getBoundingClientRect().top;
-      const index = heights.row(host.scrollTop + delta);
-      const offset = host.scrollTop + delta - heights.top(index);
+      // Use the same anchor as draw while wrapped rows still have their
+      // old heights. Otherwise a tall row under the pointer can push a
+      // keyboard destination off screen before it is measured again.
+      const index = !followsMouse()
+        ? active
+        : pointer
+          ? heights.row(
+              host.scrollTop + pointer.y - host.getBoundingClientRect().top,
+            )
+          : heights.row(host.scrollTop);
+      const offset = host.scrollTop - heights.top(index);
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
       hits.clear();
       size();
-      host.scrollTop = heights.top(index) + offset - delta;
+      // A partly scrolled keyboard target may be many lines tall. Until
+      // draw measures it, any offset past the first line hits another row.
+      if (wrap && !followsMouse() && offset > 0) pinnedOffset = offset;
+      host.scrollTop = heights.top(index) + offset - pinnedOffset;
     }
     rail.draw();
-    draw();
+    draw(pinnedOffset);
   });
   observer.observe(host);
   return {

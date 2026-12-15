@@ -359,13 +359,24 @@ impl Reader {
     /// Batched immutable content for snapshot consumers. Only regular files in
     /// this manifest qualify, under the same object checks and limits as rows.
     pub fn contents(&self, snapshot: &Snapshot, paths: &[&str]) -> Result<Vec<Option<Arc<[u8]>>>> {
+        self.saved_contents(snapshot, paths, |mode| matches!(mode, 0o100644 | 0o100755))
+    }
+    /// Link text from the saved blob only. The target is never opened.
+    pub fn link_texts(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[&str],
+    ) -> Result<Vec<Option<Arc<[u8]>>>> {
+        self.saved_contents(snapshot, paths, |mode| mode == 0o120000)
+    }
+    fn saved_contents(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[&str],
+        accept: impl Fn(u32) -> bool,
+    ) -> Result<Vec<Option<Arc<[u8]>>>> {
         let mut op = self.operation();
-        let entry = |path: &&str| {
-            snapshot
-                .files
-                .get(*path)
-                .filter(|e| matches!(e.mode, 0o100644 | 0o100755))
-        };
+        let entry = |path: &&str| snapshot.files.get(*path).filter(|e| accept(e.mode));
         op.load(snapshot, paths.iter().filter_map(entry))?;
         Ok(paths
             .iter()

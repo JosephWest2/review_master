@@ -631,10 +631,12 @@ export async function viewerActions(
     "test",
     "--contains",
     "new value",
+    "--lacks",
+    "old column",
     "--changed",
   ];
   run(flags);
-  await page.locator(".filter b").filter({ hasText: "4" }).waitFor();
+  await page.locator(".filter b").filter({ hasText: "5" }).waitFor();
   const filters = mcp("get_context", target);
   assert.equal(filters.at, "HEAD");
   assert.equal(filters.compare, "HEAD~1");
@@ -642,9 +644,10 @@ export async function viewerActions(
     include: "labels",
     exclude: "test",
     contains: "new value",
+    lacks: "old column",
     changed: true,
   });
-  mcp("show", { ...target, files: { exclude: null }, compare: "none" });
+  mcp("show", { ...target, files: { exclude: null, lacks: null }, compare: "none" });
   await page.locator(".filter b").filter({ hasText: "2" }).waitFor();
   assert.deepEqual(agent("context", target).files, {
     include: "labels",
