@@ -3,7 +3,7 @@ use super::*;
 
 const LIMIT: usize = 320;
 
-fn excerpt<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<Box<str>> {
+fn plain_text<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<Box<str>> {
     let mut out = String::new();
     let mut remaining = LIMIT;
     for word in lines.into_iter().flat_map(str::split_whitespace) {
@@ -25,6 +25,60 @@ fn excerpt<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<Box<str>> {
         }
     }
     (!out.is_empty()).then(|| out.into())
+}
+
+// Retain blank lines and spacing inside examples for the reader. Each spelling
+// has its own scalar budget, so a long indent cannot expand the navigation page.
+fn excerpt<'a>(lines: impl Iterator<Item = &'a str> + Clone) -> Option<Box<Documentation>> {
+    let plain = plain_text(lines.clone())?;
+    let mut layout = String::new();
+    let mut remaining = LIMIT;
+    let mut blank = false;
+    'lines: for line in lines {
+        let line = line.trim_end();
+        if line.is_empty() {
+            blank = true;
+            continue;
+        }
+        let separator = if layout.is_empty() {
+            ""
+        } else if blank {
+            "\n\n"
+        } else {
+            "\n"
+        };
+        blank = false;
+        for c in separator.chars().chain(line.chars()) {
+            if remaining == 0 {
+                layout.push('…');
+                break 'lines;
+            }
+            remaining -= 1;
+            layout.push(c);
+        }
+    }
+    let lines = (layout != *plain).then(|| layout.into());
+    Some(Box::new(Documentation { plain, lines }))
+}
+
+// The first star in /** belongs to the opener. On later lines strip a
+// decorative margin only when it runs through the whole block. In particular,
+// a dereference in an otherwise undecorated example is source text.
+fn block_lines(block: &str) -> impl Iterator<Item = &str> + Clone {
+    let mut lines = block.lines();
+    let first = lines.next().unwrap_or_default();
+    let first = first.strip_prefix('*').unwrap_or(first);
+    let decorated = lines.clone().all(|line| {
+        let text = line.trim_start();
+        text.is_empty() || text == "*" || text.starts_with("* ") || text.starts_with("*\t")
+    });
+    std::iter::once(first.strip_prefix(' ').unwrap_or(first)).chain(lines.map(move |line| {
+        if decorated && let Some(text) = line.trim_start().strip_prefix('*') {
+            text.strip_prefix(' ').unwrap_or(text)
+        } else {
+            line
+        }
+    }))
 }
 
 fn starts_with_any(text: &str, prefixes: &[&str]) -> bool {
@@ -562,7 +616,7 @@ fn c_comment_site<'t>(statement: Node<'t>, member: Node<'t>, typedef: bool) -> O
     c_prefix(statement, first, start, &mut remaining)
 }
 
-fn docstring(node: Node<'_>, source: &str) -> Option<Box<str>> {
+fn docstring(node: Node<'_>, source: &str) -> Option<Box<Documentation>> {
     let body = node.child_by_field_name("body")?;
     let first = body
         .named_children(&mut body.walk())
@@ -580,11 +634,25 @@ fn docstring(node: Node<'_>, source: &str) -> Option<Box<str>> {
         return None;
     }
     let end = string.named_child(string.named_child_count().checked_sub(1)? as u32)?;
-    excerpt([&source[start.end_byte()..end.start_byte()]])
+    let text = &source[start.end_byte()..end.start_byte()];
+    let margin = text
+        .lines()
+        .skip(1)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.len() - s.trim_start_matches([' ', '\t']).len())
+        .min()
+        .unwrap_or(0);
+    excerpt(text.lines().enumerate().map(|(i, s)| {
+        if i == 0 {
+            s.trim_start()
+        } else {
+            s.get(margin..).unwrap_or("")
+        }
+    }))
 }
 
 impl Site<'_, '_, '_> {
-    pub(super) fn documentation(&self, i: usize, kind: Kind) -> Option<Box<str>> {
+    pub(super) fn documentation(&self, i: usize, kind: Kind) -> Option<Box<Documentation>> {
         if matches!(kind, Kind::Parameter | Kind::Label) {
             return None;
         }
@@ -804,9 +872,11 @@ impl Site<'_, '_, '_> {
                 } else {
                     block
                 };
+                // Notices and directives can have irregular margins.
                 let mut body = block
                     .lines()
-                    .map(|s| s.trim_start().strip_prefix('*').unwrap_or(s).trim_start())
+                    .map(str::trim_start)
+                    .map(|s| s.strip_prefix('*').unwrap_or(s).trim_start())
                     .filter(|s| !s.is_empty())
                     .peekable();
                 if body.peek().is_some_and(|s| directive(self.grammar, s)) {
@@ -834,8 +904,9 @@ impl Site<'_, '_, '_> {
                     }
                     break;
                 }
+                let content = block_lines(block);
                 if !rust {
-                    return excerpt(body);
+                    return excerpt(content);
                 }
                 if marked && !explicit {
                     lines.clear();
@@ -846,7 +917,17 @@ impl Site<'_, '_, '_> {
                 // The walk stores lines backwards. A block can contain
                 // many more lines than could ever fit in the excerpt.
                 let start = lines.len();
-                lines.extend(body.take(LIMIT + 1));
+                let mut blank = true;
+                for line in content {
+                    let empty = line.trim().is_empty();
+                    if !empty || !blank {
+                        lines.push(line);
+                    }
+                    blank = empty;
+                    if lines.len() - start > LIMIT {
+                        break;
+                    }
+                }
                 lines[start..].reverse();
                 explicit = marked;
                 continue;
@@ -904,8 +985,8 @@ impl Site<'_, '_, '_> {
                 break;
             }
             explicit = marked;
-            lines.push(text);
+            lines.push(text.strip_prefix(' ').unwrap_or(text));
         }
-        excerpt(lines.into_iter().rev())
+        excerpt(lines.iter().rev().copied())
     }
 }

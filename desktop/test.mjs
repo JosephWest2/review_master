@@ -9,6 +9,7 @@ import { _electron, chromium } from "playwright-core";
 import {
   checkedRanges,
   desktopOverlap,
+  initialFeedback,
   openingShow,
   publishedDiscussions,
   viewerActions,
@@ -565,6 +566,8 @@ async function installed(t, phase) {
   phase("installed file notes");
   const notes = noteReview(submission, code.repo);
   await fileNotes(page, notes, window);
+  phase("desktop feedback before file selection");
+  await initialFeedback(page, root, submission);
   await checkWindow();
   phase("compact desktop title bar");
   const queued = submission.agent("submit", {
@@ -786,6 +789,8 @@ async function installed(t, phase) {
   phase("checked ranges");
   await checkedRanges(tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
+  phase("browser feedback before file selection");
+  await initialFeedback(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   const before = sessions().length;
