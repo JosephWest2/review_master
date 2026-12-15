@@ -157,6 +157,7 @@ export function strip(
     canvas.height = root.clientHeight;
     const ctx = canvas.getContext("2d");
     if (!ctx || !marks) return;
+    const colors = getComputedStyle(root);
     const ratio = canvas.height / total;
     function bars(
       intervals: Interval[],
@@ -165,7 +166,7 @@ export function strip(
       side?: Side,
     ) {
       if (!ctx) return;
-      ctx.fillStyle = side ? "#efbc68" : "#509f79";
+      ctx.fillStyle = colors.getPropertyValue(side ? "--amber" : "--green");
       for (const [start, end] of intervals) {
         const top = Math.min(canvas.height - 3, Math.floor(start * ratio));
         const height = Math.max(3, Math.min(24, (end - start + 1) * ratio));

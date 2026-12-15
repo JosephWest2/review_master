@@ -72,7 +72,8 @@ export function findLayer(
     byLine.clear();
     const ctx = canvas.getContext("2d");
     ctx?.clearRect(0, 0, 6, 1200);
-    if (ctx) ctx.fillStyle = "#ffca74";
+    if (ctx && hits.length)
+      ctx.fillStyle = getComputedStyle(rail).getPropertyValue("--amber");
     for (const hit of hits) {
       const key = hit.side + hit.line;
       let list = byLine.get(key);
@@ -90,5 +91,11 @@ export function findLayer(
     }
     paint();
   }
-  return { paint, show, clear };
+  function recolor() {
+    if (!previous?.length) return;
+    const hits = previous;
+    previous = undefined;
+    show(hits, active);
+  }
+  return { paint, show, clear, recolor };
 }

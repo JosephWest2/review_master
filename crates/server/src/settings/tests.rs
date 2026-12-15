@@ -285,6 +285,51 @@ async fn write_only_replacement_undo_and_address_binding() {
     assert!(vault.credential.lock().unwrap().is_none());
 }
 
+#[tokio::test]
+async fn reader_appearance_uses_global_defaults_and_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| manager.execute(action, "browser:1".into(), None, input);
+    let keys =
+        json!({"keys": ["viewer.code_font", "viewer.color_scheme", "viewer.code_ligatures"]});
+    let original = call(Action::Find, keys.clone()).await.unwrap();
+    for (key, default) in [
+        ("viewer.code_font", json!("Commit Mono")),
+        ("viewer.color_scheme", json!("One Dark")),
+        ("viewer.code_ligatures", json!(true)),
+    ] {
+        let d = &REGISTRY[key];
+        assert_eq!(d.default, default);
+        assert_eq!(d.scope, "global");
+        assert!(!d.repository_file && !d.restart);
+        assert!(d.check(&json!("unknown")).is_err());
+    }
+    let changed = call(
+        Action::Change,
+        json!({"changes":[
+            {"key":"viewer.code_font","value":"Fira Code"},
+            {"key":"viewer.color_scheme","value":"Nord"},
+            {"key":"viewer.code_ligatures","value":false}
+        ]}),
+    )
+    .await
+    .unwrap();
+    let current = call(Action::Find, keys.clone()).await.unwrap();
+    assert_eq!(
+        current["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| &s["value"])
+            .collect::<Vec<_>>(),
+        vec![&json!("Fira Code"), &json!(false), &json!("Nord")]
+    );
+    call(Action::Undo, json!({"id":changed["id"]}))
+        .await
+        .unwrap();
+    assert_eq!(call(Action::Find, keys).await.unwrap(), original);
+}
+
 #[test]
 fn registry_defaults_are_valid_and_scope_is_explicit() {
     for d in REGISTRY.values() {

@@ -8,7 +8,7 @@
   box-shadow: 0 20px 90px #0009;
   border-radius: 10px;
   overflow: hidden;
-  color: #d5d9e2;
+  color: var(--ink);
 }
 dialog.reference.quick {
   height: min(42vh, 36rem);
@@ -28,7 +28,7 @@ dialog.reference.quick {
 }
 .refFile {
   flex: 1 1 auto;
-  color: #d5d9e2;
+  color: var(--ink);
   font-family: var(--mono);
 }
 .refIntro {
@@ -38,11 +38,11 @@ dialog.reference.quick {
   gap: 0.4rem 1.1rem;
   background: var(--raised);
   padding: 1rem 1.1rem 1.1rem;
-  color: #b1bed3;
+  color: var(--subtle);
 }
 .refIntro code {
   font: 500 1.1rem / 1.5 var(--mono);
-  color: #eef3ff;
+  color: var(--strong);
 }
 .refFoot {
   font-size: 0.9rem;
@@ -70,7 +70,7 @@ dialog.reference.quick {
   display: inline-block;
   width: 5.1rem;
   text-align: right;
-  color: #8690a5;
+  color: var(--muted);
   padding-right: 1.4rem;
   user-select: none;
   font-variant-numeric: tabular-nums;
@@ -83,25 +83,25 @@ dialog.reference.quick {
   color: var(--blue);
 }
 .refT1 {
-  color: #93a0ba;
+  color: var(--comment);
 }
 .refT2 {
-  color: #c8a2ff;
+  color: var(--keyword);
 }
 .refT3 {
-  color: #a3dcb2;
+  color: var(--string);
 }
 .refT4 {
-  color: #f0b587;
+  color: var(--number);
 }
 .refT5 {
-  color: #84bfff;
+  color: var(--function);
 }
 .refT6 {
-  color: #7ed5c8;
+  color: var(--operator);
 }
 .refT7 {
-  color: #e8a2ac;
+  color: var(--property);
 }
 @media (max-width: 750px) {
   dialog.reference[open] {

@@ -1,0 +1,183 @@
+/* Only the selected face is fetched. Code, inline examples and shortcuts
+   all use the same metrics. Leave glyphs outside these subsets to the OS. */
+@import "@fontsource/commit-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/fira-code/latin-400.css";
+@import "@fontsource/source-code-pro/latin-400.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+
+/* One Dark is also the first paint before the saved settings arrive. */
+:root {
+  color-scheme: dark;
+  --paper: #282c34;
+  --panel: #21252b;
+  --raised: #2c313a;
+  --ink: #abb2bf;
+  --strong: #e6e9ef;
+  --muted: #9ba3b2;
+  --blue: #70baff;
+  --green: #8ad18d;
+  --red: #ff8996;
+  --amber: #e5c07b;
+  --keyword: #c678dd;
+  --operator: #56b6c2;
+  --type: #e5c07b;
+  --function: #61afef;
+  --property: #e06c75;
+  --string: #98c379;
+  --comment: #8e97aa;
+  --number: #d19a66;
+  --selection: #3e536f;
+}
+
+:root[data-theme="GitHub Dark"] {
+  color-scheme: dark;
+  --paper: #0d1117;
+  --panel: #010409;
+  --raised: #161b22;
+  --ink: #e6edf3;
+  --strong: #f0f6fc;
+  --muted: #929bad;
+  --blue: #58a6ff;
+  --green: #56d364;
+  --red: #ff7b72;
+  --amber: #e3b341;
+  --keyword: #ff7b72;
+  --operator: #79c0ff;
+  --type: #ffa657;
+  --function: #d2a8ff;
+  --property: #79c0ff;
+  --string: #a5d6ff;
+  --comment: #8b949e;
+  --number: #79c0ff;
+  --selection: #264f78;
+}
+
+:root[data-theme="Dracula"] {
+  color-scheme: dark;
+  --paper: #282a36;
+  --panel: #21222c;
+  --raised: #343746;
+  --ink: #f8f8f2;
+  --strong: #ffffff;
+  --muted: #abb4da;
+  --blue: #8be9fd;
+  --green: #50fa7b;
+  --red: #ff7979;
+  --amber: #ffb86c;
+  --keyword: #ff79c6;
+  --operator: #ff79c6;
+  --type: #8be9fd;
+  --function: #50fa7b;
+  --property: #bd93f9;
+  --string: #f1fa8c;
+  --comment: #909ccc;
+  --number: #bd93f9;
+  --selection: #4a4d67;
+}
+
+:root[data-theme="Nord"] {
+  color-scheme: dark;
+  --paper: #2e3440;
+  --panel: #262c36;
+  --raised: #3b4252;
+  --ink: #d8dee9;
+  --strong: #eceff4;
+  --muted: #a9b6cb;
+  --blue: #88c0d0;
+  --green: #a3be8c;
+  --red: #e38994;
+  --amber: #ebcb8b;
+  --keyword: #81a1c1;
+  --operator: #8fbcbb;
+  --type: #8fbcbb;
+  --function: #88c0d0;
+  --property: #d8dee9;
+  --string: #a3be8c;
+  --comment: #97a6be;
+  --number: #b48ead;
+  --selection: #465772;
+}
+
+:root[data-theme="GitHub Light"] {
+  color-scheme: light;
+  --paper: #ffffff;
+  --panel: #f6f8fa;
+  --raised: #ffffff;
+  --ink: #1f2328;
+  --strong: #101318;
+  --muted: #59636e;
+  --blue: #0969da;
+  --green: #116329;
+  --red: #cf222e;
+  --amber: #855300;
+  --keyword: #cf222e;
+  --operator: #0550ae;
+  --type: #953800;
+  --function: #6639ba;
+  --property: #0550ae;
+  --string: #0a3069;
+  --comment: #59636e;
+  --number: #0550ae;
+  --selection: #bbdcff;
+}
+
+:root[data-theme="Solarized Light"] {
+  color-scheme: light;
+  --paper: #fdf6e3;
+  --panel: #eee8d5;
+  --raised: #fffbef;
+  --ink: #586e75;
+  --strong: #073642;
+  --muted: #526970;
+  --blue: #126ba7;
+  --green: #526f00;
+  --red: #bd3e2d;
+  --amber: #905b00;
+  --keyword: #687c00;
+  --operator: #087b74;
+  --type: #a16600;
+  --function: #186fae;
+  --property: #a62e72;
+  --string: #087b74;
+  --comment: #657b83;
+  --number: #b34b2d;
+  --selection: #d1e5df;
+}
+
+:root {
+  --mono:
+    var(--code-font, "Commit Mono"), ui-monospace, "SF Mono", Menlo, Consolas,
+    monospace;
+  --line: color-mix(in srgb, var(--ink) 14%, var(--panel));
+  --edge: color-mix(in srgb, var(--ink) 32%, var(--panel));
+  --thumb: color-mix(in srgb, var(--ink) 37%, var(--panel));
+  --highlight: color-mix(in srgb, var(--blue) 19%, var(--panel));
+  --hover: color-mix(in srgb, var(--ink) 10%, var(--panel));
+  --subtle: color-mix(in srgb, var(--ink) 72%, var(--muted));
+  --caution: color-mix(in srgb, var(--amber) 12%, var(--panel));
+  --annotation: light-dark(#7545bb, #c5a2ff);
+}
+
+/* Commit Mono separates programming ligatures and arrows into two stylistic
+   sets. Other families use their native features with the same toggle. */
+:root[data-font]:not([data-font="Commit Mono"]),
+:root[data-ligatures="off"] {
+  --code-features: normal;
+}
+:root[data-ligatures="off"] {
+  --code-ligatures: none;
+}
+:is(
+  code,
+  kbd,
+  pre,
+  .code,
+  .symbolCard .declaration,
+  .excerpt,
+  .refSource,
+  .refFile
+) {
+  font-variant-ligatures: var(--code-ligatures, common-ligatures contextual);
+  font-feature-settings: var(--code-features, "ss01", "ss02");
+}
