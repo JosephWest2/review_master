@@ -69,10 +69,15 @@ export function Note(props: {
         first = first.firstChild;
       }
       const style = getComputedStyle(first);
-      const line =
+      // A list marker shares the first line's baseline. A small heading
+      // can be shorter than the marker beside it.
+      const item = first.closest("li");
+      const line = Math.max(
+        item ? parseFloat(getComputedStyle(item).lineHeight) : 0,
         parseFloat(style.lineHeight) +
-        parseFloat(style.paddingTop) +
-        parseFloat(style.paddingBottom);
+          parseFloat(style.paddingTop) +
+          parseFloat(style.paddingBottom),
+      );
       bar.style.setProperty("--note-line", `${line}px`);
       // At fractional zoom a monospace span can raise the line box by a
       // pixel. Leave that line at its natural height, without a toggle.
@@ -106,11 +111,11 @@ export function Note(props: {
         !document.getSelection()?.isCollapsed
       )
         return;
-      // Let a second press select the word before changing the layout.
+      // Keep the word under the pointer through a half-second double-click.
       if (event.detail === 1 && onText(event)) {
         pending = window.setTimeout(() => {
           if (document.getSelection()?.isCollapsed) toggle();
-        }, 350);
+        }, 550);
       } else if (event.detail < 2) toggle();
     }
     document.addEventListener("pointerdown", cancel, true);

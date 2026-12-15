@@ -15,6 +15,8 @@ export function noteReview({ agent }, repo) {
       { id: "brief", path: "more.ts", note: "# Brief" },
       { id: "inline", path: "more.ts", note: "- Check `foo`" },
       { id: "quote", path: "locations.ts", note: "> # Heading" },
+      { id: "small", path: "locations.ts", note: "- ###### Heading" },
+      { id: "numbered", path: "locations.ts", note: "1. ##### Heading" },
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
       { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(11)}here.` },
@@ -70,7 +72,12 @@ export async function fileNotes(page, review, window) {
     assert.deepEqual(await position(), before);
     // The first click of a double-click must leave the second on the same word.
     const word = bar.locator("li").nth(2);
-    await word.dblclick({ position: { x: 12, y: 8 } });
+    // Chromium still recognizes a second press at the same position
+    // after 400 ms. A premature collapse would send it to the code below.
+    await word.click({ position: { x: 12, y: 8 } });
+    await page.waitForTimeout(400);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
     assert.equal(await page.evaluate(() => getSelection().toString().trim()), "Compare");
     if (process.env.RVW_TEST_XVFB === "1") {
       await page.keyboard.press("Control+c");
@@ -119,6 +126,8 @@ export async function fileNotes(page, review, window) {
     await folded();
     for (const [id, selector] of [
       ["quote", "blockquote h1"],
+      ["small", "li h6"],
+      ["numbered", "li h5"],
       ["list", "li blockquote h2"],
       ["multi", "blockquote h1"],
     ]) {
