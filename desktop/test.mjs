@@ -31,30 +31,85 @@ import {
 import { fileNotes, noteReview } from "./notes.mjs";
 import { browserSelections } from "./selections.mjs";
 
-// The combined workflows share this watchdog. Each action keeps its own deadline.
-test("installed Review Master", { timeout: 300000 }, async (t) => {
+// Keep one installation and paired session. Only a workflow boundary resets
+// the watchdog. Playwright operations still have their own shorter deadlines.
+const phaseLimit = 90_000;
+
+async function runPhases(report, run) {
+  const expired = Promise.withResolvers();
+  let current, since, timer;
+  let timeout;
+  const record = (status) => {
+    report(`${current} ${status} ${Math.round(performance.now() - since)} ms`);
+  };
+  function phase(name) {
+    // Closing the browser during teardown can unblock an outstanding await.
+    if (timeout) throw timeout;
+    if (current) record("completed");
+    current = name;
+    since = performance.now();
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timeout = Error(`${name} timed out`);
+      expired.reject(timeout);
+    }, phaseLimit);
+  }
+  phase("installation");
+  try {
+    await Promise.race([run(phase), expired.promise]);
+    record("completed");
+  } catch (error) {
+    record("failed");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test("a stalled phase fails even after several long successful workflows", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reports = [];
+  const result = runPhases(
+    (message) => reports.push(message),
+    async (phase) => {
+      for (const name of ["review", "exploration", "client", "stalled"]) {
+        t.mock.timers.tick(phaseLimit - 1);
+        phase(name);
+      }
+      await new Promise(() => {});
+    },
+  );
+  t.mock.timers.tick(phaseLimit);
+  await assert.rejects(result, /stalled timed out/);
+  assert.equal(reports.length, 5);
+  assert.match(reports.at(-1), /^stalled failed \d+ ms$/);
+});
+
+test("installed Review Master", async (t) => {
+  await runPhases(
+    (message) => t.diagnostic(message),
+    (phase) => installed(t, phase),
+  );
+});
+
+async function installed(t, phase) {
   const { root, prefix, env, runtime, executablePath, resources, rvw } = installation();
   const plain = join(root, "plain");
   mkdirSync(plain);
   writeFileSync(join(plain, "example.txt"), "Plain directory");
   const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: plain });
   let app, browser;
-  let current = "installation";
-  let since = performance.now();
-  const phase = (next) => {
-    const now = performance.now();
-    t.diagnostic(`${current} ${Math.round(now - since)} ms`);
-    current = next;
-    since = now;
-  };
   t.after(async () => {
-    phase("cleanup");
+    const started = performance.now();
     try {
       await Promise.all([browser?.close(), app?.close()]);
     } finally {
-      if (existsSync(rvw)) cli("stop");
-      rmSync(root, { recursive: true, force: true });
-      phase();
+      try {
+        if (existsSync(rvw)) cli("stop");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        t.diagnostic(`cleanup ${Math.round(performance.now() - started)} ms`);
+      }
     }
   });
 
@@ -139,6 +194,48 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
+  async function titleBar(selector) {
+    await page.waitForFunction((selector) => {
+      const el = document.querySelector(selector);
+      if (!el) return false;
+      const overlay = navigator.windowControlsOverlay;
+      const area = overlay?.getTitlebarAreaRect();
+      const rect = el.getBoundingClientRect();
+      const launcher = el.closest(".launcher");
+      const controls = [...el.querySelectorAll("input,button,select,a")].filter(
+        (node) => node.getClientRects().length,
+      );
+      return (
+        overlay?.visible &&
+        area.width > 0 &&
+        area.width < innerWidth &&
+        rect.top === 0 &&
+        (launcher
+          ? rect.left === 0 &&
+            rect.right >= launcher.clientWidth - 1 &&
+            controls.every((node) => {
+              const box = node.getBoundingClientRect();
+              return (
+                box.bottom <= innerHeight &&
+                box.left >= -1 &&
+                box.right <= innerWidth + 1 &&
+                (box.top >= area.bottom - 1 ||
+                  (box.left >= area.left - 1 && box.right <= area.right + 1))
+              );
+            })
+          : rect.left >= area.left - 1 && rect.right <= area.right + 1) &&
+        rect.bottom >= area.bottom - 1 &&
+        el.scrollWidth <= el.clientWidth + 1 &&
+        (launcher || getComputedStyle(el).getPropertyValue("app-region") !== "drag") &&
+        getComputedStyle(el, launcher ? null : "::before").getPropertyValue("app-region") ===
+          "drag" &&
+        controls.length > 0 &&
+        controls.every(
+          (node) => getComputedStyle(node).getPropertyValue("app-region") === "no-drag",
+        )
+      );
+    }, selector);
+  }
   const history = () =>
     app.evaluate(({ BrowserWindow }) => {
       const nav = BrowserWindow.getAllWindows()[0].webContents.navigationHistory;
@@ -147,6 +244,15 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.deepEqual(await history(), ["/"]);
   assert.equal(await page.goBack(), null);
   await page.locator(".launcher .queue h2").waitFor();
+  await titleBar(".launcher header");
+  const launcher = await app.browserWindow(page);
+  await launcher.evaluate((w) => {
+    w.setSize(640, 520);
+    w.webContents.setZoomFactor(2);
+  });
+  await page.waitForFunction(() => innerWidth < 330);
+  await titleBar(".launcher header");
+  await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
   await app.close();
   app = null;
 
@@ -183,6 +289,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     assert.equal(state.documents, 2);
   });
   await startupTiming.dispose();
+  await titleBar(".top");
   const opened = new URL(page.url()).pathname;
   assert.deepEqual(await history(), ["/", opened]);
   await page.goBack();
@@ -425,9 +532,11 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
   await followNames(page);
+  phase("desktop destinations");
   await visibleDestinations(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
+  phase("desktop opening context");
   const submission = fixture(root, env, rvw);
   cli("open");
   await page.waitForURL(`${origin}/`);
@@ -447,13 +556,179 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.equal(shown.view, opening.view);
   assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
+  phase("desktop comment");
   await desktopComment(page);
+  phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
+  phase("desktop overlap");
   await desktopOverlap(page, root, env, rvw, submission);
   phase("installed file notes");
   const notes = noteReview(submission, code.repo);
   await fileNotes(page, notes, window);
   await checkWindow();
+  phase("compact desktop title bar");
+  const queued = submission.agent("submit", {
+    repo: join(root, "thread-test"),
+    head: "HEAD",
+    title: "Fix queue",
+    mode: "blocking",
+    options: [
+      { id: "ok", label: "Ship after accounting approval" },
+      { id: "schedule", label: "Schedule for next sprint" },
+      { id: "changes", label: "Request clarification" },
+    ],
+    items: [{ path: submission.path }],
+  });
+  await window.evaluate((w) => w.setContentSize(600, 520));
+  await page.goto(queued.items[0].url);
+  await page.locator(".top h1").filter({ hasText: "Fix queue" }).waitFor();
+  submission.agent("revise", {
+    review_id: queued.review_id,
+    head: "HEAD",
+    notes: "Second pass",
+  });
+  const newer = page.locator(".top .link").filter({ hasText: "newer revision 2" });
+  await newer.waitFor();
+  // A label that spills outside its button can activate a neighboring action.
+  assert.ok(
+    await newer.evaluate((el) => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const text = r.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return text.left >= box.left - 1 && text.right <= box.right + 1;
+    }),
+  );
+  // With a newer revision and long answers, only the answers should
+  // scroll. A vertical wheel must not move their text into the resize edge.
+  const top = page.locator(".top");
+  await window.evaluate((w) => w.setContentSize(916, 520));
+  // On resize the content can reach 916px one frame before the overlay
+  // reports its new safe area. Wait for both to leave the 600px layout.
+  await page.waitForFunction(
+    () => innerWidth === 916 && navigator.windowControlsOverlay.getTitlebarAreaRect().width > 600,
+  );
+  await titleBar(".top");
+  await top.locator(".answers").waitFor();
+  assert.ok(
+    await top.evaluate((el) => {
+      const answers = el.querySelector(".answers");
+      el.scrollTop = 120;
+      const label = answers.querySelector("bdi").getBoundingClientRect();
+      return (
+        answers.scrollWidth > answers.clientWidth &&
+        el.scrollWidth <= el.clientWidth + 1 &&
+        el.scrollTop === 0 &&
+        label.top >= 5
+      );
+    }),
+    "answer labels must stay clear of the resize edge",
+  );
+  // At 70% zoom the window buttons occupy more CSS pixels. Leave as
+  // much room for actions as when Back to repository is also present.
+  await window.evaluate((w) => {
+    w.setContentSize(640, 520);
+    w.webContents.setZoomFactor(0.7);
+  });
+  await page.waitForFunction(() => innerWidth > 912 && innerWidth < 916);
+  await top.locator(".answers").waitFor();
+  assert.ok(
+    await top.evaluate((el) => {
+      el.style.maxWidth = "42rem";
+      const answers = el.querySelector(".answers");
+      el.scrollTop = 120;
+      const label = answers.querySelector("bdi").getBoundingClientRect();
+      const clear =
+        el.scrollWidth > el.clientWidth &&
+        answers.scrollWidth > answers.clientWidth &&
+        el.scrollTop === 0 &&
+        label.top * 0.7 >= 5;
+      el.style.removeProperty("max-width");
+      return clear;
+    }),
+    "nested scrollbars must leave the answer text clear of the top edge",
+  );
+  await window.evaluate((w) => w.setContentSize(600, 520));
+  await window.evaluate((w) => w.webContents.setZoomFactor(2));
+  await page.waitForFunction(() => innerWidth <= 310);
+  // Only the content area is draggable, including when the action row scrolls.
+  assert.ok(
+    await top.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+      const style = getComputedStyle(el, "::before");
+      return (
+        el.scrollLeft > 0 &&
+        style.position === "fixed" &&
+        parseFloat(style.width) >= el.clientWidth - 1 &&
+        getComputedStyle(el).getPropertyValue("app-region") !== "drag" &&
+        style.getPropertyValue("app-region") === "drag" &&
+        parseFloat(style.height) <= el.clientHeight + 1
+      );
+    }),
+  );
+  await newer.click();
+  await newer.waitFor({ state: "hidden" });
+  await window.evaluate((w) => w.webContents.setZoomFactor(1));
+  // Tab backwards from search while the queue is tall. Its focused
+  // buttons must stay in view, clear of the draggable title bar.
+  await window.evaluate((w) => w.setContentSize(640, 520));
+  await page.locator(".top .brand").click();
+  const search = page.locator(".launcher input");
+  await search.waitFor();
+  await page
+    .locator(".launcher .queue .entry")
+    .first()
+    .evaluate((row) => {
+      // Fill just the disposable launcher without submitting more reviews.
+      for (let i = 0; i < 20; i++) row.after(row.cloneNode(true));
+    });
+  await search.focus();
+  let closers = 0;
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.press("Shift+Tab");
+    if (!(await page.locator(".launcher .resolve:focus").count())) continue;
+    closers++;
+    assert.ok(
+      await page.locator(".launcher .resolve:focus").evaluate((node) => {
+        const bounds = node.getBoundingClientRect();
+        const header = node.closest(".launcher").querySelector("header");
+        return (
+          header.getBoundingClientRect().top === 0 &&
+          bounds.top >= header.getBoundingClientRect().bottom - 1 &&
+          node.contains(
+            document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
+          )
+        );
+      }),
+    );
+  }
+  assert.ok(closers > 1);
+  await page
+    .locator(".launcher .queue")
+    .evaluate((queue) => {
+      const list = queue.parentElement;
+      list.scrollTop = 200;
+      return list.scrollTop;
+    })
+    .then((top) => assert.ok(top > 0));
+  await titleBar(".launcher header");
+  await window.evaluate((w) => {
+    w.setContentSize(400, 520);
+    w.webContents.setZoomFactor(2);
+  });
+  await page.waitForFunction(() => innerWidth <= 205);
+  await search.fill("test");
+  assert.ok(
+    await search.evaluate((el) => {
+      const css = getComputedStyle(el);
+      return el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) >= 50;
+    }),
+  );
+  await titleBar(".launcher header");
+  await page.locator(".launcher header button").click();
+  await search.waitFor({ state: "hidden" });
+  await window.evaluate((w) => w.webContents.setZoomFactor(1));
+  submission.agent("withdraw", { review_id: queued.review_id });
   await app.close();
   app = null;
 
@@ -462,23 +737,33 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   // With the window closed the link and the CLI work in the browser alone.
   await tab.goto(code.review.items[0].url);
   await followNames(tab);
+  phase("browser exploration navigation");
   await followExploration(tab, code);
   phase("browser reference");
   await bundledReferences(tab, code);
+  phase("browser startup documentation");
   await startupDocumentation(tab, code.review);
+  phase("browser destinations");
+  await visibleDestinations(tab, code.review);
+  phase("browser late answers");
   await lateAnswers(tab, code.review);
   phase("browser file notes");
   await fileNotes(tab, notes);
   submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
-  await browserSelections(tab, submission);
+  await browserSelections(tab, submission, phase);
+  phase("browser comments");
   await browserComments(tab, submission);
+  phase("browser actions");
   cli(join(root, "thread-test"));
   await pairBrowser();
   await tab.waitForURL((url) => url.hash.startsWith("#explore="));
   await viewerActions(tab, root, env, rvw, submission, t, true);
-  await viewerWindows(browser, tab, root, env, rvw, submission);
+  phase("browser windows");
+  await viewerWindows(browser, tab, root, env, rvw, submission, phase);
+  phase("browser opening show");
   await openingShow(browser, root, env, rvw, submission);
+  phase("browser link");
   const browserStart = performance.now();
   await tab.goto(review);
   await tab.locator("#root > *").first().waitFor();
@@ -495,8 +780,10 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   });
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
   phase("exploration");
-  await exploration(tab, root, env, rvw, pairBrowser, submission);
+  await exploration(tab, root, env, rvw, pairBrowser, submission, phase);
+  phase("viewer comparison");
   await viewerComparison(tab, root, env, rvw, submission);
+  phase("checked ranges");
   await checkedRanges(tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
   phase("published discussions");
@@ -515,8 +802,8 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   app = null;
   env.RVW_PORT = "0";
   phase("client");
-  await exerciseClient(tab, rvw, root, env);
-});
+  await exerciseClient(tab, rvw, root, env, phase);
+}
 
 // Only instrument the disposable startup document. A row stream can be
 // cancelled after its first record has already been decoded and painted.

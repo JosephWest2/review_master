@@ -3783,16 +3783,31 @@ fn unused_port() -> u16 {
         .port()
 }
 
-#[test]
-fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
+#[tokio::test]
+async fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
     let h = Home::repo();
     h.rvw(&["config", "log"]);
-    let initial = h.connect().1;
+    // An idle control handshake expires. Check the peer PID and address on
+    // fresh connections so a restart on the same port still fails the test.
+    let daemon = || {
+        let (mut socket, address) = h.connect();
+        socket.write_all(b"http\n").unwrap();
+        let mut reply = [0; 3];
+        socket.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"ok\n");
+        socket.set_nonblocking(true).unwrap();
+        let socket = tokio::net::UnixStream::from_std(socket).unwrap();
+        // The greeting advertises the startup address. Also check that
+        // the public listener is still serving requests there.
+        assert!(get(address, "/health", &address.to_string(), "").ends_with("\r\n\r\nok\n"));
+        (socket.peer_cred().unwrap().pid().unwrap(), address)
+    };
+    let initial = daemon();
     let port = unused_port();
     let changed = h.rvw(&["config", "set", &format!("server.port={port}")]);
     assert_eq!(changed["restart"], true);
     h.rvw(&["config", "log"]);
-    assert_eq!(h.connect().1, initial);
+    assert_eq!(daemon(), initial);
     let pinned = unused_port();
     h.stop();
     let get = || {
@@ -3805,24 +3820,19 @@ fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
         ))
     };
     assert_eq!(get()["settings"][0]["value"], port);
-    let (mut held, bound) = h.connect();
+    let (pid, bound) = daemon();
     assert_eq!(bound.port(), port);
     h.rvw(&["config", "set", "review.undo_ms=321"]);
     fs::write(h.config_file(), "server.port=bad").unwrap();
     assert_eq!(get()["settings"][0]["value"], port);
     assert!(h.rvw(&["config", "get", "server.port"])["file_error"].is_string());
-    assert_eq!(h.connect().1, bound);
-    held.write_all(b"http\n").unwrap();
-    let mut reply = [0; 3];
-    held.read_exact(&mut reply).unwrap();
-    assert_eq!(&reply, b"ok\n");
+    assert_eq!(daemon(), (pid, bound));
     assert!(changed["message"].as_str().unwrap().contains("next time"));
-    drop(held);
     h.stop();
     let recovered = get();
     assert!(recovered["file_error"].is_string());
     assert_eq!(recovered["settings"][0]["value"], port);
-    assert_eq!(h.connect().1.port(), port);
+    assert_eq!(daemon().1.port(), port);
     let other = Home::repo();
     assert_eq!(
         rvw_server::settings::Snapshot::configured_port(
@@ -3838,7 +3848,7 @@ fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
     fs::write(h.config_file(), "server.port=bad").unwrap();
     h.stop();
     assert_eq!(get()["settings"][0]["layer"], "default");
-    assert_eq!(h.connect().1.port(), pinned);
+    assert_eq!(daemon().1.port(), pinned);
 }
 
 #[test]
