@@ -18,12 +18,49 @@ pub(in crate::navigation) struct MethodCache<'a> {
     names: HashMap<&'a str, Option<Candidates<'a>>>,
     standalone: Option<bool>,
     connected: HashMap<&'a str, bool>,
+    macros: MacroScopes,
     // Only imports that could supply a trait need per-method checks.
     possible_traits: Option<Vec<TraitImport<'a>>>,
     // The last annotation, keyed by the actual declaration in this file.
     binding: Option<(u32, Hit<'a>)>,
     // The caller (and therefore field visibility) is fixed for the batch.
     fields: HashMap<(&'a str, u32, &'a str), Option<Receiver<'a>>>,
+}
+
+// Blocks are recorded on entry, including invocations after the call.
+// Links visit one file in byte order, so only the furthest end of any
+// potentially item-producing block seen so far can affect the next call.
+#[derive(Default)]
+struct MacroScopes {
+    next: usize,
+    until: u32,
+    imports: Option<bool>,
+}
+
+impl MacroScopes {
+    fn opaque(&mut self, index: &Index, f: &File, byte: u32) -> bool {
+        if *self
+            .imports
+            .get_or_insert_with(|| f.symbols.rust_file_macro || index.rust_macro_imports(f))
+        {
+            return true;
+        }
+        for m in &f.symbols.rust_block_macros[self.next..] {
+            if m.scope.start > byte {
+                break;
+            }
+            self.next += 1;
+            if m.scope.end > self.until.max(byte)
+                && m.name.as_ref().is_none_or(|name| {
+                    index.noncanonical_rust_names.contains(&**name)
+                        || !f.rust_non_item_macro(name, m.byte)
+                })
+            {
+                self.until = m.scope.end;
+            }
+        }
+        byte < self.until
+    }
 }
 
 struct TraitImport<'a> {
@@ -53,24 +90,6 @@ impl<'a> Candidates<'a> {
     ) -> bool {
         use RustReceiver::*;
         let (actual, expected) = receivers;
-        // A generated constant, static or import can hide even a parameter
-        // before the invocation. The self keyword cannot be rebound.
-        if call.statement_macro
-            && (f.symbols.rust_file_macro
-                || index.rust_macro_imports(f)
-                || f.symbols.rust_block_macros.iter().any(|m| {
-                    m.scope.contains(&n.byte)
-                        && m.name.as_ref().is_none_or(|name| {
-                            index.noncanonical_rust_names.contains(&**name)
-                                || !f.rust_non_item_macro(name, m.byte)
-                        })
-                }))
-        {
-            return actual == expected
-                && n.receiver
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("self."));
-        }
         if actual == expected {
             return true;
         }
@@ -231,6 +250,33 @@ impl File {
         self.named(name).chain(self.named(&format!("r#{name}")))
     }
 
+    // Both containers and each spelling's definitions are in source order.
+    // A nominal type is top-level. Search only its body, even when thousands
+    // of other types declare the same field. Check nested scopes and raw
+    // spellings before accepting a unique declaration.
+    fn rust_field(&self, ty: &Definition, field: &str) -> Option<&Definition> {
+        let at = self.symbols.names[ty.pos as usize].byte;
+        let containers = &self.symbols.containers;
+        let end = containers.partition_point(|(r, _)| r.start <= at);
+        let (body, _) = containers[..end].last()?;
+        if !body.contains(&at) {
+            return None;
+        }
+        let fields = |name: &str| {
+            let defs = self
+                .symbols
+                .definitions
+                .get(name)
+                .map_or(&[][..], Vec::as_slice);
+            let start = defs.partition_point(|d| d.pos <= ty.pos);
+            defs[start..]
+                .iter()
+                .take_while(|d| self.symbols.names[d.pos as usize].byte < body.end)
+                .filter(move |d| d.kind == Kind::Field && d.scope.contains(&at))
+        };
+        unique(fields(field).chain(fields(&format!("r#{field}"))))
+    }
+
     // A rule or alias generated in an enclosing module need not have a
     // definition under this spelling. Require a direct rule in scope at the invocation.
     fn rust_non_item_macro(&self, name: &str, at: u32) -> bool {
@@ -341,6 +387,27 @@ impl Index {
             };
             bytes += path.len() + size_of::<String>();
             self.redirect_rust_path(directory(&path));
+        }
+        bytes
+    }
+
+    /// An example, integration test or benchmark may own modules under
+    /// a nested src/, even across another Cargo.toml. Only its possible
+    /// child directories compete with a conventional library there.
+    pub fn rust_auto_target(&mut self, path: &str) -> usize {
+        let dir = directory(path);
+        let Some(file) = self.rust_file(path).filter(|f| !f.symbols.rust_file_macro) else {
+            self.redirected_rust_roots.insert(dir.to_owned());
+            return dir.len() + size_of::<String>();
+        };
+        let symbols = Arc::clone(&file.symbols);
+        let mut bytes = 0;
+        for (name, defs) in &symbols.definitions {
+            if defs.iter().any(|d| d.kind == Kind::Module) {
+                let root = child(dir, name.strip_prefix("r#").unwrap_or(name));
+                bytes += root.len() + size_of::<String>();
+                self.redirected_rust_roots.insert(root);
+            }
         }
         bytes
     }
@@ -682,12 +749,7 @@ impl Index {
             .fields
             .entry((&owner.path, ty.pos, field))
             .or_insert_with(|| {
-                let at = owner.symbols.names[ty.pos as usize].byte;
-                let property = unique(
-                    owner
-                        .rust_named(field)
-                        .filter(|d| d.kind == Kind::Field && d.scope.contains(&at)),
-                )?;
+                let property = owner.rust_field(ty, field)?;
                 // Rust can dereference past an inaccessible field to a
                 // different field of the same name.
                 if !owner.rust_visible(property.visibility, f, source_root(&f.path)) {
@@ -736,6 +798,14 @@ impl Index {
             .get(&(owner.path.as_str(), ty.pos))
             .copied()??;
         let (expected, arity) = method.rust.method()?;
+        // A generated constant, static or import can hide even a parameter
+        // before the invocation. The self keyword cannot be rebound.
+        if call.statement_macro
+            && cache.macros.opaque(self, f, n.byte)
+            && !(actual == expected && receiver.starts_with("self."))
+        {
+            return None;
+        }
         if arity != call.arguments
             || !file.rust_visible(method.visibility, f, root)
             || !candidates.first(

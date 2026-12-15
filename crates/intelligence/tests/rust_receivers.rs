@@ -1656,6 +1656,7 @@ enum Calls {
     Repeated,
     BlockImport,
     Field,
+    DistinctFields,
     Distinct,
 }
 
@@ -1689,7 +1690,7 @@ fn repeated_typed_calls(
     if local {
         sinks.push_str("pub struct Event; impl Event { pub const OPEN: u32 = 0; }\n");
     }
-    let (module, ty, field) = if calls == Calls::Field {
+    let (module, ty, field) = if matches!(calls, Calls::Field | Calls::DistinctFields) {
         for i in 0..8192 {
             sinks.push_str(&format!(
                 "pub struct Holder{i} {{ pub item: Sink{} }}\n",
@@ -1710,6 +1711,18 @@ fn repeated_typed_calls(
     }
     src.push('\n');
     for k in 0..98 {
+        if calls == Calls::DistinctFields {
+            let args = (0..48)
+                .map(|j| format!("mut s{j}: sinks::Holder{}", k * 48 + j))
+                .collect::<Vec<_>>()
+                .join(", ");
+            src.push_str(&format!("pub fn submit_{k}({args}) {{\n"));
+            for j in 0..48 {
+                src.push_str(&format!("    s{j}.item.emit_{j}({});\n", k * 10000 + j));
+            }
+            src.push_str("}\n\n");
+            continue;
+        }
         let arg = if imports.is_some() {
             "mut sink: "
         } else {
@@ -1746,7 +1759,9 @@ fn repeated_typed_calls(
         times.push(start.elapsed());
         assert_eq!(
             links.len(),
-            if local {
+            if calls == Calls::DistinctFields {
+                4704 + 3 * (4704 - 98)
+            } else if local {
                 98 * 4
             } else if calls == Calls::Field {
                 4704
@@ -1764,7 +1779,11 @@ fn repeated_typed_calls(
                 && target.kind == Some(Kind::Method)
             {
                 assert_eq!(target.path, "sinks.rs");
-                let owner = methods / 48 % 64;
+                let owner = if calls == Calls::DistinctFields {
+                    methods % 64
+                } else {
+                    methods / 48 % 64
+                };
                 let method = methods % names;
                 assert_eq!(target.span.line, 3 + owner * (4 + names * 3) + method * 3);
                 methods += 1;
@@ -1797,13 +1816,77 @@ fn repeated_typed_calls_resolve_within_the_file_budget() {
         (48, Calls::Field),
     ] {
         for imports in [None, Some(16), Some(64)] {
-            let mut times = repeated_typed_calls(21, names, imports, calls);
-            times.sort_unstable();
-            eprintln!(
-                "{calls:?}, {names} names, {imports:?} imports: median {:?}, p95 {:?}",
-                times[10], times[19]
-            );
-            assert!(times[19] < Duration::from_millis(20), "{times:?}");
+            eprint!("{calls:?}, {names} names, {imports:?} imports: ");
+            check_budget(repeated_typed_calls(21, names, imports, calls));
         }
     }
+}
+
+#[test]
+fn statement_macros_affect_only_their_enclosing_blocks() {
+    let src = "struct A; impl A { fn respond(&self) {} }
+        struct B; impl B { fn respond(&self) {} }
+        macro_rules! observe { () => { let _ = (); } }
+        macro_rules! bind { () => { const x: B = B; } }
+        fn check(x: &A) {
+            observe!(); x.respond();
+            { x.respond(); { x.respond(); observe!(); } bind!(); }
+            { observe!(); x.respond(); }
+            { bind!(); x.respond(); }
+            x.respond();
+        }";
+    let a = Some((LIB, 1, "A"));
+    check(
+        &index(&[(LIB, src)]),
+        LIB,
+        src,
+        &[a, None, None, a, None, a],
+    );
+}
+
+#[test]
+#[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
+fn statement_macro_resolution_budget() {
+    let mut src = "pub struct A; impl A { pub fn respond(&self) {} }\nmacro_rules! observe { ($x:expr) => { let _ = $x; } }\n".to_owned();
+    for i in 0..5 {
+        src.push_str(&format!("pub fn check_{i}(x: &A) {{\n"));
+        for j in 0..250 {
+            src.push_str(&format!("    observe!({j});\n"));
+        }
+        src.push_str(&"    x.respond();\n".repeat(746));
+        src.push_str("}\n\n");
+    }
+    src.push_str("\n\n\n");
+    assert_eq!(src.lines().count(), 5000);
+    let idx = index(&[("lib.rs", &src)]);
+    let mut times = vec![];
+    for _ in 0..21 {
+        let start = Instant::now();
+        let links = std::hint::black_box(idx.links("lib.rs").collect::<Vec<_>>());
+        times.push(start.elapsed());
+        assert_eq!(links.len(), 8730);
+        let mut methods = 0;
+        for link in links {
+            if let Answer::Jump { target, .. } = link.answer
+                && target.kind == Some(Kind::Method)
+            {
+                assert_eq!((target.path, target.span.line), ("lib.rs", 1));
+                methods += 1;
+            }
+        }
+        assert_eq!(methods, 3730);
+    }
+    check_budget(times);
+}
+
+#[test]
+#[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
+fn distinct_field_owners_resolution_budget() {
+    check_budget(repeated_typed_calls(21, 48, None, Calls::DistinctFields));
+}
+
+fn check_budget(mut times: Vec<Duration>) {
+    times.sort_unstable();
+    eprintln!("median {:?}, p95 {:?}", times[10], times[19]);
+    assert!(times[19] < Duration::from_millis(20), "{times:?}");
 }

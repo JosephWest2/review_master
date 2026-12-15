@@ -86,6 +86,7 @@ fn rust_package(
     path: &str,
     bytes: Option<&[u8]>,
     scripts: &mut Vec<String>,
+    target_dirs: &mut HashSet<String>,
 ) -> usize {
     let Some(manifest) = bytes
         .and_then(|b| std::str::from_utf8(b).ok())
@@ -105,6 +106,22 @@ fn rust_package(
         let script = sibling("build.rs");
         if snapshot.files().contains_key(&script) {
             scripts.push(script);
+        }
+    }
+    // A pathless target also uses the conventional layout when automatic
+    // discovery is disabled. Explicit paths are handled below.
+    for (kind, dir) in [
+        ("example", "examples"),
+        ("test", "tests"),
+        ("bench", "benches"),
+    ] {
+        if !disabled(&format!("auto{dir}"))
+            || manifest
+                .get(kind)
+                .and_then(toml::Value::as_array)
+                .is_some_and(|targets| targets.iter().any(|t| t.get("path").is_none()))
+        {
+            target_dirs.insert(sibling(dir));
         }
     }
     let lib = manifest.get("lib");
@@ -184,6 +201,7 @@ impl Blobs {
         let mut stats = Stats::default();
         let mut skipped_sources = Vec::new();
         let mut scripts = Vec::new();
+        let mut target_dirs = HashSet::new();
         let mut entries = snapshot
             .files()
             .iter()
@@ -259,8 +277,14 @@ impl Blobs {
             for (i, result) in parsed {
                 let (path, id) = batch[i];
                 if cargo_manifest(path) {
-                    stats.estimated_bytes +=
-                        rust_package(index, snapshot, path, data[i].as_deref(), &mut scripts);
+                    stats.estimated_bytes += rust_package(
+                        index,
+                        snapshot,
+                        path,
+                        data[i].as_deref(),
+                        &mut scripts,
+                        &mut target_dirs,
+                    );
                 }
                 if let Ok(Some(symbols)) = &result {
                     stats.estimated_bytes +=
@@ -296,6 +320,23 @@ impl Blobs {
         for script in scripts {
             stats.estimated_bytes += index.rust_build_script(&script);
         }
+        // Check both examples/name.rs and examples/name/main.rs (likewise
+        // tests and benches). Scan once, even for nested Cargo packages.
+        if !target_dirs.is_empty() {
+            for path in snapshot.files().keys() {
+                let Some((dir, file)) = path.rsplit_once('/') else {
+                    continue;
+                };
+                if file.ends_with(".rs") && target_dirs.contains(dir)
+                    || file == "main.rs"
+                        && dir
+                            .rsplit_once('/')
+                            .is_some_and(|(parent, _)| target_dirs.contains(parent))
+                {
+                    stats.estimated_bytes += index.rust_auto_target(path);
+                }
+            }
+        }
         index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
         if index.incomplete && snapshot.omitted_count() == 0 {
             index.finish_rust_sources(&skipped_sources);
@@ -311,7 +352,7 @@ mod tests {
     use rvw_intelligence::navigation::{Answer, Badge};
     use std::fs;
 
-    fn rust_answer(files: &[(&str, &str)], path: &str, expected: Option<&str>) {
+    fn rust_answer(files: &[(&str, &str)], path: &str, expected: Option<&str>) -> Vec<String> {
         let root = tempfile::tempdir().unwrap();
         let objects = tempfile::tempdir().unwrap();
         for (file, src) in files {
@@ -354,18 +395,18 @@ mod tests {
                     "{answer:?}"
                 );
             }
+            vec![expected.to_owned()]
         } else {
             assert!(matches!(link.answer, Answer::NameOnly), "{:?}", link.answer);
-            assert!(
-                matches!(
-                    lookup,
-                    Answer::Matches {
-                        badge: Badge::BestMatches,
-                        ..
-                    }
-                ),
-                "{lookup:?}"
-            );
+            let Answer::Matches {
+                badge: Badge::BestMatches,
+                targets,
+                ..
+            } = lookup
+            else {
+                panic!("{lookup:?}");
+            };
+            targets.into_iter().map(|t| t.path.to_owned()).collect()
         }
     }
 
@@ -400,6 +441,79 @@ mod tests {
                 caller,
                 expected,
             );
+        }
+    }
+
+    #[test]
+    fn cargo_auto_targets_can_own_a_nested_src_tree() {
+        for (kind, table) in [
+            ("examples", "example"),
+            ("tests", "test"),
+            ("benches", "bench"),
+        ] {
+            let dir = format!("pkg/{kind}/demo/src");
+            let caller = format!("{dir}/caller.rs");
+            let lib = format!("{dir}/lib.rs");
+            let inner = format!("pkg/{kind}/demo/Cargo.toml");
+            let module_file = format!("{dir}/mod.rs");
+            let other = format!("{dir}/lib/caller.rs");
+            for (target, module, settings, direct) in [
+                (
+                    "demo/main.rs",
+                    "mod src { pub mod caller; pub mod lib; }",
+                    "",
+                    false,
+                ),
+                ("demo/main.rs", "mod r#src;", "", false),
+                (
+                    "run.rs",
+                    "mod demo { pub mod src { pub mod caller; } }",
+                    "",
+                    false,
+                ),
+                ("demo/main.rs", "mod other;", "", true),
+                ("demo/main.rs", "mod src;", "off", true),
+                ("demo/main.rs", "mod src;", "named", false),
+            ] {
+                let target = format!("pkg/{kind}/{target}");
+                let mut manifest =
+                    "[package]\nname='pkg'\nversion='0.1.0'\nedition='2024'".to_owned();
+                if !settings.is_empty() {
+                    manifest.push_str(&format!("\nauto{kind}=false"));
+                }
+                if settings == "named" {
+                    manifest.push_str(&format!("\n[[{table}]]\nname='demo'"));
+                }
+                let source = format!(
+                    "pub struct A; impl A {{ pub fn respond(&self) -> bool {{ true }} }} {module} fn main() {{}}"
+                );
+                let mut files = vec![
+                    ("pkg/Cargo.toml", manifest.as_str()),
+                    ("pkg/src/lib.rs", ""),
+                    (&target, &source),
+                    (
+                        &lib,
+                        "pub mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    (&module_file, "pub mod caller;"),
+                    (&other, "pub fn unrelated() {}"),
+                    (&caller, "pub fn check(x: &crate::A) { x.respond(); }"),
+                ];
+                for extra in [
+                    None,
+                    Some((
+                        inner.as_str(),
+                        "[package]\nname='inner'\nversion='0.1.0'\nedition='2024'",
+                    )),
+                    Some(("other/src/skip.rs", "\0")),
+                ] {
+                    files.extend(extra);
+                    let paths = rust_answer(&files, &caller, direct.then_some(&lib));
+                    if !direct {
+                        assert_eq!(paths, [lib.as_str(), target.as_str()]);
+                    }
+                }
+            }
         }
     }
 

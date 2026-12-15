@@ -504,7 +504,11 @@ can matter. A `#[path]` attribute, an `include!` or a custom target in a
 saved `Cargo.toml` can attach the same source to two crates. Then `crate`
 and `super` can have different meanings at the same call. Navigation keeps
 lists for each affected tree. A separate `examples/` target leaves the
-library's `src/` tree alone. An enabled `build.rs` can reach the same
+library's `src/` tree alone. Cargo also discovers examples, tests and
+benchmarks in files such as `examples/demo.rs` or `tests/demo/main.rs`.
+Their modules can reach a nested `src/` tree even if it has its own
+package manifest. Navigation keeps the list when that tree could
+belong to the enclosing target. An enabled `build.rs` can reach the same
 files through `mod src;` or `mod src { ... }`, even when the manifest
 doesn't mention the script. A helper loaded with `#[path = "setup.rs"]`
 can also declare `mod src;` beside `setup.rs`. Navigation accounts for
