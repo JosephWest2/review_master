@@ -835,9 +835,6 @@ impl<'a> CargoManifests<'a> {
         path: &'a str,
         manifest: Option<&toml::Table>,
     ) {
-        if self.unseen {
-            return;
-        }
         let Some(manifest) = manifest else {
             self.unseen = true;
             return;
@@ -848,14 +845,19 @@ impl<'a> CargoManifests<'a> {
             // Cargo resolves .cargo/config[.toml] paths from the parent of .cargo.
             dir = directory(dir);
         }
-        if self
-            .record_packages(snapshot, dir, manifest, config.then_some(dir))
-            .is_none()
+        // Losing prelude evidence must not hide source edges from later
+        // custom targets, including targets in this very manifest.
+        if !self.unseen
+            && self
+                .record_packages(snapshot, dir, manifest, config.then_some(dir))
+                .is_none()
         {
             self.unseen = true;
-            return;
         }
         if config {
+            if self.unseen {
+                return;
+            }
             let initial = CargoConfig {
                 owner: dir,
                 path,
@@ -887,6 +889,7 @@ impl<'a> CargoManifests<'a> {
                 self.target_bytes += dir.len() + path.len() + size_of::<String>();
             }
             if self.target_bytes > rust_sources::PATH_BYTES {
+                index.write().unwrap().rust_source_gap(None);
                 self.unseen = true;
                 return;
             }
@@ -915,6 +918,9 @@ impl<'a> CargoManifests<'a> {
             self.targets.push((dir, paths));
         }
 
+        if self.unseen {
+            return;
+        }
         if let Some(package) = package {
             let modern =
                 package.get("edition").is_some_and(modern_edition) && modern_targets(manifest);
@@ -1120,9 +1126,8 @@ impl Blobs {
             while let Some(&(path, e)) = entries.peek() {
                 let regular = matches!(e.mode, 0o100644 | 0o100755);
                 if !regular || e.unavailable() || e.size > 1 << 20 {
-                    if regular
-                        && (cargo_manifest(path)
-                            || Grammar::detect(path, "") == Some(Grammar::Rust))
+                    if cargo_manifest(path)
+                        || regular && Grammar::detect(path, "") == Some(Grammar::Rust)
                     {
                         index.write().unwrap().rust_source_gap(None);
                     }
@@ -1866,6 +1871,86 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn rust_method_owners_survive_unread_cargo_metadata() {
+        let caller = "app/src/caller.rs";
+        let app = "app/src/lib.rs";
+        let support = "support/src/answer.rs";
+        let call = "pub fn call(x: &crate::A) { x.respond(); }";
+        let include = r#"include!("../../app/src/caller.rs");"#;
+        for (link, target, redirect) in [
+            ("other/.cargo/config.toml", "other.toml", include),
+            ("other/.cargo/config", "other.toml", include),
+            ("support/Cargo.toml", "../settings/support.toml", include),
+            ("other/.cargo/config.toml", "", include),
+            ("other/.cargo/config.toml", "other.toml", ""),
+        ] {
+            for gap in ["", "\0"] {
+                let root = tempfile::tempdir().unwrap();
+                let objects = tempfile::tempdir().unwrap();
+                let manifest = if link == "support/Cargo.toml" {
+                    "settings/support.toml"
+                } else {
+                    "support/Cargo.toml"
+                };
+                for (file, src) in [
+                    (
+                        "app/Cargo.toml",
+                        "[package]\nname='app'\nversion='0.1.0'\nedition='2024'",
+                    ),
+                    (
+                        manifest,
+                        "[package]\nname='support'\nversion='0.1.0'\nedition='2024'\n[lib]\npath='src/entry.in'",
+                    ),
+                    (
+                        app,
+                        "pub mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    (caller, call),
+                    (
+                        "support/src/entry.in",
+                        &format!("mod answer; pub use answer::A; {redirect}"),
+                    ),
+                    (
+                        support,
+                        "pub struct A; impl A { pub fn respond(&self) -> bool { true } }",
+                    ),
+                    ("other/.cargo/other.toml", "[build]\njobs=2"),
+                    ("other/src/gap.rs", gap),
+                ] {
+                    let path = root.path().join(file);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, src).unwrap();
+                }
+                let path = root.path().join(link);
+                if target.is_empty() {
+                    fs::write(&path, "[").unwrap();
+                } else {
+                    std::os::unix::fs::symlink(target, &path).unwrap();
+                }
+                let reader = Reader::new(
+                    root.path(),
+                    Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+                )
+                .unwrap();
+                let shot = reader.snapshot("WORKTREE").unwrap();
+                fs::remove_file(path).unwrap();
+                let index = RwLock::new(Index::default());
+                let stats = Blobs::default()
+                    .build(&reader, &shot, &HashSet::new(), &index, || false)
+                    .unwrap();
+                assert!(!stats.limited);
+                assert_eq!(stats.skipped, usize::from(!gap.is_empty()));
+                let expected = redirect.is_empty().then_some(app);
+                let paths = check_rust_answer(&index.into_inner().unwrap(), caller, call, expected);
+                if expected.is_none() {
+                    assert_eq!(paths, [app, support]);
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn rust_method_owners_follow_saved_links_on_each_side() {
         let caller = "app/src/caller.rs";
         let app = "app/src/lib.rs";
@@ -1900,6 +1985,29 @@ mod tests {
                 r#"include!("bridge.in");"#,
                 vec![("bridge.in", "bridge.in")],
             ),
+            (
+                "macro_rules! attach { () => { pub mod caller; } } attach!();",
+                vec![("caller.rs", "../../app/src/caller.rs")],
+            ),
+            (
+                "macro_rules! attach { ($i:item) => { $i } } attach!(pub mod caller;);",
+                vec![("caller.rs", "../../app/src/caller.rs")],
+            ),
+            (
+                "macro_rules! attach { ($($m:ident),*) => { $(pub mod $m;)* } } attach!(caller);",
+                vec![("caller.rs", "hop"), ("hop", "../../app/src/caller.rs")],
+            ),
+            (
+                "pub mod hidden;",
+                vec![("hidden/caller.rs", "../../../app/src/caller.rs")],
+            ),
+            (
+                "macro_rules! attach { () => { pub mod shared; } } attach!();",
+                vec![("shared", "../../app")],
+            ),
+            // Like rust-analyzer's linked licenses, a file without a Rust
+            // suffix cannot be selected by a conventional mod declaration.
+            ("", vec![("license", "../../LICENSE")]),
             ("", vec![("unused", "../../app/src")]),
             ("", vec![("unused.rs", "../../app/src/caller.rs")]),
         ] {
@@ -1938,7 +2046,24 @@ mod tests {
                     fs::create_dir_all(path.parent().unwrap()).unwrap();
                     fs::write(path, src).unwrap();
                 }
-                if declaration == "mod shared;" {
+                if links[0].0 == "license" {
+                    fs::write(root.path().join("LICENSE"), "terms").unwrap();
+                    fs::write(
+                        root.path().join("other/src/rule.rs"),
+                        "macro_rules! attach { () => { mod caller; } }",
+                    )
+                    .unwrap();
+                }
+                let hidden = declaration == "pub mod hidden;";
+                if hidden {
+                    fs::create_dir(root.path().join("support/src/hidden")).unwrap();
+                    fs::write(
+                        root.path().join("support/src/hidden.rs"),
+                        "pub const SEP: &str = \"\0\"; pub mod caller;",
+                    )
+                    .unwrap();
+                }
+                if declaration.contains("mod shared;") {
                     fs::write(root.path().join("app/mod.rs"), "pub mod src;").unwrap();
                     fs::write(root.path().join("app/src/mod.rs"), "pub mod caller;").unwrap();
                 }
@@ -1960,7 +2085,10 @@ mod tests {
                     .build(&reader, &shot, &HashSet::new(), &index, || false)
                     .unwrap();
                 assert!(!stats.limited);
-                assert_eq!(stats.skipped, usize::from(!gap.is_empty()));
+                assert_eq!(
+                    stats.skipped,
+                    usize::from(!gap.is_empty()) + usize::from(hidden)
+                );
                 let index = index.into_inner().unwrap();
                 let expected = declaration.is_empty().then_some(app);
                 let paths = check_rust_answer(&index, caller, call, expected);

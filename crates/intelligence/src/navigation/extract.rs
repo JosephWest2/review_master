@@ -336,6 +336,7 @@ impl Grammar {
             rust_declared: HashMap::new(),
             rust_paths: vec![],
             rust_file_macro: false,
+            rust_macro_module: false,
             rust_macro_use: false,
             rust_block_macros: vec![],
             definitions: HashMap::new(),
@@ -398,6 +399,15 @@ impl Grammar {
             }
             let field = cursor.field_name().unwrap_or("");
             if self == Grammar::Rust {
+                // In a macro body or argument, mod is a keyword token,
+                // not a mod_item. Its name and invocation site can vary.
+                if kind == "mod"
+                    && stack.last().is_some_and(|e: &Edge| {
+                        matches!(e.node.kind(), "token_tree" | "token_repetition")
+                    })
+                {
+                    out.rust_macro_module = true;
+                }
                 if kind == "mod_item" {
                     if let Some(body) = node.child_by_field_name("body") {
                         if let Some(methods) = &mut out.rust_methods {

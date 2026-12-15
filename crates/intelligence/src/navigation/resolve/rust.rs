@@ -455,16 +455,29 @@ impl Index {
         bytes
     }
 
-    /// A missing source can attach another crate's file with #[path] or
-    /// include!. A readable skipped blob without either token cannot do so
-    /// directly. Its own source tree remains incomplete in either case.
+    /// A skipped source can name an arbitrary path, or select a module
+    /// through a conventional file or directory link.
     pub fn rust_source_gap(&mut self, bytes: Option<&[u8]>) {
-        if bytes.is_none_or(|b| {
-            b.split(|c| !c.is_ascii_alphanumeric() && *c != b'_')
-                .any(|word| matches!(word, b"path" | b"include"))
-        }) {
+        let Some(bytes) = bytes else {
             self.unknown_rust_path = true;
+            return;
+        };
+        for word in bytes.split(|c| !c.is_ascii_alphanumeric() && *c != b'_') {
+            match word {
+                b"path" | b"include" => {
+                    self.unknown_rust_path = true;
+                    return;
+                }
+                b"mod" => self.hidden_rust_module = true,
+                _ => {}
+            }
         }
+    }
+
+    /// A declaration hidden in skipped input or macro tokens can consume
+    /// a saved module link even when no parsed item names it.
+    pub fn has_hidden_rust_module(&self) -> bool {
+        self.hidden_rust_module
     }
 
     // Keep the source spelling and spans in the ordinary name index. For
@@ -475,14 +488,6 @@ impl Index {
         if !is_nfc(name) {
             self.noncanonical_rust_names.insert(name.to_owned());
             self.noncanonical_rust_names.insert(name.nfc().collect());
-        }
-    }
-
-    /// A saved link can attach a module to a different crate. Its storage
-    /// tree is then just as uncertain as a literal #[path] destination.
-    pub fn rust_linked_sources<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
-        for path in paths {
-            self.redirect_rust_path(directory(path));
         }
     }
 
@@ -522,7 +527,9 @@ impl Index {
         }
     }
 
-    fn redirect_rust_path(&mut self, target: &str) {
+    /// A redirected directory or the parent of a linked file can belong
+    /// to more than one crate. Keep lists throughout the affected tree.
+    pub fn redirect_rust_path(&mut self, target: &str) {
         // A redirected directory can itself contain one or more src trees.
         if target.is_empty() {
             self.unknown_rust_path = true;

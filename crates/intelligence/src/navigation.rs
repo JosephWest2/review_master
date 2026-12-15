@@ -335,6 +335,7 @@ pub struct Symbols {
     rust_declared: HashMap<u32, Name>,
     rust_paths: Vec<RustPath>,
     rust_file_macro: bool,
+    rust_macro_module: bool,
     rust_macro_use: bool,
     rust_block_macros: Vec<RustMacro>,
     definitions: HashMap<Name, Vec<Definition>>,
@@ -573,6 +574,7 @@ pub struct Index {
     rust_packages: HashMap<String, HashMap<String, RustDependency>>,
     rust_libraries: HashMap<String, String>,
     unknown_rust_path: bool,
+    hidden_rust_module: bool,
     noncanonical_rust_names: HashSet<String>,
     rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
     rust_module_paths: bool,
@@ -713,6 +715,7 @@ impl Index {
     /// Extra include inputs can redirect another crate's modules without
     /// themselves being indexed as Rust files.
     pub fn record_rust_redirects(&mut self, path: &str, symbols: &Symbols) {
+        self.hidden_rust_module |= symbols.rust_macro_module;
         for target in &symbols.rust_paths {
             self.record_rust_redirect(path, target);
         }

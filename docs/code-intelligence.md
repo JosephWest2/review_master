@@ -528,6 +528,12 @@ fragments such as `bridge.in`, even when the fragment has no Rust file
 extension. When a module, include or target crosses a saved file or
 directory link, the tree containing the saved source also keeps the list.
 The index uses the link text in the snapshot, including through chains.
+A plain unused link does not attach a module. When a macro or skipped
+source can hide a `mod` declaration, navigation also keeps lists in trees
+reachable through possible module links. An unread Cargo configuration
+can obscure the prelude, but the index still follows targets in readable
+manifests. An unread manifest, including a linked `Cargo.toml`, can hide
+a target anywhere in the snapshot.
 If the source walk runs out of time, bytes or files, another
 owner may be hidden. A separate `examples/` target leaves the
 library's `src/` tree alone. A binary such as `src/bin/tool.rs` or

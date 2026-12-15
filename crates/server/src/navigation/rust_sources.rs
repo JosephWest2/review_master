@@ -347,7 +347,8 @@ impl<'a> Sources<'a> {
         let mut targets = self.automatic;
         for (owner, dir, literal, origin) in self
             .links
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|p| Grammar::detect(p, "") == Some(Grammar::Rust))
             .flat_map(|p| {
                 std::iter::once((cargo.package(directory(p)), "", p, Origin::Probe)).chain(
@@ -569,16 +570,52 @@ impl<'a> Sources<'a> {
             // can contain an arbitrary chain of includes across packages.
             return Ok(uncertain());
         }
+        // Extra fragments can also contain macro definitions. Only now
+        // do we know whether an otherwise detached link might be a module.
+        let mut index = index.write().unwrap();
+        if index.has_hidden_rust_module() {
+            for link in self.links {
+                let file = link.rsplit('/').next().unwrap();
+                if snapshot.files()[link].mode != 0o120000
+                    || file.contains('.') && !file.ends_with(".rs")
+                {
+                    continue;
+                }
+                let mut path = String::new();
+                match source(
+                    snapshot,
+                    &targets_by_link,
+                    &mut path,
+                    link,
+                    &mut path_bytes,
+                    &mut false,
+                ) {
+                    Some(Saved::File(_, saved)) if file.ends_with(".rs") => {
+                        redirects.insert(saved);
+                    }
+                    Some(Saved::Directory) if !file.contains('.') => {
+                        index.redirect_rust_path(&path)
+                    }
+                    Some(_) => {}
+                    None => {
+                        unknown_link = true;
+                        break;
+                    }
+                }
+            }
+        }
         if path_bytes == 0 || work == 0 {
-            return Ok(uncertain());
+            index.rust_source_gap(None);
+            return Ok(RustIncludes::uncertain_side());
         }
-        // The walk borrows indexed symbols under a read lock. Apply the
-        // landing paths afterwards, including on a partial index.
         if unknown_link {
-            index.write().unwrap().rust_source_gap(None);
+            index.rust_source_gap(None);
         } else {
-            index.write().unwrap().rust_linked_sources(redirects);
+            for path in redirects {
+                index.redirect_rust_path(directory(path));
+            }
         }
+        drop(index);
         if skipped_rust {
             return Ok(RustIncludes::uncertain_side());
         }
