@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 #[serde(default, deny_unknown_fields)]
 struct Query {
     text: String,
+    lacks: String,
     case_sensitive: bool,
     word: bool,
     regex: bool,
@@ -24,8 +25,26 @@ struct Query {
 }
 
 impl Query {
-    fn pattern(&self) -> Result<Regex> {
-        if self.text.is_empty() || self.text.len() > 4096 {
+    fn patterns(&self) -> Result<(Regex, Option<Regex>)> {
+        // A negative filter needs evidence from a readable file. Test both
+        // literals in one scan so an omitted file can never pass by default.
+        let lacks = if self.lacks.is_empty() {
+            None
+        } else {
+            if !self.files_only || self.path.is_some() || self.lacks.len() > 4096 {
+                return Err(invalid(
+                    "Lacks takes up to 4096 bytes of text in a file filter",
+                ));
+            }
+            Some(
+                RegexBuilder::new(&regex::escape(&self.lacks))
+                    .case_insensitive(true)
+                    .size_limit(1 << 20)
+                    .build()
+                    .map_err(|e| invalid(e.to_string()))?,
+            )
+        };
+        if (self.text.is_empty() && lacks.is_none()) || self.text.len() > 4096 {
             return Err(invalid("Enter 1 to 4096 bytes of search text"));
         }
         let mut pattern = if self.regex {
@@ -33,14 +52,15 @@ impl Query {
         } else {
             regex::escape(&self.text)
         };
-        if self.word {
+        if self.word && !self.text.is_empty() {
             pattern = format!(r"\b(?:{pattern})\b");
         }
-        RegexBuilder::new(&pattern)
+        let positive = RegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
             .size_limit(1 << 20)
             .build()
-            .map_err(|e| invalid(e.to_string()))
+            .map_err(|e| invalid(e.to_string()))?;
+        Ok((positive, lacks))
     }
 }
 
@@ -64,7 +84,7 @@ impl Api {
             )
             .await?;
         let query: Query = decode(input)?;
-        let pattern = query.pattern()?;
+        let (pattern, lacks) = query.patterns()?;
         let permit = self
             .viewer
             .searches
@@ -85,7 +105,7 @@ impl Api {
                     });
                 }
                 with_view(&reader, &revision, |view| {
-                    scan(&reader, view, query, pattern, &tx)
+                    scan(&reader, view, query, pattern, lacks, &tx)
                 })
             };
             if let Err(error) = run() {
@@ -214,6 +234,7 @@ fn scan(
     view: &Comparison<'_>,
     q: Query,
     pattern: Regex,
+    lacks: Option<Regex>,
     tx: &Sender,
 ) -> Result<()> {
     let mut out = Results {
@@ -265,7 +286,8 @@ fn scan(
                 continue;
             };
             if q.files_only {
-                if out.pattern.is_match(text) {
+                if out.pattern.is_match(text) && !lacks.as_ref().is_some_and(|re| re.is_match(text))
+                {
                     out.pending.push(json!(path));
                 }
             } else if out.pattern.is_match(text) || q.regex {
@@ -346,6 +368,18 @@ mod tests {
     }
 
     #[test]
+    fn lacks_is_bounded_and_only_for_file_filters() {
+        let valid = |input| decode::<Query>(input).unwrap().patterns().is_ok();
+        assert!(!valid(json!({"files_only":true,"text":"","lacks":""})));
+        assert!(!valid(json!({"text":"one","lacks":"two"})));
+        assert!(!valid(
+            json!({"files_only":true,"lacks":"two","path":"lib/f"})
+        ));
+        assert!(valid(json!({"files_only":true,"lacks":"é".repeat(2048)})));
+        assert!(!valid(json!({"files_only":true,"lacks":"é".repeat(2049)})));
+    }
+
+    #[test]
     fn search_uses_saved_bytes_and_reports_scalar_columns() {
         let root = tempfile::tempdir().unwrap();
         let objects = tempfile::tempdir().unwrap();
@@ -358,6 +392,10 @@ mod tests {
         let file = root.path().join("lib/f");
         fs::write(&file, "🦀 pear PEAR pears\r\npear").unwrap();
         fs::write(root.path().join("g"), "pear").unwrap();
+        fs::write(root.path().join("empty"), "").unwrap();
+        fs::write(root.path().join("binary"), b"other\x00text").unwrap();
+        fs::write(root.path().join("invalid"), b"other\xfftext").unwrap();
+        fs::write(root.path().join("literal"), "a.*b").unwrap();
         fs::write(root.path().join("deleted"), "pear").unwrap();
         let before = reader.snapshot("WORKTREE").unwrap();
         fs::remove_file(root.path().join("deleted")).unwrap();
@@ -367,12 +405,12 @@ mod tests {
         let view = reader.compare(&head, Some(&before)).unwrap();
         let run = |input| {
             let q: Query = decode(input).unwrap();
-            let re = q.pattern().unwrap();
+            let (re, lacks) = q.patterns().unwrap();
             let (tx, mut rx) = mpsc::channel(8);
             if let Some(path) = &q.path {
                 file_matches(&view.rows(path).unwrap().rows, path, re, &tx).unwrap();
             } else {
-                scan(&reader, &view, q, re, &tx).unwrap();
+                scan(&reader, &view, q, re, lacks, &tx).unwrap();
             }
             let mut hits = vec![];
             loop {
@@ -403,6 +441,26 @@ mod tests {
         assert_eq!(
             run(json!({"text":"pear","files_only":true})),
             vec![json!("g"), json!("lib/f")]
+        );
+        assert_eq!(
+            run(json!({"lacks":"PeAr","files_only":true})),
+            vec![json!("empty"), json!("literal")]
+        );
+        assert_eq!(
+            run(json!({"lacks":".*","files_only":true})),
+            vec![json!("empty"), json!("g"), json!("lib/f")]
+        );
+        assert_eq!(
+            run(json!({"text":"PEAR","lacks":"PeArS","files_only":true})),
+            vec![json!("g")]
+        );
+        assert!(
+            run(json!({"text":"pear","lacks":"pears","files_only":true,"changed_only":true}))
+                .is_empty()
+        );
+        assert_eq!(
+            run(json!({"lacks":"REPLACED","files_only":true,"changed_only":true})),
+            vec![json!("lib/f")]
         );
     }
 }

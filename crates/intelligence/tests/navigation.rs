@@ -1,6 +1,6 @@
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Index},
+    navigation::{Answer, Badge, Index, RustIncludes},
 };
 use std::time::{Duration, Instant};
 
@@ -3511,6 +3511,489 @@ fn bundled_catalog_is_reachable_through_both_navigation_paths() {
                 assert_eq!(keys, [key], "{code}");
             }
         }
+    }
+}
+
+#[test]
+fn rust_string_method_links_and_lookups_agree() {
+    for code in [
+        "fn width(text: &str) -> usize { text.chars().count() }",
+        "fn f<'a>(雪: &'a mut str) { (雪)\r\n .chars(/* all */)\n .count(); }",
+        "fn f(value: String) { (value.chars()).count(); }",
+        "fn f(input: &String) { input.chars().count(); }",
+        "fn f() { let s: &str = read(); s.chars().count(); }",
+        r#"fn f() { let word = "🍐"; word.chars().count(); }"#,
+        r##"fn f() { r#"text"#.chars().count(); }"##,
+        r#"fn f() { "café".chars().count(); }"#,
+        "fn f() { let length = |s: &str| s.chars().count(); }",
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "labels.rs", code, false);
+        let keys = |index: &Index| {
+            index
+                .links("labels.rs")
+                .filter_map(|l| reference(l.answer))
+                .filter(|key| key.contains("::"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(&index),
+            ["rust.str::chars", "rust.Iterator::count"],
+            "{code}"
+        );
+        for (name, key) in [
+            ("chars", "rust.str::chars"),
+            ("count", "rust.Iterator::count"),
+        ] {
+            assert_eq!(
+                reference(lookup(&index, "labels.rs", code, name)),
+                Some(key),
+                "{code}"
+            );
+        }
+        index.incomplete = true;
+        assert!(keys(&index).is_empty(), "{code}");
+        assert!(reference(lookup(&index, "labels.rs", code, "count")).is_none());
+    }
+}
+
+#[test]
+fn rust_string_methods_respect_a_type_alias_on_the_inner_attribute_line() {
+    for header in [
+        "#! [allow(non_camel_case_types)]",
+        "#!/* comment */[allow(non_camel_case_types)]",
+    ] {
+        let code =
+            format!("{header} type str = support::Ticket;\nfn f(s: &str) {{ s.chars().count(); }}");
+        let mut index = Index::default();
+        add(&mut index, "receipt.rs", &code, false);
+        for method in ["chars", "count"] {
+            assert_eq!(reference(lookup(&index, "receipt.rs", &code, method)), None);
+        }
+        assert!(
+            index
+                .links("receipt.rs")
+                .all(|l| reference(l.answer).is_none())
+        );
+    }
+}
+
+#[test]
+fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
+    let code = "fn f(word: &str) { word.chars().count(); }";
+    let symbols = std::sync::Arc::new(
+        Grammar::Rust
+            .symbols(code, Instant::now() + Duration::from_secs(5))
+            .unwrap(),
+    );
+    let mut head = Index::default();
+    head.insert("a.rs".into(), symbols.clone(), false);
+    for name in ["chars", "count"] {
+        let mut base = Index::default();
+        base.insert("a.rs".into(), symbols.clone(), false);
+        add(
+            &mut base,
+            "other.rs",
+            &format!("impl Other {{ fn {name}(&self) {{}} }}"),
+            true,
+        );
+        assert!(matches!(lookup(&base, "a.rs", code, name),
+            Answer::Matches {badge: Badge::BestMatches, targets, ..} if targets[0].path == "other.rs"));
+        assert!(
+            base.links("a.rs")
+                .any(|l| matches!(l.answer, Answer::NameOnly))
+        );
+        assert_eq!(reference(lookup(&base, "a.rs", code, "count")), None);
+        assert_eq!(
+            reference(lookup(&base, "a.rs", code, "chars")).is_some(),
+            name == "count"
+        );
+    }
+    assert_eq!(
+        reference(lookup(&head, "a.rs", code, "count")),
+        Some("rust.Iterator::count")
+    );
+}
+
+#[test]
+fn rust_string_methods_combine_only_the_callers_of_an_included_file() {
+    let code = "fn width(s: &str) -> usize { s.chars().count() }";
+    let mut index = Index::default();
+    add(&mut index, "receipt.rs", code, false);
+    add(&mut index, "other/receipt.rs", code, false);
+    add(
+        &mut index,
+        "main.rs",
+        r#"use shop::Tally; include!("middle.rs");"#,
+        false,
+    );
+    add(&mut index, "middle.rs", r#"include!("receipt.rs");"#, false);
+    add(&mut index, "lib.rs", r#"include!("receipt.rs");"#, false);
+    finish_includes(
+        &mut index,
+        &["main.rs", "middle.rs", "lib.rs", "receipt.rs"],
+    );
+    // An extension can compete with count but not the inherent method on &str.
+    for (path, count) in [("receipt.rs", false), ("other/receipt.rs", true)] {
+        assert_eq!(
+            reference(lookup(&index, path, code, "chars")),
+            Some("rust.str::chars")
+        );
+        assert_eq!(
+            reference(lookup(&index, path, code, "count")).is_some(),
+            count
+        );
+        assert!(matches!(
+            lookup(&index, path, code, "s.chars"),
+            Answer::Jump {
+                badge: Badge::Scoped,
+                ..
+            }
+        ));
+    }
+}
+
+fn finish_includes(index: &mut Index, files: &[&str]) {
+    let mut includes = RustIncludes::default();
+    for &path in files {
+        includes.record(path, path, index.symbols(path).unwrap(), |name| {
+            files.iter().copied().find(|&p| p == name)
+        });
+    }
+    index.finish_rust_imports(false, |_| true, includes);
+}
+
+#[test]
+fn rust_string_methods_share_included_items_only_in_their_lexical_scope() {
+    let receipt = "fn width(s: &str) -> usize { s.chars().count() }";
+    let source = format!(
+        r#"mod changed {{ include!("shared.rs"); {receipt} include!("bindings.rs"); }}
+           mod ordinary {{ include!("shared.rs"); {receipt} }}
+           fn outer() {{ {{ include!("bindings.rs"); {receipt} }} {receipt} }}
+           {receipt}
+           mod outer {{ include!("bindings.rs"); mod inner {{ {receipt} }} }}"#
+    );
+    for order in [
+        ["caller.rs", "bindings.rs", "shared.rs", "cycle.rs"],
+        ["cycle.rs", "shared.rs", "bindings.rs", "caller.rs"],
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "caller.rs", &source, false);
+        add(&mut index, "shared.rs", "fn shared() {}", false);
+        add(&mut index, "bindings.rs", r#"include!("cycle.rs");"#, false);
+        add(
+            &mut index,
+            "cycle.rs",
+            r#"include!("bindings.rs"); use shop::{support::{Ticket as r#str}};"#,
+            false,
+        );
+        finish_includes(&mut index, &order);
+        let links: Vec<_> = index
+            .links("caller.rs")
+            .filter_map(|l| reference(l.answer).map(|key| (l.span.line, key)))
+            .filter(|(_, key)| key.contains("::"))
+            .collect();
+        assert_eq!(
+            links,
+            [2, 3, 4, 5]
+                .into_iter()
+                .flat_map(|line| [(line, "rust.str::chars"), (line, "rust.Iterator::count")])
+                .collect::<Vec<_>>()
+        );
+        for (i, line) in source.lines().enumerate() {
+            for (at, _) in line.match_indices("s.chars") {
+                assert!(matches!(
+                    index.lookup("caller.rs", i as u32 + 1, at as u32 + 1),
+                    Answer::Jump {
+                        badge: Badge::Scoped,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_share_a_trait_before_or_after_the_call() {
+    for binding in [
+        "use shop::fmt::{Write as _};",
+        "trait Tally { fn r#count(self) -> usize; }",
+    ] {
+        let code = "fn f(s: &str) { s.chars().count(); }";
+        let mut index = Index::default();
+        add(&mut index, "bindings.rs", binding, false);
+        add(&mut index, "receipt.rs", code, false);
+        add(
+            &mut index,
+            "caller.rs",
+            r#"include!("receipt.rs"); include!("bindings.rs");"#,
+            false,
+        );
+        finish_includes(&mut index, &["bindings.rs", "receipt.rs", "caller.rs"]);
+        assert_eq!(
+            reference(lookup(&index, "receipt.rs", code, "chars")),
+            Some("rust.str::chars")
+        );
+        assert_eq!(reference(lookup(&index, "receipt.rs", code, "count")), None);
+    }
+}
+
+#[test]
+fn rust_string_methods_check_the_library_import_root() {
+    for root in ["core", "std", "alloc"] {
+        for declaration in [
+            format!("extern crate foreign as {root};"),
+            format!("mod {root};"),
+            format!("mod {root} {{ pub use foreign::Extension; }}"),
+        ] {
+            check_reference_sites(
+                "sample.rs",
+                &format!(
+                    "{declaration} use {root}::Extension;\n\
+                     fn owned(s: String) {{ s.~chars().~count(); }}\n\
+                     fn mutable(s: &mut str) {{ s.~chars().~count(); }}\n\
+                     fn slice(s: &str) {{ s.@chars().~count(); }}"
+                ),
+            );
+        }
+    }
+    check_reference_sites(
+        "sample.rs",
+        "mod core; use std::fmt::Write; fn f(s: String) { s.@chars().@count(); }",
+    );
+    check_reference_sites(
+        "sample.rs",
+        "mod core; fn f(s: String) { { use core::Extension as _; s.~chars().~count(); } s.@chars().@count(); }",
+    );
+}
+
+#[test]
+fn rust_string_methods_check_external_crate_aliases_on_each_side() {
+    for root in ["core", "std", "alloc"] {
+        let code = format!(
+            "use {root}::fmt::Write;\nfn width(s: String) -> usize {{ s.chars().count() }}"
+        );
+        let symbols = std::sync::Arc::new(
+            Grammar::Rust
+                .symbols(&code, Instant::now() + Duration::from_secs(5))
+                .unwrap(),
+        );
+        for first in [false, true] {
+            let side = |declaration: &str| {
+                let mut index = Index::default();
+                if first {
+                    index.insert("receipt.rs".into(), symbols.clone(), false);
+                }
+                let (path, module) = if first {
+                    // Even when the module name is too long for navigation,
+                    // its source still shares the declaring crate's aliases.
+                    (
+                        "bin/main.rs",
+                        format!("#[path = \"../receipt.rs\"] mod {};", "m".repeat(513)),
+                    )
+                } else {
+                    ("main.rs", "mod receipt;".to_owned())
+                };
+                add(&mut index, path, &format!("{declaration} {module}"), true);
+                if !first {
+                    index.insert("receipt.rs".into(), symbols.clone(), false);
+                }
+                index
+            };
+            let base = side("");
+            for alias in [
+                format!("extern crate foreign as {root};"),
+                format!("pub extern crate self as r#{root};"),
+                format!("use self::foreign as {root};"),
+                format!("pub use self::{{foreign as r#{root}}};"),
+                format!("use foreign::{{nested::{{r#{root}}}}};"),
+                format!("use foreign::{root}::{{self}};"),
+                "use foreign::*;".to_owned(),
+            ] {
+                let head = side(&alias);
+                for (method, key) in [
+                    ("chars", "rust.str::chars"),
+                    ("count", "rust.Iterator::count"),
+                ] {
+                    for (index, expected) in [(&head, None), (&base, Some(key))] {
+                        let col = code.lines().nth(1).unwrap().find(method).unwrap() as u32 + 1;
+                        let link = index
+                            .links("receipt.rs")
+                            .find(|l| l.span.line == 2 && l.span.columns[0] == col)
+                            .unwrap();
+                        assert_eq!(reference(link.answer), expected, "{alias} {method}");
+                        assert_eq!(
+                            reference(lookup(index, "receipt.rs", &code, method)),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_recognize_raw_crate_modules() {
+    for declaration in ["mod r#core;", "mod r#core { pub mod fmt {} }"] {
+        let code = "use core::fmt::Write; fn f(s: String) { s.chars().count(); }";
+        let mut index = Index::default();
+        add(&mut index, "src/receipt.rs", code, false);
+        add(
+            &mut index,
+            "src/main.rs",
+            &format!("{declaration} mod receipt;"),
+            false,
+        );
+        for name in ["chars", "count"] {
+            assert_eq!(
+                reference(lookup(&index, "src/receipt.rs", code, name)),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_ignore_unrelated_imports_in_a_parent_file() {
+    for declaration in [
+        "fn f() { use self::foreign as core; }",
+        "fn f() { use foreign::*; }",
+        "mod nested { pub use foreign as core; }",
+        "use core::fmt::Write;",
+        "use foreign::core as other;",
+        "use foreign::core::{Unrelated};",
+        "extern crate core;",
+    ] {
+        let code = "use core::fmt::Write; fn f(s: String) { s.chars().count(); }";
+        let mut index = Index::default();
+        add(
+            &mut index,
+            "src/main.rs",
+            &format!("{declaration} mod receipt;"),
+            false,
+        );
+        add(&mut index, "src/receipt.rs", code, false);
+        for name in ["chars", "count"] {
+            assert!(
+                reference(lookup(&index, "src/receipt.rs", code, name)).is_some(),
+                "{declaration}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_in_standalone_files_do_not_share_extern_crates() {
+    let code = "use std::fmt::Write; fn width(s: String) { s.chars().count(); }";
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "one.rs",
+        "extern crate foreign as std; fn main() {}",
+        false,
+    );
+    add(&mut index, "two.rs", code, false);
+    assert_eq!(
+        reference(lookup(&index, "two.rs", code, "chars")),
+        Some("rust.str::chars")
+    );
+    assert_eq!(
+        reference(lookup(&index, "two.rs", code, "count")),
+        Some("rust.Iterator::count")
+    );
+}
+
+#[test]
+fn rust_string_methods_check_shadow_spellings_over_the_identifier_limit() {
+    for (name, shadow) in [
+        ("K".repeat(171), "K".repeat(171)),
+        ("é".repeat(171), "e\u{301}".repeat(171)),
+        ("x".repeat(511), format!("r#{}", "x".repeat(511))),
+    ] {
+        assert_eq!(shadow.len(), 513);
+        check_reference_sites(
+            "sample.rs",
+            &format!(
+                "fn f({name}: &str, safe: &str) {{ let {shadow} = foreign::Other; \
+                 {name}.~chars().~count(); safe.@chars().@count(); }}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn rust_string_methods_check_canonically_equivalent_receiver_names() {
+    for (first, second) in [
+        ("café", "cafe\u{301}"),
+        ("K", "K"),
+        ("é", "e\u{341}"),
+        ("e\u{341}", "e\u{301}"),
+        ("각", "\u{1100}\u{1161}\u{11a8}"),
+    ] {
+        for (param, local) in [(first, second), (second, first)] {
+            check_reference_sites(
+                "sample.rs",
+                &format!(
+                    "fn f({param}: &str, safe: &str) {{ let {local} = foreign::Other; \
+                     {param}.~chars().~count(); safe.@chars().@count(); }}"
+                ),
+            );
+            check_reference_sites(
+                "sample.rs",
+                &format!("fn f({param}: &str) {{ {param}.@chars().@count(); }}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn rust_string_methods_require_a_clear_receiver_and_call() {
+    for code in [
+        "fn f(s: &str) { s.~chars; s.~count(); chars(); ~count(); }",
+        "fn f(s: &str) { s.~chars(1).~count(); s.@chars().~count(1); }",
+        "fn f(s: &str) { s.bytes().~count(); s.@chars().rev().~count(); }",
+        "fn f(s: &str) { (s.~chars)().~count(); other.s.~chars().~count(); }",
+        "fn f(s: &str) { s:: ~chars().~count(); read(s).~chars().~count(); }",
+        "fn f(s: &str) { let s = other; s.~chars().~count(); }",
+        "fn f(s: &str) { { let s = other; s.~chars().~count(); } s.@chars().@count(); }",
+        "fn f(s: &str) { let s = s.@chars().@count(); s.~chars().~count(); }",
+        "fn f(s: &str) { let f = |s| s.~chars().~count(); s.@chars().@count(); }",
+        "fn f(s: &str) { if let Some(s) = data { s.~chars().~count(); } s.@chars().@count(); }",
+        "fn f(s: &str) { match x { Some(s) => s.~chars().~count(), _ => s.@chars().@count() }; }",
+        "fn f(s: &str) { for s in items { s.~chars().~count(); } s.@chars().@count(); }",
+        "fn f(s: &str) { fn inner() { s.~chars().~count(); } s.@chars().@count(); }",
+        "fn f(s: &str) { let r#s = item; s.~chars().~count(); }",
+        "fn f(r#s: &str) { let s = item; r#s.~chars().~count(); }",
+        "fn f(S: &str) { if let Some(S) = data { S.~chars().~count(); } }",
+        r#"fn f(s: Other) { #[cfg(any())] /* off */ let s = ""; s.~chars().~count(); }"#,
+        "fn f(s: &str) { let chars = local; s.~chars().~count(); }",
+        "fn f(s: &str, count: F) { s.@chars().~count(); }",
+        "fn f(s: &str) { use foo::bar as chars; s.~chars().~count(); }",
+        "use foo::count; fn f(s: &str) { s.@chars().~count(); }",
+        "use foo::Iterator; fn f(s: &str) { s.@chars().~count(); }",
+        "use foreign::Extension; fn f(s: String) { s.~chars().~count(); }",
+        "use foreign::Extension as _; fn f(s: &mut str) { s.~chars().~count(); }",
+        "use ext::{group::{Extra as _}}; fn f(s: &str) { s.@chars().~count(); }",
+        "fn f(s: String) { { use ext::Extra; s.~chars().~count(); } s.@chars().@count(); }",
+        "use std::fmt::Write; fn f(s: String) { s.@chars().@count(); }",
+        "#![no_implicit_prelude] fn f(s: &str) { s.@chars().~count(); }",
+        "use foo::*; fn f(s: &str) { s.~chars().~count(); }",
+        "use foo::Thing as str; fn f(s: &str) { s.~chars().~count(); }",
+        "use foo::{bar::{Thing as String}}; fn f(s: String) { s.~chars().~count(); }",
+        "type str = Custom; fn f(s: &str) { s.~chars().~count(); }",
+        "struct String; fn f(s: String) { s.~chars().~count(); }",
+        "fn f<str>(s: &str) { s.~chars().~count(); }",
+        "fn f<String>(s: String) { s.~chars().~count(); }",
+        "fn f(s: &custom::str) { s.~chars().~count(); }",
+        "fn f(s: custom::String) { s.~chars().~count(); }",
+        "fn f(s: &T) { s.~chars().~count(); }",
+        "fn f() { let s: Other = \"test\"; s.~chars().~count(); }",
+        r#"fn f() { b"bytes".~chars().~count(); br"raw".~chars().~count(); c"abc".~chars().~count(); }"#,
+        "fn f(s: &str) { s.~chars().~count(); let = }",
+    ] {
+        check_reference_sites("sample.rs", code);
     }
 }
 

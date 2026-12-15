@@ -192,10 +192,10 @@ export async function formattedExamples(page, review, resize, point) {
     [420, 320],
   ]) {
     await resize(width, height);
-    for (const [i, { path, name, form, call }] of examples.entries()) {
+    for (const { path, name, form, call } of examples) {
       if (height === 320 && name !== "search" && name !== "lookup") continue;
       await page.mouse.move(0, 0);
-      await page.goto(review.items[i + 6].url);
+      await page.goto(review.items.find((item) => item.path === path).url);
       const source = page.locator(`.code[aria-label="${path}"] [data-side=head] .source`);
       const line = source.filter({ hasText: call });
       await line.waitFor();
