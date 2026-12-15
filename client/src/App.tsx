@@ -1400,10 +1400,14 @@ export function App() {
                   rendered={rendered()}
                   source={setSource}
                   viewer={(v) => {
+                    // Leaving a file dismisses its comments. Arriving in the
+                    // same file must leave an already open Feedback menu alone.
+                    if (!v) comments.close(false);
                     setViewer(v);
                     if (
                       v &&
                       focusNext &&
+                      !comments.visible() &&
                       !panel() &&
                       !launcher() &&
                       !document.activeElement?.matches("input,textarea")

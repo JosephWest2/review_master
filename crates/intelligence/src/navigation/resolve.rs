@@ -42,7 +42,11 @@ impl File {
             span: self.symbols.names[d.pos as usize].span,
             kind: Some(d.kind),
             signature: Some(&d.signature),
-            documentation: d.documentation.as_deref(),
+            documentation: d.documentation.as_ref().map(|doc| &*doc.plain),
+            documentation_lines: d
+                .documentation
+                .as_ref()
+                .and_then(|doc| doc.lines.as_deref()),
             container: d.owner.as_deref(),
             changed: self.changed,
         }
@@ -635,6 +639,7 @@ impl Index {
                     kind: None,
                     signature: None,
                     documentation: None,
+                    documentation_lines: None,
                     container: None,
                     changed,
                 });

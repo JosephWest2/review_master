@@ -96,6 +96,14 @@ permission also show a desktop notification. The viewer never asks for that perm
 ### The review client
 
 The same client runs at the paired browser origin and inside the desktop window.
+The desktop window uses the review header or launcher as its title bar. Drag the title
+or empty space to move the window. The system window controls stay clear of the review
+actions and search field, including when you zoom. If the review actions scroll
+sideways, you can still drag the window by the text above the scrollbar.
+The launcher list scrolls below
+the header. In narrow windows its search field and Back to code move below the
+window controls. Fullscreen and browser tabs use the regular header.
+
 `l` opens the launcher. The repositories column filters reviews. Use `rvw .` to explore a
 repository or a plain directory. In a review, *Revision* chooses the submission to read.
 *At* and *Compare with* change the code shown alongside it.
@@ -481,10 +489,30 @@ or with any comparison.
   leaves you in the file.
 - **Documentation** appears with the underline when you point at a resolved
   name or move to it with the left or right arrow. The card shows the signature,
-  how the viewer found it and any attached documentation. It sits 16 pixels to
-  the right of the visible source in that pane, aligned with the line. If it
-  cannot fit there, a shorter card floats above the code. At the top of a small
-  window it can go below the name to keep it visible. The card ignores clicks
+  how the viewer found it, the owner when known, the path and line, and any
+  attached documentation. Recognizable declaration tokens use the source colors.
+  The text keeps its original spelling and spacing. Offline references show
+  the bundled version and origin.
+
+  The excerpt separates paragraphs, headings, lists and fenced examples. It
+  shows inline code and emphasis, and gives parameters, returns and exceptions
+  their own lines. Code can contain punctuation such as `*.rs` inside
+  emphasis. File patterns such as `**/*.txt` and `"*.py"` keep their wildcards.
+  Names such as `__init__`, HTML, links and images stay as text.
+  Fenced examples can include options such as `rust,no_run`. An unfinished
+  example runs to the end of the excerpt. The reader understands common
+  JSDoc and Javadoc tags, including optional parameters with array defaults.
+  PHPDoc and unrecognized tags stay literal.
+
+  Long signatures wrap. In a short window the card keeps the location in
+  view and brings the recognized function name into the visible part of
+  the declaration. Longer comments show their first few lines. Follow the
+  name to read the full comment in the source.
+
+  The card sits 16 pixels to the right of the visible source in that pane,
+  aligned with the line. If it cannot fit there, a shorter card floats above
+  the code. At the top of a small window it can go below the name to keep it
+  visible. The card ignores clicks
   and leaves wrapping and selection alone. Selecting the name, moving it
   by scrolling, leaving the viewer or losing focus hides the card. Pointing at a name as
   scrolling finishes shows its card at the new position. The card stays visible
@@ -640,6 +668,8 @@ your own comments. An annotation leaves a note for you without sending feedback.
 
 In the review client, **Feedback** in the footer holds the file and review commands,
 the switch **Hold until I publish**, the count of held messages and **Publish**.
+You can open Feedback while the file loads. The menu stays open when the code appears.
+Changing files or reviews closes it and keeps any unfinished draft.
 Use **Read threads** and **Next thread** to go through conversations one at a time,
 including whole-file, review and outdated threads. An outdated thread shows the
 original quote. The reading list counts open published threads on its ranges.

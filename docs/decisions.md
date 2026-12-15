@@ -1386,6 +1386,15 @@ and a short excerpt from the declaration as soon as the name is underlined.
 Use the free space beside the code, aligned with the line. When space is tight,
 show a compact card above the code. Keep the source still.
 
+**Presentation (#192).** Use the source palette for recognizable parts of
+the declaration, including offline references. Preserve the signature text.
+Allow long declarations to wrap so the name stays visible. Keep the owner
+and location with the provenance. Show paragraphs, emphasis,
+lists, code examples and common parameter, return and exception descriptions
+in the card. The pointer and keyboard share the same rendering. Use only
+text that has arrived with the links or ships with the reader. Treat HTML
+and link destinations as text.
+
 **Why.** Reading often involves checking several names in quick succession.
 The reader can keep their place while looking up what each one does. The
 [parser](code-intelligence.md#tier-0-the-parser) already sees the declaration in
