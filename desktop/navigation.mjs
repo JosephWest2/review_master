@@ -51,6 +51,24 @@ export function codeFixture(root, env, rvw) {
   for (const n of [1, 2]) {
     counts[6] = `            countCalls(${n === 1 ? 0 : 7});`;
     file(
+      "dropped.ts",
+      [
+        `function dropped3(i:number){return i+${n};}`,
+        "dropped3(0);",
+        ...(n === 1 ? ["                dropped3(8);"] : []),
+        ...Array(35).fill("dropped3(1);"),
+      ].join("\n"),
+    );
+    if (n === 2)
+      file(
+        "tall.ts",
+        [
+          `const item2 = "${"hello ".repeat(40)}";`,
+          "const item2extra = 42;",
+          "console.log(item2);",
+        ].join("\n"),
+      );
+    file(
       "counts.ts",
       [
         `function countCalls(i:number){return i+${n};}`,
@@ -932,11 +950,11 @@ export async function visibleDestinations(page, review, window) {
   }
   const painted = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-  async function visibleMatch(line) {
+  async function visibleMatch(line, word = "countCalls", side = "head") {
     const active = file.locator(`.row.active[data-row="${line - 1}"]`);
     await active.waitFor();
     await painted();
-    const name = await nameBox(active, "countCalls", "countCalls", "head");
+    const name = await nameBox(active, word, word, side);
     assert.ok(
       await file.evaluate(
         (code, { x, top, bottom }) =>
@@ -1009,6 +1027,38 @@ export async function visibleDestinations(page, review, window) {
     await press("Enter");
     await results.locator(".chosen").waitFor();
     await visibleMatch(1);
+
+    // A change can resolve to the base side only after its row is loaded.
+    await openFile(520, 385, true, "dropped.ts");
+    await page.mouse.click(...(await point(page, "function dropped3", "dropped3")));
+    await press("w");
+    await results.locator("button").first().waitFor();
+    await press("Alt+ArrowDown");
+    await visibleMatch(3, "dropped3", "base");
+
+    // A single match can wrap over more than a screen of source.
+    await openFile(520, 385, true, "tall.ts");
+    await press("Control+Shift+f");
+    await page.getByLabel("Regular expression", { exact: true }).click();
+    const query = page.getByLabel("Search in all files", { exact: true });
+    await query.fill("^const item2.*");
+    await results.locator("button").first().waitFor();
+    await query.press("Escape");
+    await press("F8");
+    await results.locator(".chosen").waitFor({ state: "attached" });
+    await visibleMatch(1, "item2");
+    assert.ok(
+      await results.evaluate((list) => {
+        const row = list.querySelector(".chosen").getBoundingClientRect();
+        const panel = list.closest(".locations").getBoundingClientRect();
+        return (
+          row.top >= panel.top &&
+          row.bottom <= panel.bottom &&
+          !!document.elementFromPoint(row.left + row.width / 2, row.bottom - 2)?.closest(".chosen")
+        );
+      }),
+      "the wrapped match collapsed the results",
+    );
 
     // Neither of these moves the Where used cursor.
     for (const wrap of [false, true]) {

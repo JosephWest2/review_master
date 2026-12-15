@@ -568,8 +568,9 @@ the code at the same size and position, with the same selection. Use the close b
 press `Escape` to dismiss definition or use results. When you follow a result, step through
 matches or use Go to Line, the list moves above or below the destination. On a wrapped
 line it leaves the matched text visible. Go to Line keeps the text on the chosen side
-clear of the list. If the line takes more than half the view, it keeps the start of
-the text visible so there is still room for results.
+clear of the list, including deleted lines on the base side. If the line, name or
+match takes more than half the view, it keeps the start of the text visible so
+there is still room for results.
 
 Definitions, Where used, search in all files and agent lists share this panel. A list stays
 until it is replaced or closed. *Earlier lists* recalls up to eight previous lists in this window. The command

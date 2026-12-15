@@ -113,6 +113,25 @@ export function renderCode(
     const line = lines.get(active);
     const cell = rows.data.get(active)?.[side];
     if (!line || !cell) return;
+    const bounds = (first: number, end?: number) => {
+      const ink = sourceRange(
+        line,
+        side,
+        cell.text,
+        first,
+        end,
+      )?.getBoundingClientRect();
+      // A match, name or entire line can fill the viewport. Keep its
+      // beginning visible and leave room to use the list.
+      if (!ink || ink.height <= host.clientHeight / 2) return ink;
+      return sourceRange(
+        line,
+        side,
+        cell.text,
+        first,
+        first + 1,
+      )?.getBoundingClientRect();
+    };
     // A selected name wins even if the pointer has moved to a different
     // visual line of this row. Use the same choice as the lookup.
     const point = selection && target();
@@ -128,13 +147,7 @@ export function renderCode(
         // Go to Line has no name or match. Measure the addressed side's
         // text, skipping indentation that can wrap onto lines of its own.
         const first = cell.text.search(/\S/) + 1;
-        if (!first) return;
-        const range = sourceRange(line, side, cell.text, first);
-        const ink = range?.getBoundingClientRect();
-        // For very tall lines keep the start visible and leave room to
-        // use the list, even when the line fills the whole viewport.
-        if (!ink || ink.height <= host.clientHeight / 2) return ink;
-        span = [first, first];
+        return first ? bounds(first) : undefined;
       } else if (destination.lastColumn !== undefined)
         span = [column, destination.lastColumn];
     }
@@ -145,13 +158,7 @@ export function renderCode(
       const { anchor, focus } = word({ row: active, side, column }, cell.text);
       span = [anchor.column, focus.column - 1];
     }
-    return sourceRange(
-      line,
-      side,
-      cell.text,
-      span[0],
-      span[1] + 1,
-    )?.getBoundingClientRect();
+    return bounds(span[0], span[1] + 1);
   }
   function rect(row: number, columns?: Interval) {
     // A followed name can be several visual lines into a wrapped row.
@@ -342,7 +349,10 @@ export function renderCode(
     // Wait for its row, preserving explicit split choices and Shift anchors.
     if (data && !selection && inferSide()) {
       side = data.head ? "head" : "base";
-      if (pinned === "change") pinned = "jump";
+      if (pinned === "change") {
+        pinned = "jump";
+        if (destination) destination.side = side;
+      }
     }
     const node = lines.get(active);
     const spoken = data?.[side] ? side : data?.head ? "head" : "base";
