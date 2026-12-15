@@ -627,6 +627,28 @@ async function installed(t, phase) {
     await page.keyboard.press("Escape");
     await zoom("0", 1);
   }
+  // The line before the destination wraps several times. Rebuilding row
+  // heights on each zoom must keep the keyboard target above the mouse.
+  await page.goto(code.review.items[2].url);
+  await range.waitFor();
+  const wrapped = page.locator('.code[aria-label="range.ts"]');
+  if (!(await wrapped.evaluate((el) => el.classList.contains("wrap"))))
+    await page.keyboard.press("y");
+  await page.locator(".code.wrap").waitFor();
+  await page.mouse.move(790, 450);
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Control+g");
+  await page.getByLabel("Line number").fill("201");
+  await page.keyboard.press("Enter");
+  await wrapped.locator('.row.active[data-row="200"]').waitFor();
+  await zoom("=", 1.1);
+  await zoom("=", 1.25);
+  await page.keyboard.press("c");
+  await draft.locator("textarea").waitFor();
+  assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 201\b/);
+  await page.keyboard.press("Escape");
+  await zoom("0", 1);
+  await page.keyboard.press("y");
   await window.evaluate((w) => w.setContentSize(960, 720));
   await page.goto(code.review.items[4].url);
   const pane = page.locator('.code[aria-label="scroll.ts"]');

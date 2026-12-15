@@ -1114,16 +1114,23 @@ export function renderCode(
     const line = parseFloat(getComputedStyle(host).lineHeight);
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
-      const anchor = pointer?.y ?? host.getBoundingClientRect().top;
-      const delta = anchor - host.getBoundingClientRect().top;
-      const index = heights.row(host.scrollTop + delta);
-      const offset = host.scrollTop + delta - heights.top(index);
+      // Use the same anchor as draw while wrapped rows still have their
+      // old heights. Otherwise a tall row under the pointer can push a
+      // keyboard destination off screen before it is measured again.
+      const index = !followsMouse()
+        ? active
+        : pointer
+          ? heights.row(
+              host.scrollTop + pointer.y - host.getBoundingClientRect().top,
+            )
+          : heights.row(host.scrollTop);
+      const offset = host.scrollTop - heights.top(index);
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
       hits.clear();
       size();
-      host.scrollTop = heights.top(index) + offset - delta;
+      host.scrollTop = heights.top(index) + offset;
     }
     rail.draw();
     draw();
