@@ -21,7 +21,7 @@ export function selectionFiles(side) {
   };
 }
 
-export async function browserSelections(page, { agent, review }) {
+export async function browserSelections(page, { agent, review }, phase) {
   const press = (key) => page.keyboard.press(key);
   const code = page.locator(".code");
   const field = page.locator(".blurb textarea");
@@ -44,6 +44,7 @@ export async function browserSelections(page, { agent, review }) {
   }
   for (const layout of ["unified", "split"]) {
     for (const side of ["head", "base"]) {
+      phase(`browser selections ${layout} ${side}`);
       const other = side === "head" ? "base" : "head";
       let path;
       async function open(file) {

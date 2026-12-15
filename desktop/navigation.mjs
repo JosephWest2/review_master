@@ -1339,7 +1339,6 @@ export async function visibleDestinations(page, review, window) {
 // Split a real file response before the pointed name, then pause a
 // subsequent lookup until the pointer has moved to another identifier.
 export async function lateAnswers(page, review) {
-  await visibleDestinations(page, review);
   await refreshedDocumentation(page, review);
   await scrollPlacement(page, review);
   await latePlacement(page, review, false);
