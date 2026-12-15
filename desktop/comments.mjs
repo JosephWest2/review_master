@@ -67,6 +67,36 @@ export function fixture(root, env, rvw) {
   return { agent, review, path, common, removed };
 }
 
+// The edge between rows may run through a pixel. Ask Chromium which
+// painted cell receives that pixel and the pixels immediately beside it.
+async function rowEdge(page, code) {
+  const point = await code.evaluate((el) => {
+    el.scrollTop = 120;
+    const box = el.getBoundingClientRect();
+    const x = Math.floor(box.left + box.width / 2);
+    for (const row of el.querySelectorAll(".row")) {
+      const top = row.getBoundingClientRect().top;
+      if (top < box.top + 80 || top > box.bottom - 40) continue;
+      if (top % 1 > 0.2 && top % 1 < 0.8) return [x, Math.floor(top)];
+    }
+  });
+  assert.ok(point, "expected a fractional row boundary");
+  const [x, y] = point;
+  for (const edge of [y - 1, y + 1, y]) {
+    await page.mouse.move(x, edge);
+    const matches = await code.evaluate(
+      (host, [x, y]) => {
+        const cell = document.elementFromPoint(x, y)?.closest(".cell");
+        const row = host.querySelector(".row.active");
+        return cell && cell.parentElement === row && cell.dataset.side === row.dataset.active;
+      },
+      [x, edge],
+    );
+    assert.ok(matches, "pointed line and side must match the painted cell");
+  }
+  return point;
+}
+
 export async function desktopComment(page) {
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
   await page.keyboard.press("c");
@@ -98,6 +128,11 @@ export async function browserComments(page, { agent, review, path, common, remov
     assert.equal(t.original.quote, quote);
     return t.id;
   };
+  await source("new value").waitFor();
+  await rowEdge(page, code);
+  await code.evaluate((el) => {
+    el.scrollTop = 0;
+  });
   await source("new value").hover();
   await press("c");
   await field.fill("Line one");
@@ -480,5 +515,17 @@ export async function zoomComments(page, { agent, review, path }, zoom) {
   assert.equal(
     await page.evaluate(() => window.copied),
     `label ${hovered - 4}\nlabel ${hovered - 3}\n`,
+  );
+
+  await open();
+  await captureCopy();
+  const edge = await rowEdge(page, labels);
+  const target = await postUnderPointer(edge, "head", path, "On the row boundary");
+  await press("Shift+ArrowDown");
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  await page.waitForFunction(() => window.copied);
+  assert.equal(
+    await page.evaluate(() => window.copied),
+    `label ${target - 4}\nlabel ${target - 3}\n`,
   );
 }

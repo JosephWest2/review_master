@@ -91,8 +91,8 @@ function geometry(
   };
 }
 
-// Bind painted runs once, outside the pointer path. Row and side come
-// from the height index and the split, never the event's target element.
+// Bind painted runs once, outside the pointer path. The viewer supplies
+// the row and side even while a drag has captured the pointer.
 export function rowHit(
   line: HTMLElement,
   row: Row,
