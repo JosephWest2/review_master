@@ -1160,8 +1160,10 @@ export function renderCode(
     rect,
     makeRoom(above, below, height) {
       if (!wrap || !pinned) return;
-      const down = Math.ceil(height - below);
-      const up = Math.ceil(height - above);
+      // At 200% zoom the only fit may require half a CSS pixel.
+      const pixels = devicePixelRatio;
+      const down = Math.ceil((height - below) * pixels) / pixels;
+      const up = Math.ceil((height - above) * pixels) / pixels;
       if (
         down <= above &&
         host.scrollTop + down <= host.scrollHeight - host.clientHeight

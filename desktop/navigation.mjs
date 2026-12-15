@@ -1308,8 +1308,7 @@ export async function visibleDestinations(page, review, window) {
 
     // The retained results of an all-files search also share the pane with
     // in-file Find. They have no selected row until a result is followed.
-    for (const scope of ["file", "all"]) {
-      await openFile(640, scope === "file" ? 345 : 320, true, "tall.ts");
+    const sharedMatch = async (scope) => {
       await press("Control+Shift+f");
       await page.getByLabel("Regular expression", { exact: true }).click();
       await all.fill(scope === "file" ? "^const item2 = .*" : '(hello ){36}";$');
@@ -1337,6 +1336,21 @@ export async function visibleDestinations(page, review, window) {
         }),
         "a whole result must be clickable beside a fitting match",
       );
+    };
+    for (const scope of ["file", "all"]) {
+      await openFile(640, scope === "file" ? 345 : 320, true, "tall.ts");
+      await sharedMatch(scope);
+      if (!window) continue;
+      // At these half-pixel viewport heights, rounding the scroll to a
+      // whole CSS pixel puts the first or last wrap behind the list.
+      await openFile(1280, scope === "file" ? 647 : 607, true, "tall.ts");
+      await window.evaluate((w) => w.webContents.setZoomFactor(2));
+      try {
+        await painted();
+        await sharedMatch(scope);
+      } finally {
+        await window.evaluate((w) => w.webContents.setZoomFactor(1));
+      }
     }
 
     // A change can resolve to the base side only after its row is loaded.
