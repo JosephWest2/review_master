@@ -300,6 +300,9 @@ export function searchTools(
     setPinned(false);
     setMode(next);
     queueMicrotask(() => {
+      // A compact card can still be scrolled down to the directory controls.
+      // Reveal the first row without scrolling the code behind it.
+      field?.closest("search")?.scrollTo(0, 0);
       field?.focus({ preventScroll: true });
       field?.select();
     });

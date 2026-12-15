@@ -1149,6 +1149,30 @@ export async function visibleDestinations(page, review, window) {
         const first = results.locator("button").first();
         await first.waitFor();
         await checkFindCard(all, false);
+        if (zoom === 2) {
+          // Keyboard focus scrolls the small card down to Directory.
+          const before = await reading();
+          for (let i = 0; i < 4; i++) await press("Tab");
+          const directory = page.getByLabel("Directory", { exact: true });
+          assert.ok(await directory.evaluate((field) => document.activeElement === field));
+          await press("Control+Shift+f");
+          await checkFindCard(all, false);
+          assert.ok(
+            await all.evaluate((field) => {
+              const rect = field.getBoundingClientRect();
+              return (
+                field.selectionStart === 0 &&
+                field.selectionEnd === field.value.length &&
+                document.elementFromPoint(
+                  rect.left + rect.width / 2,
+                  rect.top + rect.height / 2,
+                ) === field
+              );
+            }),
+            "The selected query should be visible when reopening a scrolled Find card",
+          );
+          assert.deepEqual(await reading(), before);
+        }
         assert.ok(
           await first.evaluate((button) => {
             const row = button.getBoundingClientRect();
