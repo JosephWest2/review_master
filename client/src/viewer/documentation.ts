@@ -1,7 +1,8 @@
 import { element } from "./paint";
 
 // Consume opaque spans before pairing emphasis. A wildcard in code must
-// never close an outer span. Leave ambiguous Python names and links intact.
+// never close an outer span. Only open at a word or inline code and close
+// at the end of a phrase. This keeps quoted globs and **/*.txt literal.
 function inline(parent: HTMLElement, text: string) {
   const tokens =
     /(`+)(?!`)(.+?)(?<!`)\1(?!`)|\{@code\s+([^}]+)\}|\[[^\]]*\]\((?:[^()]|\([^()]*\))*(?:\)|$)|https?:\/\/\S+|<[^>]+>|__[\p{ID_Continue}]+__|\\.|`+|(\*+|_+)/gu;
@@ -17,7 +18,7 @@ function inline(parent: HTMLElement, text: string) {
         if (
           open.marker !== marker ||
           /\s/u.test(text[match.index - 1]) ||
-          /^[\p{ID_Continue}]/u.test(text.slice(end))
+          !/^[.,;:!?)\]]*(?:\s|$)/u.test(text.slice(end))
         )
           continue;
         current.append(text.slice(start, match.index));
@@ -25,8 +26,8 @@ function inline(parent: HTMLElement, text: string) {
         open = undefined;
       } else {
         if (
-          /[\p{ID_Continue}/]$/u.test(text.slice(0, match.index)) ||
-          !/^\S/u.test(text.slice(end))
+          (match.index > 0 && !/[\s(]/u.test(text[match.index - 1])) ||
+          !/^[\p{L}\p{N}`]/u.test(text.slice(end))
         )
           continue;
         parent.append(text.slice(start, match.index));

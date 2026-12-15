@@ -482,7 +482,8 @@ or with any comparison.
   The excerpt separates paragraphs, headings, lists and fenced examples. It
   shows inline code and emphasis, and gives parameters, returns and exceptions
   their own lines. Code can contain punctuation such as `*.rs` inside
-  emphasis. Names such as `__init__`, HTML, links and images stay as text.
+  emphasis. File patterns such as `**/*.txt` and `"*.py"` keep their wildcards.
+  Names such as `__init__`, HTML, links and images stay as text.
   Fenced examples can include options such as `rust,no_run`. An unfinished
   example runs to the end of the excerpt. The reader understands common
   JSDoc and Javadoc tags, including optional parameters with array defaults.

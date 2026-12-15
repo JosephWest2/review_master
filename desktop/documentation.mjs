@@ -72,7 +72,7 @@ export const examples = [
     name: "report",
     form: "function report(title = '🍐') {",
     source: [
-      "/** Show `title`.",
+      "/** Show `title`. *Match '*.js' or '*.ts'.*",
       " * @param {string} title - heading",
       " * @param {string[]} [tags=[]] - filter by tag",
       ' * @param [names=["a]", "b"]] - labels',
@@ -95,6 +95,7 @@ export const examples = [
     source: [
       "def size(items: list) -> int:",
       '    """Count the **items**.',
+      '    Find "*.py" or "*.pyi". Match {**/*.txt,**/*.png}.',
       "",
       "    Count every entry, even `None`.",
       "    Call __init__ before reading __dict__.",
@@ -279,6 +280,7 @@ export async function formattedExamples(page, review, resize, point) {
         );
         assert.ok(await docs.evaluate((node) => node.scrollHeight <= node.clientHeight + 1));
       } else if (name === "report") {
+        assert.equal(await docs.locator("em").textContent(), "Match '*.js' or '*.ts'.");
         assert.deepEqual(await docs.locator(".docTag").allTextContents(), [
           "Param title string — heading",
           "Param [tags=[]] string[] — filter by tag",
@@ -303,6 +305,10 @@ export async function formattedExamples(page, review, resize, point) {
         ]);
       } else if (name === "size") {
         assert.equal(await docs.locator("p").count(), 2);
+        assert.equal(
+          await docs.locator("p").first().textContent(),
+          'Count the items. Find "*.py" or "*.pyi". Match {**/*.txt,**/*.png}.',
+        );
         assert.equal(
           await docs.locator("p").last().textContent(),
           "Count every entry, even None. Call __init__ before reading __dict__. [source](https://example.invalid/__init__.py) Use *.rs and *.py. [glob](dir/**/file) Keep a`*b.",
