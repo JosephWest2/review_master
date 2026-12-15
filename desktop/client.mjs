@@ -481,12 +481,28 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3 of 3" }).waitFor();
   await press("Shift+e");
   const include = page.getByLabel("Include");
+  const lacks = page.getByLabel("Lacks", { exact: true });
+  const contains = page.getByLabel("Contains", { exact: true });
   const changedFiles = find(".filters").getByLabel("Changed only");
   const clearFiles = find(".filters").getByRole("button", { name: "Clear" });
   const toggleDiff = async () => {
     await find(".code").focus();
     await press("d");
   };
+  await include.fill("^(extra|keep)$");
+  await contains.fill("E");
+  await lacks.fill("aFtEr");
+  await find(".filter b").filter({ hasText: "3" }).waitFor();
+  await find('.file[data-path="keep"]').waitFor();
+  assert.equal(await find('.file[data-path="extra"]').count(), 0);
+  await contains.fill("");
+  await lacks.fill("KeEp");
+  await find(".filter b").filter({ hasText: "2" }).waitFor();
+  await find('.file[data-path="extra"]').waitFor();
+  assert.equal(await find('.file[data-path="keep"]').count(), 0);
+  await clearFiles.click();
+  assert.equal(await lacks.inputValue(), "");
+  await find(".filter b").waitFor({ state: "detached" });
   await changedFiles.check();
   await find(".filter b").filter({ hasText: "1" }).waitFor();
   await toggleDiff();

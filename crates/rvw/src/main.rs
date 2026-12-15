@@ -129,13 +129,14 @@ fn operation(
         );
     }
     if op.action == Action::Show {
-        for name in ["include", "exclude", "contains"] {
+        for name in ["include", "exclude", "contains", "lacks"] {
             cmd = cmd.arg(Arg::new(name).long(name));
         }
-        cmd = cmd.arg(flag("changed")).arg(
-            flag("no-filters")
-                .conflicts_with_all(["include", "exclude", "contains", "changed", "files"]),
-        );
+        cmd = cmd
+            .arg(flag("changed"))
+            .arg(flag("no-filters").conflicts_with_all([
+                "include", "exclude", "contains", "lacks", "changed", "files",
+            ]));
     }
     if op.action == Action::Wait {
         cmd = cmd.arg(flag("response"));
@@ -409,7 +410,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         if m.get_flag("no-filters") {
             fields.insert("files".into(), Value::Null);
         } else {
-            for name in ["include", "exclude", "contains", "changed"] {
+            for name in ["include", "exclude", "contains", "lacks", "changed"] {
                 if m.value_source(name) == Some(clap::parser::ValueSource::CommandLine) {
                     let filters = fields
                         .entry("files")
