@@ -6,9 +6,9 @@ people differ in small ways, so everything that could reasonably be a preference
 Ask a coding agent to open files in split view, stop notifying you about non-blocking
 reviews or make the undo window 30 seconds. It can find settings by description and
 change them through the CLI or MCP. You can also use `rvw config` directly. The viewer
-shows changes as they happen and offers undo. In a review, [Settings](ui.md#settings)
-shows the rules saved with the selected revision. A settings editor and the built-in
-assistant are planned.
+shows changes as they happen and offers undo. [Settings](ui.md#settings) lets you
+change the reader's appearance and inspect the rules saved with a review revision.
+A general settings editor and the built-in assistant are planned.
 
 ## One registry
 
@@ -412,8 +412,27 @@ share, and they change by version, not by setting. The line between the two is i
 
 ## The settings page
 
-The review header opens the read-only *Rubric and policy* record. Changes to defaults
-apply to future submissions and leave earlier records intact.
+The launcher, repository explorer and review header all open *Appearance*.
+These preferences apply across repositories and update open readers immediately.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `viewer.code_font` | `Commit Mono` | Font for source, code examples and inline code |
+| `viewer.code_ligatures` | `true` | Enables programming ligatures and arrows supported by the font |
+| `viewer.color_scheme` | `One Dark` | Palette for the reader and syntax highlighting |
+
+Use `rvw config get` with a key to see its choices. To change all three together,
+run the following command.
+
+```sh
+rvw config set 'viewer.code_font=JetBrains Mono' 'viewer.color_scheme=GitHub Light' viewer.code_ligatures=false
+```
+
+*Reset appearance* removes the three overrides as a single change. The same
+keys are available through `find_settings` and `change_settings`.
+
+In a review, Settings also includes the read-only *Rubric and policy* record.
+Changes to review defaults apply to future submissions and leave earlier records intact.
 
 The proposed settings editor has five parts.
 

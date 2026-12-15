@@ -2,7 +2,163 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
+
+// Exercise the same packaged font files and preferences in both readers.
+async function appearance(page, dialog) {
+  const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
+  const scheme = dialog.getByRole("combobox", { name: "Color scheme", exact: true });
+  const ligatures = dialog.getByLabel("Ligatures and arrows");
+  const reset = dialog.getByRole("button", { name: "Reset appearance" });
+  const applied = (family, paper, joins) =>
+    page.waitForFunction(
+      ([family, paper, joins]) => {
+        const code = document.querySelector(".code code.source");
+        if (!code) return false;
+        const style = getComputedStyle(code);
+        return (
+          style.fontFamily.startsWith(`"${family}"`) &&
+          [...document.fonts].some(
+            (f) => f.family.replaceAll('"', "") === family && f.status === "loaded",
+          ) &&
+          getComputedStyle(document.documentElement).backgroundColor === paper &&
+          (joins
+            ? style.fontFeatureSettings.includes("ss01") &&
+              style.fontFeatureSettings.includes("ss02")
+            : style.fontVariantLigatures === "none")
+        );
+      },
+      [family, paper, joins],
+    );
+  const defaults = () => applied("Commit Mono", "rgb(40, 44, 52)", true);
+  const custom = () => applied("JetBrains Mono", "rgb(255, 255, 255)", false);
+  const gear = page.locator(".top .settingsButton");
+  await gear.click();
+  await defaults();
+  assert.equal(await font.inputValue(), "Commit Mono");
+  assert.ok(await ligatures.isChecked());
+  assert.equal(await scheme.inputValue(), "One Dark");
+  assert.deepEqual(await font.locator("option").allTextContents(), [
+    "Commit Mono",
+    "JetBrains Mono",
+    "Fira Code",
+    "Source Code Pro",
+    "IBM Plex Mono",
+    "System monospace",
+  ]);
+  assert.deepEqual(await scheme.locator("option").allTextContents(), [
+    "One Dark",
+    "GitHub Dark",
+    "Dracula",
+    "Nord",
+    "GitHub Light",
+    "Solarized Light",
+  ]);
+  // Verify the bundled glyphs actually change, with all source columns intact.
+  const operators = dialog.locator(".appearancePreview .t-operator");
+  assert.deepEqual(await operators.allTextContents(), ["=>", "==="]);
+  const glyphs = () => Promise.all([0, 1].map((i) => operators.nth(i).screenshot()));
+  const widths = () =>
+    operators.evaluateAll((nodes) => nodes.map((el) => el.getBoundingClientRect().width));
+  const joined = await glyphs();
+  const columns = await widths();
+  await ligatures.uncheck();
+  await applied("Commit Mono", "rgb(40, 44, 52)", false);
+  const separate = await glyphs();
+  for (const i of [0, 1]) assert.ok(!joined[i].equals(separate[i]), "operator did not change");
+  assert.deepEqual(await widths(), columns);
+  await font.selectOption({ label: "JetBrains Mono" });
+  await scheme.selectOption({ label: "GitHub Light" });
+  await custom();
+  await reset.click();
+  await defaults();
+  await page.keyboard.press("Escape");
+  const notice = page.locator(".messages > div").filter({ hasText: "Color scheme · One Dark" });
+  await notice.getByRole("button", { name: "Undo" }).click();
+  await custom();
+  await gear.click();
+  await reset.click();
+  await defaults();
+  await page.keyboard.press("Escape");
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+}
+
+// The unwrapped file fits on screen. Resetting its height index while
+// changing fonts would clamp the scroll position before measuring the wraps.
+async function wrappedAppearance(page, { repo, put, agent }) {
+  const path = "wrapped.js";
+  put(path, `const n = 1;\n${`// ${"word ".repeat(120)}\n`.repeat(11)}`);
+  const receipt = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  await page.goto(receipt.url);
+  const code = page.locator(`.code[aria-label="${path}"]`);
+  await code.locator("#row-11").waitFor();
+  const wasWrapped = await code.evaluate((el) => el.classList.contains("wrap"));
+  if (!wasWrapped) await page.keyboard.press("y");
+  await page.locator(".code.wrap #row-11").waitFor();
+  const bottom = await code.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(bottom > 100);
+  await page.locator(".top .settingsButton").click();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const joins = dialog.getByLabel("Ligatures and arrows");
+  await joins.uncheck();
+  await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
+  assert.equal(await code.evaluate((el) => el.scrollTop), bottom);
+  await dialog.getByLabel("Code font").selectOption({ label: "Source Code Pro" });
+  await page.waitForFunction(() => document.documentElement.dataset.font === "Source Code Pro");
+  assert.ok(
+    await code.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1),
+  );
+  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.font === "Commit Mono");
+  await page.keyboard.press("Escape");
+  assert.equal(await code.evaluate((el) => el.scrollTop), bottom);
+
+  // Changing the font features from the keyboard leaves the mouse over
+  // the same name. Go must still follow that name without a pointer move.
+  put(
+    path,
+    `function lookup() { return 42; }\n${"\n".repeat(11)}const answerForCurrentRequest = lookup();\n`,
+  );
+  const symbols = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  await page.goto(symbols.url);
+  await code.locator("#row-12 .source").waitFor();
+  if (!(await code.evaluate((el) => el.classList.contains("wrap")))) await page.keyboard.press("y");
+  await page.locator(".code.wrap #row-12").waitFor();
+  await point(page, "answerForCurrentRequest = lookup", "lookup");
+  await page.keyboard.press("Control+,");
+  await dialog.waitFor();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.ok(await joins.evaluate((el) => document.activeElement === el));
+  await page.keyboard.press("Space");
+  await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.keyboard.press("g");
+  await code.locator("#row-0.active").waitFor();
+  await page.locator(".top .settingsButton").click();
+  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.ligatures === "on");
+  await page.keyboard.press("Escape");
+  if (!wasWrapped) {
+    await page.keyboard.press("y");
+    await page.locator(".code:not(.wrap) #row-11").waitFor();
+  }
+}
 
 // Exercise the same review commands in the browser and installed desktop.
 export async function reviewSettings(page) {
@@ -18,7 +174,7 @@ export async function reviewSettings(page) {
   const check = async () => {
     await dialog.getByRole("heading", { name: "Rubric and policy", exact: true }).waitFor();
     await dialog.getByText("Revision 1 · Read-only", { exact: true }).waitFor();
-    assert.equal(await dialog.locator("input,select,textarea").count(), 0);
+    assert.equal(await dialog.locator(".reviewPolicy").locator("input,select,textarea").count(), 0);
     assert.match(await dialog.textContent(), /require_read/);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
@@ -38,6 +194,7 @@ export async function reviewSettings(page) {
     await search.press("Enter");
     await check();
   }
+  await appearance(page, dialog);
 }
 
 // A real paired Chromium page, the packaged binary and an isolated repository.
@@ -922,6 +1079,7 @@ Count all three.`,
   await find(".code .source").filter({ hasText: "Revised" }).waitFor();
   page.off("request", record);
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
+  await wrappedAppearance(page, { repo, put, agent });
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
   phase("client responses");

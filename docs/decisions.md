@@ -446,9 +446,14 @@ cooperative, which is the same assumption the rest of the tool makes
 and an undo, every change is logged, and a review records the policy and rubric it was submitted
 under. Keys can be set by an agent but are never returned by any path.
 
+**Reader appearance.** Use Commit Mono with its ligatures and arrows enabled and
+the One Dark palette by default. Bundle the named code fonts for offline reading.
+The font, ligatures and color scheme are user preferences in the same registry,
+so they follow the reader across repositories and open windows.
+
 **Review settings.** [Settings](ui.md#settings) in the review header shows the rubric and
 policy saved with the selected revision. This record is read-only so you can check the rules
-behind an earlier answer even after someone changes the defaults. The settings editor is
+behind an earlier answer even after someone changes the defaults. The general settings editor is
 planned separately.
 
 **What would change it.** An agent being seen to loosen review rules in order to get its own work
@@ -1064,6 +1069,7 @@ how you move between reviews and repositories.
 | Header | Title, a *Blocking* mark only when the review is blocking (no "non-blocking" label; how it is stored is left to the implementation), and the response options. No counters for priorities, unlisted files or must-fix threads, and no sign of whether an agent is listening. |
 | File explorer | Shows every file, with added, modified and deleted marked when there is a comparison. |
 | Reading list | Curated: written by an agent, or added to by you. Nothing is put into it automatically from the diff, so there are no unlisted items. Operations to add to a list are wanted in the CLI and MCP. Putting a whole diff into a list is possible on request and is not the default. |
+| Opening a range | Leave context above the first requested line. Aim for the midpoint of the first range one third of the way down the visible code, keeping its start visible. |
 | Exploring | A repository with no review can have a reading list too, made by an agent on request. This fits [D22](#d22-exploring-and-reviewing-are-one-system). |
 
 **What this replaces.** The earlier design had the daemon add an *unlisted* item for every change
