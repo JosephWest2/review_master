@@ -16,8 +16,9 @@ import {
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
-import { exerciseClient } from "./client.mjs";
+import { exerciseClient, reviewSettings } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
@@ -29,6 +30,7 @@ import {
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
+import { fileNotes, noteReview } from "./notes.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
 
@@ -196,8 +198,9 @@ async function installed(t, phase) {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
-  async function titleBar(selector) {
-    await page.waitForFunction((selector) => {
+  async function titleBar(selector, compact = false) {
+    const ready = ({ selector, compact }) => {
+      if (compact && Math.abs(innerWidth - 320) > 1) return false;
       const el = document.querySelector(selector);
       if (!el) return false;
       const overlay = navigator.windowControlsOverlay;
@@ -236,7 +239,16 @@ async function installed(t, phase) {
           (node) => getComputedStyle(node).getPropertyValue("app-region") === "no-drag",
         )
       );
-    }, selector);
+    };
+    // Size, zoom and the native overlay can arrive in different frames.
+    // Share the two existing waits so all geometry must agree at once.
+    await page.waitForFunction(
+      ready,
+      { selector, compact },
+      {
+        timeout: compact ? 2 * actionTimeout : actionTimeout,
+      },
+    );
   }
   const history = () =>
     app.evaluate(({ BrowserWindow }) => {
@@ -252,8 +264,37 @@ async function installed(t, phase) {
     w.setSize(640, 520);
     w.webContents.setZoomFactor(2);
   });
-  await page.waitForFunction(() => innerWidth < 330);
-  await titleBar(".launcher header");
+  const nativeGeometry = () =>
+    launcher.evaluate((w) => ({ size: w.getSize(), zoom: w.webContents.getZoomFactor() }));
+  try {
+    await titleBar(".launcher header", true);
+    const { size, zoom } = await nativeGeometry();
+    assert.deepEqual(size, [640, 520]);
+    assert.ok(Math.abs(zoom - 2) < 0.01);
+  } catch (error) {
+    // The main process may report the requested size and zoom before
+    // Chromium applies them. Capture each independently, even on a stall.
+    const state = { native: null, page: null };
+    await Promise.race([
+      Promise.allSettled([
+        nativeGeometry().then((value) => {
+          state.native = value;
+        }),
+        page
+          .evaluate(() => ({
+            size: [innerWidth, innerHeight],
+            scale: devicePixelRatio,
+            overlay: navigator.windowControlsOverlay?.getTitlebarAreaRect().toJSON(),
+          }))
+          .then((value) => {
+            state.page = value;
+          }),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 500).unref()),
+    ]);
+    t.diagnostic(`Compact launcher ${JSON.stringify(state)}`);
+    throw error;
+  }
   await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
   await app.close();
   app = null;
@@ -576,15 +617,22 @@ async function installed(t, phase) {
   assert.equal(shown.view, opening.view);
   assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
+  await page.locator(".top h1").filter({ hasText: "Read labels" }).waitFor();
+  await reviewSettings(page);
   phase("desktop comment");
   await desktopComment(page);
   phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");
   await desktopOverlap(page, root, env, rvw, submission);
+  phase("installed file notes");
+  const notes = noteReview(submission, code.repo);
+  await fileNotes(page, notes, window);
   phase("desktop feedback before file selection");
   await initialFeedback(page, root, submission);
   await checkWindow();
+  phase("installed diagrams");
+  await diagrams(page, root, submission);
   phase("compact desktop title bar");
   const queued = submission.agent("submit", {
     repo: join(root, "thread-test"),
@@ -766,7 +814,11 @@ async function installed(t, phase) {
   await visibleDestinations(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
+  phase("browser reading-list placement");
   await readingContext(tab, code.repo, submission.agent);
+  phase("browser file notes");
+  await fileNotes(tab, notes);
+  submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
   await browserSelections(tab, submission, phase);
   phase("browser comments");
@@ -807,6 +859,8 @@ async function installed(t, phase) {
   await initialFeedback(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
+  phase("browser diagrams");
+  await diagrams(tab, root, submission);
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative

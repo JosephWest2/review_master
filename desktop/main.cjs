@@ -53,6 +53,7 @@ function restrict(contents, origin) {
   contents.on("will-frame-navigate", (event) => {
     const url = webURL(event.url);
     if (event.isMainFrame && url?.origin === origin) return;
+    if (!event.isMainFrame && url?.href === `${origin}/diagram.html`) return;
     event.preventDefault();
     if (event.isMainFrame) external(url);
   });

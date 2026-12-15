@@ -23,7 +23,11 @@ export function Palette(props: { commands: Command[]; close: () => void }) {
         aria-label="Find a command"
         onInput={(e) => setSearch(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.isComposing) run(matches()[0]);
+          if (e.key === "Enter" && !e.isComposing) {
+            // Enter would also click the newly focused dialog's Close button.
+            e.preventDefault();
+            run(matches()[0]);
+          }
         }}
       />
       <For each={matches()}>

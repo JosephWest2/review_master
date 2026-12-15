@@ -280,8 +280,10 @@ tree-sitter queries for each language, which vary.
 looking out of the box, but a second parser and a larger client.
 
 **Markdown follows the same rule.** It is parsed in the daemon and the client draws the blocks it
-is sent ([code-intelligence.md](code-intelligence.md#markdown)). The one exception proposed is
-diagram blocks, whose drawing library runs in the client and is loaded only when needed.
+is sent ([code-intelligence.md](code-intelligence.md#markdown)). A Mermaid fence keeps
+its source in the event stream. When a diagram comes into view, the client loads the
+bundled drawing library in a sandboxed frame. The frame measures labels locally and
+passes back an image. This keeps diagram layout out of both the daemon and startup.
 
 ## D8: Plugin mechanism
 
@@ -443,6 +445,11 @@ cooperative, which is the same assumption the rest of the tool makes
 **What is kept instead.** Visibility, not permission: every change raises a notice with who made it
 and an undo, every change is logged, and a review records the policy and rubric it was submitted
 under. Keys can be set by an agent but are never returned by any path.
+
+**Review settings.** [Settings](ui.md#settings) in the review header shows the rubric and
+policy saved with the selected revision. This record is read-only so you can check the rules
+behind an earlier answer even after someone changes the defaults. The settings editor is
+planned separately.
 
 **What would change it.** An agent being seen to loosen review rules in order to get its own work
 through. The remedy would be a confirmation on those specific settings.
@@ -1136,7 +1143,9 @@ owner:
 
 - **The note** is one line above the code that expands to the whole note and collapses again.
   The owner: stick with that for now, and drop the "HIGH, 1 of 5" text from it completely, so it
-  is only the note and the control.
+  is only the note and the control. The control appears only when the full width of the bar
+  leaves content hidden. In that case the whole bar toggles the note, with a button for
+  keyboard use. Both states keep the same top alignment and Markdown formatting.
 - **The summary** is not a card over the code, which is what C3 first drew. A *Summary* button
   in the header, beside the response options, shows and hides it. It opens as a box at the top
   right that covers everything there except the header, the assistant included, and is big
@@ -1252,7 +1261,8 @@ owner has open, and `rvw show --at --compare` does the same from the command lin
   and which commit is shown against which ([D29](#d29-a-compact-comparison-control-that-agents-can-set)).
 
 **Form.** A *Filter* button at the top of the explorer, which shows how many filters are on. The
-panel has one field each for Include, Exclude and Contains, a tick for Changed only, and *Clear*
+panel has one field each for Include, Exclude and Contains, a Changed only checkbox during
+comparisons, and a *Clear* button
 ([ui.md](ui.md#filters), [mockup](mockups/README.md#c7-the-file-filters-open)).
 
 **Proposed, not yet confirmed.**
@@ -1261,7 +1271,7 @@ panel has one field each for Include, Exclude and Contains, a tick for Changed o
 - Include and Exclude match the path from the root of the repository.
 - Contains searches for literal text in the selected snapshot, ignoring case. The tree fills
   in as the daemon finds matching files.
-- Changed only is greyed out when nothing is being compared.
+- Changed only is hidden and inactive when nothing is being compared. *Clear* resets it too.
 - The filters narrow the explorer only, and stay on when the file or the comparison changes.
 - `Shift-e` opens the panel.
 

@@ -11,7 +11,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { AnswerButtons, Hold, Policy, Respond, Summary } from "./Answers";
+import { AnswerButtons, Hold, Respond, Settings, Summary } from "./Answers";
 import { agents } from "./agents";
 import {
   type Choice,
@@ -40,15 +40,14 @@ import { Selectors } from "./Selectors";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Launcher } from "./Launcher";
-import { Markdown } from "./Markdown";
 import { itemPlace, link, type Place, remember } from "./navigation";
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
-import { AddItem, Reading } from "./Reading";
+import { AddItem, Note, Reading } from "./Reading";
 import { type FileInfo, query } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
-type Panel = "finder" | "policy" | "add" | "respond" | "commands" | "line";
+type Panel = "finder" | "settings" | "add" | "respond" | "commands" | "line";
 interface Message {
   text: string;
   action?: string;
@@ -175,8 +174,11 @@ export function App() {
     (!!view() && !review()) ||
     (active() && rev()?.revision === review()?.latest_revision);
   const canAnswer = () => active() && !view()?.response;
-  const policyWarning = () =>
-    !!(rev()?.payload.policy_notice || rev()?.warnings.length);
+  const policyWarning = () => {
+    const revision = reviewing()?.revision;
+    if (revision?.payload.policy_notice) return "Policy files changed";
+    if (revision?.warnings.length) return "Review warnings";
+  };
   function notify(text: string, action?: string, run?: () => void) {
     setMessages((messages) => [...messages, { text, action, run }]);
   }
@@ -892,9 +894,15 @@ export function App() {
         run: () => setSummary(!summary()),
       },
       {
+        name: "Settings",
+        key: "Ctrl-,",
+        enabled: !!review(),
+        run: () => modal("settings"),
+      },
+      {
         name: "Rubric and policy",
         enabled: !!review(),
-        run: () => modal("policy"),
+        run: () => modal("settings"),
       },
       { name: "Respond", key: "r", run: () => answer(), enabled: canAnswer() },
       { name: "Add item", run: () => modal("add"), enabled: editable() },
@@ -1115,6 +1123,18 @@ export function App() {
                   <>
                     <button
                       type="button"
+                      class="settingsButton"
+                      classList={{ warning: !!policyWarning() }}
+                      aria-label="Settings"
+                      aria-haspopup="dialog"
+                      aria-description={policyWarning()}
+                      title="Settings · Rubric and policy"
+                      onClick={() => modal("settings")}
+                    >
+                      <Icon name="settings" />
+                    </button>
+                    <button
+                      type="button"
                       class="btn"
                       aria-expanded={summary()}
                       onClick={() => setSummary(!summary())}
@@ -1197,7 +1217,6 @@ export function App() {
                 >
                   <Reading
                     title={!review() ? shot()?.list_title : undefined}
-                    repository={!review()}
                     items={items()}
                     checks={data().checks}
                     changed={data().revision.changed}
@@ -1210,20 +1229,15 @@ export function App() {
                     check={check}
                     remove={remove}
                     add={() => modal("add")}
-                    rubric={() => modal("policy")}
-                    warning={policyWarning()}
                   />
                 </Show>
                 <Show when={policyWarning()}>
                   <button
                     type="button"
                     class="policy warning"
-                    onClick={() => modal("policy")}
+                    onClick={() => modal("settings")}
                   >
-                    {rev()?.payload.policy_notice
-                      ? "Policy files changed"
-                      : "Review warnings"}{" "}
-                    <Icon name="right" />
+                    {policyWarning()} <Icon name="right" />
                   </button>
                 </Show>
                 <Explorer
@@ -1358,17 +1372,11 @@ export function App() {
                   <div class="banner">The submitted base also changed.</div>
                 </Show>
                 <Show when={current()?.note}>
-                  <div class="note" classList={{ expanded: expanded() }}>
-                    <Markdown text={current()?.note ?? ""} />
-                    <button
-                      type="button"
-                      aria-expanded={expanded()}
-                      onClick={() => setExpanded(!expanded())}
-                    >
-                      <Icon name="down" />
-                      {expanded() ? "Collapse" : "Expand"}
-                    </button>
-                  </div>
+                  <Note
+                    text={current()?.note ?? ""}
+                    expanded={expanded()}
+                    expand={setExpanded}
+                  />
                 </Show>
                 <Show when={watchError()}>
                   <div class="banner">{watchError()}</div>
@@ -1477,8 +1485,13 @@ export function App() {
             <comments.Popup />
             <session.Popup />
             <Switch>
-              <Match when={panel() === "policy"}>
-                <Policy view={data() as View} close={closePanel} />
+              <Match when={panel() === "settings" && reviewing()}>
+                {(reviewData) => (
+                  <Settings
+                    revision={reviewData().revision}
+                    close={closePanel}
+                  />
+                )}
               </Match>
               <Match when={panel() === "respond"}>
                 <Respond
