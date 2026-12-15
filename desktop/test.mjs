@@ -137,6 +137,33 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
+  async function titleBar(selector) {
+    await page.waitForFunction((selector) => {
+      const el = document.querySelector(selector);
+      if (!el) return false;
+      const overlay = navigator.windowControlsOverlay;
+      const area = overlay?.getTitlebarAreaRect();
+      const rect = el.getBoundingClientRect();
+      const controls = [...el.querySelectorAll("input,button,select,a")].filter(
+        (node) => node.getClientRects().length,
+      );
+      return (
+        overlay?.visible &&
+        area.width > 0 &&
+        area.width < innerWidth &&
+        rect.top === 0 &&
+        rect.left >= area.left - 1 &&
+        rect.right <= area.right + 1 &&
+        rect.bottom >= area.bottom - 1 &&
+        el.scrollWidth <= el.clientWidth + 1 &&
+        getComputedStyle(el).getPropertyValue("app-region") === "drag" &&
+        controls.length > 0 &&
+        controls.every(
+          (node) => getComputedStyle(node).getPropertyValue("app-region") === "no-drag",
+        )
+      );
+    }, selector);
+  }
   const history = () =>
     app.evaluate(({ BrowserWindow }) => {
       const nav = BrowserWindow.getAllWindows()[0].webContents.navigationHistory;
@@ -145,6 +172,15 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   assert.deepEqual(await history(), ["/"]);
   assert.equal(await page.goBack(), null);
   await page.locator(".launcher .queue h2").waitFor();
+  await titleBar(".launcher header");
+  const launcher = await app.browserWindow(page);
+  await launcher.evaluate((w) => {
+    w.setSize(640, 520);
+    w.webContents.setZoomFactor(2);
+  });
+  await page.waitForFunction(() => innerWidth < 330);
+  await titleBar(".launcher header");
+  await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
   await app.close();
   app = null;
 
@@ -181,6 +217,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     assert.equal(state.documents, 2);
   });
   await startupTiming.dispose();
+  await titleBar(".top");
   const opened = new URL(page.url()).pathname;
   assert.deepEqual(await history(), ["/", opened]);
   await page.goBack();

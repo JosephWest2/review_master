@@ -96,6 +96,11 @@ permission also show a desktop notification. The viewer never asks for that perm
 ### The review client
 
 The same client runs at the paired browser origin and inside the desktop window.
+The desktop window uses the review header or launcher as its title bar. Drag the title
+or empty space to move the window. The system window controls stay clear of the review
+actions and search field, including when you zoom. Fullscreen and browser tabs use the
+regular header.
+
 `l` opens the launcher. The repositories column filters reviews. Use `rvw .` to explore a
 repository or a plain directory. In a review, *Revision* chooses the submission to read.
 *At* and *Compare with* change the code shown alongside it.

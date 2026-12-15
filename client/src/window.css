@@ -1,0 +1,83 @@
+/* Electron supplies the unobstructed rectangle, in CSS pixels at the current zoom. */
+.window-controls {
+  --controls-height: env(titlebar-area-height, 0px);
+  --controls-left: env(titlebar-area-x, 0px);
+  --controls-right: max(
+    0px,
+    100vw -
+    var(--controls-left) -
+    env(titlebar-area-width, 100vw)
+  );
+  --header-height: max(3.7rem, var(--controls-height));
+}
+.window-controls .app {
+  grid-template-rows: var(--header-height) minmax(0, 1fr) 2rem;
+  background: linear-gradient(var(--panel) var(--header-height), transparent 0);
+}
+/* Keep even a horizontally scrolling header inside the safe area. */
+.window-controls :is(.top, .launcher header) {
+  margin-inline: var(--controls-left) var(--controls-right);
+}
+.window-controls .top {
+  min-width: 0;
+}
+.window-controls .top h1 {
+  min-width: min(3rem, 10vw);
+}
+.window-controls .launcher header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-height: var(--header-height);
+}
+.window-controls .launcher input {
+  min-width: 0;
+}
+.window-controls:not(:has(dialog[open]))
+  :is(.top:not([inert]), .launcher header) {
+  app-region: drag;
+  user-select: none;
+}
+.window-controls
+  :is(.top, .launcher header)
+  :is(button, input, select, a, .answers) {
+  app-region: no-drag;
+}
+.window-controls dialog {
+  inset-block-start: var(--controls-height);
+  max-height: min(90vh, 100dvh - var(--controls-height) - 1rem);
+}
+@media (width > 57rem) {
+  .window-controls .launcher {
+    grid-template-rows: max(4.9rem, var(--controls-height)) minmax(0, 1fr);
+  }
+}
+@media (max-width: 42rem) {
+  .window-controls .launcher header {
+    gap: 0.5rem;
+    padding: 0.5rem;
+  }
+  .window-controls .launcher header button {
+    flex: none;
+  }
+  .window-controls .launcher header kbd {
+    display: none;
+  }
+}
+@media (max-width: 57rem) {
+  .window-controls .launcher {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 34rem) {
+  .window-controls .top {
+    gap: 0.25rem;
+    padding-inline: 0.35rem;
+  }
+  .window-controls .top .btn {
+    padding-inline: 0.35rem;
+  }
+  .window-controls .brand svg {
+    display: none;
+  }
+}
