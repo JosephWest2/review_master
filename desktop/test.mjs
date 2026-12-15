@@ -18,6 +18,7 @@ import {
 } from "./actions.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import { browserComments, desktopComment, fixture } from "./comments.mjs";
+import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
@@ -29,6 +30,7 @@ import {
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
+import { fileNotes, noteReview } from "./notes.mjs";
 import { browserSelections } from "./selections.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
@@ -582,9 +584,14 @@ async function installed(t, phase) {
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");
   await desktopOverlap(page, root, env, rvw, submission);
+  phase("installed file notes");
+  const notes = noteReview(submission, code.repo);
+  await fileNotes(page, notes, window);
   phase("desktop feedback before file selection");
   await initialFeedback(page, root, submission);
   await checkWindow();
+  phase("installed diagrams");
+  await diagrams(page, root, submission);
   phase("compact desktop title bar");
   const queued = submission.agent("submit", {
     repo: join(root, "thread-test"),
@@ -766,6 +773,9 @@ async function installed(t, phase) {
   await visibleDestinations(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
+  phase("browser file notes");
+  await fileNotes(tab, notes);
+  submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
   await browserSelections(tab, submission, phase);
   phase("browser comments");
@@ -806,6 +816,8 @@ async function installed(t, phase) {
   await initialFeedback(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
+  phase("browser diagrams");
+  await diagrams(tab, root, submission);
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative

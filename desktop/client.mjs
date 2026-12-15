@@ -400,13 +400,13 @@ Count all three.`,
   assert.equal(new Set(colors).size, 1);
   await press("Escape");
   await find(".answers button").first().click();
-  assert.equal(await button("Send response").isDisabled(), true);
+  assert.equal(await button("Record response").isDisabled(), true);
   await find("dialog .option .markdown").last().waitFor();
   assert.deepEqual(await find("dialog .option bdi").allTextContents(), labels);
   assert.deepEqual(await find("dialog .option .markdown").allTextContents(), details);
   assert.deepEqual(await find("dialog .option kbd").allTextContents(), ["1", "2"]);
   await find("dialog .option").last().click();
-  assert.equal(await button("Send response").isDisabled(), true);
+  assert.equal(await button("Record response").isDisabled(), true);
   await press("Escape");
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
@@ -604,11 +604,41 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3 of 3" }).waitFor();
   await press("Shift+e");
   const include = page.getByLabel("Include");
+  const changedFiles = find(".filters").getByLabel("Changed only");
+  const clearFiles = find(".filters").getByRole("button", { name: "Clear" });
+  const toggleDiff = async () => {
+    await find(".code").focus();
+    await press("d");
+  };
+  await changedFiles.check();
+  await find(".filter b").filter({ hasText: "1" }).waitFor();
+  await toggleDiff();
+  await changedFiles.waitFor({ state: "detached" });
+  await find(".filter b").waitFor({ state: "detached" });
+  await find('.file[data-path="keep"]').waitFor();
+  assert.ok(
+    await clearFiles.evaluate((button) => {
+      const row = button.parentElement.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return (
+        getComputedStyle(button).borderStyle === "solid" && Math.abs(box.right - row.right) < 1
+      );
+    }),
+  );
+  await toggleDiff();
+  await changedFiles.waitFor();
+  assert.ok(await changedFiles.isChecked());
+  await toggleDiff();
+  await changedFiles.waitFor({ state: "detached" });
+  await clearFiles.click();
+  await toggleDiff();
+  await changedFiles.waitFor();
+  assert.equal(await changedFiles.isChecked(), false);
   await include.fill("[");
   await find(".filters [role=alert]").waitFor();
   await include.fill("extra|keep");
   await page.getByLabel("Exclude").fill("keep");
-  await page.getByLabel("Changed only").check();
+  await changedFiles.check();
   await find(".files .hint").filter({ hasText: "1 of" }).waitFor();
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
@@ -640,8 +670,20 @@ Count all three.`,
   assert.equal(await note.inputValue(), "Ready to land.");
   assert.equal(await note.evaluate((el) => el === document.activeElement), true);
   assert.equal(await code.evaluate((el) => el.scrollTop), before);
-  await button("Send response").click();
+  assert.equal(
+    await find("dialog")
+      .getByText(/Agents can read your/)
+      .count(),
+    0,
+  );
+  await button("Record response").press("Enter");
   assert.equal(await find(".top .hold .cut").textContent(), "Request changes · r1");
+  await code.focus();
+  await press("r");
+  await find("dialog")
+    .getByText("Recording this response replaces your held answer to revision 1.")
+    .waitFor();
+  await press("Escape");
   await button("Summary").click();
   assert.equal(await find(".summary .reviewMode").count(), 0);
   await press("Escape");
@@ -678,7 +720,7 @@ Count all three.`,
   await press("r");
   await press("1");
   await note.fill("Ready.");
-  await button("Send response").click();
+  await button("Record response").click();
   assert.equal(await find(".top .response").textContent(), "Request changes · r1");
   assert.equal(read().response.note, "Ready.");
   assert.deepEqual(read().response.option, submission.options[0]);
@@ -718,7 +760,7 @@ Count all three.`,
   }
   await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
   await find(".answers button").first().click();
-  assert.equal(await button("Send response").isDisabled(), true);
+  assert.equal(await button("Record response").isDisabled(), true);
   await press("Escape");
   assert.equal(
     await page.evaluate(async (review_id) => {
@@ -1003,7 +1045,7 @@ Count all three.`,
     assert.doesNotMatch(await settings.textContent(), /require_read|Rules at submission/);
     await press("Escape");
     await button("Keep left").click();
-    await button("Send response").click();
+    await button("Record response").click();
     await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();

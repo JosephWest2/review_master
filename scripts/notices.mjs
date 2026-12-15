@@ -12,7 +12,7 @@ function notice(dir, name, version, license, source) {
     .filter(
       (f) =>
         f.isFile() &&
-        /^(?:(?:un|third-party-)?licen[cs]e|notices?|copying|copyright)(?:\b|_)/i.test(f.name),
+        /^(?:(?:un|third-party-)?licen[cs]e|(?:third_party_)?notices?|copying|copyright)(?:\b|_)/i.test(f.name),
     )
     .map((f) => join(dir, f.name))
     .sort();

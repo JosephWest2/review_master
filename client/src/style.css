@@ -414,6 +414,12 @@ main {
 .filters > div :where(label) {
   margin-bottom: 0;
 }
+.filters .btn {
+  height: 1.9rem;
+  margin-inline-start: auto;
+  padding-inline: 0.65rem;
+  font-size: inherit;
+}
 .tree {
   line-height: 1.6rem;
   flex: 1;
@@ -520,9 +526,6 @@ main {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
 }
-.note {
-  min-height: 2.3rem;
-}
 .note,
 .banner {
   flex: none;
@@ -533,6 +536,16 @@ main {
   font-size: 0.93rem;
   overflow: auto;
   max-height: 32%;
+}
+.note {
+  align-items: start;
+  min-height: 2.3rem;
+}
+.note.expandable {
+  cursor: pointer;
+}
+.note:not(.expanded) {
+  overflow: clip;
 }
 .note > div {
   flex: 1;
@@ -545,10 +558,7 @@ main {
   position: sticky;
   top: 0;
 }
-.note.expanded {
-  align-items: start;
-}
-.expanded button svg {
+.note.expanded button svg {
   transform: rotate(180deg);
 }
 .empty {
@@ -848,6 +858,52 @@ pre {
 .markdown .md-link {
   color: var(--blue);
 }
+.diagram-frame {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  visibility: hidden;
+  pointer-events: none;
+  border: 0;
+}
+.markdown .md-diagram {
+  margin: 1em 0;
+}
+.document article > .md-diagram {
+  /* A wide drawing can use the margins on either side of the prose. */
+  --width: clamp(100%, var(--drawing-width) + 1.5rem, 100cqw);
+  width: var(--width);
+  margin-inline: calc((100% - var(--width)) / 2);
+}
+.diagram-view {
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 0.35rem;
+  padding: 0.75rem;
+}
+.diagram-view canvas {
+  display: block;
+  width: var(--drawing-width);
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+}
+.diagram-view:not(.fit) canvas {
+  min-width: calc(var(--drawing-width) * 0.8);
+}
+.md-diagram button.link {
+  position: static;
+  font-size: 0.9em;
+  padding: 0 0.25rem;
+  float: right;
+}
+.md-diagram summary {
+  cursor: pointer;
+  font-size: 0.9em;
+  color: var(--muted);
+  margin-top: 0.35rem;
+}
 .markdown blockquote {
   border-left: 3px solid var(--edge);
   padding-left: 1rem;
@@ -860,6 +916,7 @@ pre {
   padding: 0.4em;
 }
 .document {
+  container-type: inline-size;
   overflow: auto;
   flex: 1;
   min-height: 0;
@@ -1175,17 +1232,20 @@ textarea {
     max-width: 100%;
   }
 }
-.note:not(.expanded) .markdown {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+
+.note.expandable:not(.expanded) .markdown {
+  max-height: var(--note-line, 1lh);
+  overflow: clip;
 }
-.note:not(.expanded) .markdown * {
-  display: inline;
-  margin: 0;
-  padding-block: 0;
-  white-space: nowrap;
+.note.measuring button {
+  position: absolute;
 }
-.note:not(.expanded) .markdown p::after {
-  content: " ";
+.note .md-link {
+  cursor: text;
+}
+.note:not(.expanded, .measuring) .markdown .md-diagram > * {
+  display: none;
+}
+.note:not(.expanded, .measuring) .md-diagram::before {
+  content: "Mermaid diagram";
 }
