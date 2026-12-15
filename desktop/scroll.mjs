@@ -166,3 +166,148 @@ export async function stableWrap(page, { repo, base, head, agent }) {
     }
   }
 }
+
+// Read the actual highlighted rows. The same line numbers span more rows
+// in a unified comparison and more pixels when either side wraps.
+export async function readingContext(page, repo, agent, window) {
+  const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
+  const resize = (width, height) =>
+    window
+      ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
+      : page.setViewportSize({ width, height });
+  const path = "global_state.rs";
+  const code = page.locator(".code");
+  const press = (key) => page.keyboard.press(key);
+  const click = async (id) => {
+    const link = page.locator(`[data-item="${id}"] .itemLink`);
+    if (!(await link.isVisible())) await page.getByLabel("Toggle left panel").click();
+    await link.click();
+  };
+  async function check(row, last, side = "head") {
+    await code.locator(`#row-${row}.active[data-active=${side}] .range`).waitFor();
+    // The first page starts at the requested line. Wait for the context
+    // above it before measuring, including on an uncached visit.
+    if (row)
+      await code
+        .locator(`#row-${row - 1} .source`)
+        .first()
+        .waitFor();
+    const box = await code.evaluate(
+      async (el, [row, last]) => {
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const first = el.querySelector(`#row-${row}`).getBoundingClientRect();
+        const end = el.querySelector(`#row-${last}:has(.range)`)?.getBoundingClientRect();
+        const scale = el.getBoundingClientRect().width / el.offsetWidth;
+        return {
+          y: (first.top - el.getBoundingClientRect().top) / scale,
+          height: el.clientHeight,
+          span: end && (end.bottom - first.top) / scale,
+          line: parseFloat(getComputedStyle(el).lineHeight),
+          scroll: el.scrollTop,
+          remaining: el.scrollHeight - el.clientHeight - el.scrollTop,
+        };
+      },
+      [row, last],
+    );
+    const detail = JSON.stringify({ row, last, ...box });
+    if (last === undefined) assert.ok(Math.abs(box.y) < 2, detail);
+    else if (!row) assert.equal(box.scroll, 0);
+    else if (last === 999) assert.ok(Math.abs(box.remaining) < 2, detail);
+    else {
+      assert.ok(box.y > 0 && box.span > 0, detail);
+      assert.ok(Math.abs(box.y + box.span / 2 - box.height / 3) < 2, detail);
+    }
+    return box;
+  }
+  const wrap = await code.evaluate((el) => el.classList.contains("wrap"));
+  const setWrap = async (value) => {
+    if ((await code.evaluate((el) => el.classList.contains("wrap"))) !== value) await press("y");
+    await page.locator(value ? ".code.wrap" : ".code:not(.wrap)").waitFor();
+  };
+  const open = (base) =>
+    agent("submit", {
+      repo,
+      head: "HEAD",
+      base,
+      mode: "non_blocking",
+      title: "Read with context",
+      items: [
+        { id: "start", path, lines: [[1, 2]] },
+        {
+          id: "short",
+          path,
+          lines: [
+            [592, 603],
+            [850, 850],
+          ],
+          note: "Inspect the update.",
+        },
+        { id: "long", path, lines: [[180, 510]] },
+        { id: "end", path, lines: [[998, 1000]] },
+        { id: "wrapped", path, lines: [[341, 342]] },
+        { id: "huge", path, lines: [[430, 430]] },
+        { id: "across", path, lines: [[790, 791]] },
+        ...(base ? [{ id: "old", path, base_lines: [[597, 600]] }] : []),
+      ],
+    });
+  const snapshot = open();
+  const comparison = open("earlier");
+  try {
+    await resize(1420, 910);
+    await page.goto(snapshot.items[0].url);
+    await check(0, 1);
+    await setWrap(false);
+    await click("short");
+    await check(591, 602);
+    await press("j");
+    await check(179);
+    await press("k");
+    await check(591, 602);
+    await click("end");
+    await check(997, 999);
+    await click("short");
+    await check(591, 602);
+    await press("Control+g");
+    await page.getByLabel("Line number").fill("720");
+    await press("Enter");
+    await code.locator("#row-719.active").waitFor();
+    const saved = await code.evaluate((el) => el.scrollTop);
+    await page.locator('.file[data-path="global_state.rs"]').click();
+    await code.locator("#row-0.active").waitFor();
+    assert.equal(await code.locator(".range").count(), 0);
+    await press("Alt+ArrowLeft");
+    await code.locator("#row-719.active").waitFor();
+    assert.equal(await code.evaluate((el) => el.scrollTop), saved);
+
+    await page.goto(comparison.items[0].url);
+    await check(0, 1);
+    await click("short");
+    await check(591, 606);
+    // The second requested line is beyond the first page of display rows.
+    await click("across");
+    await check(793);
+    await click("old");
+    await check(596, 599, "base");
+    await press("s");
+    await page.locator(".code.split").waitFor();
+    await resize(660, 690);
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "125%";
+    });
+    await setWrap(true);
+    await click("wrapped");
+    const wrapped = await check(340, 341);
+    assert.ok(wrapped.span > 2.5 * wrapped.line);
+    await click("huge");
+    await check(429);
+    await click("old");
+    await check(596, 599, "base");
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "";
+    });
+    await resize(...(window ? original : [original.width, original.height]));
+    await setWrap(wrap);
+    for (const { review_id } of [snapshot, comparison]) agent("withdraw", { review_id });
+  }
+}

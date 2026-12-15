@@ -29,6 +29,43 @@ export function openRows(input: Query) {
   return rows;
 }
 
+// Unified comparisons can put rows from the other side in the middle
+// of a requested range. Count the intervening rows in its visual height.
+function firstSnippet(page: Page, input: Query) {
+  const first = page.rows[0];
+  if (!first) return;
+  const side: "head" | "base" = first.head?.selected ? "head" : "base";
+  const start = first[side];
+  if (!start?.selected) return;
+  const ranges = side === "head" ? input.lines : input.base_lines;
+  const requested = ranges?.find(
+    ([a, b]) => a <= start.line && start.line <= b,
+  );
+  if (!requested) return;
+  // Marks cover the entire layout, even when a deletion pushes the next
+  // requested line beyond the opening page. Adjacent ranges can share a mark.
+  let remaining = requested[1] - start.line + 1;
+  let last = page.offset;
+  for (const [from, to] of page.marks?.[side] ?? []) {
+    if (input.changes_only) {
+      // Hidden context can skip line numbers. Stop at the next range, or
+      // once the snippet already extends beyond the opening page.
+      for (let i = from; i <= to; i++) {
+        const cell = page.rows[i - page.offset]?.[side];
+        if (!cell) return { side, last: i };
+        if (cell.line > requested[1]) return { side, last };
+        last = i;
+        if (cell.line === requested[1]) return { side, last };
+      }
+    } else {
+      last = Math.min(to, from + remaining - 1);
+      remaining -= last - from + 1;
+      if (!remaining) break;
+    }
+  }
+  return { side, last };
+}
+
 export function markdown(path?: string) {
   return /\.(md|markdown|mdown|mkd)$/i.test(path ?? "");
 }
@@ -197,6 +234,8 @@ export function Code(props: {
         start,
         position: pos,
         active: row,
+        snippet:
+          place.item && !pos ? firstSnippet(page, file.input) : undefined,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,

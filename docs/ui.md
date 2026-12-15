@@ -200,7 +200,13 @@ step into from a repository you are already reading, as well as something you op
 
 Items grouped into sections, in the order their author gave them. Each row shows the file name,
 the line ranges, whether you have checked it off, and a count of open threads. Selecting a row
-opens the file at the first range. The header of the list says how many items you have read.
+opens the file with the first line of the first range active. The header of the list says how many items you have read.
+
+The reader leaves some code above a short range, placing its midpoint about a third of
+the way down the code pane. Wrapped lines and intervening rows from the other side of a
+comparison count towards its height. If that would hide the start, the first line sits
+at the top instead. Scrolling stops at the file edges. Back and Forward restore where
+you were reading. Opening the file from the explorer starts at the top.
 
 The author names and orders the sections. A list might start with "Follow the request"
 and end with "Tests". There are no prescribed sections. Items sit a little indented under

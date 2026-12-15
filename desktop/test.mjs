@@ -28,6 +28,7 @@ import {
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
+import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
 
 // The combined workflows share this watchdog. Each action keeps its own deadline.
@@ -428,6 +429,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   phase("installed reference");
   await bundledReferences(page, code, window);
   const submission = fixture(root, env, rvw);
+  await readingContext(page, code.repo, submission.agent, window);
   cli("open");
   await page.waitForURL(`${origin}/`);
   await page.locator("#root > *").first().waitFor();
@@ -463,6 +465,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await bundledReferences(tab, code);
   await startupDocumentation(tab, code.review);
   await lateAnswers(tab, code.review);
+  await readingContext(tab, code.repo, submission.agent);
   code.withdraw();
   await browserSelections(tab, submission);
   await browserComments(tab, submission);

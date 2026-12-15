@@ -20,6 +20,7 @@ interface Options {
   start: number;
   position?: Position;
   active?: number;
+  snippet?: { side: Side; last: number };
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
@@ -64,6 +65,7 @@ export function renderCode(
       restored?.side ??
       options.position?.side ??
       options.checkedSide ??
+      options.snippet?.side ??
       (page.after ? "head" : "base"),
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
@@ -999,11 +1001,24 @@ export function renderCode(
   size();
   // A different base can insert or remove an entire hunk above the
   // visible target, even when both views show a comparison.
-  host.scrollTop = restored
-    ? heights.top(active) + restored.offset
-    : heights.top(options.start) + (options.position?.offset ?? 0);
+  function openingTop() {
+    if (restored) return heights.top(active) + restored.offset;
+    const start = heights.top(options.start);
+    if (!options.snippet) return start + (options.position?.offset ?? 0);
+    // Leave context above short ranges without hiding the start of tall
+    // ones. The scroller clamps at either file edge.
+    const span = heights.top(options.snippet.last + 1) - start;
+    return start - Math.max(0, host.clientHeight / 3 - span / 2);
+  }
+  host.scrollTop = openingTop();
   host.scrollLeft = options.position?.left ?? 0;
   draw();
+  if (options.snippet) {
+    // The first draw measures wrapped rows and the horizontal scrollbar.
+    const before = host.scrollTop;
+    host.scrollTop = openingTop();
+    if (host.scrollTop !== before) draw();
+  }
   if (
     restored?.lastColumn !== undefined &&
     options.position?.offset === undefined
