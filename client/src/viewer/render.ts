@@ -49,6 +49,7 @@ interface Options {
   itemJump?: boolean;
   position?: Position;
   active?: number;
+  snippet?: { side: Side; last: number };
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
@@ -93,6 +94,7 @@ export function renderCode(
       restored?.side ??
       options.position?.side ??
       options.checkedSide ??
+      options.snippet?.side ??
       (page.after ? "head" : "base"),
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
@@ -101,6 +103,7 @@ export function renderCode(
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
+  let openingScroll: number | undefined;
   let travel = 0,
     lastMove = 0;
   // An opening row supplies a keyboard starting point. Only an explicit
@@ -473,6 +476,7 @@ export function renderCode(
     }
     const atEnd = rail.atEnd();
     const y = host.scrollTop;
+    if (y !== openingScroll || !pinned) openingScroll = undefined;
     const top = heights.row(y);
     const bottom = heights.row(y + host.clientHeight);
     const movement = top - (previousTop ?? top);
@@ -528,15 +532,22 @@ export function renderCode(
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
-      const start = heights.top(anchor);
-      host.scrollTop =
-        pinnedOffset && anchor === active
-          ? start +
-            Math.min(
-              pinnedOffset,
-              Math.max(0, heights.top(anchor + 1) - start - heights.line),
-            )
-          : y + start - before;
+      // The opening page can start at the snippet. Its estimated context
+      // may clamp at a file edge until the missing rows have wrapped.
+      if (openingScroll !== undefined) {
+        host.scrollTop = openingTop();
+        openingScroll = missing < 0 ? undefined : host.scrollTop;
+      } else {
+        const start = heights.top(anchor);
+        host.scrollTop =
+          pinnedOffset && anchor === active
+            ? start +
+              Math.min(
+                pinnedOffset,
+                Math.max(0, heights.top(anchor + 1) - start - heights.line),
+              )
+            : y + start - before;
+      }
       // Follow the same anchor unless the reader has already scrolled away.
       if (hintTop === y) hintTop = host.scrollTop;
       // Remeasuring wrapped rows can change the top row without scrolling.
@@ -623,6 +634,7 @@ export function renderCode(
     announce();
   }
   function selectLines(anchor: Point, end: number) {
+    openingScroll = undefined;
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
     let pendingSide = selection?.pendingSide;
@@ -665,6 +677,7 @@ export function renderCode(
     mode?: "marker" | "extend" | "line",
     lastColumn?: number,
   ) {
+    openingScroll = undefined;
     afterJump = options.beginJump();
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
@@ -957,6 +970,7 @@ export function renderCode(
     if (direction < 0) cols.reverse();
     const found = cols.find((n) => (n - column) * direction > 0);
     if (found !== undefined) {
+      openingScroll = undefined;
       afterJump = options.beginJump();
       destination = undefined;
       column = found;
@@ -1091,11 +1105,31 @@ export function renderCode(
   size();
   // A different base can insert or remove an entire hunk above the
   // visible target, even when both views show a comparison.
-  host.scrollTop = restored
-    ? heights.top(active) + restored.offset
-    : heights.top(options.start) + (options.position?.offset ?? 0);
+  function openingTop() {
+    if (restored) return heights.top(active) + restored.offset;
+    const start = heights.top(options.start);
+    if (!options.snippet) return start + (options.position?.offset ?? 0);
+    // Leave context above short ranges without hiding the start of tall
+    // ones. The scroller clamps at either file edge.
+    const span = heights.top(options.snippet.last + 1) - start;
+    return start - Math.max(0, host.clientHeight / 3 - span / 2);
+  }
+  host.scrollTop = openingTop();
+  // A saved offset can hit the same provisional file edge as a new
+  // snippet. Reapply it once the surrounding rows have been measured.
+  if (
+    wrap &&
+    (options.snippet || (restored && options.position?.offset !== undefined))
+  )
+    openingScroll = host.scrollTop;
   host.scrollLeft = options.position?.left ?? 0;
   draw();
+  if (!wrap && options.snippet) {
+    // The first draw can add a horizontal scrollbar.
+    const before = host.scrollTop;
+    host.scrollTop = openingTop();
+    if (host.scrollTop !== before) draw();
+  }
   if (
     restored?.lastColumn !== undefined &&
     options.position?.offset === undefined

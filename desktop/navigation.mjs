@@ -47,6 +47,12 @@ export function codeFixture(root, env, rvw) {
       "\n".repeat(43),
     ].join("\n"),
   );
+  file(
+    "opening.rs",
+    Array.from({ length: 5000 }, (_, i) =>
+      i < 6 ? `//${" words".repeat(34)}` : `// line ${i + 1}`,
+    ).join("\n"),
+  );
   file("lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
   file(
     "included.rs",
@@ -66,6 +72,14 @@ fn main() { println!("{}", width("ab".into())); }
   counts[49] += ` // ${"detail ".repeat(90)}`;
   for (const n of [1, 2]) {
     if (n === 2) file("words.md", "Words here.\n".repeat(80));
+    const state = Array.from({ length: 1000 }, (_, i) => `// state ${i + 1}`);
+    state[340] += " detail".repeat(18);
+    state[429] += " detail".repeat(400);
+    if (n === 1) {
+      state.splice(790, 0, ...Array(120).fill("// deleted"));
+      state.splice(596, 0, "// old A", "// old B", "// old C", "// old D");
+    }
+    file("global_state.rs", state.join("\n"));
     counts[6] = `            countCalls(${n === 1 ? 0 : 7});`;
     file(
       "dropped.ts",
@@ -789,7 +803,12 @@ async function latePlacement(page, review, compact) {
     const wrapped = await code.evaluate((el) => el.classList.contains("wrap"));
     if (wrapped !== compact) await page.keyboard.press("y");
     const active = page.locator(compact ? ".code.wrap" : ".code:not(.wrap)");
-    const top = await active.evaluate((el) => el.scrollTop);
+    // Start at the request boundary so the wheel exposes the same gap
+    // before row 200 regardless of how much context the item opened with.
+    const top = await active.evaluate((el) => {
+      el.scrollTop = el.querySelector("#row-200").offsetTop;
+      return el.scrollTop;
+    });
     await active.hover();
     await page.mouse.wheel(0, compact ? -350 : -150);
     await page.waitForFunction((top) => document.querySelector(".code").scrollTop < top, top);
