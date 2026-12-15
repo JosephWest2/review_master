@@ -2407,3 +2407,131 @@ fn an_unrelated_parse_error_does_not_hide_a_same_body_local_value() {
         );
     }
 }
+
+#[test]
+fn explicit_this_stays_in_its_own_body() {
+    for (open, close) in [
+        ("{", "}"),
+        ("static {", "}"),
+        ("void run() {", "}"),
+        ("Use() {", "}"),
+        ("Runnable task = () -> {", "};"),
+        ("", ""),
+    ] {
+        let source = format!(
+            "class Base {{ String text; String read() {{ return text; }} }}
+            class Use {{
+                int text;
+                int read() {{ return text; }}
+                {{ int read = 0, text = 0; }}
+                {open}
+                Object other = new Base() {{
+                    String get() {{ return this.text.trim() + this.read(); }}
+                }};
+                {close}
+                int own() {{ return this.read() + 1; }}
+            }}"
+        );
+        let mut idx = index(&source, &[]);
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            ranked_lines(&idx, &source, "this.text", &[3, 1]);
+            ranked_lines(&idx, &source, "this.read();", &[4, 1]);
+            jump(&idx, &source, "this.read() +", CALLER, 4);
+        }
+    }
+}
+
+#[test]
+fn explicit_this_keeps_local_anonymous_members_in_the_list() {
+    let source = "class Use {
+        int text;
+        int read() { return 1; }
+        { Object task = new Object() {
+            String text;
+            String read() { return text; }
+            String get() { return this.text + this.read(); }
+        }; }
+    }";
+    let idx = index(source, &[]);
+    ranked_lines(&idx, source, "this.text", &[2, 5]);
+    ranked_lines(&idx, source, "this.read", &[3, 6]);
+}
+
+#[test]
+fn a_partial_index_checks_field_qualifiers_before_a_scoped_jump() {
+    let source = "class Base { String text; }
+        class Use {
+            Integer text;
+            void run() {
+                Object first = new Object() { int text; };
+                Object second = new Object() { int text; };
+                Object last = new Base() {
+                    int get() { return text /* inherited */.length(); }
+                };
+                text /* own */.intValue();
+            }
+        }";
+    let mut idx = index(source, &[]);
+    for partial in [false, true] {
+        idx.incomplete = partial;
+        ranked_lines(&idx, source, "text /* inherited", &[1, 3]);
+        for answer in answers(&idx, source, "text /* own") {
+            assert!(matches!(answer, Answer::Jump { target, .. } if target.span.line == 3));
+        }
+    }
+}
+
+#[test]
+fn narrowed_types_need_known_bases_before_using_a_sibling() {
+    for body in [
+        "{ class Entry {} } static { class Entry {} } void run(Entry<String,String> e) {}",
+        "void run(int i) { switch (i) {
+            case 0: class Entry {} break;
+            case 1: class Entry {} break;
+            default: Entry<String,String> e = null;
+        } }",
+    ] {
+        for base in ["java.util.Map<String,String>", "External"] {
+            let source = format!(
+                "class Entry<K,V> {{}}
+                interface External extends java.util.Map<String,String> {{}}
+                abstract class Use implements {base} {{ {body} }}"
+            );
+            ranked_lines(
+                &index(&source, &[]),
+                &source,
+                "Entry<String,String> e",
+                &[1],
+            );
+        }
+        let source =
+            format!("class Entry<K,V> {{}}\nclass Base {{}} class Use extends Base {{ {body} }}");
+        for answer in answers(&index(&source, &[]), &source, "Entry<String,String> e") {
+            assert!(matches!(answer, Answer::Jump { target, .. } if target.span.line == 1));
+        }
+    }
+}
+
+#[test]
+fn a_local_type_in_the_current_initializer_shadows_an_external_member() {
+    let source = "abstract class Use implements java.util.Map<String,String> {
+        { class Entry {}
+          Entry local = new Entry();
+        }
+    }";
+    for answer in answers(&index(source, &[]), source, "Entry local") {
+        assert!(matches!(answer, Answer::Jump { target, .. } if target.span.line == 2));
+    }
+}
+
+#[test]
+fn explicit_this_checks_a_newly_exposed_overload() {
+    let source = "class Base { String read(String s) { return s; } }
+        class Use extends Base {
+            int read(Object o) { return 1; }
+            { int read = 0; }
+            String get() { return this.read(\"ok\"); }
+        }";
+    ranked_lines(&index(source, &[]), source, "this.read", &[3, 1]);
+}

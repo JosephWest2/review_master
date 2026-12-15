@@ -249,6 +249,12 @@ impl Index {
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
+                if g == Java
+                    && let [(_, d)] = hits.as_slice()
+                    && !f.java_this_target(n, d)
+                {
+                    return self.ranked(f, n, known, expand, Some(owner));
+                }
                 if !hits.is_empty() {
                     return answer(hits, Badge::Scoped);
                 }
@@ -523,14 +529,14 @@ impl Index {
                 }
             }
         }
-        // Check after collecting package siblings. Neither an import nor
-        // an enclosing declaration settles a possible inherited member.
+        // Use the same eligibility as the badge below. Even in a partial
+        // index a field qualifier can get a scoped jump like a local.
         if check_java_binding {
             if scoped.is_empty() {
                 return None;
             }
             if let [(file, d)] = scoped.as_slice()
-                && (d.local || !self.incomplete)
+                && (local || !self.incomplete)
                 && (!std::ptr::eq(*file, f) || f.check_java_binding(n, d).is_none())
             {
                 // Local anonymous members have no global index entry.
@@ -566,10 +572,12 @@ impl Index {
     ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
-        // Neither local Java methods nor JS member replacements appear
+        // Neither local Java members nor JS member replacements appear
         // in the snapshot index. Keep visible ones in the ranked list.
         let bare_java = g == Grammar::Java && n.role == Role::Call && n.receiver.is_none();
+        let java_this = g == Grammar::Java && n.receiver.as_deref() == Some("this");
         let mut replacements = (bare_java
+            || java_this
             || family(g) == Grammar::Typescript && n.receiver.is_some())
         .then(|| f.named(name))
         .into_iter()
@@ -578,6 +586,7 @@ impl Index {
             d.local
                 && d.scope.contains(&n.byte)
                 && (bare_java && d.kind == Kind::Function
+                    || java_this && f.java_this_member(n, d)
                     || d.js_member && f.symbols.names[d.pos as usize].receiver == n.receiver)
         })
         .peekable();

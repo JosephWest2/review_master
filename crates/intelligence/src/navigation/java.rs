@@ -698,7 +698,7 @@ impl Facts {
                 let body = body(parents)?;
                 if let Some(object) = parent.child_by_field_name("object") {
                     match object.kind() {
-                        "identifier" => {}
+                        "identifier" | "this" => {}
                         "field_access"
                             if object.child_by_field_name("object")?.kind() == "this" => {}
                         _ => self.bindings.push(Binding {
@@ -828,6 +828,26 @@ impl File {
                 && d.scope.contains(&byte)
                 && (!d.local || self.symbols.names[d.pos as usize].byte <= byte)
         })
+    }
+
+    // An anonymous class shares its enclosing type's display name. Only
+    // the actual body identifies the receiver of an explicit this.
+    pub(super) fn java_this_member(&self, site: &Occurrence, d: &Definition) -> bool {
+        let Some(facts) = &self.symbols.java else {
+            return false;
+        };
+        let Some(body) = facts.body_at(site.byte) else {
+            return false;
+        };
+        let byte = self.symbols.names[d.pos as usize].byte;
+        facts.body_at(byte) == Some(body) && (!d.local || d.scope == facts.bases[body].scope)
+    }
+
+    pub(super) fn java_this_target(&self, site: &Occurrence, d: &Definition) -> bool {
+        self.java_this_member(site, d)
+            && self.symbols.java.as_ref().is_some_and(|facts| {
+                !facts.has_narrowed_name(site) || self.check_java_binding(site, d).is_some()
+            })
     }
 
     // A single name left after scope or namespace filtering is evidence
@@ -1028,10 +1048,22 @@ impl Index {
     }
 
     pub(super) fn java_type_may_be_hidden(&self, from: &File, site: &Occurrence) -> bool {
-        from.symbols
-            .java
-            .as_ref()
-            .is_some_and(|facts| self.java_type_shadowed(facts, site.byte, &site.name))
+        let Some(facts) = &from.symbols.java else {
+            return true;
+        };
+        if self.java_type_shadowed(facts, site.byte, &site.name) {
+            return true;
+        }
+        // A local type already declared in this body takes precedence
+        // over inherited types. An enclosing local can still be hidden.
+        if from.java_nested(&site.name, site.byte).any(|d| {
+            d.local
+                && facts.body_at(from.symbols.names[d.pos as usize].byte)
+                    == facts.body_at(site.byte)
+        }) {
+            return false;
+        }
+        self.check_java_bases(from, site.byte, &mut 16).is_none()
     }
 
     fn java_type_shadowed(&self, facts: &Facts, byte: u32, first: &str) -> bool {

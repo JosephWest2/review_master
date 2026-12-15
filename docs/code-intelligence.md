@@ -573,7 +573,15 @@ A method named `count` or a type named `count` cannot supply that value.
 An anonymous class can inherit a field that hides an enclosing variable,
 even the variable being initialized. The viewer keeps candidates when it
 can’t establish which body owns the value or when an inherited member
-type could hide the remaining type.
+type could hide the remaining type. This includes a base outside the
+snapshot, such as `Map` with its member type `Entry`. A local type already
+declared in the current initializer still takes precedence.
+
+In an anonymous object, `this.count` and `this.count()` refer to that
+object, even when the enclosing class declares the same name. A lambda
+keeps the surrounding `this`. The same ownership check applies to a
+field used as a qualifier, such as `count.intValue()`, even while the
+index is incomplete.
 
 For Java `instanceof`, navigation follows the match through parentheses, `!`,
 short-circuit conditions and the matching branch. For example, in
