@@ -13,6 +13,9 @@ export function noteReview({ agent }, repo) {
         note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}`,
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
+      { id: "quote", path: "locations.ts", note: "> # Heading" },
+      { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
+      { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
       { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(11)}here.` },
     ],
   });
@@ -64,6 +67,24 @@ export async function fileNotes(page, review, window) {
     await text.click();
     await expanded();
     assert.deepEqual(await position(), before);
+    // The first click of a double-click must leave the second on the same word.
+    const word = bar.locator("li").nth(2);
+    await word.dblclick({ position: { x: 12, y: 8 } });
+    assert.equal(await page.evaluate(() => getSelection().toString().trim()), "Compare");
+    if (process.env.RVW_TEST_XVFB === "1") {
+      await page.keyboard.press("Control+c");
+      await page.evaluate(() =>
+        document.body.appendChild(document.createElement("textarea")).focus(),
+      );
+      await page.keyboard.press("Control+v");
+      assert.equal(await page.evaluate(() => document.activeElement.value.trim()), "Compare");
+      await page.evaluate(() => document.activeElement.remove());
+    }
+    await expanded();
+    await word.click({ position: { x: 12, y: 8 } });
+    await folded();
+    await text.click();
+    await expanded();
     const padding = { position: { x: 3, y: 3 } };
     await bar.click(padding);
     await folded();
@@ -92,6 +113,31 @@ export async function fileNotes(page, review, window) {
     assert.equal(await bar.evaluate((el) => el.classList.contains("expanded")), false);
     await open("long");
     await folded();
+    for (const [id, selector] of [
+      ["quote", "blockquote h1"],
+      ["list", "li blockquote h2"],
+      ["multi", "blockquote h1"],
+    ]) {
+      await open(id);
+      const heading = bar.locator(selector);
+      await heading.waitFor();
+      const bounds = () =>
+        heading.evaluate((el) => {
+          const line = el.getBoundingClientRect();
+          const body = el.closest(".markdown").getBoundingClientRect();
+          return [line.top, line.bottom, body.bottom];
+        });
+      const [top, bottom, clip] = await bounds();
+      assert.ok(bottom <= clip + 0.1, `${id} heading ends at ${bottom}, clipped at ${clip}`);
+      if (id === "multi") {
+        await folded();
+        await toggle.click();
+        await expanded();
+        assert.equal((await bounds())[0], top);
+      } else {
+        await fits();
+      }
+    }
     await open("wrap");
     await bar.locator("strong").filter({ hasText: "Read" }).waitFor();
     await fits();

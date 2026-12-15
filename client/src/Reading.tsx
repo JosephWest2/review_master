@@ -21,6 +21,20 @@ import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import { Overlay } from "./Overlay";
 
+// A caret can snap to the end of a line even far into empty space.
+// Only a hit on the text itself can start a word selection.
+function onText({ clientX: x, clientY: y }: MouseEvent) {
+  const caret = document.caretPositionFromPoint(x, y);
+  if (!caret || !(caret.offsetNode instanceof Text)) return false;
+  const { offsetNode: text, offset } = caret;
+  const range = document.createRange();
+  range.setStart(text, Math.max(0, offset - 1));
+  range.setEnd(text, Math.min(text.length, offset + 1));
+  return Array.from(range.getClientRects()).some(
+    (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom,
+  );
+}
+
 export function Note(props: {
   text: string;
   expanded: boolean;
@@ -28,11 +42,16 @@ export function Note(props: {
 }) {
   let bar!: HTMLDivElement;
   const [more, setMore] = createSignal(false);
-  const toggle = () => props.expand(!props.expanded);
+  let pending: number | undefined;
+  const cancel = () => window.clearTimeout(pending);
+  const toggle = () => {
+    cancel();
+    props.expand(!props.expanded);
+  };
   onMount(() => {
     function measure() {
       const body = bar.querySelector<HTMLElement>(".markdown");
-      const first = body?.firstElementChild;
+      let first = body?.firstElementChild;
       if (!first || !body) {
         setMore(false);
         return;
@@ -40,6 +59,15 @@ export function Note(props: {
       // Measure with the whole bar available. The control must never be the
       // reason that an otherwise complete note needs another line.
       bar.classList.add("measuring");
+      // Quotes and lists can wrap a heading or a code block. Follow
+      // leading blocks only: a tight list item may start with bare text.
+      while (
+        first.matches("blockquote, ul, ol, li") &&
+        first.firstChild instanceof Element &&
+        getComputedStyle(first.firstChild).display !== "inline"
+      ) {
+        first = first.firstChild;
+      }
       const style = getComputedStyle(first);
       const line =
         parseFloat(style.lineHeight) +
@@ -51,14 +79,20 @@ export function Note(props: {
         body.scrollWidth > body.clientWidth;
       bar.classList.remove("measuring");
       setMore(hidden);
-      if (!hidden) props.expand(false);
+      if (!hidden) {
+        cancel();
+        props.expand(false);
+      }
     }
     const resize = new ResizeObserver(measure);
     // Expanding changes the bar's height. Observe the available space
     // instead, so removing a redundant control cannot feed back into resize.
     if (bar.parentElement) resize.observe(bar.parentElement);
     // Markdown is rendered asynchronously, sometimes without a size change.
-    const content = new MutationObserver(measure);
+    const content = new MutationObserver(() => {
+      cancel();
+      measure();
+    });
     if (bar.firstElementChild)
       content.observe(bar.firstElementChild, { childList: true });
     function click(event: MouseEvent) {
@@ -70,10 +104,18 @@ export function Note(props: {
         !document.getSelection()?.isCollapsed
       )
         return;
-      toggle();
+      // Let a second press select the word before changing the layout.
+      if (event.detail === 1 && onText(event)) {
+        pending = window.setTimeout(() => {
+          if (document.getSelection()?.isCollapsed) toggle();
+        }, 350);
+      } else if (event.detail < 2) toggle();
     }
+    document.addEventListener("pointerdown", cancel, true);
     bar.addEventListener("click", click);
     onCleanup(() => {
+      cancel();
+      document.removeEventListener("pointerdown", cancel, true);
       resize.disconnect();
       content.disconnect();
       bar.removeEventListener("click", click);
