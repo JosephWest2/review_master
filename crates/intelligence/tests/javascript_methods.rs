@@ -516,6 +516,350 @@ item.§choose();"
     }
 }
 
+// A possible write can only take away an instance jump. In particular it
+// must not turn a string passed to an opaque function into a declaration.
+fn replacement(path: &str, source: &str, expected: &[u32]) {
+    let mut index = Index::default();
+    add(&mut index, path, source);
+    let link = index.links(path).last().unwrap();
+    let full = index.lookup(path, link.span.line, link.span.columns[0]);
+    assert!(
+        matches!(link.answer, Answer::NameOnly)
+            && matches!(&full, Answer::Matches { badge: Badge::BestMatches, targets, .. }
+                if targets.iter().map(|t| t.span.line).eq(expected.iter().copied())),
+        "{path} {source}: {:?} {full:?}",
+        link.answer
+    );
+}
+
+#[test]
+fn saved_assign_in_a_constructor_keeps_both_candidates_in_order() {
+    for path in PATHS {
+        replacement(
+            path,
+            "const { assign } = Object;
+class Device {
+    /** Original device. */
+    start() { return 'old'; }
+    constructor(overrides) { assign(this, overrides); }
+}
+new Device({ start() { return 'new'; } }).start();",
+            &[4, 7],
+        );
+        replacement(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const { assign: patch } = Object;
+patch(d, { start() {} });
+d.start();",
+            &[1, 4],
+        );
+    }
+}
+
+#[test]
+fn tentative_writes_do_not_add_or_remove_existing_declarations() {
+    for path in PATHS {
+        // A write forwarded through a saved helper can block a jump.
+        // Its target was previously opaque, so don't invent a declaration.
+        for (callee, expected) in [
+            ("patch", &[1][..]),
+            ("(ok ? patch : Object.assign)", &[1, 3]),
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}
+const patch = Object.assign;
+Object.defineProperty({callee}(Device.prototype, {{}}), 'start', desc);
+new Device().start();"
+                ),
+                expected,
+            );
+        }
+        for change in [
+            "const { defineProperty: put } = Object; put(Device.prototype, 'start', desc);",
+            "const { set } = Reflect; set({}, 'start', replacement, Device.prototype);",
+            "Device.prototype[method]('start', getter);",
+            "Object['__define\\x47etter__'].call(Device.prototype, 'start', getter);",
+            "Reflect[`${key}`].call(Device.prototype, 'start', getter);",
+        ] {
+            replacement(
+                path,
+                &format!("class Device {{ start() {{}} }}\n{change}\nnew Device().start();"),
+                &[1],
+            );
+        }
+        replacement(
+            path,
+            "class Device { start() {} }
+Device.prototype['__define\\x47etter__']('start', getter);
+new Device().start();",
+            &[1, 2],
+        );
+    }
+}
+
+#[test]
+fn saved_writers_check_their_target_and_key() {
+    for path in PATHS {
+        for change in [
+            "const assign = Object.assign; assign(d, { start: other });",
+            "const assign = Object.assign || fallback; assign(d, { start: other });",
+            "const put = flag ? other : Reflect.set; put(d, 'start', fn);",
+            "const assign = Object.assign; const put = assign; put(d, { start: fn });",
+            "let put; put = Object.defineProperty; put(d, 'start', desc);",
+            "let put; ({ assign: put } = Object); put(d, { start: fn });",
+            "const { assign: put } = Object; put.call(null, d, { start: other });",
+            "const { ['assign']: put } = globalThis.Object; put(d, { start: other });",
+            "const { defineProperties: put } = Object; put(d, { start: desc });",
+            "const { defineProperty: put } = Object; put(d, 'start', desc);",
+            "const put = (globalThis.Object['defineProperty']); put(d, 'start', desc);",
+            "const { defineProperty } = Reflect; defineProperty(d, 'start', desc);",
+            "const { deleteProperty: remove } = Reflect; remove(d, 'start');",
+            "const { set } = Reflect; set(d, 'start', other);",
+            "const { set: put } = Reflect; put({}, 'start', other, d);",
+            "const put = Reflect.set; put.call(null, d, 'start', other);",
+            "function patch() { merge(d, { start: other }); } const merge = Object.assign; patch();",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Device {{
+    start() {{}}
+    keep() {{}}
+}}
+const d = new Device(), otherDevice = new Device();
+{change}
+d.§start(); d.§keep(); otherDevice.§start();"
+                ),
+                &[0, 3, 2],
+            );
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const { assign } = helpers;
+const put = registry.set;
+assign(d, patch); put(d, 'start', other);
+const { keys } = Object;
+keys(d);
+function elsewhere() { const { assign } = Object; assign(other, patch); }
+function before() { const { set: update } = Reflect; update(other, 'start', fn); }
+function between() { const update = helpers.write; update(d, patch); }
+function after() { const { assign: update } = Object; update(other, patch); }
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn saving_a_write_helper_through_another_expression_can_hide_the_write() {
+    for path in PATHS {
+        for change in [
+            "const put = Object.assign || fallback; put(d, patch);",
+            "const put = test ? other : Reflect.set; put(d, 'start', fn);",
+            "const put = flag ? Reflect.set : Object.assign; put({}, 'start', fn, d);",
+            "const merge = Object.assign; const put = merge; put(d, patch);",
+            "const { assign } = Object; const helpers = { assign }; helpers.assign(d, patch);",
+            "const { set } = globalThis[ok ? 'Object' : 'Reflect']; set(d, 'start', fn);",
+            "const { Object: O } = globalThis; const { assign } = O; assign(d, patch);",
+            "const { assign: put = fallback } = Object; put(d, patch);",
+            "let put; const another = (put = Object.assign); put(d, patch);",
+            "const put = Object.assign.bind(null, d); put(patch);",
+            "const { assign } = Object; const bind = assign.bind; bind.call(assign, null, d)(patch);",
+            "const put = Function.prototype.call.bind(Object.assign); put(null, d, patch);",
+            "const put = Function.prototype.call.bind(Object.prototype.__defineGetter__); put(d, 'start', getter);",
+            "const install = ({})[method]; const put = install.bind(d); put('start', getter);",
+            "const api = { put: ({})['__define\\x47etter__'] || other }; api.put.call(d, 'start', getter);",
+            "const { assign } = Object; assign(Device.prototype, patch);",
+            "const { setPrototypeOf: change } = Reflect; change(d, replacement);",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}
+const d = new Device();
+{change}
+d.§start();"
+                ),
+                &[0],
+            );
+        }
+    }
+}
+
+#[test]
+fn saved_accessors_include_fallbacks_bound_alternatives_and_escaped_keys() {
+    for path in PATHS {
+        for value in [
+            "Object.prototype.__defineGetter__ || function () {}",
+            "other ?? Object.prototype.__defineSetter__",
+            "test ? Object.prototype.__defineGetter__ : other",
+            "test ? other : (0, d.__defineGetter__)",
+            "Object.prototype['__define\\x47etter__']",
+            "({})['__define\\x47etter__'] || other",
+            "({})[method] || other",
+            "test && d.__defineGetter__.bind(d)",
+            "(d.__defineGetter__ || fallback).bind(d)",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}
+const d = new Device();
+const install = {value};
+install.call(d, 'start', getter);
+d.start();"
+                ),
+                &[1],
+            );
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+const flag = d.__defineGetter__ ? enabled : disabled;
+const get = (d.__defineGetter__, other);
+const fallback = d.__defineGetter__ && other;
+const theme = colors[`[${id}]`] || {};
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn writes_also_count_inside_jsx_expressions() {
+    for path in ["main.jsx", "main.tsx"] {
+        check(
+            path,
+            "class Device {
+    start() {}
+    keep() {}
+}
+const { assign: patch } = Object;
+const d = new Device();
+const view = <span>{patch(d, {start: other})}{d.§start()}{d.§keep()}</span>;",
+            &[0, 3],
+        );
+    }
+}
+
+#[test]
+fn possible_computed_accessors_replace_only_the_selected_key() {
+    for path in PATHS {
+        for call in [
+            "d[method]('start', getter);",
+            "(d[method])?.('start', getter);",
+            "Device.prototype[method]('start', getter);",
+            "Object.prototype[method].call(d, 'start', getter);",
+            "Reflect[method].call(d, 'start', getter);",
+            "Reflect.apply(Object.prototype[method], d, ['start', getter]);",
+            "Object.prototype[method].bind(d, 'start')(getter);",
+            "const f = ({})[method]; const put = f || other; put.call(d, 'start', getter);",
+            "let put; put = ({})[method]; put.call(d, 'start', getter);",
+            "d[method]('start', ...args);",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Device {{
+    start() {{}}
+    keep() {{}}
+}}
+const method = '__defineGetter__', d = new Device();
+{call}
+d.§start(); d.§keep();"
+                ),
+                &[0, 3],
+            );
+        }
+        replacement(
+            path,
+            "class Device {
+    start() {}
+    constructor(method) { this[method]('start', getter); }
+}
+new Device('__defineGetter__').start();",
+            &[2],
+        );
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+d[method](...args);
+d.§start();",
+            &[0],
+        );
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+d['configure']('start', getter);
+d[0]('start', getter);
+d[method]();
+d[method](argument);
+d[method]('other', getter);
+d.§start();",
+            &[1],
+        );
+    }
+}
+
+#[test]
+fn saved_helpers_check_the_caller_and_the_declaring_file() {
+    let caller = "import { Sender } from './wire.js'; new Sender().send();";
+    for (key, expected) in [("send", None), ("other", Some("src/wire.js"))] {
+        imported_from(
+            caller,
+            &["src/wire.js"],
+            expected,
+            &format!(
+                "const {{ assign: patch }} = Object;
+export class Sender {{
+    constructor() {{ patch(this, {{ {key}: replacement }}); }}
+    send() {{}}
+}}"
+            ),
+        );
+        imported_call(
+            &format!(
+                "import {{ Sender }} from './wire.js';
+const item = new Sender();
+item[method]('{key}', getter);
+item.send();"
+            ),
+            &["src/wire.js"],
+            expected,
+        );
+    }
+}
+
+#[test]
+fn saved_helpers_and_computed_accessors_in_typed_calls() {
+    for path in ["main.ts", "main.tsx"] {
+        for change in [
+            "const { assign } = Object; assign(d, patch);",
+            "const put = (Reflect.set as any)!; put(d, 'start', other);",
+            "const put = Object.prototype.__defineGetter__ ?? other; put.call(d, 'start', getter);",
+            "const key = '__defineSetter__'; (d as any)[key]('start', setter);",
+        ] {
+            check(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}
+function update(d: Device) {{ {change} d.§start(); }}"
+                ),
+                &[0],
+            );
+        }
+    }
+}
+
 #[test]
 fn class_and_prototype_replacements_cannot_prove_a_method() {
     for path in PATHS {

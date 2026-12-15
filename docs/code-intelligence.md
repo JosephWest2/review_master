@@ -850,9 +850,12 @@ tell which class supplied it and keeps the list for the whole file.
 Parse errors, dynamic scope (including `(eval)(code)`) and indirect
 prototype access can disable instance method preloading for the whole
 file. So can saving `__defineGetter__` or `__defineSetter__` for use on
-another receiver. An object pattern can save one of these functions under
-any name. If navigation cannot tell which property the pattern selects,
-it keeps the list even when the key may be unrelated to the call.
+another receiver. The accessor can come from a fallback such as
+`Object.prototype.__defineGetter__ || other`, either branch of a
+conditional, or a bracketed string with escapes. An object pattern can
+save one of these functions under any name. If navigation cannot tell
+which property the pattern selects, it keeps the list even when the key
+may be unrelated to the call.
 The checks use the source in the caller and the declaring file. They
 cannot track arbitrary aliases or changes made by other modules. A lone
 candidate with the right spelling still needs receiver evidence.
@@ -899,6 +902,26 @@ For both modules and classes, navigation also checks the target and keys of
 For `Reflect.set`, this includes the optional receiver.
 The legacy `__defineGetter__` and `__defineSetter__` methods can replace
 the named property on their receiver.
+
+Saving a write helper under a local name also counts. For example,
+`const { assign: patch } = Object` followed by `patch(this, overrides)`
+can hide an instance method in a constructor. With `const put = Reflect.set`,
+`put(item, "read", fn)` affects `item.read` and leaves `item.close` alone.
+A second local can also copy an earlier helper directly.
+Navigation checks calls in the declaration's scope, including closures
+above it. A later assignment can reach an outer binding, so the check then
+covers the whole file. A shadowed name can therefore cost a jump. Conflicting
+helpers under one name or a copy into a container can disable instance
+method jumps for the file. A helper's name alone supplies no evidence.
+
+In `item[method]("read", getter)`, the unknown method could be a legacy
+accessor. The same applies to `Object.prototype[method].call(item, "read", getter)`.
+For a variable index, navigation checks the receiver and property when the
+call can supply a key and a function. A numeric index or a literal name
+such as `"configure"` cannot select an accessor. These checks keep the
+existing candidates in order. A possible write alone doesn't turn a
+string argument into a declaration.
+
 Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.
@@ -921,8 +944,9 @@ Creating a bound function performs no write. When the same expression invokes
 it, as in `Object.assign.bind(null, api)(patch)`, navigation combines the
 bound arguments with the arguments of the call. An opaque applied list can
 still supply unknown sources for a bound target. Navigation does not follow
-a bound function stored in a variable or infer a target hidden inside a
-variable holding an argument array.
+a bound function stored in a variable. Saving a bound write helper can
+therefore disable instance method jumps for the file. Navigation cannot
+infer a target hidden inside a variable holding an argument array.
 
 For property writes and built-in targets, navigation follows the expressions
 that can supply the object. Both branches of a conditional count, as do both

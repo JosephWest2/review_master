@@ -38,6 +38,7 @@ impl Facts {
 
 #[derive(Default)]
 pub(super) struct Collector<'s> {
+    pub(super) saved: SavedWriters<'s>,
     bindings: HashMap<u32, Binding>,
     calls: Vec<(usize, Receiver)>,
     members: HashMap<(u32, &'s str), Option<u32>>,
@@ -96,7 +97,7 @@ fn has(node: Node<'_>, kind: &str) -> bool {
     node.children(&mut node.walk()).any(|c| c.kind() == kind)
 }
 
-fn legacy_accessor(name: &str) -> bool {
+pub(super) fn legacy_accessor(name: &str) -> bool {
     matches!(name, "__defineGetter__" | "__defineSetter__")
 }
 
@@ -116,7 +117,7 @@ fn parameter_pattern(site: &Site<'_, '_, '_>) -> bool {
 }
 
 // These literal keys cannot select a constructor, prototype or accessor.
-fn scalar_key(key: Node<'_>) -> bool {
+pub(super) fn scalar_key(key: Node<'_>) -> bool {
     let value = if key.kind() == "computed_property_name" {
         key.named_children(&mut key.walk())
             .find(|n| !n.is_extra())
@@ -325,6 +326,7 @@ impl<'s> Collector<'s> {
             JavascriptWrite::Members {
                 prototype: false,
                 keys,
+                ..
             } => keys.len(),
             _ => 1,
         };
@@ -602,17 +604,8 @@ impl<'s> Collector<'s> {
         if self.uncertain {
             return;
         }
-        // A saved accessor function can later redefine a property on
-        // another receiver. The call decoder only sees inline wrappers.
         let value = javascript_value(value);
-        let mut copied = value;
-        if let Some(callee) = value.child_by_field_name("function").map(javascript_value)
-            && javascript_member_name(callee, source) == Some("bind")
-            && let Some(object) = callee.child_by_field_name("object")
-        {
-            copied = javascript_value(object);
-        }
-        if javascript_member_name(copied, source).is_some_and(legacy_accessor) {
+        if self.saved.escapes(value, source) {
             self.uncertain = true;
             return;
         }
