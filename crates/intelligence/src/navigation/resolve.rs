@@ -325,7 +325,13 @@ impl Index {
         let class = f.class_lookup(n, name);
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
-        let mut skipped_java_binding = false;
+        // The scope index can omit initializer declarations entirely.
+        // Apply the same checks as for a visible value we skip below.
+        let mut skipped_java_binding = n.role == Role::Call
+            && f.symbols
+                .java
+                .as_ref()
+                .is_some_and(|java| java.has_initializer_name(n));
         let mut depth = usize::MAX;
         for d in f.scoped(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;

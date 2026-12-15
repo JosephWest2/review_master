@@ -2066,3 +2066,108 @@ fn methods_in_another_compact_file_are_not_package_functions() {
         list(&idx, &source, "size();");
     }
 }
+
+#[test]
+fn anonymous_members_stay_inside_the_object_in_an_initializer() {
+    for modifier in ["", "static"] {
+        let source = format!(
+            "class Use {{
+                static String run() {{ return \"ok\"; }}
+                static View view = new View();
+                {modifier} {{
+                    String before = run();
+                    Runnable task = new Runnable() {{
+                        public void run() {{ int inside = view; }}
+                        int view;
+                        void again() {{ run(); }}
+                    }};
+                    String after = run(/* later */);
+                    View selected = view; // outer
+                    view.render();
+                }}
+            }}
+            class View {{ void render() {{}} }}"
+        );
+        let idx = index(&source, &[]);
+        jump(&idx, &source, "run();", CALLER, 2);
+        jump(&idx, &source, "run(/* later", CALLER, 2);
+        jump(&idx, &source, "view.render", CALLER, 16);
+        for (site, line) in [("view; }", 8), ("run(); }", 7), ("view; // outer", 3)] {
+            for answer in answers(&idx, &source, site) {
+                assert!(
+                    matches!(&answer, Answer::Jump { target, .. } if target.span.line == line),
+                    "{site}: {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn initializer_scopes_cannot_expose_an_unchecked_overload() {
+    let methods = &[1, 3][..];
+    // The fallback also lists member types after the methods.
+    let with_member_type = &[1, 3, 5][..];
+    let repeated = "{ int read = 1; }".repeat(8);
+    for (declaration, expected) in [
+        ("int read = 1;", methods),
+        ("class read {}", methods),
+        (repeated.as_str(), methods),
+        ("Object o = new Object() { int read; };", methods),
+        (
+            "Object o = new Object() { class read {} };",
+            with_member_type,
+        ),
+        (
+            "Object o = new Object() { int read() { return 1; } };",
+            methods,
+        ),
+    ] {
+        let source = format!(
+            "class Base {{ String read(String s) {{ return s; }} }}
+            class Use extends Base {{
+                int read(Object o) {{ return 1; }}
+                String before() {{ return read(\"x\"); }}
+                static {{ {declaration} }}
+                String after() {{ return read(\"y\"); }}
+            }}"
+        );
+        let idx = index(&source, &[]);
+        for site in ["read(\"x\")", "read(\"y\")"] {
+            let [link, lookup] = answers(&idx, &source, site);
+            assert!(matches!(link, Answer::NameOnly), "{link:?}");
+            let Answer::Matches {
+                badge: Badge::BestMatches,
+                targets,
+                ..
+            } = lookup
+            else {
+                panic!("{lookup:?}");
+            };
+            assert_eq!(
+                targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn initializer_locals_cannot_hide_implicit_zero_argument_methods() {
+    let source = "record Entry(String label) {
+        static { int label = 1; }
+        int label(int... indices) { return 1; }
+        String text() { return label(); }
+    }
+    enum Use {
+        ONE {
+            { int name = 1; }
+            int name(int... indices) { return 1; }
+            String text() { return name(); }
+        };
+    }";
+    let idx = index(source, &[]);
+    for site in ["label();", "name();"] {
+        list(&idx, source, site);
+    }
+}

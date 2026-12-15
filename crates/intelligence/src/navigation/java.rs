@@ -256,6 +256,9 @@ pub(super) struct Facts {
     calls: Vec<Call>,
     // Type parameters and implicit inherited types can hide imports.
     type_shadows: Vec<(Name, Range<u32>)>,
+    // A local in an initializer can leave a bare call elsewhere in
+    // the enclosing type with just one apparent method.
+    pub(super) initializer_names: Vec<(Name, Range<u32>)>,
     disjoint: Vec<(u32, u32)>,
     bases: Vec<Bases>,
     // Sorted by alias. The file limit is 1024 imports.
@@ -523,6 +526,7 @@ impl Facts {
             + self.bindings.capacity() * size_of::<Binding>()
             + self.calls.capacity() * size_of::<Call>()
             + self.type_shadows.capacity() * size_of::<(Name, Range<u32>)>()
+            + self.initializer_names.capacity() * size_of::<(Name, Range<u32>)>()
             + self.disjoint.capacity() * size_of::<(u32, u32)>()
             + self.imports.capacity() * size_of::<(u16, bool)>()
     }
@@ -725,6 +729,12 @@ impl Facts {
         self.imports
             .sort_unstable_by_key(|&(i, _)| &imports[i as usize].alias);
         self.type_shadows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.initializer_names
+            .sort_unstable_by(|(a, x), (b, y)| (a, x.start).cmp(&(b, y.start)));
+        // Enclosing type ranges are nested or disjoint. Keep the outermost
+        // for each name so a lookup needs only one predecessor.
+        self.initializer_names
+            .dedup_by(|(b, y), (a, x)| a == b && x.contains(&y.start));
         // A name repeated in thousands of methods can also be a field.
         // Keep up to two runs of disjoint scopes, searched independently.
         // More overlaps use the ordinary scan, so a tie stays visible.
@@ -739,6 +749,15 @@ impl Facts {
             }
         }
         self.disjoint.sort_unstable();
+    }
+
+    pub(super) fn has_initializer_name(&self, site: &Occurrence) -> bool {
+        let end = self
+            .initializer_names
+            .partition_point(|(name, scope)| (name, scope.start) <= (&site.name, site.byte));
+        self.initializer_names[..end]
+            .last()
+            .is_some_and(|(name, scope)| name == &site.name && scope.contains(&site.byte))
     }
 
     pub(super) fn in_scope<'a>(

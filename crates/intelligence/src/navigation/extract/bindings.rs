@@ -519,6 +519,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut local = false;
         let mut inside_fn = false;
         let mut scoped = false;
+        let mut anonymous_body = None;
         let mut class = None;
         let js_member = write_key
             || js
@@ -580,25 +581,32 @@ impl<'t, 's> Site<'_, 't, 's> {
                 scope = range(e.node);
                 break;
             }
-            // A member type of an anonymous class belongs to that body,
-            // even when the expression itself is a local initializer.
+            // Remember the innermost anonymous body while looking for
+            // the initializer and its enclosing type. Enum constants
+            // keep their own method and field lookup rules.
             if g == Grammar::Java
-                && kind == Type
+                && matches!(kind, Type | Variable | Function)
                 && !scoped
                 && block == "class_body"
                 && depth > 0
-                && matches!(
-                    outer[depth - 1].node.kind(),
-                    "object_creation_expression" | "enum_constant"
-                )
+                && (outer[depth - 1].node.kind() == "object_creation_expression"
+                    || kind == Type && outer[depth - 1].node.kind() == "enum_constant")
             {
-                scope = range(e.node);
-                break;
+                anonymous_body.get_or_insert_with(|| range(e.node));
             }
             if ty(block) || block == "impl_item" {
-                if g == Grammar::Java && scoped {
-                    // An initializer block has locals just like a method body.
-                    inside_fn = true;
+                if g == Grammar::Java && (scoped || kind == Type && anonymous_body.is_some()) {
+                    // Initializer locals and anonymous member types can
+                    // both leave a single method in the enclosing type.
+                    if let Some(java) = &mut out.java {
+                        java.initializer_names.push((n.name.clone(), range(e.node)));
+                    }
+                    if kind != Type
+                        && let Some(body) = &anonymous_body
+                    {
+                        scope = body.clone();
+                    }
+                    inside_fn = scoped;
                     break;
                 }
                 scope = scope_range(g, e.node);
@@ -650,6 +658,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                 scope = range(e.node);
                 local = true;
             }
+        }
+        if kind == Type
+            && let Some(body) = &anonymous_body
+        {
+            // A member type stays a member even in a local expression.
+            scope = body.clone();
+            local = false;
         }
         if k == "delete_statement" {
             out.record_deletion(n, class?, scope, p.end_byte() as u32);
@@ -909,6 +924,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 declarator.end_byte()
             };
             0..end as u32
+        } else if anonymous_body.as_ref() == Some(&scope) {
+            // A method can read an anonymous field declared later in the body.
+            0..0
         } else if g == Grammar::Java && kind == Variable && k == "variable_declarator" {
             // A local can be assigned and read in its own initializer. It
             // already shadows a field, even in the initializer of a for loop.

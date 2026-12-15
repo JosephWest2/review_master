@@ -562,7 +562,9 @@ when control falls through. A variable used under a later label keeps the
 type it had at its declaration. A case pattern binds in its guard and its
 own arm. A Java lambda parameter belongs to that lambda,
 with or without parentheses. A local declared in a Java instance or static
-initializer belongs to that block.
+initializer belongs to that block. If the initializer creates an anonymous
+object, its fields and methods belong to the anonymous body. A method
+there can read a field declared later in the same body.
 
 For Java `instanceof`, navigation follows the match through parentheses, `!`,
 short-circuit conditions and the matching branch. For example, in
@@ -591,7 +593,9 @@ Java looks up method names separately from values. In `int count = count();`,
 the call looks for a method even though the local is already in scope.
 When setting aside a value or a type leaves one method, the viewer
 checks that it belongs to the calling class and accepts that many
-arguments. This includes a type in another file of the same package.
+arguments. This check also applies when the other declaration belongs
+to an initializer outside the call’s scope or is a type in another file
+of the same package.
 If an inherited overload could win, the viewer keeps candidates.
 This includes calls in an enum constant’s own class body, which
 inherits methods from the enum. A record component such as `label`
