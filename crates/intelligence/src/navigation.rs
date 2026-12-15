@@ -176,6 +176,8 @@ struct RustMacro {
 struct RustForwarding {
     include: bool,
     callback: bool,
+    split_include: bool,
+    adjacent_slots: bool,
     path: bool,
     attribute: bool,
     path_value: bool,
@@ -735,11 +737,14 @@ impl Index {
         let here = &symbols.rust_forwarding;
         seen.include |= here.include;
         seen.callback |= here.callback;
+        seen.split_include |= here.split_include;
+        seen.adjacent_slots |= here.adjacent_slots;
         seen.path |= here.path;
         seen.attribute |= here.attribute;
         seen.path_value |= here.path_value;
         seen.meta |= here.meta;
         self.unknown_rust_path |= seen.include && seen.callback
+            || seen.split_include && seen.adjacent_slots
             || seen.path && seen.attribute
             || seen.path_value && seen.meta;
         for target in &symbols.rust_paths {

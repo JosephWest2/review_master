@@ -1635,24 +1635,56 @@ fn canonically_equivalent_rust_names_can_shadow_values_and_types() {
 fn a_block_module_can_redirect_a_trait_import() {
     let app = "app/src/lib.rs";
     let support = "pub trait T: Sized { fn respond(self) -> bool { true } } impl<U> T for U {}";
-    let local = "mod m { pub extern crate support; }";
-    for items in [
-        format!("{local} use m::support::T;"),
-        format!("use m::support::T; {local}"),
-        format!("{local} use m::support::{{T as _}};"),
-        "mod r#m { pub extern crate support; } use m::support::T;".to_owned(),
+    for (module, items) in [
+        (
+            "m",
+            "mod m { pub extern crate support; } use m::support::T;",
+        ),
+        (
+            "m",
+            "use m::support::T; mod m { pub extern crate support; }",
+        ),
+        (
+            "m",
+            "mod m { pub extern crate support; } use m::support::{T as _};",
+        ),
+        (
+            "m",
+            "mod r#m { pub extern crate support; } use m::support::T;",
+        ),
+        (
+            "K",
+            "mod K { pub extern crate support; } use K::support::T;",
+        ),
+        (
+            "K",
+            "use K::support::{T as _}; mod r#K { pub extern crate support; }",
+        ),
+        (
+            "Café",
+            "mod Cafe\u{301} { pub extern crate support; } use Café::support::T;",
+        ),
     ] {
         let src = format!(
-            "pub mod m; pub struct A; impl A {{ pub fn respond(&self) -> u8 {{ 1 }} }}
+            "pub mod {module}; pub struct A; impl A {{ pub fn respond(&self) -> u8 {{ 1 }} }}
              pub fn call(x: A) {{
                  x.respond();
-                 {{ {items} x.respond(); }}
+                 {{ {items}
+                     x.respond(); }}
                  x.respond();
              }}"
         );
         let mut idx = with_support_dependency(&src, support);
-        idx.insert("app/src/m.rs".into(), parse("pub mod support;"), false);
-        idx.insert("app/src/m/support.rs".into(), parse("pub struct T;"), false);
+        idx.insert(
+            format!("app/src/{module}.rs"),
+            parse("pub mod support;"),
+            false,
+        );
+        idx.insert(
+            format!("app/src/{module}/support.rs"),
+            parse("pub struct T;"),
+            false,
+        );
         for gap in [false, true] {
             idx.incomplete = gap;
             if gap {
@@ -1660,6 +1692,18 @@ fn a_block_module_can_redirect_a_trait_import() {
             }
             let jump = Some((app, 1, "A"));
             check(&idx, app, &src, &[jump, None, jump]);
+            let Answer::Matches {
+                targets,
+                truncated: false,
+                ..
+            } = idx.lookup(app, 5, 24)
+            else {
+                panic!("{items}")
+            };
+            assert_eq!(
+                targets.iter().map(|t| t.path).collect::<Vec<_>>(),
+                [app, "support/src/lib.rs"]
+            );
         }
     }
 }
@@ -1678,6 +1722,22 @@ fn forwarded_source_names_need_a_matching_use_in_a_rule() {
         (
             r#"($a:ident) => { #[$a="../../app/src/caller.rs"] pub mod caller; }"#,
             "path",
+        ),
+        (
+            "($i:ident, $($args:tt)*) => { $i $($args)*; }",
+            r#"include, !("../../app/src/caller.rs")"#,
+        ),
+        (
+            "($i:ident, $bang:tt, $args:tt) => { $i /* gap */ $bang $args; }",
+            r#"r#include, !, ["../../app/src/caller.rs"]"#,
+        ),
+        (
+            "($($i:ident)+, $bang:tt) => { $($i)+ $bang { \"../../app/src/caller.rs\" }; }",
+            "include, !",
+        ),
+        (
+            "($i:ident, $($p:literal)*) => { $i $( !($p) )*; }",
+            r#"include, "../../app/src/caller.rs""#,
         ),
     ] {
         let rules = format!("macro_rules! attach {{ {rule} }}");
@@ -1704,7 +1764,8 @@ fn forwarded_source_names_need_a_matching_use_in_a_rule() {
     // Ordinary names in a macro, a callback with a list of types, and a
     // numeric cast coexist in rust-analyzer without loading another file.
     let lib = format!(
-        "{other} names!(include, path);
+        "{other} names!(include, path, /* ! */ \"!\");
+        macro_rules! format_args_again {{ ($fmt:literal, $($tail:tt)*) => {{ format!($fmt $($tail)*) }} }}
         macro_rules! types {{ ($cb:ident) => {{ $cb! {{ I8 U8 }} }} }}
         macro_rules! code {{ ($kind:ident) => {{ convert(Kind::$kind as u16) }} }}"
     );
@@ -1754,6 +1815,9 @@ fn a_path_in_a_different_crate_can_share_the_callers_source() {
             r#"macro_rules! attach { ($a:meta) => { #[$a] mod caller; } } attach!(path="../../app/src/caller.rs");"#,
             r#"macro_rules! attach { ($($i:tt)*) => { $($i)*!("../../app/src/caller.rs"); } } attach!(include);"#,
             r#"macro_rules! attach { ($($a:tt)*) => { #[$($a)* = "../../app/src/caller.rs"] mod caller; } } attach!(path);"#,
+            r#"macro_rules! attach { ($i:ident, $($args:tt)*) => { $i $($args)*; } } attach!(include, !("../../app/src/caller.rs"));"#,
+            r#"macro_rules! attach { ($($args:tt)+) => { include $($args)+; } } attach!(!("../../app/src/caller.rs"));"#,
+            r#"macro_rules! attach { ($bang:tt, $i:ident) => { $i $bang ("../../app/src/caller.rs"); } } attach!(!, include);"#,
         ] {
             let lib = format!("{other} {declaration}");
             uncertain(

@@ -712,7 +712,9 @@ impl Index {
         // Block items are visible throughout their scope, including before
         // their declaration. Only a bare first segment can be redirected.
         let first = import.module.split("::").next()?;
-        let source = if import.local && f.rust_shadowed(first, import.byte) {
+        let source = if import.local
+            && (self.noncanonical_rust_names.contains(first) || f.rust_shadowed(first, import.byte))
+        {
             None
         } else if let Some(module) = self.rust_module(f, &import.module, true) {
             if module.rust_child(&import.name, None).is_some_and(|d| {

@@ -464,11 +464,16 @@ impl<'s> Site<'_, '_, 's> {
 
     // Tokens in a macro rule or its arguments can become a source edge at
     // the invocation site. The file containing the rule is no path base.
-    pub(super) fn rust_macro_redirect(&self, symbols: &mut Symbols, macro_token: bool) {
+    pub(super) fn rust_macro_redirect(
+        &self,
+        symbols: &mut Symbols,
+        macro_token: bool,
+        last_include_or_bang: &mut Option<(usize, &'static str)>,
+    ) {
         let token = self.source[self.node.byte_range()].trim_start_matches("r#");
         // In $($i)*!(...) the repetition itself occupies the macro slot.
         let slot = matches!(self.node.kind(), "metavariable" | "token_repetition");
-        if !slot && !matches!(token, "include" | "path") {
+        if !slot && !matches!(token, "include" | "path" | "!") {
             return;
         }
         if !macro_token
@@ -480,10 +485,29 @@ impl<'s> Site<'_, '_, 's> {
         {
             return;
         }
+        let forwarded = &mut symbols.rust_forwarding;
+        // Look for both tokens in the same argument tree, in either
+        // order. The outer invocation's bang, comments and strings do
+        // not count. The cursor visits each tree's tokens consecutively.
+        if matches!(token, "include" | "!")
+            && let Some(args) = self
+                .ancestors
+                .iter()
+                .find(|e| matches!(e.node.kind(), "token_tree" | "arguments"))
+        {
+            let tree = args.node.id();
+            let kind = self.node.kind();
+            forwarded.split_include |= last_include_or_bang
+                .replace((tree, kind))
+                .is_some_and(|(prior, other)| prior == tree && other != kind);
+        }
+        if token == "!" {
+            return;
+        }
         let mut rest = std::iter::successors(self.node.next_sibling(), |n| n.next_sibling())
             .filter(|n| !n.is_extra());
-        let next = rest.next().map(|n| n.kind());
-        let forwarded = &mut symbols.rust_forwarding;
+        let following = rest.next();
+        let next = following.map(|n| n.kind());
         // A format argument such as path = file isn't an attribute. Look
         // for the bracketed token tree or a rule forwarding an entire meta.
         let attribute = || {
@@ -500,6 +524,19 @@ impl<'s> Site<'_, '_, 's> {
         };
         if slot {
             match next {
+                // In `$i $($args)*` or `$i $bang $group` the bang can
+                // arrive separately. Formatting rules also use adjacent
+                // slots, so require evidence of both tokens together.
+                Some("metavariable" | "token_repetition") => {
+                    forwarded.adjacent_slots = true;
+                    // In `$i $(!($p))*` the rule itself supplies the bang.
+                    if let Some(repeat) = following.filter(|n| n.kind() == "token_repetition") {
+                        forwarded.callback |= repeat
+                            .children(&mut repeat.walk())
+                            .find(|n| !n.is_extra() && !matches!(n.kind(), "$" | "(" | "$("))
+                            .is_some_and(|n| n.kind() == "!");
+                    }
+                }
                 // include! needs a string, possibly supplied by an argument
                 // or another macro. A trailing bare identifier cannot supply one.
                 Some("!") => {
@@ -538,7 +575,8 @@ impl<'s> Site<'_, '_, 's> {
                     "string_literal" | "raw_string_literal" | "metavariable"
                 )
             });
-        if token == "include" && matches!(next, Some("!" | "as"))
+        if token == "include"
+            && matches!(next, Some("!" | "as" | "metavariable" | "token_repetition"))
             || token == "path" && next == Some("=") && attribute()
         {
             symbols.rust_paths.push(RustPath {

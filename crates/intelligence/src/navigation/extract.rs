@@ -384,6 +384,7 @@ impl Grammar {
         let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
         let mut oversized_rust_names = Vec::new();
+        let mut last_include_or_bang = None;
         let mut rust_modules = rust::Modules::default();
         let mut count = 0;
         let mut last = 0;
@@ -463,13 +464,13 @@ impl Grammar {
                         site.rust_include("macro", &mut out);
                     }
                     "use_as_clause" => site.rust_include("path", &mut out),
-                    "identifier" | "metavariable" | "token_repetition"
+                    "identifier" | "metavariable" | "token_repetition" | "!"
                         if macro_token || alternate.is_some() =>
                     {
                         if kind == "identifier" {
                             rust_types.statement_argument(&site, &out);
                         }
-                        site.rust_macro_redirect(&mut out, macro_token);
+                        site.rust_macro_redirect(&mut out, macro_token, &mut last_include_or_bang);
                     }
                     "attribute" => rust_types.attribute(&site, &mut out),
                     _ => {}
