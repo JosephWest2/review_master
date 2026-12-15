@@ -1450,7 +1450,15 @@ async function inFlightShows(page, agent, mcp, review, path, scenario) {
 
 // Start a second, independently paired browser. Drop a response carrying a
 // command to exercise delivery from the last acknowledgement on reconnect.
-export async function viewerWindows(browser, first, root, env, rvw, { agent, path, review }) {
+export async function viewerWindows(
+  browser,
+  first,
+  root,
+  env,
+  rvw,
+  { agent, path, review },
+  phase,
+) {
   const { repo, run, mcp } = tools(root, env, rvw);
   const current = agent("context", { repo });
   const second = await browser.newPage();
@@ -1527,13 +1535,16 @@ export async function viewerWindows(browser, first, root, env, rvw, { agent, pat
     await lostReport(second, agent, mcp, repo, pending.view);
     agent("annotate", { review_id, set: "Separate", clear: true });
     await second.locator(".code .annotation").waitFor({ state: "hidden" });
+    phase("browser in-flight shows");
     for (const scenario of ["cancel", "retry", "cancel on reconnect", "unavailable"]) {
       await inFlightShows(second, agent, mcp, review, path, scenario);
     }
   } finally {
     await second.close();
   }
+  phase("browser startup recovery");
   await startupRecovery(browser, env, agent, mcp, repo, path);
+  phase("browser opening comparison");
   await openingComparison(browser, env, agent, mcp, repo, path);
 }
 
