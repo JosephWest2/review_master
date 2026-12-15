@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
 // Exercise the same packaged font files and preferences in both readers.
@@ -120,6 +121,39 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   await page.waitForFunction(() => document.documentElement.dataset.font === "Commit Mono");
   await page.keyboard.press("Escape");
   assert.equal(await code.evaluate((el) => el.scrollTop), bottom);
+
+  // Changing the font features from the keyboard leaves the mouse over
+  // the same name. Go must still follow that name without a pointer move.
+  put(
+    path,
+    `function lookup() { return 42; }\n${"\n".repeat(11)}const answerForCurrentRequest = lookup();\n`,
+  );
+  const symbols = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  await page.goto(symbols.url);
+  await code.locator("#row-12 .source").waitFor();
+  if (!(await code.evaluate((el) => el.classList.contains("wrap")))) await page.keyboard.press("y");
+  await page.locator(".code.wrap #row-12").waitFor();
+  await point(page, "answerForCurrentRequest = lookup", "lookup");
+  await page.keyboard.press("Control+,");
+  await dialog.waitFor();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.ok(await joins.evaluate((el) => document.activeElement === el));
+  await page.keyboard.press("Space");
+  await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.keyboard.press("g");
+  await code.locator("#row-0.active").waitFor();
+  await page.locator(".top .settingsButton").click();
+  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.ligatures === "on");
+  await page.keyboard.press("Escape");
   if (!wasWrapped) {
     await page.keyboard.press("y");
     await page.locator(".code:not(.wrap) #row-11").waitFor();

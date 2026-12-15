@@ -97,6 +97,7 @@ export function renderCode(
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: ReturnType<typeof pointerAt> | undefined;
+  let fontDialog: HTMLDialogElement | undefined;
   let scale = options.openingScale;
   let fetching: Promise<void> | undefined,
     frame = 0;
@@ -552,7 +553,7 @@ export function renderCode(
     rail.move();
     if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) afterJump = undefined;
-    if (pointer && !pinned) point(pointer.x, pointer.y);
+    if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
     else announce();
     if (fetching || signal.aborted) return;
     if (missing >= 0) {
@@ -764,8 +765,10 @@ export function renderCode(
     () => {
       dismissed = true;
       hint.hide();
-      // A command can arrive before the first frame at the new zoom.
+      // A command can arrive before the first frame at the new zoom or
+      // before the browser dispatches a dismissed dialog’s close event.
       refreshPointer();
+      refreshFontTarget();
     },
     { capture: true, signal },
   );
@@ -1180,7 +1183,37 @@ export function renderCode(
   }
   const observer = new ResizeObserver(() => layout());
   observer.observe(host);
-  document.addEventListener("rvw-font", () => layout(true), { signal });
+  // A modal makes the code inert. Measuring a caret now would read the
+  // dialog instead of the character under the pointer. Reflow immediately,
+  // then resolve the character as soon as the code is accessible again.
+  function refreshFontTarget() {
+    if (!fontDialog || fontDialog.open) return;
+    fontDialog = undefined;
+    if (
+      pointer &&
+      !pinned &&
+      !drag &&
+      host.contains(document.elementFromPoint(pointer.x, pointer.y))
+    ) {
+      point(pointer.x, pointer.y);
+    }
+  }
+  document.addEventListener(
+    "rvw-font",
+    () => {
+      if (pointer && !pinned) {
+        fontDialog =
+          document.querySelector<HTMLDialogElement>("dialog[open]") ??
+          undefined;
+        fontDialog?.addEventListener("close", refreshFontTarget, {
+          once: true,
+          signal,
+        });
+      }
+      layout(true);
+    },
+    { signal },
+  );
   document.addEventListener(
     "rvw-theme",
     () => {
