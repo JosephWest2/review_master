@@ -148,6 +148,10 @@ An explicit `[lib]` defaults to `src/lib.rs`, and `build = true` selects
 hide cards just like a missing explicit path. A target in a different
 category or with a different name doesn’t account for it.
 
+A package’s `default-run` also names a required binary. The reader checks
+for that program even without a `[[bin]]` entry. A file explicitly used by
+a different binary doesn’t also count as the default program.
+
 A binary named after the package can also use `src/main.rs`. Cargo can
 prefer that file in a Rust 2015 package even when a matching binary is
 visible under `src/bin`. If the package edition is 2015 or unknown, a

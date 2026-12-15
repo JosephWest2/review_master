@@ -162,7 +162,10 @@ fn target_paths(
     let Some(folder) = folder else {
         return Some(vec!["src/lib.rs".into()]);
     };
-    let name = target.get("name")?.as_str()?;
+    Some(named_paths(folder, target.get("name")?.as_str()?, package))
+}
+
+fn named_paths(folder: &str, name: &str, package: Option<&toml::Value>) -> Vec<String> {
     let package_bin =
         folder == "src/bin" && package.and_then(|p| p.get("name")?.as_str()) == Some(name);
     // In 2015 a hidden src/main.rs can take precedence over a
@@ -172,7 +175,7 @@ fn target_paths(
             .and_then(|p| p.get("edition"))
             .is_some_and(modern_edition)
     {
-        return Some(vec!["src/main.rs".into()]);
+        return vec!["src/main.rs".into()];
     }
     let mut paths = vec![
         format!("{folder}/{name}.rs"),
@@ -180,6 +183,34 @@ fn target_paths(
     ];
     if package_bin {
         paths.push("src/main.rs".into());
+    }
+    paths
+}
+
+// A default-run name also identifies a required binary when Cargo
+// discovers it automatically. An explicit bin owns its path, so it
+// cannot account for a different implicit program with the same file name.
+fn default_run_paths(
+    snapshot: &Snapshot,
+    dir: &str,
+    manifest: &toml::Table,
+    package: Option<&toml::Value>,
+) -> Option<Vec<String>> {
+    let name = package?.get("default-run")?.as_str()?;
+    let mut paths = named_paths("src/bin", name, package);
+    for bin in manifest
+        .get("bin")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if bin.get("name").and_then(toml::Value::as_str) == Some(name) {
+            // The declared target already supplies its own alternatives.
+            return None;
+        }
+        if let Some(used) = local_path(bin).and_then(|path| cargo_path(snapshot, dir, path)) {
+            paths.retain(|path| cargo_path(snapshot, dir, path).as_ref() != Some(&used));
+        }
     }
     Some(paths)
 }
@@ -844,6 +875,7 @@ impl<'a> CargoManifests<'a> {
             .into_iter()
             .map(|p| vec![p.to_owned()])
             .chain(declared)
+            .chain(default_run_paths(snapshot, dir, &manifest, package))
         {
             // Bound the alternatives retained until all manifests and link
             // text are available, before resolving them on the same budget.
@@ -1316,6 +1348,72 @@ mod tests {
 
     const RECEIPT: &str =
         "fn receipt_width(description: &str) -> usize {\n    description.chars().count()\n}";
+
+    #[test]
+    fn rust_string_methods_need_the_default_run_binary_even_without_a_bin_table() {
+        let package = "[package]\nname='shop'\nedition='2024'";
+        let ordinary = format!("{package}\ndefault-run='shop'");
+        let archive = format!("{package}\ndefault-run='archive'");
+        let named = format!("{archive}\n[[bin]]\nname='archive'");
+        let main = ("src/main.rs", r#"include!("receipt.rs");"#);
+        let custom = ("src/custom.rs", "fn main() {}");
+        // An ignored default program can include the same receipt with its own str.
+        rust_receiver_sides(
+            RECEIPT,
+            &[],
+            "Cargo.toml",
+            &[(package, true), (&ordinary, false), (package, true)],
+        );
+        rust_receiver_sides(
+            RECEIPT,
+            &[main, custom, ("examples/archive.rs", "fn main() {}")],
+            "Cargo.toml",
+            &[
+                (&ordinary, true),
+                (&archive, false),
+                (&named, false),
+                (&format!("{named}\npath='src/custom.rs'"), true),
+                (&archive, false),
+                (&ordinary, true),
+            ],
+        );
+        for path in ["src/bin/archive.rs", "src/bin/archive/main.rs"] {
+            rust_receiver_sides(
+                RECEIPT,
+                &[main, (path, "fn main() {}")],
+                "Cargo.toml",
+                &[(&archive, true), (&named, true)],
+            );
+        }
+    }
+
+    #[test]
+    fn rust_string_methods_exclude_paths_assigned_to_a_different_binary() {
+        let manifest = |name, path: &str| {
+            format!(
+                "[package]\nname='shop'\nedition='2024'\ndefault-run='{name}'\n[[bin]]\nname='other'\npath='{path}'"
+            )
+        };
+        for (name, used, alternative) in [
+            ("shop", "src/main.rs", "src/bin/shop.rs"),
+            ("archive", "src/bin/archive.rs", "src/bin/archive/main.rs"),
+        ] {
+            let default = manifest(name, &format!("./{used}"));
+            let other = manifest("other", used);
+            rust_receiver_sides(
+                RECEIPT,
+                &[(used, "fn main() {}")],
+                "Cargo.toml",
+                &[(&other, true), (&default, false), (&other, true)],
+            );
+            rust_receiver_sides(
+                RECEIPT,
+                &[(used, "fn main() {}"), (alternative, "fn main() {}")],
+                "Cargo.toml",
+                &[(&default, true)],
+            );
+        }
+    }
 
     #[test]
     fn rust_string_methods_require_each_declared_target_even_without_a_path() {
