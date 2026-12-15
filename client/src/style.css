@@ -214,7 +214,6 @@ aside {
 header {
   gap: 1rem;
   padding: 0 1rem;
-  border-bottom: 1px solid var(--line);
 }
 .top {
   overflow: auto;
@@ -338,7 +337,6 @@ header {
 aside {
   width: 22rem;
   flex: none;
-  border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   overflow: auto;
@@ -354,7 +352,7 @@ main {
   max-height: 49%;
   flex: none;
   padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--line);
+  background: var(--raised);
 }
 .files {
   flex: 1;
@@ -458,8 +456,7 @@ main {
   color: var(--panel);
 }
 .filters {
-  padding: 0 1rem 0.45rem;
-  border-bottom: 1px solid var(--line);
+  padding: 0 1rem 0.65rem;
   font-size: 0.92rem;
 }
 .filters label,
@@ -556,7 +553,7 @@ main {
 .toolbar {
   flex: none;
   min-height: 2.95rem;
-  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
   padding: 0.32rem 1rem;
   font-size: 0.93rem;
   color: var(--muted);
@@ -593,8 +590,7 @@ main {
 .note,
 .banner {
   flex: none;
-  background: #121722;
-  border-bottom: 1px solid var(--line);
+  background: var(--raised);
   padding: 0.33rem 1rem;
   color: #c0c9d9;
   font-size: 0.93rem;
@@ -800,8 +796,7 @@ main {
   position: relative;
   flex: none;
   width: 1.35rem;
-  background: #0b0d11;
-  border-left: 1px solid var(--line);
+  background: var(--panel);
   cursor: pointer;
   overflow: hidden;
   touch-action: none;
@@ -812,7 +807,6 @@ main {
   left: 0;
   right: 0;
   background: #afc3eb36;
-  border-block: 1px solid #59667f;
   cursor: grab;
 }
 .marks:hover .viewport {
@@ -826,7 +820,6 @@ main {
   background: #afc3eb60;
 }
 footer {
-  border-top: 1px solid var(--line);
   color: var(--muted);
   padding: 0 0.85rem;
   font-size: 0.85rem;
