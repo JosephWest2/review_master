@@ -80,7 +80,13 @@ fn cargo_manifest(path: &str) -> bool {
 
 // A target path or the edition can invalidate a conventional module walk.
 // Read only saved files, using the same size limit as the source parser.
-fn rust_package(index: &RwLock<Index>, path: &str, bytes: Option<&[u8]>) -> usize {
+fn rust_package(
+    index: &RwLock<Index>,
+    snapshot: &Snapshot,
+    path: &str,
+    bytes: Option<&[u8]>,
+    scripts: &mut Vec<String>,
+) -> usize {
     let Some(manifest) = bytes
         .and_then(|b| std::str::from_utf8(b).ok())
         .and_then(|s| s.parse::<toml::Table>().ok())
@@ -88,13 +94,31 @@ fn rust_package(index: &RwLock<Index>, path: &str, bytes: Option<&[u8]>) -> usiz
         index.write().unwrap().rust_source_gap(None);
         return 0;
     };
-    let package = |key: &str| manifest.get("package")?.get(key)?.as_str();
-    let build = package("build").filter(|p| *p != "build.rs");
-    let library = manifest
-        .get("lib")
-        .and_then(|l| l.get("path"))
-        .and_then(toml::Value::as_str)
-        .filter(|p| *p != "src/lib.rs");
+    let Some(package) = manifest.get("package").or_else(|| manifest.get("project")) else {
+        return 0;
+    };
+    let text = |key: &str| package.get(key)?.as_str();
+    let disabled = |key: &str| package.get(key).and_then(toml::Value::as_bool) == Some(false);
+    let sibling = |name: &str| format!("{}{name}", path.strip_suffix("Cargo.toml").unwrap());
+    let build = text("build").filter(|p| *p != "build.rs");
+    if build.is_none() && !disabled("build") {
+        let script = sibling("build.rs");
+        if snapshot.files().contains_key(&script) {
+            scripts.push(script);
+        }
+    }
+    let lib = manifest.get("lib");
+    let implicit_disabled = lib.is_none() && disabled("autolib");
+    let library = if implicit_disabled && snapshot.files().contains_key(&sibling("src/lib.rs")) {
+        // An unused src/lib.rs must not establish a crate root.
+        Some("src/lib.rs")
+    } else {
+        lib.and_then(|l| l.get("path")?.as_str())
+            .filter(|p| *p != "src/lib.rs")
+    };
+    let library_name = lib
+        .and_then(|l| l.get("name")?.as_str())
+        .or_else(|| text("name"));
     let others = ["bin", "example", "test", "bench"]
         .into_iter()
         .filter_map(|kind| manifest.get(kind)?.as_array())
@@ -106,11 +130,21 @@ fn rust_package(index: &RwLock<Index>, path: &str, bytes: Option<&[u8]>) -> usiz
         .and_then(toml::Value::as_table)
         .into_iter()
         .flatten()
-        .filter_map(|(name, dep)| Some((name.as_str(), dep.get("path")?.as_str()?)));
+        // An optional package may be inactive while another dependency
+        // supplies a library under exactly this name.
+        .filter(|(_, dep)| dep.get("optional").and_then(toml::Value::as_bool) != Some(true))
+        .filter_map(|(name, dep)| {
+            Some((
+                name.as_str(),
+                dep.get("path")?.as_str()?,
+                dep.get("package").is_some(),
+            ))
+        });
     index.write().unwrap().rust_package(
         path,
-        package("edition"),
+        text("edition"),
         library,
+        library_name,
         build.into_iter().chain(others),
         dependencies,
     )
@@ -149,6 +183,7 @@ impl Blobs {
         }
         let mut stats = Stats::default();
         let mut skipped_sources = Vec::new();
+        let mut scripts = Vec::new();
         let mut entries = snapshot
             .files()
             .iter()
@@ -224,7 +259,8 @@ impl Blobs {
             for (i, result) in parsed {
                 let (path, id) = batch[i];
                 if cargo_manifest(path) {
-                    stats.estimated_bytes += rust_package(index, path, data[i].as_deref());
+                    stats.estimated_bytes +=
+                        rust_package(index, snapshot, path, data[i].as_deref(), &mut scripts);
                 }
                 if let Ok(Some(symbols)) = &result {
                     stats.estimated_bytes +=
@@ -257,6 +293,9 @@ impl Blobs {
             }
         }
         let mut index = index.write().unwrap();
+        for script in scripts {
+            stats.estimated_bytes += index.rust_build_script(&script);
+        }
         index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
         if index.incomplete && snapshot.omitted_count() == 0 {
             index.finish_rust_sources(&skipped_sources);
@@ -365,6 +404,95 @@ mod tests {
     }
 
     #[test]
+    fn build_script_modules_can_share_or_displace_a_library_caller() {
+        let caller = "src/caller.rs";
+        for (settings, script, direct) in [
+            ("", "mod src { pub mod caller; }", false),
+            ("build='build.rs'", "mod src;", false),
+            ("build=true", "mod r#src;", false),
+            ("autolib=false", "mod src;", false),
+            ("autolib=false", "", false),
+            ("autolib=false\n[lib]", "", true),
+            ("build=false", "mod src;", true),
+            ("", "mod helpers;", true),
+        ] {
+            let manifest =
+                format!("[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n{settings}");
+            let build = format!(
+                "pub struct A; impl A {{ pub fn respond(&self) -> bool {{ true }} }} {script} fn main() {{}}"
+            );
+            rust_answer(
+                &[
+                    ("Cargo.toml", &manifest),
+                    ("build.rs", &build),
+                    ("helpers.rs", ""),
+                    ("src/bin/app.rs", "fn main() {}"),
+                    (
+                        "src/lib.rs",
+                        "mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    ("src/mod.rs", "pub mod caller;"),
+                    (caller, "fn check(x: &crate::A) { x.respond(); }"),
+                ],
+                caller,
+                direct.then_some("src/lib.rs"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_dependency_key_alone_cannot_identify_the_imported_library() {
+        let caller = "app/src/lib.rs";
+        for (key, first_name, second_name, direct) in [
+            ("support={path='../support'}", "different", "support", false),
+            (
+                "support={path='../support',optional=true}",
+                "support",
+                "support",
+                false,
+            ),
+            ("support={path='../support'}", "support", "different", true),
+            (
+                "support={path='../support',package='support'}",
+                "renamed",
+                "different",
+                true,
+            ),
+        ] {
+            let manifest = |package: &str, name: &str| {
+                format!(
+                    "[package]\nname='{package}'\nversion='0.1.0'\nedition='2024'\n[lib]\nname='{name}'"
+                )
+            };
+            let first = manifest("support", first_name);
+            let second = manifest("other", second_name);
+            let app = format!(
+                "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n[dependencies]\n{key}\nother={{path='../other'}}"
+            );
+            for gap in ["", "// \0\n"] {
+                let consuming = format!(
+                    "{gap}pub trait U: Sized {{ fn respond(self) -> bool {{ true }} }} pub use U as T;"
+                );
+                rust_answer(
+                    &[
+                        ("app/Cargo.toml", &app),
+                        (
+                            caller,
+                            "use support::T; struct A; impl A { fn respond(&self) {} } impl T for A {} fn f(x: A) { x.respond(); }",
+                        ),
+                        ("support/Cargo.toml", &first),
+                        ("support/src/lib.rs", "pub trait T { fn respond(&self) {} }"),
+                        ("other/Cargo.toml", &second),
+                        ("other/src/lib.rs", &consuming),
+                    ],
+                    caller,
+                    direct.then_some(caller),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_bare_use_in_a_child_needs_evidence_of_its_edition() {
         let caller = "src/child.rs";
         for edition in ["2015", "2018", "2021", "2024"] {
@@ -420,6 +548,10 @@ mod tests {
                     (
                         caller,
                         "use support::T; struct A; impl A { fn respond(&self) {} } impl T for A {} fn f(x: A) { x.respond(); }",
+                    ),
+                    (
+                        "support/Cargo.toml",
+                        "[package]\nname='support'\nversion='0.1.0'",
                     ),
                     ("support/src/lib.rs", "pub trait T { fn respond(&self) {} }"),
                     (

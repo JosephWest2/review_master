@@ -179,6 +179,79 @@ fn an_exact_receiver_still_needs_a_visible_method() {
 }
 
 #[test]
+fn receiver_field_must_be_visible_before_following_its_declared_type() {
+    let caller = "src/handlers/dispatch.rs";
+    let src = "use crate::model::Dispatcher;
+        impl Dispatcher { fn check(&self) { self.state.respond(); } }
+        fn run(x: &Dispatcher) { x.state.respond(); }";
+    for (visibility, visible) in [
+        ("", false),
+        ("pub(self)", false),
+        ("pub(in crate::model)", false),
+        ("pub(super)", true),
+        ("pub(crate)", true),
+        ("pub", true),
+    ] {
+        let model = format!(
+            "pub struct A; impl A {{ pub fn respond(&self) -> u8 {{ 1 }} }}
+             pub struct B; impl B {{ pub fn respond(&self) -> bool {{ true }} }}
+             pub struct Dispatcher {{ {visibility} state: A, view: View }}
+             pub struct View {{ pub state: B }}
+             impl std::ops::Deref for Dispatcher {{
+                 type Target = View; fn deref(&self) -> &View {{ &self.view }}
+             }}
+             fn local(x: &Dispatcher) {{ x.state.respond(); }}"
+        );
+        let path = "src/model.rs";
+        let mut idx = index(&[
+            (LIB, "mod model; mod handlers { mod dispatch; }"),
+            (path, &model),
+            (caller, src),
+        ]);
+        let direct = (path, 1, "A");
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            idx.finish_rust_sources(&["other/src/missing.rs"]);
+            check(&idx, caller, src, &[visible.then_some(direct); 2]);
+            check(&idx, path, &model, &[Some(direct)]);
+        }
+    }
+}
+
+#[test]
+fn imported_macro_rules_can_hide_an_exact_receiver_through_an_alias() {
+    let app = "app/src/lib.rs";
+    let child = "app/src/child.rs";
+    let src = "struct A; impl A { fn respond(&self) -> u8 { 1 } }
+        pub struct B; impl B { pub fn respond(&self) -> bool { true } }
+        fn run(x: &A) {
+            { replace!(); x.respond(); }
+            { x.respond(); replace!(); }
+            x.respond();
+        }";
+    for attr in [
+        "macro_use",
+        "macro_use(replace)",
+        "cfg_attr(all(), macro_use)",
+    ] {
+        let root = format!("#[{attr}] extern crate support; mod child;");
+        let rule = "#[macro_export] macro_rules! give { () => { const x: crate::child::B = crate::child::B; } }
+            pub use crate::give as replace;";
+        let mut idx = index(&[(app, &root), (child, src)]);
+        let dep = "support/src/lib.rs";
+        for partial in [true, false] {
+            idx.incomplete = partial;
+            if partial {
+                idx.finish_rust_sources(&[dep]);
+            } else {
+                idx.insert(dep.into(), parse(rule), false);
+            }
+            check(&idx, child, src, &[None, None, Some((child, 1, "A"))]);
+        }
+    }
+}
+
+#[test]
 fn a_private_method_cannot_hide_a_derived_or_dereferenced_method() {
     let model = "#[derive(Clone)] pub struct A;
         impl A { fn clone(&self) -> u8 { 1 } fn respond(&self) -> u8 { 1 } }
@@ -981,8 +1054,17 @@ fn with_support_dependency(src: &str, support: &str) -> Index {
         "app/Cargo.toml",
         Some("2024"),
         None,
+        Some("app"),
         std::iter::empty(),
-        [("support", "../support")].into_iter(),
+        [("support", "../support", false)].into_iter(),
+    );
+    idx.rust_package(
+        "support/Cargo.toml",
+        None,
+        None,
+        Some("support"),
+        std::iter::empty(),
+        std::iter::empty(),
     );
     idx
 }
@@ -1480,9 +1562,23 @@ fn a_path_in_a_different_crate_can_share_the_callers_source() {
     }
 }
 
-fn repeated_typed_calls(trials: usize, names: u32, imports: Option<u32>) -> Vec<Duration> {
-    let name = |i: u32| {
-        if names == 1 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Calls {
+    Repeated,
+    BlockImport,
+    Distinct,
+}
+
+fn repeated_typed_calls(
+    trials: usize,
+    names: u32,
+    imports: Option<u32>,
+    calls: Calls,
+) -> Vec<Duration> {
+    let name = |owner: u32, i: u32| {
+        if calls == Calls::Distinct {
+            format!("emit_{owner}_{i}")
+        } else if names == 1 {
             "emit".to_owned()
         } else {
             format!("emit_{}", i % names)
@@ -1494,10 +1590,14 @@ fn repeated_typed_calls(trials: usize, names: u32, imports: Option<u32>) -> Vec<
         for j in 0..names {
             sinks.push_str(&format!(
                 "    pub fn {}(&mut self, value: u32) {{\n        self.0 += value;\n    }}\n",
-                name(j)
+                name(i, j)
             ));
         }
         sinks.push_str("}\n\n");
+    }
+    let local = calls == Calls::BlockImport;
+    if local {
+        sinks.push_str("pub struct Event; impl Event { pub const OPEN: u32 = 0; }\n");
     }
     let mut src = String::from("mod sinks;\n");
     if let Some(n) = imports {
@@ -1523,10 +1623,18 @@ fn repeated_typed_calls(trials: usize, names: u32, imports: Option<u32>) -> Vec<
             "pub fn submit_{k}({arg}{prefix}Sink{}) {{\n",
             k % 64
         ));
-        for i in 0..48 {
-            src.push_str(&format!("    sink.{}({});\n", name(i), 10000 * k + i));
+        if local {
+            src.push_str("    use crate::sinks::Event;\n");
         }
-        src.push_str("}\n\n");
+        for i in 0..48 {
+            let value = if local && i == 0 {
+                "Event::OPEN".into()
+            } else {
+                (10000 * k + i).to_string()
+            };
+            src.push_str(&format!("    sink.{}({value});\n", name(k % 64, i)));
+        }
+        src.push_str(if local { "}\n" } else { "}\n\n" });
     }
     assert_eq!(src.lines().count(), 5000);
     let idx = index(&[("lib.rs", &src), ("sinks.rs", &sinks)]);
@@ -1537,11 +1645,12 @@ fn repeated_typed_calls(trials: usize, names: u32, imports: Option<u32>) -> Vec<
         times.push(start.elapsed());
         assert_eq!(
             links.len(),
-            match imports {
-                Some(16) => 9786,
-                Some(64) => 9768,
-                _ => 9801,
-            }
+            if local { 98 * 4 } else { 0 }
+                + match imports {
+                    Some(16) => 9786,
+                    Some(64) => 9768,
+                    _ => 9801,
+                }
         );
         let mut methods = 0;
         for link in links {
@@ -1563,20 +1672,28 @@ fn repeated_typed_calls(trials: usize, names: u32, imports: Option<u32>) -> Vec<
 #[test]
 fn repeated_calls_across_64_owners_keep_their_targets() {
     for names in [1, 48] {
-        repeated_typed_calls(1, names, None);
-        repeated_typed_calls(1, names, Some(64));
+        repeated_typed_calls(1, names, None, Calls::Repeated);
+        repeated_typed_calls(1, names, Some(64), Calls::Repeated);
+    }
+    for calls in [Calls::BlockImport, Calls::Distinct] {
+        repeated_typed_calls(1, 48, Some(64), calls);
     }
 }
 
 #[test]
 #[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
 fn repeated_typed_calls_resolve_within_the_file_budget() {
-    for names in [1, 48] {
+    for (names, calls) in [
+        (1, Calls::Repeated),
+        (48, Calls::Repeated),
+        (48, Calls::BlockImport),
+        (48, Calls::Distinct),
+    ] {
         for imports in [None, Some(16), Some(64)] {
-            let mut times = repeated_typed_calls(21, names, imports);
+            let mut times = repeated_typed_calls(21, names, imports, calls);
             times.sort_unstable();
             eprintln!(
-                "{names} names, {imports:?} imports: median {:?}, p95 {:?}",
+                "{calls:?}, {names} names, {imports:?} imports: median {:?}, p95 {:?}",
                 times[10], times[19]
             );
             assert!(times[19] < Duration::from_millis(20), "{times:?}");

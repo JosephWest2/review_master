@@ -219,6 +219,9 @@ impl Imports {
                         .split(|c: char| c != '_' && !c.is_alphanumeric())
                         .any(|part| part == key)
         };
+        if applies("macro_use") {
+            symbols.rust_macro_use = true;
+        }
         if applies("path") {
             site.rust_paths(symbols);
         }
@@ -612,6 +615,9 @@ impl<'s> Site<'_, '_, 's> {
                 };
                 if !matches!(self.field, "name" | "pattern") || conditional(item, self.source) {
                     return;
+                }
+                if def.kind == Kind::Field {
+                    def.visibility = visibility(item, self.source);
                 }
                 tag = RustDecl::Typed(receiver(ty));
                 while ty.kind() == "reference_type" {

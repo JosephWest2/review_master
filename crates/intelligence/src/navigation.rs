@@ -155,6 +155,11 @@ struct RustCall {
     opaque_import: bool,
 }
 
+struct RustDependency {
+    source: String,
+    renamed: bool,
+}
+
 struct RustMacro {
     scope: std::ops::Range<u32>,
     // Imports can rename the rule, so a spelling check cannot exclude it.
@@ -261,6 +266,7 @@ pub struct Symbols {
     rust_calls: Vec<RustCall>,
     rust_paths: Vec<RustPath>,
     rust_file_macro: bool,
+    rust_macro_use: bool,
     rust_block_macros: Vec<RustMacro>,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
@@ -422,7 +428,8 @@ pub struct Index {
     missing_rust_roots: Option<HashSet<String>>,
     redirected_rust_roots: HashSet<String>,
     // Packages with modern use paths and their direct path dependencies.
-    rust_packages: HashMap<String, HashMap<String, String>>,
+    rust_packages: HashMap<String, HashMap<String, RustDependency>>,
+    rust_libraries: HashMap<String, String>,
     unknown_rust_path: bool,
     rust_item_macros: HashSet<Name>,
     noncanonical_rust_names: HashSet<String>,

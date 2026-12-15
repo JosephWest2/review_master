@@ -327,6 +327,7 @@ impl Grammar {
             rust_calls: vec![],
             rust_paths: vec![],
             rust_file_macro: false,
+            rust_macro_use: false,
             rust_block_macros: vec![],
             definitions: HashMap::new(),
             containers: vec![],
