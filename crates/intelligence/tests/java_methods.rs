@@ -3223,3 +3223,321 @@ fn inherited_instance_fields_and_implicit_static_constants_still_hide_types() {
         }
     }
 }
+
+#[test]
+fn inaccessible_fields_hide_base_fields_without_hiding_imported_types() {
+    for (header, base, access) in [
+        ("import static lib.Base.*;", "", "private"),
+        ("import static lib.Base.*;", "", "protected"),
+        ("import static lib.Base.*;", "", ""),
+        ("", " extends lib.Base", "private"),
+        ("", " extends lib.Base", ""),
+    ] {
+        let source = format!(
+            "package app; import zzz.View; {header}
+            class Use{base} {{ void run() {{ View /* type */.draw(); }} }}"
+        );
+        let declaration = format!(
+            "class Base extends Parent {{ {access} static Object View; }}
+            class Parent {{ public static Object View; }}"
+        );
+        for count in [0, 63, 65] {
+            let mut idx = qualifier_index(&source, &declaration, count);
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                for answer in answers(&idx, &source, "View /* type") {
+                    if partial {
+                        assert!(
+                            matches!(answer, Answer::Matches { targets, truncated: false, .. }
+                            if targets.len() == 1 && targets[0].path == "zzz/View.java")
+                        );
+                    } else {
+                        assert!(
+                            matches!(answer, Answer::Jump { target, .. } if target.path == "zzz/View.java")
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_field_from_the_named_owner_survives_the_cutoff_in_rank_order() {
+    for (header, base, owner, access) in [
+        (
+            "import static lib.Outer.Base.*;",
+            "",
+            "Outer.Base",
+            "public",
+        ),
+        ("", " extends lib.Outer.Base", "Outer.Base", "protected"),
+        (
+            "import lib.Outer;",
+            " extends Outer.Base",
+            "Outer.Base",
+            "public",
+        ),
+        (
+            "import lib.Outer.Base;",
+            " extends Base",
+            "Outer.Base",
+            "public",
+        ),
+        ("import static lib.Base.View;", "", "Base", "public"),
+        ("", " extends lib.Base", "Base", "protected"),
+    ] {
+        let source = format!(
+            "package app; import zzz . pkg.View; {header}
+            class Use{base} {{ void run() {{ View /* field */.draw(); }} }}"
+        );
+        let class = format!("class Base {{ {access} static Object View; }}");
+        let declaration = if owner == "Base" {
+            format!("package lib; public {class}")
+        } else {
+            format!("package lib; public class Outer {{ public static {class} }}")
+        };
+        for count in [1, 62, 63, 64, 70] {
+            let others = (0..count)
+                .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+                .collect::<String>();
+            for path in ["aaa/Other.java", "yyy/Other.java"] {
+                let mut idx = index(
+                    &source,
+                    &[
+                        (path, &others),
+                        ("lib/Owner.java", &declaration),
+                        ("zzz/pkg/View.java", "package zzz.pkg; public class View {}"),
+                    ],
+                );
+                for partial in [false, true] {
+                    idx.incomplete = partial;
+                    let [link, lookup] = answers(&idx, &source, "View /* field");
+                    assert!(matches!(link, Answer::NameOnly));
+                    let Answer::Matches {
+                        targets, truncated, ..
+                    } = lookup
+                    else {
+                        panic!("{lookup:?}")
+                    };
+                    assert_eq!(truncated, count + 2 > 64);
+                    let mut expected = (1..=count.min(63))
+                        .map(|line| (path, line))
+                        .collect::<Vec<_>>();
+                    expected.insert(
+                        if path.starts_with('a') {
+                            expected.len()
+                        } else {
+                            0
+                        },
+                        ("lib/Owner.java", 1),
+                    );
+                    if count < 63 {
+                        expected.push(("zzz/pkg/View.java", 1));
+                    }
+                    assert_eq!(
+                        targets
+                            .iter()
+                            .map(|t| (t.path, t.span.line))
+                            .collect::<Vec<_>>(),
+                        expected,
+                        "{header} {base} {count} {path}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unknown_owner_preserves_wildcard_type_evidence_without_a_jump() {
+    for (header, base) in [
+        ("", " extends java.util.ArrayList<String>"),
+        ("import static java.util.Collections.*;", ""),
+    ] {
+        let source = format!(
+            "package app; import zzz.*; {header}
+            class Use{base} {{ void run() {{ View /* type */.draw(); }} }}"
+        );
+        for count in [1, 63, 64, 70] {
+            let others = (0..count)
+                .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+                .collect::<String>();
+            let mut idx = index(
+                &source,
+                &[
+                    ("aaa/Other.java", &others),
+                    ("zzz/View.java", "package zzz; public class View {}"),
+                ],
+            );
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                let [link, lookup] = answers(&idx, &source, "View /* type");
+                assert!(matches!(link, Answer::NameOnly));
+                let Answer::Matches {
+                    targets, truncated, ..
+                } = lookup
+                else {
+                    panic!("{lookup:?}")
+                };
+                assert_eq!(targets[0].path, "zzz/View.java");
+                assert_eq!(truncated, count >= 64);
+                assert_eq!(
+                    targets[1..].iter().map(|t| t.span.line).collect::<Vec<_>>(),
+                    (1..=count.min(63)).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unrelated_anonymous_objects_do_not_compete_with_a_factory_result() {
+    for count in [1, 64, 70] {
+        let noise = "new Object() { void render() {} };\n".repeat(count);
+        let source = format!(
+            "package app; import api.View; class Use {{
+            View factory() {{ return new View(); }}
+            void run() {{ var v = factory(); v.render(); Runnable r = v::render; {noise} }}
+            void other() {{ var v = new Object() {{ void render() {{}} }}; {noise} }}
+        }}"
+        );
+        let mut idx = index(
+            &source,
+            &[(
+                "api/View.java",
+                "package api; public class View { public void render() {} }",
+            )],
+        );
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            for site in ["v.render", "render;"] {
+                let [link, lookup] = answers(&idx, &source, site);
+                assert!(matches!(link, Answer::NameOnly));
+                assert!(
+                    matches!(lookup, Answer::Matches { targets, truncated: false, .. }
+                        if targets.len() == 1 && targets[0].path == "api/View.java")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wildcard_cannot_evict_a_field_from_a_qualified_base() {
+    for base in ["lib.Base", "lib.Outer.Base"] {
+        let source = format!(
+            "package app; import zzz.*;
+            class Use extends {base} {{ void run() {{ View /* field */.draw(); }} }}"
+        );
+        let declaration = if base == "lib.Base" {
+            "class Base { public Object View; }"
+        } else {
+            "class Outer { public static class Base { public Object View; } }"
+        };
+        let mut idx = qualifier_index(&source, declaration, 63);
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            let [link, lookup] = answers(&idx, &source, "View /* field");
+            assert!(matches!(link, Answer::NameOnly));
+            let Answer::Matches { targets, .. } = lookup else {
+                panic!("{lookup:?}")
+            };
+            assert_eq!(targets[63].path, "lib/Base.java");
+        }
+    }
+}
+
+#[test]
+fn retaining_two_possible_readings_keeps_their_relative_order() {
+    let source = "package app; import zzz . pkg.View; import static missing.Owner.*;
+        class Use { void run() { View /* call */.draw(); } }";
+    for count in [63, 64] {
+        let noise = (0..count)
+            .map(|i| format!("class C{i} {{ Object View; }}\n"))
+            .collect::<String>();
+        let mut idx = index(
+            source,
+            &[
+                ("aaa/Other.java", &noise),
+                (
+                    "lib/Base.java",
+                    "package lib; public class Base { public static Object View; }",
+                ),
+                ("zzz/pkg/View.java", "package zzz.pkg; public class View {}"),
+            ],
+        );
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            let [link, lookup] = answers(&idx, source, "View /* call");
+            assert!(matches!(link, Answer::NameOnly));
+            let Answer::Matches { targets, .. } = lookup else {
+                panic!("{lookup:?}")
+            };
+            assert_eq!(targets[62].path, "lib/Base.java");
+            assert_eq!(targets[63].path, "zzz/pkg/View.java");
+        }
+    }
+}
+
+#[test]
+fn an_unresolved_owner_does_not_cost_the_field_at_the_cutoff() {
+    for (header, base, declaration) in [
+        (
+            "import lib.*;",
+            " extends Base",
+            "class Base { public static Object View; }",
+        ),
+        (
+            "import lib.Outer.*;",
+            " extends Base",
+            "class Outer { public static class Base { public static Object View; } }",
+        ),
+        (
+            "import static lib.Outer.Base.*;",
+            "",
+            "interface Outer { class Base { public static Object View; } }",
+        ),
+        (
+            "import static lib.Outer.Base.*;",
+            "",
+            "record Outer() { public static class Base { public static Object View; } }",
+        ),
+        (
+            "",
+            " extends lib . Base",
+            "class Base { public static Object View; }",
+        ),
+    ] {
+        let source = format!(
+            "package app; import zzz . pkg.View; {header}
+            class Use{base} {{ void run() {{ View /* field */.draw(); }} }}"
+        );
+        let noise = (0..63)
+            .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+            .collect::<String>();
+        let mut idx = index(
+            &source,
+            &[
+                ("aaa/Other.java", &noise),
+                (
+                    "lib/Owner.java",
+                    &format!("package lib; public {declaration}"),
+                ),
+                ("zzz/pkg/View.java", "package zzz.pkg; public class View {}"),
+            ],
+        );
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            let [link, lookup] = answers(&idx, &source, "View /* field");
+            assert!(matches!(link, Answer::NameOnly));
+            let Answer::Matches { targets, .. } = lookup else {
+                panic!("{lookup:?}")
+            };
+            assert!(
+                targets.iter().any(|t| t.path == "lib/Owner.java"),
+                "{header} {base} {declaration} {partial}"
+            );
+        }
+    }
+}

@@ -565,11 +565,11 @@ with or without parentheses. A local declared in a Java instance or static
 initializer belongs to that block. An anonymous object’s fields, methods
 and member types belong to its own body, whether it appears in a method,
 a constructor, a field declaration or an initializer block. A method there
-can read a field declared later in the same body. When the viewer can’t
-resolve a receiver such as `task` in `task.read()` or `task::read`, the
-candidate list ranks matching anonymous members like other methods and
-fields in that file before keeping the first 64 results.
-This also applies to a field access or a call directly on `new Object() { … }`.
+can read a field declared later in the same body. For `task.read()`,
+`task.read` or `task::read`, the candidate list includes local anonymous
+members of the object that initializes the visible `task` declaration.
+This also works directly on `new Object() { … }`. Other anonymous objects
+in the file don’t compete for the first 64 results.
 
 When one declaration remains after applying those scopes, a value read
 such as `return count;` needs a value declared in the same class body.
@@ -674,9 +674,14 @@ inherited or statically imported field can hide the type. When the
 qualifier has no local binding and such a value is a candidate, the
 viewer keeps the general list in its usual order, even on a partial index.
 A static import can bring in a static field or interface constant, but
-only inheritance can bring in an instance field this way. If the owner
-is unresolved, the viewer keeps both an explicitly imported class and
-a possible field in the first 64 matches when both are available.
+only inheritance can bring in an instance field this way. An inaccessible
+field can hide a field in a base class without hiding the imported type.
+When the list is full, the viewer keeps the field from the matching owner,
+including a nested class. If the owner is unresolved, the viewer keeps
+the usual type preferences, including wildcard imports. A field matching
+the written owner stays ahead of an import that only matches after
+normalization. Without an owner match, the list retains a lone possible
+field. These candidates don’t establish a jump.
 
 In `case View`, a visible type called `View` can’t
 settle the value. Likewise in `@Note(value = 1)`, `Note` names a type

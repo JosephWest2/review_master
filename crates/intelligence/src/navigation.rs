@@ -109,6 +109,7 @@ struct Definition {
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
     java_instance_field: bool,
+    java_access: java::Access,
 }
 
 impl Definition {

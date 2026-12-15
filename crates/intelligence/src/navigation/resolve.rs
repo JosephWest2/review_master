@@ -355,16 +355,20 @@ impl Index {
     // In View.draw(), View.x or View::draw, a field can hide a type.
     // Keep the ordinary candidate order as well as the full set of
     // candidates: promoting the type can evict the field at the limit.
-    fn java_value_qualifier(&self, f: &File, n: &Occurrence) -> java::FieldVisibility {
+    fn java_value_qualifier<'a>(
+        &'a self,
+        f: &'a File,
+        n: &Occurrence,
+    ) -> java::FieldVisibility<'a> {
         use java::FieldVisibility::*;
         if n.role != Role::Qualifier {
             return Absent;
         }
         let visibility = self.java_field_visibility(f, n);
-        if visibility != Absent
+        if !matches!(visibility, Absent)
             && self.candidates(f, &n.name).any(|(_, d)| {
                 matches!(d.kind, Kind::Field | Kind::Constant)
-                    && (visibility != UnknownStatic || !d.java_instance_field)
+                    && (!matches!(visibility, UnknownStatic) || !d.java_instance_field)
             })
         {
             visibility
@@ -524,7 +528,10 @@ impl Index {
         }
         if known
             && scoped.is_empty()
-            && self.java_value_qualifier(f, n) != java::FieldVisibility::Absent
+            && !matches!(
+                self.java_value_qualifier(f, n),
+                java::FieldVisibility::Absent
+            )
         {
             return None;
         }
@@ -638,6 +645,7 @@ impl Index {
         // outside its body. Bare calls and this still require that scope.
         let java = g == Grammar::Java
             && (n.role == Role::Call || n.role == Role::Read && n.receiver.is_some());
+        let anonymous = java.then(|| f.java_anonymous_receiver(n)).flatten();
         let members = java
             .then(|| f.java_local_members(&n.name))
             .into_iter()
@@ -645,7 +653,7 @@ impl Index {
             .filter(|d| match n.receiver.as_deref() {
                 None => d.kind == Kind::Function && d.scope.contains(&n.byte),
                 Some("this") => f.java_this_member(n, d),
-                Some(_) => true,
+                Some(_) => anonymous == Some(d.scope.start),
             });
         let mut replacements = (family(g) == Grammar::Typescript && n.receiver.is_some())
             .then(|| f.named(name))
@@ -700,7 +708,7 @@ impl Index {
         if let Some(java) = &f.symbols.java
             && n.receiver.is_none()
             && matches!(n.role, Role::Type | Role::Qualifier)
-            && visibility == Absent
+            && !matches!(visibility, Found(_))
             && !f
                 .named(name)
                 .any(|d| d.kind == Kind::Type && !d.local && d.owner.is_none())
@@ -761,32 +769,59 @@ impl Index {
                 d.pos,
             )
         });
-        // An unresolved owner leaves both readings possible. Preserve
-        // the usual ordering unless the cap would remove either reading.
+        // A declaration found through an owner is stronger evidence
+        // than any other field of the same kind. Preserve the relative
+        // order of the retained candidates on both sides of the cutoff.
         if hits.len() > LIMIT
-            && matches!(visibility, UnknownBase | UnknownStatic)
             && let Some(facts) = &f.symbols.java
         {
-            let explicit = facts
-                .imports(&f.symbols.imports, name)
-                .filter(|(_, is_static)| !is_static)
-                .map(|(i, _)| i.module.as_str())
-                .collect::<HashSet<_>>();
-            let class = |(other, d): &Hit<'_>| {
-                d.kind == Kind::Type
-                    && d.owner.is_none()
-                    && explicit.contains(other.symbols.package.as_str())
+            let mut keep = match visibility {
+                Found(field) => [hits.iter().position(|(_, d)| std::ptr::eq(*d, field)), None],
+                UnknownStatic | UnknownBase => {
+                    // The syntactic type matches already rank first. A
+                    // normalized explicit import can still be a candidate.
+                    let explicit = facts
+                        .imports(&f.symbols.imports, name)
+                        .filter(|(_, is_static)| !is_static)
+                        .map(|(i, _)| i.module.as_str())
+                        .collect::<HashSet<_>>();
+                    let class = hits.iter().position(|(other, d)| {
+                        d.kind == Kind::Type
+                            && d.owner.is_none()
+                            && explicit.contains(other.symbols.package.as_str())
+                    });
+                    let Some(owners) = facts.candidate_owners(f, n) else {
+                        return answer(hits, Badge::BestMatches);
+                    };
+                    let mut fields = hits.iter().enumerate().filter(|(_, (_, d))| {
+                        matches!(d.kind, Kind::Field | Kind::Constant)
+                            && (!matches!(visibility, UnknownStatic) || !d.java_instance_field)
+                    });
+                    // Never displace an owner match with a newly
+                    // normalized import. Spelling only affects the list.
+                    if let Some((i, _)) = fields.clone().find(|(_, (other, d))| {
+                        d.owner.as_deref().is_some_and(|owner| {
+                            owners.contains(&(other.symbols.package.as_str(), owner))
+                        })
+                    }) {
+                        [Some(i), None]
+                    } else {
+                        let field = fields
+                            .next()
+                            .map(|(i, _)| i)
+                            .filter(|_| fields.next().is_none());
+                        [class, field]
+                    }
+                }
+                Absent => [None, None],
             };
-            let field = |(_, d): &Hit<'_>| {
-                matches!(d.kind, Kind::Field | Kind::Constant)
-                    && (visibility != UnknownStatic || !d.java_instance_field)
-            };
-            if let Some(i) = hits.iter().position(class)
-                && let Some(j) = hits.iter().position(field)
-            {
-                let slots = (0..LIMIT).rev().filter(|&k| k != i && k != j);
-                for (index, slot) in [i, j].into_iter().filter(|&k| k >= LIMIT).zip(slots) {
-                    hits.swap(slot, index);
+            keep.sort_unstable();
+            // Copy both before moving either. The first may already
+            // occupy the last slot needed by the second.
+            let retained = keep.map(|index| index.map(|i| (i, hits[i])));
+            for ((index, hit), slot) in retained.into_iter().rev().flatten().zip((0..LIMIT).rev()) {
+                if index > slot {
+                    hits[slot] = hit;
                 }
             }
         }

@@ -1014,6 +1014,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
+            java_access: if g == Grammar::Java && kind == Field {
+                java::Access::field(outer.last().map(|e| e.node))
+            } else {
+                java::Access::Public
+            },
             // Interface constants and enum constants are implicitly static.
             java_instance_field: g == Grammar::Java
                 && kind == Field
