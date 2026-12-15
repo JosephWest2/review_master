@@ -200,6 +200,7 @@ export function Code(props: {
         openingScale,
         start,
         position: pos,
+        itemJump: !pos && place.itemJump,
         active: row,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,

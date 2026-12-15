@@ -46,6 +46,7 @@ interface Options {
   openingScale: number;
   wrap: boolean;
   start: number;
+  itemJump?: boolean;
   position?: Position;
   active?: number;
   checkedSide?: Side;
@@ -107,7 +108,9 @@ export function renderCode(
   let pinned: "opening" | "jump" | "marker" | "change" | false =
     restored?.marker
       ? "marker"
-      : (options.position && !options.position.passive) || options.checkedSide
+      : options.itemJump ||
+          (options.position && !options.position.passive) ||
+          options.checkedSide
         ? "jump"
         : "opening";
   let blank = false;

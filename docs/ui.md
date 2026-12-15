@@ -125,6 +125,8 @@ an overlay, an active file filter stays open so you can keep typing. If you leav
 the pointer still over code, commands follow the line and side now under it.
 This also works after switching files or layouts. Zoom preserves keyboard
 selections and destinations reached with the keyboard, a marker, Back or Forward.
+For example, after `j` or `k`, a comment still belongs to the reading-list
+destination until you move the pointer or scroll that destination out of view.
 If a results list covers that spot, closing the list keeps the last source target.
 
 ### One viewer, with or without a diff

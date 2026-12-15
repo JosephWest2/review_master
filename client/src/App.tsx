@@ -359,8 +359,8 @@ export function App() {
     });
     remember(next, initial);
   }
-  function go(item: Item) {
-    move(itemPlace(snapshot(), item));
+  function go(item: Item, itemJump = true) {
+    move({ ...itemPlace(snapshot(), item), itemJump });
   }
   function file(path: string) {
     move({ ...snapshot(), target: { path } });
@@ -505,6 +505,7 @@ export function App() {
               ...snapshot,
               target: initial,
               item: route.item,
+              itemJump: route.itemJump,
               position: route.position,
               reading: route.reading,
               badge: route.badge,
