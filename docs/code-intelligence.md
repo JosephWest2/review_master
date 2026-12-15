@@ -526,6 +526,10 @@ belong to the enclosing target. An enabled `build.rs` can reach the same
 files even when the manifest doesn't mention the script. For example,
 `mod src;` can load the package's own sources, and a `demo` module
 can reach `demo/src/` whether declared inline or in a separate file.
+A repository-level `lib.rs` or `main.rs` can do the same without a manifest.
+Navigation matches the first module directory using Rust’s NFC-normalized
+identifier without a raw prefix. A sibling directory with a different name
+doesn't overlap.
 A helper loaded with `#[path = "setup.rs"]`
 can also declare `mod src;` beside `setup.rs`. Navigation accounts for
 children relative to a redirected file's directory.

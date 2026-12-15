@@ -331,7 +331,7 @@ impl Grammar {
             rust_block_macros: vec![],
             definitions: HashMap::new(),
             rust_types: HashMap::new(),
-            rust_root_modules: vec![],
+            rust_root_modules: HashSet::new(),
             containers: vec![],
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
@@ -581,13 +581,18 @@ impl Grammar {
                                     .skip(1)
                                     .any(|e| e.node.kind() == "mod_item")
                             {
-                                out.rust_root_modules.push(def.pos);
+                                use unicode_normalization::UnicodeNormalization;
+                                let module = n.name.strip_prefix("r#").unwrap_or(&n.name);
+                                out.rust_root_modules
+                                    .insert(module.nfc().collect::<String>().into());
                             }
                             if matches!(def.kind, Kind::Type | Kind::Module) {
-                                out.rust_types
-                                    .entry(n.name.clone())
-                                    .or_default()
-                                    .push(defs.len() as u32);
+                                out.rust_types.entry(n.name.clone()).or_default().push(
+                                    RustTypeEntry {
+                                        index: defs.len() as u32,
+                                        until: 0,
+                                    },
+                                );
                             }
                         }
                         defs.push(def);
@@ -621,6 +626,23 @@ impl Grammar {
                             .is_some_and(|defs| defs.iter().any(|d| d.visible_at(n)))
                         {
                             out.uncertain_names.insert(n.name.clone());
+                        }
+                    }
+                    // Keep file-level types first. Among nested declarations,
+                    // an earlier scope may enclose several later ones.
+                    for (name, entries) in &mut out.rust_types {
+                        let defs = &out.definitions[name];
+                        entries.sort_unstable_by_key(|e| {
+                            let d = &defs[e.index as usize];
+                            (d.local || d.owner.is_some(), d.scope.start)
+                        });
+                        let mut until = 0;
+                        for e in entries {
+                            let d = &defs[e.index as usize];
+                            if d.local || d.owner.is_some() {
+                                until = until.max(d.scope.end);
+                            }
+                            e.until = until;
                         }
                     }
                     namespaces.suppress(&mut out.names, deadline)?;

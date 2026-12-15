@@ -279,8 +279,8 @@ pub struct Symbols {
     definitions: HashMap<Name, Vec<Definition>>,
     // Indices into each spelling's definitions. Enum variants and other
     // values can vastly outnumber the types sharing their name.
-    rust_types: HashMap<Name, Vec<u32>>,
-    rust_root_modules: Vec<u32>,
+    rust_types: HashMap<Name, Vec<RustTypeEntry>>,
+    rust_root_modules: HashSet<Name>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
     uncertain_bindings: bool,
@@ -336,12 +336,17 @@ impl Symbols {
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
-            + self.rust_root_modules.capacity() * size_of::<u32>()
-            + self.rust_types.capacity() * (size_of::<(Name, Vec<u32>)>() + 1)
+            + self.rust_root_modules.capacity() * (size_of::<Name>() + 1)
+            + self
+                .rust_root_modules
+                .iter()
+                .map(|n| n.len())
+                .sum::<usize>()
+            + self.rust_types.capacity() * (size_of::<(Name, Vec<RustTypeEntry>)>() + 1)
             + self
                 .rust_types
                 .values()
-                .map(|v| v.capacity() * size_of::<u32>())
+                .map(|v| v.capacity() * size_of::<RustTypeEntry>())
                 .sum::<usize>()
             + self.rust_calls.capacity() * size_of::<RustCall>()
             + self.rust_block_macros.capacity() * size_of::<RustMacro>()
@@ -458,6 +463,13 @@ pub struct Index {
     unknown_rust_path: bool,
     noncanonical_rust_names: HashSet<String>,
     pub incomplete: bool,
+}
+
+#[derive(Clone, Debug)]
+struct RustTypeEntry {
+    index: u32,
+    // Furthest end among nested scopes up to and including this entry.
+    until: u32,
 }
 
 impl Index {

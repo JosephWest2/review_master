@@ -250,18 +250,36 @@ impl File {
         self.named(name).chain(self.named(&format!("r#{name}")))
     }
 
+    // File-level declarations are always candidates. With a binding site,
+    // also search nested scopes that could contain it. Skip disjoint ranges
+    // even when thousands of modules reuse the same type name.
     fn rust_types_named<'a>(
         &'a self,
         name: &str,
+        at: Option<u32>,
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
         let types = |key: &str| {
             self.symbols
                 .rust_types
                 .get_key_value(key)
                 .into_iter()
-                .flat_map(|(name, indices)| {
+                .flat_map(move |(name, entries)| {
                     let defs = &self.symbols.definitions[name];
-                    indices.iter().map(move |&i| &defs[i as usize])
+                    let split = entries.partition_point(|e| e.until == 0);
+                    let (global, nested) = entries.split_at(split);
+                    let possible = match at {
+                        None => &[][..],
+                        Some(pos) => {
+                            let end = nested
+                                .partition_point(|e| defs[e.index as usize].scope.start <= pos);
+                            let start = nested[..end].partition_point(|e| e.until <= pos);
+                            &nested[start..end]
+                        }
+                    };
+                    global
+                        .iter()
+                        .chain(possible)
+                        .map(move |e| &defs[e.index as usize])
                 })
         };
         types(name).chain(types(&format!("r#{name}")))
@@ -328,7 +346,8 @@ impl File {
     // scope. It contains the module name, but ends before the scope of
     // the module's siblings, which also contains that name.
     fn rust_child(&self, name: &str, inline: Option<&Definition>) -> Option<&Definition> {
-        unique(self.rust_types_named(name).filter(|d| {
+        let at = inline.map(|d| self.symbols.names[d.pos as usize].byte);
+        unique(self.rust_types_named(name, at).filter(|d| {
             d.owner.is_none()
                 && inline.map_or(!d.local, |parent| {
                     d.local
@@ -344,7 +363,7 @@ impl File {
             return None;
         }
         unique(
-            self.rust_types_named(name)
+            self.rust_types_named(name, None)
                 .filter(|d| !d.local && d.owner.is_none()),
         )
         .filter(|d| d.rust == RustDecl::Nominal)
@@ -424,9 +443,8 @@ impl Index {
         };
         let symbols = Arc::clone(&file.symbols);
         let mut bytes = 0;
-        for &pos in &symbols.rust_root_modules {
-            let name = &symbols.names[pos as usize].name;
-            let root = child(dir, name.strip_prefix("r#").unwrap_or(name));
+        for name in &symbols.rust_root_modules {
+            let root = child(dir, name);
             bytes += root.len() + size_of::<String>();
             self.redirected_rust_roots.insert(root);
         }
@@ -512,6 +530,10 @@ impl Index {
     pub fn finish_rust_sources(&mut self, skipped: &[&str]) {
         let mut missing = HashSet::new();
         for path in skipped {
+            if matches!(*path, "lib.rs" | "main.rs") {
+                // A missing repository root could own any nested tree.
+                return;
+            }
             if Grammar::detect(path, "").is_none_or(|g| g == Grammar::Rust) {
                 missing.insert(source_root(path).to_owned());
                 if missing.len() > LIMIT {
@@ -520,6 +542,19 @@ impl Index {
             }
         }
         self.missing_rust_roots = Some(missing);
+    }
+
+    // A repository crate is itself conventional, so its modules only
+    // compete with a different root below one of its child directories.
+    fn rust_overlap(&self, root: &str) -> bool {
+        let child = root.split('/').next().unwrap_or_default();
+        affected(&self.redirected_rust_roots, root)
+            || !child.is_empty()
+                && ["lib.rs", "main.rs"].iter().any(|path| {
+                    self.rust_file(path).is_some_and(|f| {
+                        f.symbols.rust_file_macro || f.symbols.rust_root_modules.contains(child)
+                    })
+                })
     }
 
     fn rust_file(&self, path: &str) -> Option<&File> {
@@ -677,9 +712,9 @@ impl Index {
         let name = self.rust_libraries.get(source)?;
         if !dependency.renamed && *name != i.module
             || matches!(i.module.as_str(), "crate" | "self" | "super")
-            || f.rust_types_named(&i.module)
+            || f.rust_types_named(&i.module, Some(i.byte))
                 .any(|d| d.scope.contains(&i.byte))
-            || affected(&self.redirected_rust_roots, source_root(source))
+            || self.rust_overlap(source_root(source))
         {
             return None;
         }
@@ -707,7 +742,7 @@ impl Index {
         let pos = from.symbols.names[binding.pos as usize].byte;
         let first = path.split("::").next()?;
         let shadowed = |key, imported| {
-            from.rust_types_named(key)
+            from.rust_types_named(key, Some(pos))
                 .any(|d| d.scope.contains(&pos) && (d.local || imported || d.owner.is_some()))
         };
         if shadowed(first, false) || binding.rust.imported() && shadowed(name, true) {
@@ -775,7 +810,7 @@ impl Index {
         let root = source_root(&f.path);
         if f.symbols.uncertain_bindings
             || self.unknown_rust_path
-            || affected(&self.redirected_rust_roots, root)
+            || self.rust_overlap(root)
             || self.incomplete
                 && self
                     .missing_rust_roots

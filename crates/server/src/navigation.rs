@@ -518,6 +518,77 @@ mod tests {
     }
 
     #[test]
+    fn repository_roots_can_own_nested_sources() {
+        for root in ["lib.rs", "main.rs"] {
+            for (module, direct) in [
+                (
+                    "pub mod demo { pub mod src { pub mod caller; pub mod lib; } }",
+                    false,
+                ),
+                ("pub mod r#demo;", false),
+                ("pub mod other;", true),
+            ] {
+                let src = format!(
+                    "pub struct A; impl A {{ pub fn respond(&self) -> bool {{ true }} }} {module} fn main() {{}}"
+                );
+                let lib = "demo/src/lib.rs";
+                let caller = "demo/src/caller.rs";
+                let paths = rust_answer(
+                    &[
+                        (root, &src),
+                        ("demo.rs", "pub mod src { pub mod caller; pub mod lib; }"),
+                        ("other.rs", ""),
+                        (
+                            lib,
+                            "pub mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                        ),
+                        ("demo/src/lib/caller.rs", ""),
+                        (caller, "pub fn check(x: crate::A) { x.respond(); }"),
+                    ],
+                    caller,
+                    direct.then_some(lib),
+                );
+                if !direct {
+                    assert_eq!(paths, [lib, root]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn target_module_directories_use_normalized_identifiers() {
+        for (name, dir) in [("cafe\u{301}", "café"), ("r#K", "K")] {
+            let caller = format!("{dir}/src/caller.rs");
+            let lib = format!("{dir}/src/lib.rs");
+            let other = format!("{dir}/src/lib/caller.rs");
+            let src = format!(
+                "pub struct A; impl A {{ pub fn respond(&self) -> bool {{ true }} }} pub mod {name} {{ pub mod src {{ pub mod caller; pub mod lib; }} }} fn main() {{}}"
+            );
+            for root in ["build.rs", "lib.rs", "main.rs"] {
+                let paths = rust_answer(
+                    &[
+                        (
+                            "Cargo.toml",
+                            "[package]\nname='app'\nversion='0.1.0'\nedition='2024'",
+                        ),
+                        ("src/lib.rs", ""),
+                        (root, &src),
+                        (
+                            &lib,
+                            "pub mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                        ),
+                        (&other, ""),
+                        (&caller, "pub fn check(x: crate::A) { x.respond(); }"),
+                    ],
+                    &caller,
+                    None,
+                );
+                assert_eq!(paths, [lib.as_str(), root]);
+            }
+        }
+    }
+
+    #[test]
     fn build_scripts_can_own_a_nested_src_tree() {
         let caller = "demo/src/caller.rs";
         let lib = "demo/src/lib.rs";

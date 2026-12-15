@@ -1683,6 +1683,48 @@ fn nested() { mod r#model { pub struct Item; } let x: model::Item = get(); x.res
     );
 }
 
+#[test]
+fn enclosing_type_shadows_survive_intervening_disjoint_scopes() {
+    let src = "struct Item; impl Item { fn respond(&self) {} }
+        struct Other; impl Other { fn respond(&self) {} }
+        fn shadow() {
+            type Item = Other;
+            { struct Item; }
+            let x: Item = Other; x.respond();
+        }
+        fn direct() { let x: Item = Item; x.respond(); }";
+    check(
+        &index(&[("lib.rs", src)]),
+        "lib.rs",
+        src,
+        &[None, Some(("lib.rs", 1, "Item"))],
+    );
+}
+
+#[test]
+fn missing_repository_roots_can_own_nested_sources() {
+    let caller = "demo/src/caller.rs";
+    let src = "pub fn check(x: crate::A) { x.respond(); }";
+    let lib = "demo/src/lib.rs";
+    for missing in ["lib.rs", "main.rs", "other.rs"] {
+        let mut idx = index(&[
+            (
+                lib,
+                "mod caller; pub struct A; impl A { pub fn respond(&self) {} }",
+            ),
+            (caller, src),
+        ]);
+        idx.incomplete = true;
+        idx.finish_rust_sources(&[missing]);
+        check(
+            &idx,
+            caller,
+            src,
+            &[(missing == "other.rs").then_some((lib, 1, "A"))],
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Calls {
     Repeated,
@@ -1690,6 +1732,7 @@ enum Calls {
     Field,
     DistinctFields,
     VariantNames,
+    NestedTypes,
     Distinct,
 }
 
@@ -1709,9 +1752,9 @@ fn repeated_typed_calls(
         }
     };
     let mut sinks = String::new();
-    let variants = calls == Calls::VariantNames;
-    let distinct_fields = variants || calls == Calls::DistinctFields;
-    for i in 0..if variants { 1 } else { 64 } {
+    let shared_type = matches!(calls, Calls::VariantNames | Calls::NestedTypes);
+    let distinct_fields = shared_type || calls == Calls::DistinctFields;
+    for i in 0..if shared_type { 1 } else { 64 } {
         sinks.push_str(&format!("pub struct Sink{i}(pub u32);\nimpl Sink{i} {{\n"));
         for j in 0..names {
             sinks.push_str(&format!(
@@ -1729,9 +1772,13 @@ fn repeated_typed_calls(
         for i in 0..8192 {
             sinks.push_str(&format!(
                 "pub struct Holder{i} {{ pub item: Sink{} }}\n",
-                if variants { 0 } else { i % 64 }
+                if shared_type { 0 } else { i % 64 }
             ));
-            if variants {
+            if calls == Calls::NestedTypes {
+                sinks.push_str(&format!(
+                    "pub mod row{i} {{ pub struct Sink0(pub super::Sink0); }}\n"
+                ));
+            } else if calls == Calls::VariantNames {
                 sinks.push_str(&format!("pub enum Row{i} {{ Sink0(Sink0), Empty }}\n"));
             }
         }
@@ -1817,7 +1864,7 @@ fn repeated_typed_calls(
                 && target.kind == Some(Kind::Method)
             {
                 assert_eq!(target.path, "sinks.rs");
-                let owner = if variants {
+                let owner = if shared_type {
                     0
                 } else if distinct_fields {
                     methods % 64
@@ -1929,6 +1976,12 @@ fn distinct_field_owners_resolution_budget() {
 #[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
 fn field_type_sharing_a_name_with_enum_variants_resolution_budget() {
     check_budget(repeated_typed_calls(21, 48, None, Calls::VariantNames));
+}
+
+#[test]
+#[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
+fn field_type_repeated_in_disjoint_modules_resolution_budget() {
+    check_budget(repeated_typed_calls(21, 48, None, Calls::NestedTypes));
 }
 
 fn check_budget(mut times: Vec<Duration>) {
