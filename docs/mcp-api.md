@@ -27,8 +27,9 @@ current contract for an operation, use its `--schema` flag, for example `rvw sub
   can include quoted code, and `get_context` can return the line under the pointer.
 - **Calls that create something accept an optional idempotency key** (`key`). Repeating a call
   with its key after a lost response returns the thing that was already created. This applies to `submit_review`,
-  `submit_revision`, `reply_to_thread` and changes to reading lists.
-- **State is the truth, events are notifications.** `get_review` always returns the current state.
+  `submit_revision`, `amend_review`, `record_review_decision`, `start_thread`, `reply_to_thread` and changes to reading lists.
+- **State is the truth, events are notifications.** `get_review` returns the current review
+  summary alongside the revision you ask for.
   An agent that lost its cursor loses nothing: a wait without one starts each review from its
   beginning.
 - **Plain tool calls only.** The design does not depend on server-to-client notifications, sampling
@@ -85,19 +86,22 @@ JSON error as text. Only protocol messages go to stdout.
 
 **Agent sessions (proposed).** A session is a self-declared name for cooperation. The token authenticates the agent. Use a stable name so thread claims and idempotency keys
 work across commands and reconnects. The daemon filters the caller's own events out of actionable
-waits. Only the owner interface offers reader actions. Agent calls cannot check off items, respond, or
-remove an item the reader added.
+waits. A coding agent can record the reader's decision under its own session. Individual
+check-offs, private drafts and removing the reader's own additions stay with the reader.
 
-*(proposed)* `--session` takes precedence over `RVW_SESSION`. An empty environment value is ignored. When neither is available,
+Supply `--session` once, before or after the command. It takes precedence over
+`RVW_SESSION`. An empty environment value is ignored. When neither is available,
 pass `caller` in the arguments. A submission can also supply its caller as `session`.
 Names use printable ASCII with no surrounding whitespace. An empty name or conflicting
 identities fail. On a wait, `session` names the session **being watched**, independently
 of the caller. Waiting renews claims without showing presence in the UI.
 
 *(proposed)* Each stdio line is limited to 2 MiB. Bad UTF-8 and oversized lines yield a
-parse error and the shim continues with the next line. A task failure returns an internal
-error for that request. Transport failures use `transport`, expired requests use `timeout`
-and a pending wait at end of input returns `timed_out` with the incoming cursor.
+parse error and the shim continues with the next line. An invalid, repeated or already
+active request id gives an error with a null id. The original request keeps its own
+reply. A task failure returns an internal error for that request. Transport failures use
+`transport`, expired requests use `timeout` and a pending wait at end of input returns
+`timed_out` with the incoming cursor.
 Discovery and tool lists return `ttlMs: 0` and `cacheScope: private` on the modern protocol.
 Tool inputs have object schemas. The operation checks alternative fields, including
 exactly one of `reviews`, `session` or `repo` for a wait and either `repo` or the pair
@@ -151,13 +155,15 @@ filesystem root and the home directory itself are refused.
 | `set_reading_list` | Writes or replaces the current titled reading list for a repository |
 | `get_reading_list` | Returns the repository list with item ids and authors |
 | `remove_reading_list` | Removes a repository list and its check-offs if all items were added by agents |
-| `amend_review` | Changes the title, summary or items of a review that has no response yet |
+| `amend_review` | Changes the mode, title, summary or items on the latest pending revision |
 | `submit_revision` | Adds a new head, and optionally a new base, to an existing review, after fixes |
-| `get_review` | Returns the current state: status, how far you have read, threads, response |
+| `get_review` | Reads a saved revision, its rules, answer and thread locations alongside the current review summary |
 | `wait_for_feedback` | Waits for events on one or more reviews, from where the last wait left off |
-| `reply_to_thread` | Claims a thread, replies to it, or marks it addressed or declined |
+| `start_thread` | Publishes one comment on a review revision or a saved exploration |
+| `reply_to_thread` | Replies to a discussion, changes its state, claims it or releases the caller's claim |
 | `withdraw_review` | Takes a review back |
-| `list_reviews` | Lists reviews for a repository, with filters such as "has open threads" |
+| `record_review_decision` | Records the reader's choice, closes the review, or does both together |
+| `list_reviews` | Lists a repository’s reviews and available threads, or review summaries across all repositories |
 
 The settings tools are `find_settings` and `change_settings`. See
 [configuration.md](configuration.md#the-mcp-tools).
@@ -194,7 +200,7 @@ top-level name null. `warnings` reports skipped entries and files, with the key 
 under `repository.key`. Search withholds repository text and names of repository-only sets.
 When a review uses project answers, its receipt and status carry them in
 `repository.options` and leave `options` empty. In summaries and feedback the complete
-choice is in `repository.option` and `option.go_ahead` remains available.
+choice is in `repository.option` and the top-level `option` is absent.
 
 ```json
 {
@@ -204,7 +210,7 @@ choice is in `repository.option` and `option.go_ahead` remains available.
   "compare": "merge_base",
   "mode": "blocking",
   "options": [
-    { "id": "approve", "label": "Approve", "detail": "I will merge this to main.", "go_ahead": true },
+    { "id": "approve", "label": "Approve", "detail": "I will merge this to main." },
     { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." }
   ],
   "title": "Move sessions from memory to the database",
@@ -244,7 +250,7 @@ choice is in `repository.option` and `option.go_ahead` remains available.
 | `base`, `head` | A branch, tag, commit id or ancestry expression such as `HEAD~2`, resolved on submission. `head` may be `"WORKTREE"` to submit uncommitted work; the daemon snapshots it. `base` may be left out, to ask for a reading of the code as it is, with no diff. |
 | `compare` | `merge_base` (default) or `direct`. See [review-model.md](review-model.md#what-is-compared). |
 | `mode` | `blocking` or `non_blocking`. Repository policy can override a request for non-blocking. |
-| `options` | Optional. The answers this review offers. Either the name of an option set (`"approve_or_reject"`, `"seen"`, or one the owner added), or a list: each an `id`, a `label` and an optional `detail` line saying what the agent will do if it is chosen. `go_ahead: true` on an option says that choosing it means the revision may land as it is. Left out, the defaults apply. See [review-model.md](review-model.md#responding). |
+| `options` | Optional. Use the name of an option set (`"approve_or_reject"`, `"seen"` or a configured set) or a list of choices. Each choice has an `id` unique in the list, a `label` and an optional `detail` describing what follows. Omitting `options` uses the defaults. See [Responding](review-model.md#responding). |
 | `items[].section` | Optional section title, one level deep. |
 | `items[].lines` | Optional. Line ranges on the head side, inclusive, counted from 1. `base_lines` points at removed code. |
 | `items[].symbol` | Proposed alternative to `lines`. The MVP accepts the field in the schema but cannot resolve it for a submission. Supply line ranges. |
@@ -262,7 +268,7 @@ The response:
   "base": { "requested": "main", "commit": "9c1e…", "compare": "merge_base" },
   "head": { "requested": "HEAD", "commit": "4b77…", "tree": "e02a…" },
   "options": [
-    { "id": "approve", "label": "Approve", "detail": "I will merge this to main.", "go_ahead": true },
+    { "id": "approve", "label": "Approve", "detail": "I will merge this to main." },
     { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." }
   ],
   "policy_notice": null,
@@ -290,6 +296,12 @@ the effective mode, commits and options. The optional `unlisted_changes` warning
 with changes outside those items. It goes only to the submitting agent. The whole diff is
 available in the viewer regardless of the list.
 
+For a deliberately selective reading list, set `guidance.warnings.unlisted_changes`
+or `guidance.warnings.range_outside_change` to an empty string to omit that
+entry from `warnings`. Both default to visible. The daemon applies the current
+wording when it returns a receipt, including a keyed retry. It still reports
+omitted paths and retention failures.
+
 When a comparison changes files under `.review-master/`, the receipt and
 `get_review` revision include a separate `policy_notice`, for example
 `{"paths":[".review-master/config.toml"]}`. It lists affected paths on either side of
@@ -300,9 +312,13 @@ For `WORKTREE`, `head.commit` is null. The result lists `head.untracked` and giv
 captured tree id, or null when a file exceeded the content budget. Omitted entries are
 reported by `omitted_count` and the first 32 paths in `omitted` on the affected side.
 The caller gets `paths_omitted` with the side, count and sample (proposed). For a comparison, `base.requested_commit` is the resolved
-request and `base.commit` is the effective comparison point (proposed). Revision names
-starting with a dash, revision sets and path expressions are refused. A shallow repository
-or missing local object needs a complete local copy. The daemon never fetches.
+request and `base.commit` is the effective comparison point (proposed). On either side,
+`requested` keeps the original input. When Git resolves a short branch or tag name,
+`requested_ref` records its full name, such as `refs/heads/main`. Older snapshots can
+omit this field.
+
+Revision names starting with a dash, revision sets and path expressions are refused.
+A shallow repository or missing local object needs a complete local copy. The daemon never fetches.
 
 The code kind accepts a path and optional arrays of inclusive pairs in `lines` and
 `base_lines`. It normalises a leading `./`, either side of a rename and repeated ranges
@@ -317,18 +333,147 @@ the separators between lines and omits the last line ending. Quotes are limited 
 
 ### Reading and updating a review (proposed)
 
-`get_review` takes `review_id`. It returns a review summary, the current revision with
-its linked items, the visible threads, the review URL and `pin_pending`. Progress is a
-count. Drafts, individual check-offs and answers still held for undo stay private.
+Use `get_review` with `{"review_id":"rv_1","revision":1}` or run
+`rvw status rv_1 --revision 1` to inspect the first revision. Omit `revision` for the
+latest. Use a positive integer and give each JSON field once. In `rvw status`, the
+review and revision in `--input` must agree with any flags and the positional id.
+A missing revision or a removed review returns `missing`, even when another revision
+is available.
 
-`amend_review` takes `review_id`, the current revision number in `revision`, and any of
-`title`, `summary` and `items`. It returns a receipt for that revision. A revision that
-already has an answer needs a new submission through `submit_revision` for further changes.
-`withdraw_review` takes `review_id` and returns `withdrawn: true`. Both accept a `key`.
+- `review` is the current summary. Its `latest_revision`, title, mode, status, progress
+  counts and `response` describe the review today. The review URL opens the latest revision.
+- `revision.revision` identifies the revision inspected. Its title, summary, notes, head,
+  optional base, ordered `items`, `options` with any details, `rules`, `warnings` and
+  `policy_notice` come from that revision. So does the top-level `pin_pending`.
+  Only the latest list has item URLs because an earlier item can move or disappear.
+- `revision.response` is the answer delivered for that revision, or null. For example,
+  revision 1 can have an answer while `review.latest_revision` is 2 and `review.response`
+  is null. Project choices use `revision.repository.options` and the delivered choice
+  uses `revision.response.repository.option`, with the same attribution as in the summary.
+- `threads` includes published discussions begun on or before the inspected revision.
+  A thread's `revision` and `original` identify where it began. Its `anchor` points into
+  the inspected revision. When `outdated` is true the original location stands in for
+  a match that could no longer be found. `thread_state: "current"` means each thread's
+  state, claim, `addressed_in` and published replies include subsequent activity.
 
-`list_reviews` takes `repo` and optionally `status` and `open_threads`. With `open_threads: true`
-it includes threads available to this caller, even ones outside a review. The status filter
-applies to review summaries. Other sessions' claims keep their threads out of the results.
+`revision.rules.policy` records the default mode, required blocking and reading,
+blocking paths and default option names at submission. `rules.rubric` holds the reading
+advice. As in guidelines, project text is marked with `source: "repository"` in
+`rules.repository`. When the project supplies the effective rubric, default name or
+blocking paths, look there for the value. The corresponding local field is null.
+Combined paths stay together there. If you overrode the rubric, you can compare
+`rules.rubric` with `rules.repository.rubric`. The repository section also records the
+branch, commit, whether a configuration file was present and any branch override,
+with the original branch details in `original`.
+
+`rules.differences` gives the saved setting values, sources, built-in and repository
+comparisons and any change ids for those rules. Comparisons containing project text
+are in `rules.repository.differences`. Explicit settings retain their source even
+when the value equals the built-in default. The choices on the revision are the ones
+offered, even if the defaults have since changed.
+
+Older revisions sometimes saved a default value without recording whether the
+repository selected it. When the source is unclear, `rules.unattributed` gives
+the saved option name or empty blocking path list by setting key, such as
+`options.default.non_blocking`. The corresponding local field is null. The saved
+mode and flags still appear in `rules.policy`. An absent source on these older
+records does not establish who set them. If no policy was saved, `rules` is null.
+
+Reading leaves new activity, feedback cursors and claim deadlines alone. Drafts,
+individual check-offs and answers held for undo or left unsent stay private.
+
+`withdraw_review` takes `review_id` and an optional `key` and returns `withdrawn: true`.
+
+### list_reviews
+
+Use `rvw list` in a repository, `rvw list --repo PATH` elsewhere, or give
+`list_reviews` a `repo`. With `open_threads: true` this includes available threads
+in that repository, even ones outside a review. The status filter applies to reviews.
+
+Use `rvw list --all` or `list_reviews` with `{"all_repositories":true}` for the inbox
+across projects. Choose one scope. Giving both a repository and `--all` is an error.
+The tool needs an explicit scope. The command defaults to the current repository.
+When using `--input`, keep its scope consistent with the command-line flags.
+
+The inbox lists reviews by most recent update first. Each summary gives the review
+id, repository (`scope`), title, mode, status, latest revision, reading counts,
+open thread count, `new_activity` and update time. The `threads` array is empty.
+To read delivered answers and discussions, open one review with `get_review`.
+
+Both views support `status` and `open_threads`. With `--open-threads` the list includes
+a review only if it has an open, published thread available to the calling session.
+Ended reviews and threads claimed by other sessions do not qualify. The count
+includes all open, published threads on each returned review. The summaries and
+available threads reflect the same point in time. After delivery,
+`new_activity` shows the reader’s activity marker. An answer held for undo or left
+unsent stays private, so a pending review always reports `false`. Listing leaves
+the marker alone. Opening the review in the reader clears it.
+
+### amend_review
+
+Give the `review_id`, latest `revision` and any of `mode`, `title`, `summary` and
+`items`. At least one field must change. For “This is FYI now,” the mode alone is enough.
+
+```json
+{"review_id":"rv_7f3a","revision":2,"mode":"non_blocking","key":"fyi"}
+```
+
+`non_blocking` lets the agent continue. `blocking` asks it to wait. The receipt
+shows the resulting mode, the same revision and the choices already offered,
+including resolved defaults and `repository.options`. The optional `key` replays
+the original receipt, even if the mode has changed again. Use `get_review` or
+`rvw status` for the current state.
+
+The review must be pending on that revision. An amendment containing `mode`
+also requires that no answer is held for undo, even on an older revision.
+The saved policy can require blocking for the whole repository or for paths
+affected by this revision. A conflict leaves every field unchanged.
+
+One amendment can change several fields together. Only actual changes emit
+events, in order of description (`review.amended`), list (`items.amended`) and
+mode (`review.mode_changed`). The mode event carries the new `mode` and the
+agent's `session` with `by: "agent"`. The reader's action has `by: "human"`
+and the public `browser_session`. A mode change never delivers an answer.
+
+### record_review_decision
+
+Give the `review_id` and latest `revision` the reader saw. Supply an `option` id to
+record the answer they chose, `close: true` to finish the review, or both. A `note`
+goes with an option. The optional `key` makes retries safe. The result is the updated
+summary in `review`, with the same option attribution as `get_review`.
+
+Review ids use `rv_` followed by lowercase hexadecimal digits. In `rvw decide`,
+the positional id, `--review` and the `review_id` in `--input` must agree whenever
+you supply more than one. Give each JSON field once. MCP checks the whole request,
+including the tool name and metadata, before dispatch. A tool call from a client
+using the older handshake can omit `params._meta`. When supplied it must be
+an object. A `progressToken` is a string or integer. The shim checks the types
+of standard client metadata and leaves custom metadata to the client. It
+runs tools directly. It does not accept [legacy task requests](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks)
+or ask clients for [additional input](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr).
+Both protocol versions reject task requests, continuation state and replies to
+input requests before recording a decision, including after a legacy handshake.
+
+Use a positive integer for `revision` and a boolean for `close`.
+A JSON object cannot stand in for a number, boolean or string. Wrong types,
+repeated fields, invalid ids and conflicting targets leave every review unchanged.
+
+```json
+{ "review_id": "rv_7f3a", "revision": 2, "option": "approve", "note": "Looks good.", "close": true }
+```
+
+For “Use B and send a revision”, give the id for *Use B* and omit `close`.
+The review becomes `responded` and can take another revision. The daemon uses the
+saved id, label and description. Closing alone preserves an existing response
+and leaves an unanswered review unanswered. With both fields the decision and
+closure commit together. The events are `response.set` followed by `review.closed`.
+
+The submitting agent or another session can act. Its name is in `response.agent_session`
+and in the events as `session` with `by: "agent"`. The decision takes effect immediately.
+Private drafts stay private. A held answer, a newer revision or an ended review prevents
+the change. An existing answer cannot be replaced. When `review.require_read`
+is enabled for the revision, every listed item must be checked before any answer.
+This still allows closure without a response.
 
 ### add_items
 
@@ -380,7 +525,8 @@ They match only by id because different ranges can have the same last known coor
 Reusing an id for a different file or range resets the check-off even if the text is identical.
 An `amend_review` that supplies items returns fresh coverage advice, including any
 `unlisted_changes`. Advice belongs only to that call. A keyed retry in the same
-session returns the original receipt. A title or summary edit returns no coverage advice.
+session returns the original receipt with the current guidance settings. An edit
+that only changes the title or summary returns no coverage advice.
 
 The `items.amended`, `revision.added` and `reading_list.set` events include `moved`, the
 ids that changed sections in the new reading order. Moving into or out of a section counts.
@@ -451,6 +597,8 @@ wait runs out.
   thread resolution, the system event names the submitting session in `cause`. That session skips
   it too. A claim expiring still wakes the session. `response` wakes only on a response or the
   end of the review. `any` wakes on everything.
+- After a mode change, the current `mode` in each review summary says whether
+  to keep waiting. A pending `non_blocking` review can still receive feedback.
 - Events that arrive close together are returned together. A result carries at most 100. When
   there are more it says `more: true`, and calling again at once returns the rest.
 - **The daemon limits each wait** to `server.wait_ms` (45 seconds by default).
@@ -525,7 +673,7 @@ When the response arrives, the event carries all of it.
   "type": "response.set",
   "review": "rv_7f3a",
   "revision": 1,
-  "option": { "id": "rework", "label": "Request changes", "go_ahead": false, "detail": "I will fix what you comment on and send a revision." },
+  "option": { "id": "rework", "label": "Request changes", "detail": "I will fix what you comment on and send a revision." },
   "note": "Fix the expired rows, then I'm happy."
 }
 ```
@@ -539,6 +687,64 @@ in the code.
 
 The caller's session is independent of the optional session being watched. The whole wait
 counts as activity for claims held by the caller.
+
+### start_thread
+
+Select code and ask an agent “Ask the author why this retry is safe.” The agent can
+take `snapshot`, `file` and `selection` from [`get_context`](#show-and-annotate)
+and send the following request. The snapshot fields go at the top level.
+
+```json
+{
+  "review_id": "rv_7f3a", "revision": 2,
+  "anchor": {
+    "path": "src/retry.rs",
+    "selection": {
+      "side": "base", "whole": false,
+      "start": {"line": 41, "column": 5}, "end": {"line": 41, "column": 12}
+    }
+  },
+  "body": "Why is this retry safe?", "key": "ask-about-retry"
+}
+```
+
+The same selection can be given as an explicit range. A viewer selection ends
+at an exclusive caret. Explicit lines and columns are one-based and inclusive.
+
+```sh
+rvw thread start --review rv_7f3a --revision 2 \
+  --anchor '{"path":"src/retry.rs","side":"base","lines":[41,41],"columns":[5,11]}' \
+  --body "Why is this retry safe?"
+```
+
+- For a review, give `review_id` and the latest `revision`. Omit `anchor` for the
+  whole review. A later revision conflicts, even if the text still matches.
+  Discussion stays open after an answer and ends on closing or withdrawal.
+- While exploring, give `exploration_id` from `snapshot` and include an anchor.
+  On the command line, pass `snapshot.exploration_id` from `rvw context --repo .`
+  as `--exploration-id`. It identifies the repository and both saved sides.
+  Later edits, pointer moves and picker changes leave it intact.
+- A file anchor takes `path` and optionally `side` (`head` by default, or `base`).
+  Add `lines` and optionally `columns` to quote code. Alternatively, give `path`
+  and the entire `selection`, which carries its own side. The daemon quotes
+  [the saved source](#submit_review). Whole-line selections keep the separators
+  between lines and omit the last line ending, just like explicit line ranges.
+  For a text selection on `abc` followed by CRLF, column 4 is the last caret
+  on that line. To select just the line ending, start at column 4 and end at
+  column 1 of the next line. The equivalent inclusive columns are `[4, 4]`.
+  A missing side, bad range or oversized quote fails the call.
+- A custom comparison in a review can refer to code outside the submission.
+  A mixed selector or `base_revision` is rejected. To discuss the submitted
+  comparison, return to **Submitted** and take the selection there.
+
+The result is `{"thread_id":"th_9"}`. The reader sees the calling session as author.
+Only the supplied `body` goes out, even while the reader is holding comments.
+The review author receives `thread.created` through [`wait_for_feedback`](#wait_for_feedback).
+A standalone thread appears in repository waits. The default wait skips the
+sending session's own actions. Both kinds of thread appear in `list_reviews` with
+`open_threads: true`. Retrying with the same session, `key` and inputs returns
+the original id. [`annotate`](#show-and-annotate) leaves viewer notes without
+starting a discussion or sending feedback.
 
 ### reply_to_thread
 
@@ -559,9 +765,34 @@ To reply and change its state:
 }
 ```
 
-Claiming a thread tells other agents working in the repository that it is taken. A claim lapses
-when its session goes quiet. A reply to a thread that another session has claimed since is
-refused, with the name of the session that holds it.
+Once a comment is published, the reader can ask any agent, including the one
+that made the fix, to resolve or reopen the discussion. This works on review
+and standalone threads. Each call returns the updated `thread`. A `body` adds a
+reply and can accompany any one of these actions.
+
+| Request for `th_9` | Command | Effect |
+| --- | --- | --- |
+| `{"thread_id":"th_9","state":"resolved"}` | `rvw reply th_9 --state resolved` | Resolve an open, addressed or declined discussion. |
+| `{"thread_id":"th_9","state":"open"}` | `rvw reply th_9 --state open` | Reopen a resolved, addressed or declined discussion. |
+| `{"thread_id":"th_9","release":true}` | `rvw reply th_9 --release` | Give up your session's claim. Other agents can find the open thread immediately. |
+
+Only open threads can be claimed, addressed or declined. Omitting `claim` or
+passing `claim: false` leaves a claim alone. Leaving the open state clears it.
+A claim also lapses when its session goes quiet. If another session holds the
+claim, the call fails with that session's name. An explicit release requires your
+own live claim. Use `release: true` without a state or `claim: true`. Resolve or
+reopen without requesting a claim. You can do either on an unclaimed thread or
+one you already hold.
+
+An answer leaves the discussion active. Closing or withdrawing the review ends it.
+Held comments stay private. If any part of a call fails, the whole thread stays
+unchanged. Asking for its current state again is a conflict. Retrying a successful
+call with its original key returns its first result.
+
+`thread.state_changed` and `thread.claimed` record `by: "agent"` and the calling
+`session`. An explicit release has `claimed_by: null`. Expiry has the same value
+with `by: "system"`. Actionable waits skip the caller's own changes. The thread's
+optional `state_session` names the agent that set the current state.
 
 **Keys and callers** *(proposed)*. A `key` is optional. Without one, each call runs independently,
 even with identical input. A supplied key must be nonempty and is remembered per session and
@@ -869,16 +1100,17 @@ See [Written for capable agents](#written-for-capable-agents).
 - The agent sets the options the review offers, because it knows what it is asking and what it
   will do with each answer. Leaving them out gives the defaults.
 - A blocking review means the owner wants to see the work before it goes further, so merging or
-  building on it waits for their response. The option they chose says what to do next. Only a
-  go-ahead says the revision may land, and it covers the revision it was given on, because that is
-  what the owner read.
+  building on it waits for their response while the review remains blocking.
+  The owner can make it informational or ask the agent to amend its mode.
+  The chosen label, detail and note explain
+  what to do next. A choice such as *Use B* can start a new revision.
 - Feedback may arrive before the response. Starting on it at once is fine. A revision is the way to
   send fixes, as soon as there is something worth re-reading.
 - A revision keeps the owner's check-offs and threads. A withdrawn review goes to the owner's
   history with them, and a new review starts without them. So fixes go in a revision, and
   withdrawing is for work that is being abandoned or replaced.
-- A review leaves the owner's queue when they respond. Nothing further is needed from the agent to
-  finish it.
+- A response moves the review to history. The owner can also tell the agent their choice
+  or ask it to close the review. Closing ends discussion and prevents further revisions.
 
 How the agent orders its work, when it revises and what it puts in a note are its own judgement.
 
@@ -909,19 +1141,37 @@ rvw status rv_1
 rvw wait rv_1 --response
 rvw reply th_1 --body "Fixed in the next revision"
 rvw revise rv_1 --head HEAD --addresses th_1
-rvw gate HEAD
+rvw wait rv_1 --response
+rvw gate HEAD --review rv_1 --revision 2 --option approve
 ```
 
-`--input -` reads one JSON object from standard input. Flags override individual fields.
+`--input -` reads one JSON object from standard input. Flags generally override
+individual fields. For `rvw thread start` and `rvw reply`, give each JSON field once. Values supplied
+in more than one place must agree, including a positional thread id, `--thread`
+and `thread_id` in the input.
+For `rvw amend`, give each JSON field once. The review id, revision, mode, caller
+and key must agree wherever you supply them.
 Use dashes for underscores, `--review` for `review_id`, `--thread` for `thread_id` and
 `--watch-session` for the session being watched. `--items` accepts an array, a file or
 `-`. Supply multiple ids as an array or comma-separated list. Required repository paths
 default to the current directory on the command line. For `add-items` and `wait`, give
 the repository explicitly when it is the target. `--base null` drops a comparison
 on a revision. To name a branch literally called `null`, use JSON input.
-A plain Git hook can run `rvw gate HEAD` without setting a session. The CLI supplies
-the internal request name `gate` if needed. The check neither registers a scope nor
-renews claims.
+A local Git hook can run the last command without setting a session. Supply the
+review id, revision number and expected option id from the workflow you want to
+check. Option ids are local to a revision. A hook that wants `approve` must know
+which review offered it and what it meant there. The CLI supplies the request
+name `gate` if needed. Checking leaves registration and claims unchanged.
+
+**Upgrading a hook.** An old `rvw gate HEAD` call exits 2 with usage guidance.
+Add all three selectors. Missing or conflicting selectors fail the call. Values
+given twice through JSON, flags or a positional commit must agree, and each JSON
+field can appear only once. A valid check exits 1 when the expected answer is
+absent, held for undo, on an older revision or on a withdrawn review. A pending
+blocking review of the same tree still prevents a match. Making that review
+informational lifts its block, but it still needs a delivered answer to satisfy
+a hook that names it. Closing a review
+preserves a delivered answer. The JSON result contains `allowed` and `tree`.
 
 Bare `rvw` starts the daemon and prints help. Use `rvw open --browser` for the browser.
 Opening a path captures the selected snapshot. A paired browser opens
@@ -953,18 +1203,22 @@ also put `--session NAME` before the command.
 | `rvw open [--browser] [review]` | Opens the queue or review in the running window, otherwise pairs a browser. `--browser` always uses the browser. |
 | `rvw <path> [--at <revision>] [--compare <revision>]` | Opens the repository at any commit, compared with any other |
 | `rvw submit --base main --head HEAD --items items.json` | Submits a review |
+| `rvw decide rv_7f3a --revision 2 --option approve --close` | Records the offered approval and closes the review. Omit `--close` to allow further revisions or omit `--option` to close without a new answer. |
 | `rvw add-items --review rv_7f3a --revision 1 --items items.json` | Adds items to a review |
 | `rvw add-items --repo . --items items.json` | Adds items to a repository list |
 | `rvw reading-list set --repo . --title "How sessions expire" --items items.json` | Writes or replaces a repository list |
 | `rvw reading-list get --repo .`, `rvw reading-list remove --repo .` | Reads or removes the repository list |
 | `rvw guidelines` | Prints the rubric, the option sets and the review policy for a repository |
-| `rvw amend`, `rvw revise`, `rvw reply`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
+| `rvw thread start --input -` | [Publish one comment on a review or exploration](#start_thread) |
+| `rvw reply <thread>` | [Reply, claim, release or change the thread state](#reply_to_thread) |
+| `rvw amend rv_7f3a --revision 2 --mode non_blocking` | Makes the pending review informational. Use `--mode blocking` to ask the agent to wait. You can also amend the title, summary or items. |
+| `rvw revise`, `rvw withdraw`, `rvw list` | The other review operations, each matching the tool of the same purpose |
 | `rvw wait <review>` | Waits for feedback or the poll deadline. `--response` selects the response or end of review. |
-| `rvw status <review>` | Prints the current state as JSON |
+| `rvw status <review> [--revision <number>]` | Prints the requested revision and the current summary as JSON. Defaults to the latest revision. |
 | `rvw context`, `rvw show`, `rvw annotate` | The viewer operations: what you are looking at, showing places in your window, leaving notes on code. See [assistant.md](assistant.md#any-agent-can-drive-the-viewer). |
 | `rvw guidance show` | Prints everything an agent is told |
 | `rvw assistant connect --from-env <NAME>` | **Planned.** Hands a key from your shell's environment to the daemon, as the connection for the assistant. See [zero-setup.md](zero-setup.md#connecting-the-assistant). |
-| `rvw gate <commit>` | Exits 0 only if the commit's tree is the latest head of a code review that has a go-ahead, and no blocking review of that tree is still pending. See [decisions.md](decisions.md#d4-enforcing-a-blocking-review). |
+| `rvw gate <commit> --review <id> --revision <number> --option <id>` | Exits 0 if this exact answer was delivered on the latest revision of this review, its eligible head tree matches the commit in this repository, the review was never withdrawn and no blocking review of the tree is pending. See [D4](decisions.md#d4-enforcing-a-blocking-review). |
 | `rvw config search`, `get`, `set`, `unset`, `list`, `schema`, `log`, `undo` | Finds and changes settings. See [configuration.md](configuration.md#the-commands). |
 | `rvw index attach <commit> <file>` | **Planned.** Attaches a precise code index. See [code-intelligence.md](code-intelligence.md#tier-1-a-precise-index). |
 
@@ -976,7 +1230,12 @@ Rows marked *Planned* describe possible future interfaces.
 
 | Operations | MCP tool | Command |
 | --- | --- | --- |
-| The review loop: guidelines, submit, amend, revise, status, wait, reply, withdraw, list | Yes | Yes |
+| The review loop: guidelines, submit, revise, wait, withdraw, list | Yes | Yes |
+| Start a published discussion on a review or exploration | `start_thread` | `rvw thread start` |
+| Reply, claim, release, address, decline, resolve or reopen a discussion | `reply_to_thread` | `rvw reply` |
+| Inspect the latest or a saved review revision | `get_review` | `rvw status` |
+| Change the mode, title, summary or items of a pending review | `amend_review` | `rvw amend` |
+| Record a choice, close the review, or both | `record_review_decision` | `rvw decide` |
 | Add to a review or repository reading list | `add_items` | `rvw add-items` |
 | Write, replace, read or remove a repository list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Settings search, get, list, set and unset | `find_settings`, `change_settings` | `rvw config search`, `get`, `list`, `set`, `unset` |
@@ -1013,6 +1272,12 @@ actor and policy warnings appear in order. Use `/owner/undo_settings` with the c
 `/owner/opened`, `/owner/close_review` and `/owner/undo_response` each take `review_id`
 and return `received: true`. Opening clears the new activity indicator. Closing moves a
 review to history. Undo cancels the held response during the undo window.
+
+`/owner/amend_review` takes `review_id`, the displayed `revision`, a `mode` of
+`blocking` or `non_blocking` and an optional retry `key`. It returns `received: true`.
+The reader can change only the mode through this route. The same
+[amendment checks](#amend_review) apply. A conflict returns 409. Reload the
+displayed revision and inbox after a change or conflict.
 
 `/owner/get_review` returns the revision and its private checks. `/owner/get_reading_list`
 takes `repo` and returns `list` and `checks`. The owner views keep the code location under
@@ -1065,7 +1330,7 @@ count. The agent sees only published comments.
 `/owner/respond` takes `review_id`, `revision`, the
 `option` id and an optional `note`. The client also sends the complete option it showed
 in `displayed`. When supplied, the store checks it against the offered choice in the
-same transaction, including its go-ahead flag. A receipt acknowledges the held answer. Delivery
+same transaction, including its id, label and description. A receipt acknowledges the held answer. Delivery
 waits for the undo window and publishes held comments.
 
 When a window is connected, a browser visiting a review or item link gets a public

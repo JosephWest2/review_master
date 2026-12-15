@@ -352,7 +352,7 @@ impl Reader {
         if at == "WORKTREE" {
             op.worktree()
         } else {
-            let id = op.resolve(at)?;
+            let (id, _) = op.resolve(at)?;
             op.commit(&id)
         }
     }

@@ -10,13 +10,15 @@ for timings and known limits on the two repository sizes.
 
 - **Review.** Submit a snapshot or comparison from a coding agent or the command line.
   Read the author's sections, check off ranges, post plain comments, publish held
-  feedback and respond using the choices for that revision. A new revision carries
+  feedback and respond using the choices for that revision. You or an agent can
+  change whether the agent waits on a pending review. A new revision carries
   applicable check-offs and threads forward. The gate checks the reviewed tree.
 - **Explore.** Open a repository or plain directory, search, follow names, peek and
   list uses. Point at a resolved name to read its documentation. Git repositories
   also support comparisons. Add an item to start a reading
   list without a review. Standalone comments belong to the repository. Agents can
-  show locations, guide a tour and annotate ranges.
+  show locations, guide a tour and annotate ranges. In reviews and exploration you
+  can ask a coding agent to [start a discussion on selected code](mcp-api.md#start_thread).
 - **Run locally.** The desktop app and browser share the same client and daemon.
   The local build includes its grammars and an [offline reference](offline-reference.md)
   for built-ins in Python, Go, Rust and the JavaScript family. Parser-based navigation
@@ -239,8 +241,8 @@ built with the MVP.
 - Repository rubric and policy under `.review-master/`, read from the default branch. The record
   in a review's header of the rules it was submitted under.
 
-**Done when** a change goes from submission through a request for changes to a go-ahead with the agent
-waiting the whole time and no manual relay.
+**Done when** a change goes from submission through a request for changes to an answer on
+the revised code, with the agent waiting the whole time and no manual relay.
 
 ### M5: assistant and voice
 

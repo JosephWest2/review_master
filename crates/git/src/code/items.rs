@@ -468,7 +468,9 @@ impl Operation<'_> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+const MAX_QUOTE: usize = 64 * 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Location {
     path: String,
@@ -478,8 +480,71 @@ struct Location {
     lines: Option<Range>,
     #[serde(default)]
     columns: Option<Range>,
+    #[serde(skip)]
+    viewer_carets: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Point {
+    line: usize,
+    column: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    side: String,
+    start: Point,
+    end: Point,
+    whole: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selected {
+    path: String,
+    selection: Selection,
+}
+
 impl Location {
+    // Viewer selections end at an exclusive caret. A caret at the start
+    // of the next line includes the preceding line ending, even for CRLF.
+    fn request(data: Value) -> Result<Self> {
+        let Some(selection) = data.get("selection") else {
+            return Ok(serde_json::from_value(data)?);
+        };
+        ensure!(
+            selection["start"].is_object() && selection["end"].is_object(),
+            "expected a viewer selection"
+        );
+        let Selected { path, selection } = serde_json::from_value(data)?;
+        let Selection {
+            side,
+            start,
+            end,
+            whole,
+        } = selection;
+        ensure!(
+            start.column > 0 && end.column > 0 && end.line > 0,
+            "invalid selection"
+        );
+        if whole {
+            ensure!(
+                start.column == 1 && end.column == 1,
+                "whole lines start at column one"
+            );
+        }
+        let through_newline = !whole && end.column == 1;
+        Ok(Self {
+            path,
+            side: Some(side),
+            lines: Some([start.line, end.line - usize::from(through_newline)]),
+            columns: (!whole).then_some([start.column, end.column]),
+            viewer_carets: !whole,
+        })
+    }
+
     fn target(&self) -> Result<Target> {
         let mut target = Target {
             path: self.path.clone(),
@@ -497,6 +562,82 @@ impl Location {
         }
         Ok(target)
     }
+
+    // Use the same scalar positions the viewer displays, but retain the actual
+    // selected bytes. Two different malformed sequences can both display as �.
+    fn selected<'a>(&mut self, contents: &'a [u8]) -> Option<&'a [u8]> {
+        let [first, last] = self.lines?;
+        let mut lines = contents
+            .split_inclusive(|b| *b == b'\n')
+            .scan(0, |at, line| {
+                let start = *at;
+                *at += line.len();
+                Some((start, line))
+            });
+        let (mut start, left) = lines.nth(first.checked_sub(1)?)?;
+        let (end, right) = if first == last {
+            (start, left)
+        } else {
+            lines.nth(last.checked_sub(first + 1)?)?
+        };
+        let text = crate::diff::strip(right);
+        let Some([from, to]) = &mut self.columns else {
+            return contents.get(start..end + text.len());
+        };
+        start += boundaries(crate::diff::strip(left)).nth(from.checked_sub(1)?)?;
+        let mut offsets = boundaries(text);
+        let after_ending = (text.len() != right.len()).then_some(right.len());
+        let stop = if std::mem::take(&mut self.viewer_carets) {
+            // Only the first caret of the following line includes the ending.
+            // The last caret on this line is immediately before the ending.
+            if *to == 1 {
+                *to = offsets.count();
+                after_ending?
+            } else {
+                *to = to.checked_sub(1)?;
+                offsets.nth(*to)?
+            }
+        } else {
+            // Explicit columns are inclusive. The column after the text
+            // represents the whole ending, including both bytes of CRLF.
+            offsets.nth(to.checked_sub(1)?)?;
+            offsets.next().or(after_ending)?
+        };
+        (start < end + stop).then(|| &contents[start..end + stop])
+    }
+
+    fn anchor(self, quote: Option<String>) -> Result<Anchor> {
+        let mut summary = self.path.clone();
+        if let Some([a, b]) = self.lines {
+            summary.push_str(&format!(":{a}-{b}"));
+        }
+        ensure!(
+            quote.as_ref().is_none_or(|s| s.len() <= MAX_QUOTE),
+            "anchor quote too large"
+        );
+        Ok(Anchor {
+            summary,
+            quote,
+            data: serde_json::to_value(self)?,
+        })
+    }
+}
+
+// One boundary per displayed scalar plus the final caret. Each invalid
+// chunk contributes a single replacement scalar, just as from_utf8_lossy does.
+fn boundaries(text: &[u8]) -> impl Iterator<Item = usize> {
+    let mut offset = 0;
+    text.utf8_chunks()
+        .flat_map(move |chunk| {
+            let start = offset;
+            let valid = chunk.valid();
+            offset += valid.len() + chunk.invalid().len();
+            valid
+                .char_indices()
+                .map(move |(i, _)| start + i)
+                .chain((!chunk.invalid().is_empty()).then_some(start + valid.len()))
+        })
+        .chain(std::iter::once(text.len()))
 }
 
 impl Operation<'_> {
@@ -508,129 +649,132 @@ impl Operation<'_> {
                 data,
             });
         }
-        let loc: Location = serde_json::from_value(data)?;
-        let (head, base) = self.subject(revision, &BTreeSet::from([loc.target()?.path]))?;
-        let view = Comparison::build(self, &head, base.as_ref())?;
-        self.quote(&view, loc)
-    }
-    fn quote(&mut self, view: &Comparison<'_>, mut loc: Location) -> Result<Anchor> {
+        let mut loc = Location::request(data)?;
         let mut target = loc.target()?;
+        let (head, base) = self.subject(revision, &BTreeSet::from([target.path.clone()]))?;
+        let view = Comparison::build(self, &head, base.as_ref())?;
         ensure!(
             view.validate(self, &mut target)?,
             "unknown anchor path or range"
         );
         let (a, b) = view.entries(&target.path);
         let base = loc.side.as_deref() == Some("base");
-        ensure!(
-            if base { a.is_some() } else { b.is_some() },
-            "missing anchor side"
-        );
-        loc.path.clone_from(&target.path);
-        let mut summary = loc.path.clone();
-        let quote = if let Some([a, b]) = loc.lines {
-            summary.push_str(&format!(":{a}-{b}"));
-            let file = view.render(self, &loc.path)?;
-            let mut text = String::new();
-            for row in file.rows.iter().filter(|r| target.selects(r)) {
-                let n = if base { row.base } else { row.head };
-                let mut from = 0;
-                let mut to = row.text.len();
-                let mut ending = n != Some(b);
-                if let Some([start, end]) = loc.columns {
-                    ensure!(
-                        start > 0 && end > 0 && (a != b || start <= end),
-                        "invalid anchor columns"
-                    );
-                    // The boundary after the text names the line ending as a
-                    // unit, so even a selection of just CRLF is representable.
-                    let boundary = |column: usize| {
-                        row.text
-                            .char_indices()
-                            .map(|(i, _)| i)
-                            .chain(std::iter::once(row.text.len()))
-                            .nth(column - 1)
-                            .context("column outside line")
-                    };
-                    if n == Some(a) {
-                        from = boundary(start)?;
-                    }
-                    if n == Some(b) {
-                        let offset = boundary(end)?;
-                        if let Some(ch) = row.text[offset..].chars().next() {
-                            to = offset + ch.len_utf8();
-                        } else {
-                            ensure!(!row.ending.is_empty(), "column outside line");
-                            ending = true;
-                        }
-                    }
-                }
-                text.push_str(&row.text[from..to]);
-                if ending {
-                    text.push_str(&row.ending);
-                }
-                ensure!(text.len() <= 65536, "anchor quote too large");
-            }
-            Some(text)
+        let entry = (if base { a } else { b }).context("missing anchor side")?;
+        loc.path = target.path;
+        let quote = if loc.lines.is_some() {
+            let contents = self.blobs.get(&entry.id).context("missing anchor source")?;
+            let bytes = loc.selected(contents).context("invalid anchor columns")?;
+            ensure!(bytes.len() <= MAX_QUOTE, "anchor quote too large");
+            Some(String::from_utf8_lossy(bytes).into_owned())
         } else {
             ensure!(loc.columns.is_none(), "columns require lines");
             None
         };
-        Ok(Anchor {
-            summary,
-            quote,
-            data: serde_json::to_value(loc)?,
-        })
+        let mut anchor = loc.anchor(quote)?;
+        if let Some(id) = revision.and_then(|r| r.payload.get("exploration_id")) {
+            anchor.data["content_id"] = json!(entry.id);
+            anchor.data["exploration_id"] = id.clone();
+        }
+        Ok(anchor)
     }
+
     pub(super) fn remap(
         &mut self,
         from: &Revision,
         to: &Revision,
         anchor: &Anchor,
+        either_side: bool,
     ) -> Result<Option<Anchor>> {
         if anchor.data.is_null() {
             return Ok(Some(anchor.clone()));
         }
-        let mut loc: Location = serde_json::from_value(anchor.data.clone())?;
+        let mut original: Location = serde_json::from_value(anchor.data.clone())?;
         let (a, b) = self.snapshots(from)?;
         let (c, d) = self.snapshots(to)?;
         let old = Comparison::build(self, &a, b.as_ref())?;
         let new = Comparison::build(self, &c, d.as_ref())?;
-        let mut target = loc.target()?;
-        Mapping::new(self, &old, &new)?.map(self, &mut target)?;
-        if target.missing || !new.validate(self, &mut target)? {
-            return Ok(None);
-        }
-        let (before, after) = new.entries(&target.path);
-        if (if loc.side.as_deref() == Some("base") {
-            before
+
+        // A renamed file has one display path but a different path in each
+        // snapshot. Follow the source path across revisions before translating
+        // back to the destination comparison's display path.
+        let base = original.side.as_deref() == Some("base");
+        let (source, path) = if base {
+            let Some(source) = old.base else {
+                return Ok(None);
+            };
+            (source, old.base_path(&original.path))
         } else {
-            after
-        })
-        .is_none()
-        {
+            (old.at, old.canonical(&original.path))
+        };
+        let path = path.to_owned();
+        let Some(entry) = source.files.get(&path) else {
+            return Ok(None);
+        };
+        let original_blob = if original.lines.is_some() {
+            self.load(source, Some(entry))?;
+            self.blobs.get(&entry.id).cloned()
+        } else {
+            None
+        };
+        let bytes = original_blob
+            .as_deref()
+            .and_then(|blob| original.selected(blob));
+        if original.lines.is_some() && bytes.is_none() {
             return Ok(None);
         }
-        loc.path = target.path;
-        loc.lines = target.lines.first().or(target.base_lines.first()).copied();
-        if let (Some([start, end]), Some([first, last])) = (loc.columns, loc.lines) {
-            let file = new.render(self, &loc.path)?;
-            let base = loc.side.as_deref() == Some("base");
-            for row in file.rows {
-                let n = if base { row.base } else { row.head };
-                let limit = row.text.chars().count() + usize::from(!row.ending.is_empty());
-                if n == Some(first) && start > limit || n == Some(last) && end > limit {
-                    return Ok(None);
+
+        for on_base in std::iter::once(base).chain(either_side.then_some(!base)) {
+            let destination = if on_base {
+                let Some(side) = new.base else { continue };
+                side
+            } else {
+                new.at
+            };
+            let timeline = Comparison::build(self, destination, Some(source))?;
+            let mapped = timeline.canonical(&path);
+            let Some(entry) = destination.files.get(mapped) else {
+                continue;
+            };
+            let mut loc = original.clone();
+            if let Some(lines) = &mut loc.lines
+                && !move_lines(self, &timeline, &path, std::slice::from_mut(lines))?
+            {
+                continue;
+            }
+            loc.path = new.canonical(mapped).into();
+            if on_base != base {
+                loc.side = Some(if on_base { "base" } else { "head" }.into());
+            }
+            if let Some(selected) = bytes {
+                if !new.validate(self, &mut loc.target()?)? {
+                    continue;
+                }
+                let current = self
+                    .blobs
+                    .get(&entry.id)
+                    .and_then(|blob| loc.selected(blob));
+                if current != Some(selected) {
+                    continue;
                 }
             }
+            let quote = bytes.map(String::from_utf8_lossy);
+            if quote.as_deref() != anchor.quote.as_deref() {
+                // Old readers stored LF for internal separators. Both saved
+                // selections must have matched byte for byte above. Keep the
+                // old quote if restoring CRLF would put it over the limit.
+                let (Some([a, b]), Some(text)) = (loc.lines, &quote) else {
+                    return Ok(None);
+                };
+                if a == b || anchor.quote.as_ref() != Some(&text.replace("\r\n", "\n")) {
+                    return Ok(None);
+                }
+                if text.len() > MAX_QUOTE {
+                    return loc.anchor(anchor.quote.clone()).map(Some);
+                }
+            }
+            return loc.anchor(quote.map(|s| s.into_owned())).map(Some);
         }
-        let current = self.quote(&new, loc)?;
-        // Earlier versions normalized internal separators to LF.
-        Ok((anchor.quote == current.quote
-            || current
-                .quote
-                .as_ref()
-                .is_some_and(|q| anchor.quote.as_ref() == Some(&q.replace("\r\n", "\n"))))
-        .then_some(current))
+        Ok(None)
     }
 }
 

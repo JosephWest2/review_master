@@ -21,6 +21,8 @@ macro_rules! ids {
             pub fn parse<E: Error>(value: &str) -> std::result::Result<Id, E> {
                 value
                     .strip_prefix($prefix)
+                    // The numeric parser also accepts signs and uppercase hex digits.
+                    .filter(|s| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
                     .and_then(|s| Id::from_str_radix(s, $radix).ok())
                     .filter(|&id| id > 0)
                     .ok_or_else(|| E::custom("Invalid id"))
@@ -104,8 +106,6 @@ pub struct Choice {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    #[serde(default)]
-    pub go_ahead: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,9 +222,23 @@ pub struct Amendment {
     #[serde(rename = "review_id", with = "review_id")]
     pub review: Id,
     pub revision: u32,
+    // Keep the input of older keyed amendments identical on replay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
     pub title: Option<String>,
     pub summary: Option<String>,
     pub items: Option<Vec<Item>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewDecision {
+    #[serde(rename = "review_id", with = "review_id")]
+    pub review: Id,
+    pub revision: u32,
+    pub option: Option<String>,
+    pub note: Option<String>,
+    #[serde(default)]
+    pub close: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -235,7 +249,11 @@ pub struct Revision {
     pub summary: String,
     pub notes: String,
     pub payload: Value,
+    #[serde(deserialize_with = "crate::legacy::rules")]
     pub rules: Value,
+    /// Effective requirement, including path matches. Older revisions only saved the rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking_required: Option<bool>,
     pub items: Vec<Item>,
     pub changed: BTreeSet<String>,
     pub options: Vec<Choice>,
@@ -270,6 +288,8 @@ pub struct CheckOff {
 pub struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_session: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<String>,
     pub revision: u32,
     pub option: Choice,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -304,6 +324,24 @@ pub struct Summary {
     pub response: Option<Response>,
     pub items: Progress,
     pub open_threads: usize,
+    #[serde(default)]
+    pub new_activity: bool,
+    pub updated: Time,
+}
+
+/// The cross-repository list has no answer, session, item or discussion content.
+#[derive(Debug, Serialize)]
+pub struct InboxSummary {
+    #[serde(with = "review_id")]
+    pub id: Id,
+    pub scope: String,
+    pub title: String,
+    pub mode: Mode,
+    pub status: Status,
+    pub latest_revision: u32,
+    pub items: Progress,
+    pub open_threads: usize,
+    pub new_activity: bool,
     pub updated: Time,
 }
 
@@ -312,8 +350,11 @@ pub struct Summary {
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentReview {
     pub pin_pending: bool,
+    /// Current summary, including the latest revision's answer.
     pub review: Summary,
     pub revision: Revision,
+    /// Delivered answer to the selected revision.
+    pub response: Option<Response>,
     pub threads: Vec<Thread>,
 }
 
@@ -408,6 +449,9 @@ pub struct Thread {
     #[serde(rename = "intent", default, skip_serializing_if = "Option::is_none")]
     pub legacy_intent: Option<String>,
     pub state: State,
+    /// Present when an agent set the current state, independently of later replies or claims.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_session: Option<String>,
     pub addressed_in: Option<u32>,
     pub claimed_by: Option<String>,
     pub original: Anchor,
@@ -422,6 +466,9 @@ pub struct Reply {
     pub thread: Id,
     #[serde(default)]
     pub claim: bool,
+    // Keep the original serialized input for saved calls made before release existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release: bool,
     pub body: Option<String>,
     pub state: Option<State>,
 }

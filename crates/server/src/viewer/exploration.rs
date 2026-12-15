@@ -15,6 +15,25 @@ pub(crate) struct Exploration {
     pub target: Option<Value>,
 }
 
+impl Exploration {
+    /// Only standalone threads retain the saved exploration as their origin.
+    /// Use its verified repository and both saved sides, never the current view.
+    pub(crate) fn thread_target(self, id: String) -> (Target, Revision) {
+        let mut payload = self.payload;
+        payload["exploration_id"] = Value::String(id);
+        (
+            Target::Scope {
+                scope: self.repo,
+                kind: "code".into(),
+            },
+            Revision {
+                payload,
+                ..Default::default()
+            },
+        )
+    }
+}
+
 impl Api {
     pub(crate) async fn exploration(&self, id: &str) -> Result<Exploration> {
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -372,50 +391,42 @@ impl Api {
     pub(crate) async fn exploration_comment(&self, mut v: Value) -> Result<Value> {
         let id: String = decode(v["exploration_id"].take())?;
         let shot = self.exploration(&id).await?;
-        let (target, submitted) = if let Some(review) = v.get("review_id") {
+        let (target, repo, rev, submitted) = if let Some(review) = v.get("review_id") {
             let review = crate::dispatch::review(review)?;
             let revision = decode(v["revision"].take())?;
             let (scope, rev) = self.store.subject(review, revision).await?;
             if scope != shot.repo {
                 return Err(invalid("Choose this review's repository"));
             }
-            (Target::Review { review, revision }, Some(rev))
+            (
+                Target::Review { review, revision },
+                scope,
+                Revision {
+                    payload: shot.payload,
+                    ..Default::default()
+                },
+                Some(rev),
+            )
         } else {
             if !v["anchor"].is_object() {
                 return Err(invalid("Choose a file or line"));
             }
-            (
-                Target::Scope {
-                    scope: shot.repo.clone(),
-                    kind: "code".into(),
-                },
-                None,
-            )
+            let repo = shot.repo.clone();
+            let (target, rev) = shot.thread_target(id);
+            (target, repo, rev, None)
         };
         let code = self.code.clone();
         let data = v["anchor"].take();
         let anchor = tokio::task::spawn_blocking(move || {
-            let rev = Revision {
-                payload: shot.payload,
-                ..Default::default()
-            };
-            let mut anchor = code.anchor(&shot.repo, Some(&rev), data)?;
+            let mut anchor = code.anchor(&repo, Some(&rev), data)?;
             if let Some(submitted) = submitted {
-                if let Some(mapped) = relocate(&code, &shot.repo, &rev, &submitted, &anchor)? {
+                if let Some(mapped) = relocate(&code, &repo, &rev, &submitted, &anchor)? {
                     return Ok(mapped);
                 }
                 // An excursion may show text outside both submitted sides.
                 anchor.data["lines"] = Value::Null;
                 anchor.data["columns"] = Value::Null;
                 anchor.summary = anchor.data["path"].as_str().unwrap_or_default().into();
-            } else {
-                let (head, base) = code.snapshots(&shot.repo, &rev).map_err(read_error)?;
-                let reader = code.reader(&shot.repo).map_err(read_error)?;
-                let view = reader.compare(&head, base.as_ref()).map_err(read_error)?;
-                let (a, b) = view.entries(anchor.data["path"].as_str().unwrap_or_default());
-                let entry = if anchor.data["side"] == "base" { a } else { b };
-                anchor.data["content_id"] = json!(entry.map(|e| &e.id));
-                anchor.data["exploration_id"] = json!(id);
             }
             Ok::<_, Error>(anchor)
         })
@@ -448,29 +459,5 @@ fn relocate(
         .ok_or_else(|| invalid("Expected a code location"))?;
     data.remove("exploration_id");
     data.remove("content_id");
-    if let Some(mapped) = code.remap(repo, from, to, &bare)? {
-        return Ok(Some(mapped));
-    }
-    let (old, other) = if bare.data["side"] == "base" {
-        ("base", "head")
-    } else {
-        ("head", "base")
-    };
-    if to.payload[other].is_null() {
-        return Ok(None);
-    }
-    let swapped = Revision {
-        payload: json!({"head":from.payload[old],"base":null}),
-        ..Default::default()
-    };
-    bare.data["side"] = json!("head");
-    let dest = Revision {
-        payload: json!({"head":to.payload[other],"base":null}),
-        ..Default::default()
-    };
-    let Some(mut mapped) = code.remap(repo, &swapped, &dest, &bare)? else {
-        return Ok(None);
-    };
-    mapped.data["side"] = json!(other);
-    Ok(Some(mapped))
+    code.remap_exploration(repo, from, to, &bare)
 }

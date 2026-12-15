@@ -43,6 +43,7 @@ export type Answer =
   | { kind: "none" | "name_only" };
 export interface Lookup {
   answer: Answer;
+  columns?: Interval | null;
   pending: boolean;
   incomplete: boolean;
 }
@@ -242,6 +243,7 @@ export class FileLinks {
   name(target: CodeTarget) {
     const { side, cell, selection } = target;
     let column = target.column;
+    let selected: Interval | undefined;
     if (selection && !selection.whole) {
       const [first, last] = ordered(selection);
       if (first.row === last.row && first.side === last.side) {
@@ -256,8 +258,10 @@ export class FileLinks {
                   units(cell.text, last.column),
                 ),
               )
-        )
+        ) {
           column = first.column;
+          selected = [first.column, last.column - 1];
+        }
       }
     }
     const link = this.at(side, cell.line, column);
@@ -265,6 +269,7 @@ export class FileLinks {
     return {
       link,
       column,
+      selected,
       pending: batch?.pending,
       incomplete: batch?.incomplete,
       complete: batch && !batch.pending && batch.next === null,

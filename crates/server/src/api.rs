@@ -352,7 +352,7 @@ async fn agent(
         );
     }
     if command_line && name == "explore" {
-        return match parse(&api, &body) {
+        return match parse(&api, &body, false) {
             Ok(input) => api.respond(api.explore(input).await),
             Err(message) => failure(StatusCode::BAD_REQUEST, "invalid", message),
         };
@@ -360,7 +360,7 @@ async fn agent(
     let Some(op) = operations::OPERATIONS.iter().find(|op| op.name == name) else {
         return failure(StatusCode::NOT_FOUND, "missing", "Unknown agent operation");
     };
-    let input = match parse(&api, &body) {
+    let input = match parse(&api, &body, op.requires_unique_fields()) {
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };
@@ -387,11 +387,21 @@ async fn agent(
 const CREDENTIAL: &str =
     "Input refused because it looks like it contains a Review Master credential";
 
-fn parse(api: &Api, body: &Bytes) -> Result<Value, &'static str> {
-    let value = serde_json::from_slice::<Value>(body)
-        .ok()
-        .filter(Value::is_object)
-        .ok_or("Expected a JSON object")?;
+fn parse(api: &Api, body: &Bytes, unique: bool) -> Result<Value, &'static str> {
+    let value = if unique {
+        operations::RequestJson::unique(body).map_err(|error| {
+            if error.is_data() {
+                "Duplicate field in request"
+            } else {
+                "Expected a JSON object"
+            }
+        })?
+    } else {
+        serde_json::from_slice::<Value>(body).map_err(|_| "Expected a JSON object")?
+    };
+    if !value.is_object() {
+        return Err("Expected a JSON object");
+    }
     if api.sensitive(&value.to_string()) {
         return Err(CREDENTIAL);
     }
@@ -439,7 +449,7 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    let input = match parse(&api, &body) {
+    let input = match parse(&api, &body, name == "amend_review") {
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
     };

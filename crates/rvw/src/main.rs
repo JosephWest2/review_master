@@ -8,7 +8,7 @@ mod mcp;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use rvw_server::operations::{Action, OPERATIONS, Operation};
+use rvw_server::operations::{Action, OPERATIONS, Operation, RequestJson};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -68,17 +68,35 @@ fn operation(
             "session" => "session-label".into(),
             "review_id" => "review".into(),
             "thread_id" => "thread".into(),
+            "all_repositories" => "all".into(),
             s => s.replace('_', "-"),
         };
         let mut arg = Arg::new(field).long(long);
         if schema["properties"][field]["type"] == "boolean" {
             arg = arg.action(ArgAction::SetTrue);
         }
+        if field == "all_repositories" {
+            arg = arg
+                .help("List review summaries across all repositories")
+                .conflicts_with("repo");
+        }
         if field == "base" {
             arg = arg.help("Base commit, or null to remove the comparison");
         }
+        if field == "state" {
+            arg = arg.help("Set the state to addressed, declined, resolved or open (reopen)");
+        }
+        if field == "release" {
+            arg = arg.help("Release your claim and leave the thread open");
+        }
+        if field == "mode" {
+            arg = arg.value_name("blocking|non_blocking");
+        }
         if field == "items" {
             arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
+        }
+        if field == "anchor" {
+            arg = arg.help("JSON object with path and optional side, lines and columns, or path and the selection from rvw context");
         }
         cmd = cmd.arg(arg);
     }
@@ -87,6 +105,7 @@ fn operation(
         Action::Wait
             | Action::Status
             | Action::Withdraw
+            | Action::Decide
             | Action::Gate
             | Action::Revise
             | Action::Amend
@@ -124,18 +143,24 @@ fn operation(
     cmd
 }
 
+// A global clap option keeps only the last value across subcommands.
+// Keep each occurrence until the caller identity has been checked.
+fn with_session(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("identity")
+                .long("session")
+                .help("Caller name, defaults to RVW_SESSION"),
+        )
+        .mut_subcommands(with_session)
+}
+
 fn cli() -> Command {
     let settings = data::settings();
     let mut app = Command::new("rvw")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Review Master")
         .after_help(settings.instructions())
-        .arg(
-            Arg::new("identity")
-                .long("session")
-                .global(true)
-                .help("Caller name, defaults to RVW_SESSION"),
-        )
         .subcommand(
             Command::new("serve")
                 .about("Run the local daemon in the foreground")
@@ -199,6 +224,9 @@ fn cli() -> Command {
         .subcommand_required(true)
         .about("Find and change settings");
     let mut guidance = Command::new("guidance").subcommand_required(true);
+    let mut thread = Command::new("thread")
+        .subcommand_required(true)
+        .about("Start a discussion");
     for op in OPERATIONS {
         if let Some(name) = op.command.strip_prefix("reading-list ") {
             list = list.subcommand(operation(op, name, &settings));
@@ -206,14 +234,21 @@ fn cli() -> Command {
             config = config.subcommand(operation(op, name, &settings));
         } else if let Some(name) = op.command.strip_prefix("guidance ") {
             guidance = guidance.subcommand(operation(op, name, &settings));
+        } else if let Some(name) = op.command.strip_prefix("thread ") {
+            thread = thread.subcommand(operation(op, name, &settings));
         } else {
             app = app.subcommand(operation(op, op.command, &settings));
         }
     }
-    app.subcommand(list).subcommand(config).subcommand(guidance)
+    with_session(
+        app.subcommand(list)
+            .subcommand(config)
+            .subcommand(guidance)
+            .subcommand(thread),
+    )
 }
 
-fn read(path: &str) -> Result<Value> {
+fn read(path: &str) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     let reader: Box<dyn Read> = if path == "-" {
         Box::new(io::stdin())
@@ -222,36 +257,90 @@ fn read(path: &str) -> Result<Value> {
     };
     reader.take((2 << 20) + 1).read_to_end(&mut data)?;
     ensure!(data.len() <= 2 << 20, "Input exceeds 2 MiB");
-    Ok(serde_json::from_slice(&data)?)
+    Ok(data)
 }
 
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
-    let mut args = m
-        .get_one::<String>("input")
-        .map(|s| read(s))
-        .transpose()?
-        .unwrap_or(json!({}));
+    let mut args = if let Some(path) = m.get_one::<String>("input") {
+        let data = read(path)?;
+        if op.requires_unique_fields() {
+            RequestJson::unique(&data)?
+        } else {
+            serde_json::from_slice(&data)?
+        }
+    } else {
+        json!({})
+    };
     let fields = args
         .as_object_mut()
         .context("Expected an object of arguments")?;
+    if op.action == Action::Decide {
+        // Check all three sources before a flag or positional id replaces the JSON target.
+        let positional = m.get_one::<String>("target");
+        let named = m.get_one::<String>("review_id");
+        if let Some(id) = positional.or(named) {
+            ensure!(
+                named.is_none_or(|s| s == id)
+                    && fields
+                        .get("review_id")
+                        .is_none_or(|value| value == id.as_str()),
+                "Conflicting review ids for decide"
+            );
+        }
+    }
+    let mut set = |name: &str, value: Value| -> Result<()> {
+        if matches!(
+            op.action,
+            Action::Gate | Action::Reply | Action::StartThread | Action::Status
+        ) || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
+            || (op.action == Action::Amend
+                && matches!(name, "review_id" | "revision" | "mode" | "caller" | "key"))
+        {
+            ensure!(
+                fields.get(name).is_none_or(|prior| prior == &value),
+                "Conflicting {name} values for {}",
+                op.command
+            );
+        }
+        fields.insert(name.into(), value);
+        Ok(())
+    };
     for name in op.fields() {
         if m.value_source(name) != Some(clap::parser::ValueSource::CommandLine) {
             continue;
         }
         let value = if matches!(
             name,
-            "open_threads" | "claim" | "modified" | "tour" | "clear"
+            "all_repositories"
+                | "open_threads"
+                | "claim"
+                | "release"
+                | "modified"
+                | "tour"
+                | "clear"
+                | "close"
         ) {
             json!(true)
         } else {
             let s = m.get_one::<String>(name).unwrap();
             match name {
+                "anchor" | "revision" if op.action == Action::StartThread => {
+                    RequestJson::unique(s.as_bytes())?
+                }
                 "locations" | "notes" if op.viewer() && !s.trim_start().starts_with('[') => {
-                    read(s)?
+                    serde_json::from_slice(&read(s)?)?
                 }
                 "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
-                "items" if !s.trim_start().starts_with('[') => read(s)?,
+                "items" if !s.trim_start().starts_with('[') => serde_json::from_slice(&read(s)?)?,
                 "base" if s == "null" => Value::Null,
+                "revision"
+                    if matches!(op.action, Action::Decide | Action::Gate | Action::Amend) =>
+                {
+                    let revision: u32 = serde_json::from_str(s)?;
+                    ensure!(revision > 0, "Expected a positive revision");
+                    json!(revision)
+                }
+                "revision" if op.action == Action::Status => RequestJson::unique(s.as_bytes())?,
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?
@@ -260,7 +349,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 _ => json!(s),
             }
         };
-        fields.insert(name.into(), value);
+        set(name, value)?;
     }
     if let Ok(Some(values)) = m.try_get_many::<String>("values") {
         let values = values.collect::<Vec<_>>();
@@ -294,7 +383,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 }
             }
         };
-        fields.insert(field.into(), value);
+        set(field, value)?;
     }
     if let Ok(Some(target)) = m.try_get_one::<String>("target") {
         let (name, value) = match op.action {
@@ -303,7 +392,15 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             Action::Gate => ("commit", json!(target)),
             _ => ("review_id", json!(target)),
         };
-        fields.insert(name.into(), value);
+        set(name, value)?;
+    }
+    if op.action == Action::Gate {
+        ensure!(
+            ["review_id", "revision", "option"]
+                .iter()
+                .all(|name| fields.contains_key(*name)),
+            "The gate needs an exact answer. Use rvw gate <commit> --review <id> --revision <number> --option <id>"
+        );
     }
     if op.action == Action::Wait && m.get_flag("response") {
         fields.insert("until".into(), json!("response"));
@@ -331,7 +428,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             }
         }
     }
-    if op.required.contains(&"repo") || (op.viewer() && !fields.contains_key("review_id")) {
+    if op.required.contains(&"repo")
+        || (op.action == Action::List && !fields.get("all_repositories").is_some_and(|v| v == true))
+        || (op.viewer() && !fields.contains_key("review_id"))
+    {
         fields.entry("repo").or_insert(json!("."));
     }
     if let Some(repo) = fields.get_mut("repo")
@@ -352,7 +452,15 @@ async fn run() -> Result<ExitCode> {
         });
     }
     let matches = cli().get_matches();
-    let session = matches.get_one::<String>("identity").cloned().or_else(|| {
+    let mut explicit =
+        std::iter::successors(Some(&matches), |m| m.subcommand().map(|(_, sub)| sub))
+            .filter_map(|m| m.get_one::<String>("identity"));
+    let name = explicit.next();
+    ensure!(
+        explicit.next().is_none(),
+        "Give --session once, before or after the command"
+    );
+    let session = name.cloned().or_else(|| {
         env::var("RVW_SESSION")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -450,7 +558,7 @@ async fn run() -> Result<ExitCode> {
             install::open(review, m.get_flag("browser")).await?;
         }
         Some((name, m)) => {
-            let (name, m) = if matches!(name, "reading-list" | "config" | "guidance") {
+            let (name, m) = if matches!(name, "reading-list" | "config" | "guidance" | "thread") {
                 let (sub, m) = m.subcommand().unwrap();
                 (format!("{name} {sub}"), m)
             } else {

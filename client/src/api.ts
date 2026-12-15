@@ -67,10 +67,10 @@ export interface Choice {
   id: string;
   label: string;
   detail?: string;
-  go_ahead: boolean;
 }
 export interface Answer {
   revision: number;
+  agent_session?: string;
   option: Choice;
   note: string | null;
   answered_at: number;
@@ -101,6 +101,7 @@ export interface Inbox {
 interface Snapshot {
   live?: boolean;
   requested: string;
+  requested_ref?: string;
   commit: string | null;
   tree: string | null;
   untracked?: string[];
@@ -116,12 +117,13 @@ export interface Revision {
   changed: string[];
   options: Choice[];
   repository_options?: boolean;
+  blocking_required?: boolean;
   rules: {
     policy?: { require_read: boolean };
     rubric?: Rubric;
     repository_rubric?: Rubric | null;
     [key: string]: unknown;
-  };
+  } | null;
   warnings: unknown[];
   payload: {
     head: Snapshot;

@@ -218,6 +218,11 @@ impl Db {
             .query_map(&bindings[..count], |r| {
                 let actor: String = r.get(4)?;
                 let session = actor.strip_prefix("agent:").map(str::to_owned);
+                let name: String = r.get(6)?;
+                let mut data = r.get(7)?;
+                if name == "response.set" {
+                    crate::legacy::answer(&mut data);
+                }
                 Ok(Event {
                     seq: r.get(0)?,
                     scope: r.get(1)?,
@@ -230,8 +235,8 @@ impl Db {
                     },
                     session,
                     at: r.get(5)?,
-                    name: r.get(6)?,
-                    data: r.get(7)?,
+                    name,
+                    data,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

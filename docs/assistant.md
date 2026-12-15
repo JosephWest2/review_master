@@ -99,7 +99,8 @@ order".
   out of date.
 - **They are kept by the daemon**, not written into the repository. A set lasts until it is
   cleared. Annotations made on a review stay with the review.
-- **They are from an agent to you.** An annotation is not a comment and starts no thread. With the
+- **They are from an agent to you.** An annotation starts no thread. A coding agent
+  can [publish a comment](mcp-api.md#start_thread) when you want to ask the author instead. With the
   pointer on an annotated range, `c` comments on it and `q` asks a follow-up, with the annotation
   attached.
 - **An item's note in a review is drawn and anchored the same way**, and is written when the review

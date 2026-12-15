@@ -13,7 +13,8 @@ These four definitions have source in CPython 3.14.10.
 | `statistics.mean` | [Lib/statistics.py, 158](https://github.com/python/cpython/blob/v3.14.10/Lib/statistics.py#L158) |
 | `statistics.median` | [Lib/statistics.py, 327](https://github.com/python/cpython/blob/v3.14.10/Lib/statistics.py#L327) |
 
-The desktop and browser read the same local assets. The descriptions load with
+The card and the source dialog use the viewer’s syntax colors for the bundled
+signature. The desktop and browser read the same local assets. The descriptions load with
 the viewer. Only opening source loads the corresponding file from the daemon.
 The dialog leaves the snapshot, location history, annotations and comparison
 side alone. Where used still searches the snapshot. For other documented

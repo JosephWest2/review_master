@@ -40,9 +40,8 @@ export function fixture(root, env, rvw) {
     const files = selectionFiles(side);
     for (const [name, lines] of Object.entries(files)) {
       writeFileSync(join(repo, name), `${lines.join("\n")}\n`);
-      git("add", "--", name);
     }
-    git("add", "--", path);
+    git("add", "--", path, ...Object.keys(files));
     git("commit", "-qm", "Update labels");
     return Object.keys(files);
   }
@@ -153,20 +152,34 @@ export async function browserComments(page, { agent, review, path, common, remov
   assert.ok(id);
   agent("reply", { thread_id, claim: true, body: "Live reply" });
   await page.locator(".reply summary").filter({ hasText: "Live reply" }).waitFor();
+  const state = page.locator(".threadState");
+  const claim = state.filter({ hasText: "Claimed by author" });
+  await claim.waitFor();
+  agent("reply", { thread_id, release: true });
+  await claim.waitFor({ state: "detached" });
+  agent("reply", { thread_id, state: "resolved" });
+  await state.getByText("resolved", { exact: true }).waitFor();
+  await state.getByText("by agent author", { exact: true }).waitFor();
   assert.equal(await under(), id);
   assert.deepEqual(await left.boundingBox(), row);
   assert.equal(await field.evaluate((n) => document.activeElement === n), true);
   await page.keyboard.type("!");
   assert.equal(await field.inputValue(), "Still typin!g");
+  await page.getByRole("button", { name: "Reopen", exact: true }).click();
+  await state.getByText("open", { exact: true }).waitFor();
+  assert.doesNotMatch(await state.textContent(), /by agent/);
   await field.press("Escape");
   agent("reply", { thread_id, state: "declined", body: "No change needed" });
   await code.locator(".marker.unread").waitFor();
   await marker.click();
   await page.getByText("declined", { exact: true }).waitFor();
+  await state.getByText("by agent author", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
   await page.getByText("resolved", { exact: true }).first().waitFor();
-  await page.getByRole("button", { name: "Reopen", exact: true }).click();
+  assert.doesNotMatch(await state.textContent(), /by agent/);
+  agent("reply", { thread_id, state: "open" });
   await page.locator(".threadState strong").filter({ hasText: "open" }).waitFor();
+  await state.getByText("by agent author", { exact: true }).waitFor();
   assert.equal(await field.inputValue(), "Still typin!g");
   await field.press("Control+Enter");
   await field.waitFor({ state: "detached" });
@@ -282,6 +295,14 @@ export async function browserComments(page, { agent, review, path, common, remov
   await feedback.click();
   await page.getByText("Comment on review", { exact: true }).click();
   await post("Whole review");
+  assert.ok(!author().some((t) => t.comments[0].body.startsWith("Whole")));
+  await feedback.filter({ hasText: "2 held" }).waitFor();
+  await code.focus();
+  await press("r");
+  await page
+    .getByText("Agents can read your 2 held comments once this response is recorded.")
+    .waitFor();
+  await press("Escape");
   assert.ok(!author().some((t) => t.comments[0].body.startsWith("Whole")));
   await feedback.click();
   await page.getByRole("button", { name: "Publish held comments (2)" }).click();

@@ -6,7 +6,8 @@ people differ in small ways, so everything that could reasonably be a preference
 Ask a coding agent to open files in split view, stop notifying you about non-blocking
 reviews or make the undo window 30 seconds. It can find settings by description and
 change them through the CLI or MCP. You can also use `rvw config` directly. The viewer
-shows changes as they happen and offers undo. A small settings page and the built-in
+shows changes as they happen and offers undo. In a review, [Settings](ui.md#settings)
+shows the rules saved with the selected revision. A settings editor and the built-in
 assistant are planned.
 
 ## One registry
@@ -149,10 +150,10 @@ What stands in for a confirmation is that nothing changes out of sight:
 
 - Every change raises a notice in the UI saying what changed and who changed it, with an undo.
 - Every change is in the log, and `rvw config undo` reverts it.
-- A review records the policy and rubric it was submitted under. Its header says so when they
-  differ from the defaults, from the repository's own policy or from what they are now, and names
-  who changed them and when. So rules loosened just before a submission show on that review, and
-  you can always see what rules a given response was given under.
+- A review records the policy and rubric saved with each revision. Open *Settings* in the
+  header to inspect differences from the built-in and repository values. Use the saved
+  change ids with `rvw config log` to see who made a change and when. A comparison with
+  current settings in the header is planned.
 
 **Keys are write-only.** A provider key is a setting like any other and an agent can set it. But
 its value is never returned, by any path: not by `find_settings`, not by `rvw config get`, not by
@@ -205,7 +206,10 @@ review), the stricter value wins whatever the order. Required blocking and requi
 over false. Blocking paths combine with the user layer. A path matches an exact name
 or its descendants. Deletions count, and an incomplete listing is treated as a match.
 A submission saves its policy and rubric. Each revision records the rules in effect at
-revision time. The owner can see the selected branch and commit, whether a configuration
+revision time and whether they require blocking for that snapshot or comparison.
+Changing a pending review's [mode](review-model.md#modes) uses that saved requirement
+and keeps its resolved choices, even if the settings have changed since submission.
+The owner can see the selected branch and commit, whether a configuration
 file was present, and whether a branch override was used. When the branch was overridden,
 the daemon also reads the ordinary default branch for comparison. The record includes the
 original source, built-in and repository values for comparison, and the relevant settings
@@ -278,7 +282,7 @@ or sends options of its own. They are examples and defaults, not a closed list.
 ```toml
 [options.sets.approve_or_reject]
 options = [
-  { id = "approve", label = "Approve", go_ahead = true },
+  { id = "approve", label = "Approve" },
   { id = "reject", label = "Request changes" },
 ]
 
@@ -288,8 +292,8 @@ options = [{ id = "seen", label = "Seen" }]
 [options.sets.ship_behind_flag]
 description = "For risky changes: offer shipping dark as a middle path."
 options = [
-  { id = "ship", label = "Ship", go_ahead = true },
-  { id = "flag", label = "Ship behind a flag", go_ahead = true },
+  { id = "ship", label = "Ship", detail = "Release this version to everyone." },
+  { id = "flag", label = "Ship behind a flag", detail = "Leave the feature off by default." },
   { id = "hold", label = "Hold" },
 ]
 
@@ -301,6 +305,17 @@ non_blocking = "seen"
 The first two sets and the defaults are built in. The third is one a person added. Adding a set,
 changing a label or changing which set is the default is an ordinary settings change.
 
+Each id is local to its option set. A hook can check for a
+[specific delivered answer](decisions.md#d4-enforcing-a-blocking-review).
+Older saved sets can still contain `go_ahead`. Review Master ignores that field
+when it reads the sets, including in settings history and undo. Loading a set
+leaves the file untouched. Omit the field when defining new choices.
+
+`review.require_read` defaults to false. When enabled, all listed items must be
+checked before **any** choice can be recorded, including *Request changes* and
+*Seen*. This also applies to existing revisions with the rule enabled. Answers
+already held or delivered keep their original choice.
+
 **The guidance.** Everything Review Master says to an agent is text held in the registry, with a
 built-in default:
 
@@ -311,6 +326,23 @@ built-in default:
 | The CLI's help | `rvw help` and each command's `--help`, which say what the tool descriptions say |
 | The guidelines | Returned by `get_guidelines`: the rubric, the suggested note length, the option sets, and how the loop is meant to go |
 | The wording of warnings | In tool results |
+
+**Coverage advice.** To skip reminders about changes outside the reading list,
+run `rvw config set guidance.warnings.unlisted_changes=`. Restore the default
+with `rvw config unset guidance.warnings.unlisted_changes`. The separate
+`guidance.warnings.range_outside_change` setting controls advice about ranges
+that show only context. Both settings are global. Give either key an empty
+string in `change_settings` to hide the entire advisory, or a nonempty string
+to change its wording. Setting it to `null` restores the default.
+
+An incomplete snapshot still reports `paths_omitted`, including the side,
+count and sample paths. An empty message keeps those facts visible.
+
+The default instructions ask agents to make clear which choices let the revision land.
+Edit `guidance.instructions` to change that advice in MCP initialization and CLI help.
+The text returned by `get_guidelines` is configured separately in `guidance.guidelines`.
+For example, `guidance.tools.record_review_decision` sets the description of the
+decision tool and the matching `rvw decide` command.
 
 You can add to any of these or replace it. "Tell agents to always offer a *Seen* option on
 documentation changes" is a sentence added to the guidelines. Someone who works differently can
@@ -380,7 +412,10 @@ share, and they change by version, not by setting. The line between the two is i
 
 ## The settings page
 
-The proposed settings page has five parts.
+The review header opens the read-only *Rubric and policy* record. Changes to defaults
+apply to future submissions and leave earlier records intact.
+
+The proposed settings editor has five parts.
 
 - A search box at the top, using the same search as the CLI.
 - The handful of settings most people change, grouped under a few headings.

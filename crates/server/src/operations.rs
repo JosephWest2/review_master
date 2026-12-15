@@ -1,7 +1,90 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
 use serde_json::{Value, json};
 
-pub const GUIDANCE: &str = "A blocking review waits for the reader's answer before work continues. Only a go-ahead covers landing that exact revision. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
+/// Read the original JSON types before checking an operation or its request id.
+/// The installer needs serde_json's raw_value feature. Its Value deserializer
+/// can interpret a specially named object field as embedded JSON. Build maps
+/// directly so every object stays an object, including inside an array.
+pub struct RequestJson {
+    pub value: Value,
+    pub repeated: bool,
+}
+
+impl RequestJson {
+    pub fn unique(input: &[u8]) -> serde_json::Result<Value> {
+        let request: Self = serde_json::from_slice(input)?;
+        if request.repeated {
+            return Err(serde::de::Error::custom("Duplicate field in request"));
+        }
+        Ok(request.value)
+    }
+
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            repeated: false,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RequestJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+        struct Json;
+        impl<'de> Visitor<'de> for Json {
+            type Value = RequestJson;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<RequestJson, M::Error> {
+                let mut fields = serde_json::Map::new();
+                let mut repeated = false;
+                while let Some((key, entry)) = map.next_entry::<String, RequestJson>()? {
+                    repeated |= entry.repeated;
+                    repeated |= fields.insert(key, entry.value).is_some();
+                }
+                Ok(RequestJson {
+                    value: Value::Object(fields),
+                    repeated,
+                })
+            }
+            fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<RequestJson, S::Error> {
+                let mut items = vec![];
+                let mut repeated = false;
+                while let Some(entry) = seq.next_element::<RequestJson>()? {
+                    repeated |= entry.repeated;
+                    items.push(entry.value);
+                }
+                Ok(RequestJson {
+                    value: Value::Array(items),
+                    repeated,
+                })
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_unit<E>(self) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(Value::Null))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<RequestJson, E> {
+                Ok(RequestJson::new(value.into()))
+            }
+        }
+        d.deserialize_any(Json)
+    }
+}
+
+pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
 pub fn rubric() -> Value {
     json!({"guidance":"Choose the places and reading order that help the reader understand the work. Notes can explain why each place matters."})
@@ -69,20 +152,24 @@ operations! {
         &["repo"], &[], &["rubric","suggested_note_words","policy","option_sets","guidance"];
     Submit, "submit_review", "submit", "Ask for a reading of a snapshot or comparison. Offer answers that explain what happens next.",
         &["repo","head"], &["base","compare","mode","title","summary","agent","session","follows","items","options","key"], RECEIPT;
-    Amend, "amend_review", "amend", "Correct the description or reading list before the reader answers.",
-        &["review_id","revision"], &["title","summary","items","key"], RECEIPT;
+    Amend, "amend_review", "amend", "Change whether the agent waits on the latest pending revision, or edit its description or reading list. The offered answers stay the same.",
+        &["review_id","revision"], &["mode","title","summary","items","key"], RECEIPT;
     Revise, "submit_revision", "revise", "Send fixes on a new head while keeping threads and applicable check-offs.",
         &["review_id","head"], &["base","compare","notes","items","options","addresses","key"], RECEIPT;
-    Status, "get_review", "status", "Read the current revision, progress, threads and answer.",
-        &["review_id"], &[], &["review","revision","threads","pin_pending","url"];
+    Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. Omit revision for the latest.",
+        &["review_id"], &["revision"], &["review","revision","threads","thread_state","pin_pending","url"];
     Wait, "wait_for_feedback", "wait", "Watch exactly one of reviews, session or repo. Reuse the cursor to pick up where you left off.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
-    Reply, "reply_to_thread", "reply", "Claim a thread to coordinate work, reply, or mark it addressed or declined.",
-        &["thread_id"], &["claim","body","state","key"], &["thread"];
+    StartThread, "start_thread", "thread start", "Publish one comment as your session. Give review_id and revision, or exploration_id and an anchor. For a viewer note use annotate.",
+        &["body"], &["review_id","revision","exploration_id","anchor","key"], &["thread_id"];
+    Reply, "reply_to_thread", "reply", "Claim an open thread or release your claim. Reply or mark it addressed or declined. Resolve or reopen it at the reader's request.",
+        &["thread_id"], &["claim","release","body","state","key"], &["thread"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["key"], &["withdrawn"];
-    List, "list_reviews", "list", "Find reviews and outstanding feedback, including standalone threads.",
-        &["repo"], &["open_threads","status"], &["reviews","threads"];
+    Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
+        &["review_id","revision"], &["option","note","close","key"], &["review"];
+    List, "list_reviews", "list", "Find reviews and available discussions in repo. Use all_repositories instead for summaries across projects.",
+        &[], &["repo","all_repositories","open_threads","status"], &["reviews","threads"];
     Add, "add_items", "add-items", "Append reading suggestions. Give either review_id and revision together, or repo alone.",
         &["items"], &["review_id","revision","repo","key"], &["items"];
     SetList, "set_reading_list", "reading-list set", "Write the repository's reading list while preserving the reader's additions.",
@@ -97,8 +184,8 @@ operations! {
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
     Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
         &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];
-    Gate, "gate", "gate", "Check whether a go-ahead covers this commit's tree and no blocking review is pending.",
-        &["repo","commit"], &[], &["allowed","tree"];
+    Gate, "gate", "gate", "Check that this exact tree has the requested answer on the specified latest review revision and no pending blocking review.",
+        &["repo","commit","review_id","revision","option"], &[], &["allowed","tree"];
 }
 
 fn field(name: &str) -> Value {
@@ -117,17 +204,48 @@ fn field(name: &str) -> Value {
         "base" => json!({"type":["string","null"]}),
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
         "until" => json!({"enum":["any","actionable","response"]}),
-        "state" => json!({"enum":["addressed","declined"]}),
+        "state" => json!({"enum":["addressed","declined","resolved","open"]}),
+        "release" => {
+            json!({"type":"boolean","description":"Release your session's claim and leave the thread open. Can include a reply without a state change."})
+        }
         "review_id" | "follows" => json!({"type":"string","pattern":"^rv_[0-9a-f]+$"}),
+        "exploration_id" => {
+            json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Saved standalone snapshot from get_context."})
+        }
+        "anchor" => {
+            let pair = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}});
+            let point = json!({"type":"object","additionalProperties":false,"required":["line","column"],
+                "properties":{"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1}}});
+            let side = json!({"enum":["head","base"]});
+            json!({
+                "type":"object","required":["path"],"additionalProperties":false,
+                "description":"Omit for a whole review. Give a path for a file, with optional side (default head), one-based inclusive lines and Unicode scalar columns. Or give path and the selection from get_context.",
+                "properties":{
+                    "path":{"type":"string"},"side":side,"lines":pair,"columns":pair,
+                    "selection":{"type":"object","additionalProperties":false,"required":["side","start","end","whole"],
+                        "properties":{"side":side,"start":point,"end":point,"whole":{"type":"boolean"}}}
+                }
+            })
+        }
         "thread_id" => json!({"type":"string","pattern":"^th_[0-9]+$"}),
         "claim" | "open_threads" => json!({"type":"boolean"}),
+        "all_repositories" => {
+            json!({"type":"boolean","description":"Set true instead of repo to list summaries across all repositories, without answers or discussion text."})
+        }
         "revision" => json!({"type":"integer","minimum":1}),
+        "option" => {
+            json!({"type":"string","description":"ID of an answer offered on this revision."})
+        }
+        "note" => json!({"type":"string","description":"Note delivered with the selected option."}),
+        "close" => {
+            json!({"type":"boolean","description":"End the review, preserving any delivered answer."})
+        }
         "reviews" | "addresses" => {
             json!({"type":"array","items":field(if name=="reviews" {"review_id"}else{"thread_id"})})
         }
         "options" => {
             json!({"oneOf":[{"type":"string"},{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","label"],"properties":{
-            "id":{"type":"string"},"label":{"type":"string"},"detail":{"type":"string"},"go_ahead":{"type":"boolean"}}}}]})
+            "id":{"type":"string"},"label":{"type":"string"},"detail":{"type":"string"}}}}]})
         }
         "items" => {
             let range = json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}});
@@ -142,6 +260,20 @@ fn field(name: &str) -> Value {
 }
 
 impl Operation {
+    /// Repeated JSON fields can silently select a different review or answer.
+    pub fn requires_unique_fields(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Amend
+                | Action::Decide
+                | Action::Gate
+                | Action::Reply
+                | Action::StartThread
+                | Action::Status
+                | Action::List
+        )
+    }
+
     pub fn viewer(&self) -> bool {
         matches!(
             self.action,
@@ -247,7 +379,24 @@ impl Operation {
             schema["properties"][key] = json!({"type":ty});
         }
         let properties = if self.action == Action::Status {
-            schema["properties"]["revision"]["properties"] = json!({});
+            schema["properties"]["review"] = json!({
+                "type":"object","description":"Current summary, including progress and the latest revision's response.",
+                "required":["latest_revision"],"properties":{"latest_revision":field("revision")}
+            });
+            schema["properties"]["thread_state"]["const"] = json!("current");
+            schema["properties"]["threads"]["description"] = json!(
+                "Locations on the inspected revision, with current states, claims and published comments."
+            );
+            schema["properties"]["revision"] = json!({
+                "type":"object","description":"The inspected revision and its delivered response, if any.",
+                "required":["revision","title","summary","notes","items","options","rules","warnings","response"],
+                "properties":{
+                    "revision":field("revision"),"title":field("title"),"summary":field("summary"),"notes":field("notes"),
+                    "options":{"type":"array","description":"Repository choices appear in repository.options."},
+                    "repository":{"type":"object"},"rules":{"type":["object","null"]},
+                    "warnings":{"type":"array"},"response":{"type":["object","null"]}
+                }
+            });
             &mut schema["properties"]["revision"]["properties"]
         } else {
             &mut schema["properties"]

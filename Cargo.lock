@@ -1797,6 +1797,7 @@ dependencies = [
  "rustix",
  "rvw-server",
  "semver",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

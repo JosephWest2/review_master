@@ -78,17 +78,18 @@ erDiagram
         string id
         string label
         string detail "one line, optional"
-        bool go_ahead "this revision may land"
     }
     THREAD {
         int revision "the revision it was made on"
         string state
+        string state_session "when an agent set the current state"
         string anchor "summary, quote and data"
         string claimed_by
     }
     RESPONSE {
         string option "the option chosen"
         string note "optional"
+        string agent_session "when recorded by an agent"
         string state "held, delivered or unsent"
         string due "when a held response is delivered"
     }
@@ -113,7 +114,8 @@ view, so that the reading list, the check-offs and the response all refer to the
 
 A revision names a **head** and, almost always, a **base**. The agent can name a branch, a tag,
 `HEAD~20` or a commit id. The daemon resolves both to commit ids when the review is submitted and
-uses those ids from then on, so the review does not move if a branch moves.
+uses those ids from then on, so the review does not move if a branch moves. For a short branch
+or tag name it also records which ref Git chose, so the picker can still identify it later.
 
 There are two ways to compare:
 
@@ -202,6 +204,9 @@ subject changes.
 
 The code kind checks coverage on submission, revision and amendments with items.
 Only the calling session sees that advice, in the receipt for that call.
+The two [coverage settings](configuration.md#what-agents-are-told-is-configuration-too)
+can hide each advisory independently. They leave the snapshot, validation of
+reading targets and eligibility for the gate unchanged.
 A file item covers the whole file, including a mode change, rename, binary change or empty file. A
 range covers only the changed lines inside it. A single line inside a large addition leaves the
 other lines uncovered. An unchanged file or range is valid context. Coverage creates no items,
@@ -252,8 +257,11 @@ removed files. It stays with the revision even when the author lists none of the
 
 ## Modes
 
-The mode says one thing: whether the agent waits. The agent proposes it when it submits. Repository
-policy can require blocking, and you can switch a review's mode in the UI at any time.
+The mode says whether the agent waits. The agent proposes it at submission.
+While the latest revision is pending, you can change it in **Summary** or ask an
+agent to change it with `amend_review` or `rvw amend`. Both name the review and
+the revision on screen. A held answer on any revision prevents a switch until
+you undo it or it is delivered.
 
 - **Non-blocking.** The agent does not wait. This is for changes that are already merged, for
   low-risk work, or for keeping you informed. You read when you like. Comments you leave are
@@ -267,8 +275,15 @@ policy can require blocking, and you can switch a review's mode in the UI at any
 Only a blocking review has a *Blocking* mark. The mode remains a field in the API.
 Waiting is private to the caller. No part of a review depends on an agent being present.
 
-The review's options determine what you can answer. The initial mode defaults to
-blocking when the caller leaves it out *(proposed)*.
+Changing the mode keeps the review in the queue with its revision, answers on
+offer, check-offs, threads and drafts intact. Switching to informational releases
+this review's block on its tree. An [exact-answer check](decisions.md#d4-enforcing-a-blocking-review)
+still needs the specified answer to be delivered. Switching back restores the block.
+
+The initial mode defaults to blocking. Each revision saves whether its policy
+requires blocking, including the result of matching paths in the snapshot or
+comparison. A revision with that requirement stays blocking. Later settings
+changes apply to new submissions and revisions.
 
 ## Check-offs
 
@@ -297,11 +312,6 @@ review's state, and is not woken by them.
 
 ## Responding
 
-**For the owner screen in #8 (proposed).** The submitting agent supplies the options
-and decides which carry `go_ahead`, directly or by selecting a default set. Show which
-choices allow the gate before the owner answers. Use the flag on each option even if
-the label suggests something else.
-
 **The submission sets the options.** A review ends with a small set of answers to choose from. The
 agent that submits it says what they are, because it knows what it is asking and what it will do
 with each answer.
@@ -313,44 +323,66 @@ with each answer.
 | "I built it two ways. Which do you want?" | *Keep the first*, *Keep the second*, *Neither* |
 | "This is the approach, before I go further." | *Go on*, *Rethink* |
 
-An option has an id, a label, and optionally a line saying what the agent will do if you choose
-it. Nothing else is fixed. Accept and reject are one set of options among many, and nothing in the
-core is built around them.
+Each choice has an `id`, a `label` and an optional `detail`. The reader shows each
+label as supplied, with equal emphasis. The description explains what happens next.
+The saved response includes the whole choice, so a later session can read the same
+instructions even if a named set changes.
+
+For example, *Keep the second* might say “Start from the second branch and send a
+revision with the migration added.” Either choice ends the wait for an answer. The
+agent can then prepare the requested revision. Review Master never infers an action
+from an id, a label or a choice's position.
 
 **You respond by choosing an option**, with a note if you want one. Your comments carry the detail.
 You might leave a comment on one file saying you dislike how it is set up, one on another saying
 you like the design, a question on a third, and then choose *Reject*. The agent receives the
 option, the note and the threads together.
 
+**You can also give your decision to a coding agent**, including the one that submitted
+the review. It records the option on the latest revision you named. “Use the first one
+and send a revision” leaves the review `responded`. “Looks good, close it” can record
+the approval and close in one step. “Close it” alone preserves any answer already given.
+The [decision operation](mcp-api.md#record_review_decision) records the acting session
+and delivers the choice immediately. It leaves private drafts alone. While the reader
+holds an answer for undo, the operation returns a conflict.
+
 *(Proposed, the rest of this section.)*
 
-**One thing can be said about an option: that it is a go-ahead.** A go-ahead means that the
-revision you answered may land as it is. That is what `rvw gate` checks, and the daemon gives an
-option no other meaning. An option that lets the agent carry on without saying that anything may
-be merged, such as *Go on*, is not a go-ahead and does not carry the flag. The agent wrote the
-options, so the id of the one you chose tells it what to do next. What *Rethink* leads to is
-between you and the agent.
+**A hook can check for a particular answer.** For example,
+`rvw gate HEAD --review rv_7 --revision 2 --option ship` checks for the delivered
+choice `ship` on revision 2 of that review. The revision must still be current and
+cover the exact tree in the same repository. A pending blocking review of the same
+tree also prevents a match. A hook supplies its own criterion because the same option
+id can mean different things in different reviews. See [D4](decisions.md#d4-enforcing-a-blocking-review).
 
 **Defaults and examples.** The daemon keeps named option sets, and gives them to agents as
 starting points. An agent can use a set by name, change it, or send options of its own. An agent
-that sends nothing gets the default set, so the common cases need no thought: *Approve* (go
-ahead) and *Request changes* for a blocking review, and *Seen* for a non-blocking one. The sets,
-and which is the default, are settings that you or a repository can change
+that sends nothing gets *Approve* and *Request changes* for a blocking review and
+*Seen* for a non-blocking one. You or a repository can change the sets and the
+defaults in the settings
 ([configuration.md](configuration.md#what-agents-are-told-is-configuration-too)).
 
 An option list needs at least one choice. Each has a nonempty label and a nonempty id unique
-within that list. Policy applies before the initial default is chosen. When the latest revision
-uses defaults, switching mode looks up the kind's defaults again for that mode *(proposed)*.
-Named and inline options stay as submitted. A held or delivered answer keeps the choice you made.
+within that list. Policy applies before the initial default is chosen. A mode amendment
+keeps the resolved list, including defaults, named sets, repository attribution and
+inline choices. For example, a review that offered *Seen* still offers *Seen* after
+you make it blocking.
 
-**By default you can answer at any time.** A repository can require you to check off every
-item in the reading list before choosing a go-ahead.
+**By default you can answer at any time.** When `review.require_read` is enabled,
+every item on that revision's reading list needs a check before any answer,
+including one recorded through an agent. Closing without answering is still available.
 
 **A response is for one revision.** You respond on the revision you have open, and the response is
-recorded for that revision and no other. A go-ahead covers the exact tree of that revision's head.
+recorded for that revision and no other.
 The review's status comes from its latest revision. When the agent submits another, your earlier
 response still stands as the answer to what you read, and the review is pending again until the
 new revision has one.
+
+Agents can inspect the revision you read with [`get_review` or `rvw status`](mcp-api.md#reading-and-updating-a-review-proposed).
+The revision keeps its own choices, list, policy and delivered answer. Thread locations
+follow the selected revision, while replies, claims and thread states stay current.
+A project can explicitly choose the built-in default. Each new revision records
+that choice of setting. Older records can leave its source unknown.
 
 ### Queue and history
 
@@ -373,17 +405,23 @@ that window passes, an agent still sees the review as pending.
 **A review can come back.** If the agent submits a revision, the review is pending again and
 returns to the queue, marked as a revision of something you have already answered.
 
-**Later activity does not bring it back.** If an agent replies on a thread of a review that is in
-the history, the entry is marked as having something new, and the history shows a count. The queue
-is only for what needs an answer from you.
+**Later activity does not bring it back.** Once you answer the latest revision, an agent's
+new discussion, reply or change of thread state marks the history entry as having something new. Claiming
+or releasing work alone leaves that mark unchanged. The queue is only for what needs an
+answer from you.
+
+An agent can [list review summaries](mcp-api.md#list_reviews) across repositories to
+find pending work and later activity. Agents see the activity marker only after
+answer delivery. Listing leaves it alone. The summaries include reading and thread counts. Answer notes, individual checks and
+discussion text stay out of the cross-repository list.
 
 **Both lists follow what you and the agent did in Review Master, and nothing else.** A review does
 not move because a branch was merged, rebased or deleted. See
 [D21](decisions.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git).
 
 Within each mode the queue shows the most recently submitted revision first. History uses the
-time of the response or the end of the review. A reply marks the entry until you open it.
-Opening is an explicit action. Fetching the review alone leaves the mark in place.
+time of the response or the end of the review. Opening the review clears the mark.
+Fetching the review alone leaves it in place.
 
 **History is kept.** An entry keeps everything stored with the review: its description, reading
 list, notes, threads with the text they quote, your response and the event log. Its pinned commits
@@ -405,13 +443,13 @@ has no status and no place in the queue
 ```mermaid
 stateDiagram-v2
     [*] --> pending: agent submits
-    pending --> responded: your response is delivered
+    pending --> responded: answer delivered
     responded --> pending: agent submits a revision
     pending --> pending: agent submits a revision
     pending --> withdrawn: agent withdraws
     responded --> withdrawn: agent withdraws
-    pending --> closed: you close it
-    responded --> closed: you close it
+    pending --> closed: close with or without an answer
+    responded --> closed: close
     withdrawn --> [*]
     closed --> [*]
 ```
@@ -421,20 +459,21 @@ stateDiagram-v2
 | | The agent submits | `pending` | `review.submitted` |
 | `pending` | You open it for the first time | `pending` | `review.opened` |
 | `pending` | You choose an option on the latest revision, and the undo window passes | `responded`, with the option | `response.set` |
+| `pending` | An agent records your choice | `responded`, with the option | `response.set` |
+| `pending` | An agent records your choice and closes the review together | `closed`, with the option | `response.set`, then `review.closed` |
 | `pending` | You undo within the undo window | `pending` | none |
 | `responded` or `pending` | The agent submits a revision | `pending` | `revision.added` |
 | `pending` or `responded` | The agent withdraws | `withdrawn` | `review.withdrawn` |
-| `pending` | You close it without responding | `closed` | `review.closed` |
-| `responded` | You close it | `closed` | `review.closed` |
-| any open status | You switch the mode | unchanged | `review.mode_changed` |
+| `pending` | You or an agent close an unanswered review | `closed` | `review.closed` |
+| `responded` | You or an agent close it | `closed` | `review.closed` |
+| `pending` with no held answer | You or an agent switch the mode | `pending` | `review.mode_changed` |
 
-**The undo window.** When you give a response, it is not part of the review's state yet. It is held
+**The undo window.** When you answer in the reader, the response is held
 for a short time (15 seconds by default), like a draft, and you can take it back. During the window
 the review is still `pending` everywhere an agent can look: `get_review`, a wait result, and
 `rvw gate`. When the window passes the response is delivered: the status becomes `responded` and
-the event is appended. After that it stands. This avoids the case where you undo a go-ahead after
-the agent has already merged on it. If you change your mind later, you comment, and the fix arrives
-as a follow-up review.
+the event is appended. This gives you time to take the answer back before an agent can
+act on it. If you change your mind after delivery, you can comment and ask for a revision.
 
 *(Proposed, after an outside review on 2026-12-11, to the end of the table.)* A held response is
 kept by the daemon, with the revision it is for and the time it is due. So it is the same in every
@@ -449,6 +488,7 @@ one held response per review. What happens to it in each case:
 | The agent submits a revision | The held response is delivered when due, for the revision it was given on. The review is then pending on the new revision, and the UI says that your answer was to the earlier one. |
 | The agent withdraws the review | The review ends as withdrawn. The held response and any drafts are not delivered. They stay with the entry in your history, marked as not sent. |
 | You close the review | The held response is delivered at once, and then the review is closed. |
+| An agent tries to answer or close, or you or an agent try to switch mode | The call returns a conflict. The private answer and its deadline stay in place. |
 | Delivery fails at the deadline | The daemon retries after one second, doubling the delay up to a minute. You can still close the review or the agent can withdraw it. The response stays in history marked as not sent and drafts stay private. Removing the entry discards both. You cannot undo or replace a due response during retries. |
 | The daemon stops | When it starts again, a held response that is due is delivered then. One that is not due carries on waiting. |
 
@@ -463,11 +503,12 @@ where it can be removed after delivery or during retries if delivery fails.
 not change what is on screen. You can still respond on the revision you have open. The response is
 recorded for that revision, the header says which revision it answers and that a newer one is
 waiting, and the review stays in the queue. An agent's `amend_review` names the revision it
-changes, and is refused with the current state if a later one exists or that revision already
-has a delivered response. While a response is held the agent can still amend the list, title
-and summary *(proposed)*. An amendment must change at least one of these. It keeps the subject
-and options fixed. A requirement to read every item is checked
-when you choose a go-ahead. An amendment drops check-offs for removed or changed targets.
+changes. A later revision or a delivered response on the latest one prevents the edit.
+An amendment must change at least one of the mode, list, title or summary. While a
+response is held the agent can still edit the list, title and summary by omitting
+`mode`. The whole amendment succeeds or fails together. It keeps the subject and
+options fixed. Required reading is checked when you choose an answer. Only removing
+an item or changing its target drops its check-off.
 
 A non-blocking review uses the same statuses. It becomes `responded` when you choose one of its
 options, such as *Seen*, and you can also close it without responding.
@@ -475,13 +516,13 @@ options, such as *Seen*, and you can also close it without responding.
 *(Proposed, the rest of this section.)*
 
 **Withdrawn and closed both end a review.** No revision can be added to an ended review, so it
-cannot return to the queue, and an agent waiting on it is told. They differ in who ended it and in
-what happens to your response.
+cannot return to the queue, and an agent waiting on it is told. The difference is what
+happens to an existing answer when a hook checks it.
 
 | | Who | What it is for | Your response, if you gave one | Replies |
 | --- | --- | --- | --- | --- |
-| `withdrawn` | The agent | Taking a request back: the work was abandoned or replaced | Kept in the history. A go-ahead in it no longer counts | Neither you nor an agent can reply. |
-| `closed` | You | Taking a pending review out of the queue without answering it, or saying you are finished with one you answered | Stands | Neither you nor an agent can reply. |
+| `withdrawn` | The agent | Taking a request back when work was abandoned or replaced | Kept in history and excluded from hook matches | Neither you nor an agent can reply. |
+| `closed` | You or an agent at your request | Finishing the review, with or without an answer | Stands | Neither you nor an agent can reply. |
 
 In the two lists the difference is only the label. It matters to agents, and to `rvw gate`.
 
@@ -506,7 +547,8 @@ Two rules keep that from disrupting you:
 - **You can hold feedback.** With the per-review switch *hold until I publish*, your
   comments are saved as drafts. Drafts are not part of the review's state yet: they produce no
   events and agents cannot read them. **Publish** makes them real all at once and appends their
-  events then. Responding publishes any drafts with the response, when it is delivered. The default for the switch is a user
+  events then. Delivering a response from the reader publishes any drafts. An agent recording
+  a decision leaves drafts private. The default for the switch is a user
   setting. Turning the switch off affects future comments. Drafts stay private until published,
   including replies on a draft thread. Publishing sends all drafts in the review in the order
   written, even across revisions. Closing without a held response leaves drafts for you to publish
@@ -532,30 +574,48 @@ any label they already carried. See
 ```mermaid
 stateDiagram-v2
     [*] --> open
-    open --> addressed: agent submits a revision that addresses it
+    open --> addressed: agent marks it addressed in a reply or revision
     open --> declined: agent explains why not
-    addressed --> resolved: human confirms
-    declined --> resolved: human accepts
-    addressed --> open: human reopens
-    declined --> open: human reopens
-    open --> resolved: human resolves directly
-    resolved --> open: human reopens
+    addressed --> resolved: reader, agent or automatic resolution
+    declined --> resolved: reader or agent
+    addressed --> open: reader or agent
+    declined --> open: reader or agent
+    open --> resolved: reader or agent
+    resolved --> open: reader or agent
 ```
 
-An agent can move a thread to *addressed* or *declined*. Only you can resolve it, and you can
-reopen one you resolved. A user setting can
-resolve addressed threads automatically when the anchored lines changed in the new revision.
+An agent can mark an open discussion *addressed* or *declined*. You can resolve
+or reopen a published discussion yourself or ask an agent, including the author of
+the fix. This works while exploring and on an active review, even after you answer.
+Closing or withdrawing a review ends the discussion.
+
+Resolving keeps the revision that addressed the thread, if any. Reopening clears
+that link and returns the thread to open work. Both keep the comments and anchor.
+The thread records the agent session that set its current state. A later reply or
+claim leaves that attribution in place. A change by you or by automatic resolution
+clears it. The automatic setting resolves an addressed thread when the anchored
+lines change in a new revision.
 
 **Claims.** Several agents may work in one repository. Before working on a thread an agent claims
 it, and a claimed thread is not offered to others. A claim is a field on the thread, not a state.
-It records the claiming session, and it lapses when that session has made no call for 30 minutes
-(a setting). Leaving the open state releases the claim. Answering on a thread and listing it
-as addressed in a revision both respect another session's claim. A claim that expires at the
-same time as a call lapses first.
+It records the claiming session and lapses after 30 minutes of inactivity (a setting).
+Inspecting a revision with `get_review` or `rvw status` leaves the deadline alone.
+The claiming session can release its claim to offer the open thread to others
+immediately. Leaving the open state also releases the claim. Another agent
+cannot reply, change the state, release the claim or list the thread as addressed
+in a revision while the claim lasts. You retain the reader controls. A claim that
+expires at the same time as a call lapses first.
 
 **Authorship.** A comment records who wrote it. A comment that the built-in assistant drafted and
 you posted is marked as drafted by the assistant, in the UI and in what the agent receives, so that
 text from a model is never presented as if you had typed it.
+
+You can ask a coding agent to [start a discussion](mcp-api.md#start_thread) on
+your selection. Its session appears as the author. Its message goes out immediately
+and your held comments and replies stay private. The agent names the current
+submission or the saved exploration. If a newer submission arrives before the
+comment is saved, the call fails. Once posted, the thread follows later revisions
+like one you posted yourself.
 
 **Questions to the built-in assistant are not comments.** A question asked at the code with `q` is
 between you and the assistant. It is not a thread, it produces no events, and the submitting agent
@@ -631,6 +691,9 @@ Your work carries forward by content, not by position:
   *(proposed)*.
 - **Threads.** The anchored lines are mapped across the same way. If they survived, the thread moves
   with them. If they changed, the thread is shown as *outdated*, with the original quote kept.
+  Across a rename, the viewer shows the new name and follows the path on the selected side.
+  The selected bytes must still match. This includes any selected line endings and bytes
+  displayed as replacement characters. Changes outside a selection can leave it current.
 - **Interdiff.** You can view what changed between revision *n* and revision *n+1* instead of the
   whole change again. For a file whose base did not move, this is the diff of its two head versions.
   For a rebased file, it is the diff of the two head versions with a notice that the base also moved.
@@ -648,8 +711,8 @@ Your work carries forward by content, not by position:
 | You choose *Approve*. | A held response for revision 1, due in 15 seconds. Agents see no change. |
 | Five seconds later the agent submits a new head that addresses `th_9`. | Revision 2 with its own copy of both items. `it_1` covers lines that changed, so it is unread and marked as changed. `it_2` is the same, so its check-off is carried. `th_9` is addressed. |
 | The 15 seconds pass. | The response is delivered for revision 1. Status stays `pending`, because revision 2 has no response. The review stays in the queue, and the header says your answer was to revision 1. |
-| The agent's wait returns. | It receives `response.set` with `revision: 1`, and the review's state with `latest_revision: 2` and no response to it. It keeps waiting. `rvw gate` fails for both trees: revision 1 is not the latest, and revision 2 has no go-ahead. |
-| You read `it_1` in revision 2 and choose *Approve*. | A held response for revision 2, then a delivered one. Status `responded`. The review moves to the history. `rvw gate` passes for revision 2's tree. |
+| The agent's wait returns. | It receives `response.set` with `revision: 1` and the review's state with `latest_revision: 2` and no response to it. It keeps waiting. Neither revision matches the hook. Revision 1 is out of date and revision 2 is unanswered. |
+| You read `it_1` in revision 2 and choose *Approve*. | A held response for revision 2, then a delivered one. Status `responded`. The review moves to the history. A hook checking for `approve` on this review and revision now passes for its tree if no other blocking review of the tree is pending. |
 | A week later you open the entry in the history and switch to revision 1. | Its two items as they were, your check-off on `it_2`, `th_9` at lines 61 to 64 of that head, and your *Approve*. |
 
 ## Events
@@ -668,11 +731,11 @@ response that is still inside its undo window. An agent reads how far you have r
 | `item.removed` | You remove one of your items and its check-off. Carries the item id and, for a review, the revision number. |
 | `items.amended` | The agent changes the reading list. Lists moves and items removed after you checked them off. |
 | `thread.created`, `comment.added` | You or an agent comment |
-| `thread.claimed` | An agent session claims a thread, or a claim lapses |
+| `thread.claimed` | An agent session claims or releases a thread, or a claim lapses |
 | `thread.state_changed` | A thread is addressed, declined, resolved or reopened |
-| `response.set` | Your response is delivered, after the undo window. It names the revision it is for. |
+| `response.set` | Your response is delivered. It names the revision and identifies who recorded the choice. |
 | `revision.added` | The agent submits a revision, including any moves |
-| `review.mode_changed` | You switch modes or policy changes the mode on a new revision |
+| `review.mode_changed` | You or an agent switch modes, or policy changes the mode on a new revision |
 | `review.withdrawn`, `review.closed` | The review ends |
 
 `moved` lists the ids of items whose section title changed, including moves to or from
@@ -685,6 +748,10 @@ the current state.
 A delivered answer produces a `response.set` event with the chosen option and any note.
 
 ### JSON in the store
+
+Schema version 4 adds the optional `state_session` on threads. For older discussions
+it uses the last state change in the event log. Saved calls and replies stay as
+recorded, so retries across the upgrade return their original results.
 
 Schema version 3 keeps old thread labels as optional legacy data. It leaves thread ids,
 claims, states, mapped anchors, comments, check-offs, event positions and saved replies
@@ -711,6 +778,10 @@ result. For example, a submission to the core can look like this.
 
 A submission receipt contains the saved revision fields plus `review_id`, `mode` and `carried`
 (an array of item ids). The receipt can include extra warnings for the submitting agent.
+Older revisions can lack `blocking_required`. In that case the daemon checks the
+saved rules against the saved manifests for the reader and again when asked to
+lift a block. If those manifests are unavailable, you can still read the
+discussion and the review stays blocking.
 The store sets `added_by` from the caller, ignoring any attribution in the input.
 This example abbreviates the saved snapshot metadata.
 
@@ -720,9 +791,9 @@ This example abbreviates the saved snapshot metadata.
   "payload": {"head": {"requested": "HEAD"}, "base": null, "stats": null}, "rules": {}, "changed": [],
   "items": [{"id": "intro", "section": "Getting started", "note": "Check the cutoff", "target": {"path": "src/expiry.rs"},
              "added_by": {"by": "agent", "session": "s"}}],
-  "default_options": true,
-  "options": [{"id": "proceed", "label": "Proceed", "go_ahead": false},
-              {"id": "revise", "label": "Revise", "go_ahead": false}],
+  "default_options": true, "blocking_required": false,
+  "options": [{"id": "proceed", "label": "Proceed"},
+              {"id": "revise", "label": "Revise"}],
   "warnings": []
 }
 ```
@@ -744,7 +815,8 @@ A check-off belongs to the human view. The following examples show each value se
 A browser pairing records a private `browser.paired` event outside all review scopes
 with `browser_session` and `paired_at`. The held answer keeps that public session id
 through delivery, so the `response.set` event can be compared with the pairing time
-even after revocation. Older answers can lack the id. No credential goes in an event.
+even after revocation. A decision recorded through an agent carries `agent_session`
+instead of a browser id. Older answers can lack both fields. No credential goes in an event.
 
 An event combines its envelope with the fields for that event. `by` is `human`, `agent` or
 `system`. Agent events include the session. On a response, `answered_at` records the choice

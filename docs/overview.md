@@ -225,7 +225,7 @@ The table summarises six choices and links to the reasoning behind each.
 | [D1](decisions.md#d1-application-shell) | What the app runs in: browser tab, Electron, Tauri, or a native Rust GUI | **Decided 2026-12-12.** Electron, as a thin window around the web client the daemon serves. Part of the MVP. The client also opens in a browser. |
 | [D2](decisions.md#d2-code-viewer) | How the code view is built: a custom read-only renderer or CodeMirror 6 | **Decided 2026-12-12.** The custom renderer, fed by rows the daemon computes. CodeMirror 6 remains the fallback if the renderer cannot meet the scroll and pointer budgets. |
 | [D3](decisions.md#d3-navigation-without-a-language-server) | How far go-to-definition goes without a language server | Parser-based navigation is always on and needs nothing installed. Precise indexes and a live language server are future options. See the [measured results](measurements.md#navigation). |
-| [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for your response, and a `rvw gate` command gives local git hooks an exit code. It guards against agent mistakes, not against a hostile agent. |
+| [D4](decisions.md#d4-enforcing-a-blocking-review) | How a blocking review is enforced | The agent waits for your response. Local Git hooks can use `rvw gate` to check for a specific answer on a specific review, revision and tree. |
 | [D6](decisions.md#d6-feedback-delivery) | How your decisions reach a waiting agent, and what the waiting costs | A feedback call waits up to 45 seconds by default. The cost of waiting in each client is still open. |
 | [D10](decisions.md#d10-assistant-runtime) | How the built-in assistant reaches a model with as little setup as possible | Planned for a later release. You would choose from a coding agent you already use (run through its own client, on your subscription), the API key in your environment, a local model, or a pasted key. Nothing is used until you pick. The coding-agent option depends on each agent's terms. |
 
@@ -378,7 +378,8 @@ content id. Opening a directory and following changes on disk are explicit captu
 Opening a link only selects an existing snapshot. A symlink can appear in the explorer, but the
 viewer refuses to open or follow it. Restricted Markdown produces text and layout events.
 Links show their destinations as text and images contribute only their descriptions.
-Opening a document makes no requests to those destinations.
+Opening a document makes no requests to those destinations. A fenced Mermaid
+diagram is drawn locally in an isolated frame and displayed as a static image.
 
 ## Where each requirement is addressed
 

@@ -30,3 +30,18 @@ if (location.pathname === "/health") {
     }
   });
 }
+
+// Keep browser tabs and fullscreen windows on the regular layout.
+const controls = navigator.windowControlsOverlay;
+if (controls) {
+  document.addEventListener(
+    "DOMContentLoaded",
+    () => {
+      const update = () =>
+        document.documentElement.classList.toggle("window-controls", controls.visible);
+      controls.addEventListener("geometrychange", update);
+      update();
+    },
+    { once: true },
+  );
+}

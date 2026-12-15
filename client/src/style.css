@@ -138,8 +138,7 @@ footer,
   flex: 1;
 }
 small,
-.hint,
-.gate {
+.hint {
   font-size: 0.88rem;
   color: var(--muted);
 }
@@ -174,13 +173,11 @@ kbd {
   border-radius: 0.45rem;
   flex: none;
 }
-.btn.primary,
-.btn.go {
+.btn.primary {
   background: #2c6943;
   border-color: #43845a;
   color: #f3fff6;
 }
-.btn.go:hover,
 .btn.primary:hover {
   background: #347b4f;
 }
@@ -222,9 +219,24 @@ header {
 .top {
   overflow: auto;
 }
+.top .link {
+  flex: none;
+}
 .panelButton {
   padding: 0.12rem;
   flex: none;
+}
+.settingsButton {
+  color: var(--muted);
+  flex: none;
+  width: 2.35rem;
+  height: 2.35rem;
+}
+.settingsButton.warning {
+  color: var(--amber);
+}
+.settingsButton:hover {
+  color: #fff;
 }
 .panelButton svg {
   width: 1.7rem;
@@ -255,22 +267,12 @@ header {
 .answers {
   max-width: 57%;
   overflow: auto;
-  flex: none;
+  /* Keep the revision and repository links inside their click targets. */
+  min-width: 8rem;
+  flex: 0 1 auto;
 }
 .answer {
-  gap: 0.7rem;
   max-width: 24rem;
-}
-.gate {
-  font-size: 0.8rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.go .gate {
-  color: #effff4;
-}
-.allowed {
-  color: var(--green);
 }
 .compact {
   display: none;
@@ -424,6 +426,12 @@ main {
 .filters > div :where(label) {
   margin-bottom: 0;
 }
+.filters .btn {
+  height: 1.9rem;
+  margin-inline-start: auto;
+  padding-inline: 0.65rem;
+  font-size: inherit;
+}
 .tree {
   line-height: 1.6rem;
   flex: 1;
@@ -443,11 +451,23 @@ main {
 .file[data-status] {
   color: #d5d9e2;
 }
-.file .spacer,
-.file svg {
+.fileSymbols {
+  position: absolute;
+}
+.file > svg {
   flex: none;
   width: 0.8rem;
   height: 0.8rem;
+  margin-right: -0.35rem;
+}
+.file .treeIcon {
+  width: 1.23rem;
+  height: 1.23rem;
+  margin-right: 0;
+}
+.file:not([aria-expanded]) .treeIcon {
+  /* Reserve the same space as the folder disclosure arrow. */
+  margin-left: 0.9rem;
 }
 .file b {
   color: var(--amber);
@@ -518,9 +538,6 @@ main {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
 }
-.note {
-  min-height: 2.3rem;
-}
 .note,
 .banner {
   flex: none;
@@ -531,6 +548,16 @@ main {
   font-size: 0.93rem;
   overflow: auto;
   max-height: 32%;
+}
+.note {
+  align-items: start;
+  min-height: 2.3rem;
+}
+.note.expandable {
+  cursor: pointer;
+}
+.note:not(.expanded) {
+  overflow: clip;
 }
 .note > div {
   flex: 1;
@@ -543,10 +570,7 @@ main {
   position: sticky;
   top: 0;
 }
-.note.expanded {
-  align-items: start;
-}
-.expanded button svg {
+.note.expanded button svg {
   transform: rotate(180deg);
 }
 .empty {
@@ -557,9 +581,12 @@ main {
   display: flex;
   flex: 1;
   min-height: 0;
+  /* Keep gutter and overview markers beneath the floating location list. */
+  isolation: isolate;
 }
 .code {
   overflow: auto;
+  scrollbar-width: none;
   position: relative;
   flex: 1;
   min-width: 0;
@@ -569,9 +596,25 @@ main {
   tab-size: 4;
   user-select: none;
 }
+/* The marks strip is the vertical scrollbar. Keep the native horizontal
+   control in unwrapped files where the engine supports separate axes. */
+@supports selector(::-webkit-scrollbar) {
+  .code {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .code::-webkit-scrollbar {
+    width: 0;
+    height: 9px;
+  }
+  .code::-webkit-scrollbar-thumb {
+    background: #414a5b;
+    border-radius: 5px;
+  }
+}
 .code:focus-visible {
-  outline: 1px solid #5678ba;
-  outline-offset: -1px;
+  /* The active line and its gutter already show the keyboard target. */
+  outline: none;
 }
 .block {
   position: relative;
@@ -709,14 +752,26 @@ main {
   border-left: 1px solid var(--line);
   cursor: pointer;
   overflow: hidden;
+  touch-action: none;
+  user-select: none;
 }
 .viewport {
   position: absolute;
   left: 0;
   right: 0;
-  background: #afc3eb16;
-  border-block: 1px solid #404a60;
-  min-height: 4px;
+  background: #afc3eb36;
+  border-block: 1px solid #59667f;
+  cursor: grab;
+}
+.marks:hover .viewport {
+  background: #afc3eb4a;
+}
+.marks.dragging,
+:where(.marks.dragging) * {
+  cursor: grabbing;
+}
+.marks.dragging .viewport {
+  background: #afc3eb60;
 }
 footer {
   border-top: 1px solid var(--line);
@@ -769,6 +824,10 @@ dialog .cap,
 .contents h3 {
   margin: 1rem 0 0.5rem;
 }
+.reviewMode {
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
 .markdown {
   overflow-wrap: anywhere;
 }
@@ -804,6 +863,52 @@ pre {
 .markdown .md-link {
   color: #a8c2ff;
 }
+.diagram-frame {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  visibility: hidden;
+  pointer-events: none;
+  border: 0;
+}
+.markdown .md-diagram {
+  margin: 1em 0;
+}
+.document article > .md-diagram {
+  /* A wide drawing can use the margins on either side of the prose. */
+  --width: clamp(100%, var(--drawing-width) + 1.5rem, 100cqw);
+  width: var(--width);
+  margin-inline: calc((100% - var(--width)) / 2);
+}
+.diagram-view {
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 0.35rem;
+  padding: 0.75rem;
+}
+.diagram-view canvas {
+  display: block;
+  width: var(--drawing-width);
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+}
+.diagram-view:not(.fit) canvas {
+  min-width: calc(var(--drawing-width) * 0.8);
+}
+.md-diagram button.link {
+  position: static;
+  font-size: 0.9em;
+  padding: 0 0.25rem;
+  float: right;
+}
+.md-diagram summary {
+  cursor: pointer;
+  font-size: 0.9em;
+  color: var(--muted);
+  margin-top: 0.35rem;
+}
 .markdown blockquote {
   border-left: 3px solid var(--edge);
   padding-left: 1rem;
@@ -816,6 +921,7 @@ pre {
   padding: 0.4em;
 }
 .document {
+  container-type: inline-size;
   overflow: auto;
   flex: 1;
   min-height: 0;
@@ -835,6 +941,10 @@ dialog {
   width: min(40rem, 95vw);
   padding: 0;
   max-height: 90vh;
+}
+.reviewSettings[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 dialog::backdrop {
   background: #0007;
@@ -1012,14 +1122,25 @@ textarea {
   .compact {
     display: block;
   }
+  .app {
+    grid-template-rows: minmax(3.7rem, auto) minmax(0, 1fr) 2rem;
+  }
   .top h1 {
-    flex: 1;
+    flex: 1 0 5rem;
   }
   .top .spacer {
     display: none;
   }
   .top {
     padding: 0 0.5rem;
+  }
+  /* The desktop header stays in one draggable row beside the native controls. */
+  :root:not(.window-controls) .top {
+    flex-wrap: wrap;
+    padding-block: 0.35rem;
+  }
+  .top .hold {
+    min-width: 0;
   }
   .top .btn {
     padding: 0 0.6rem;
@@ -1066,17 +1187,20 @@ textarea {
     max-width: 100%;
   }
 }
-.note:not(.expanded) .markdown {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+
+.note.expandable:not(.expanded) .markdown {
+  max-height: var(--note-line, 1lh);
+  overflow: clip;
 }
-.note:not(.expanded) .markdown * {
-  display: inline;
-  margin: 0;
-  padding-block: 0;
-  white-space: nowrap;
+.note.measuring button {
+  position: absolute;
 }
-.note:not(.expanded) .markdown p::after {
-  content: " ";
+.note .md-link {
+  cursor: text;
+}
+.note:not(.expanded, .measuring) .markdown .md-diagram > * {
+  display: none;
+}
+.note:not(.expanded, .measuring) .md-diagram::before {
+  content: "Mermaid diagram";
 }

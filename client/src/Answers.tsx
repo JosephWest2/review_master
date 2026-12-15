@@ -3,6 +3,7 @@ import {
   type Choice,
   checked,
   type Entry,
+  type Revision,
   type Rubric,
   request,
   type View,
@@ -10,16 +11,9 @@ import {
 import { Markdown } from "./Markdown";
 import { Overlay } from "./Overlay";
 
-export function Gate(props: { option: Choice }) {
-  return (
-    <span class="gate" classList={{ allowed: props.option.go_ahead }}>
-      {props.option.go_ahead ? "Allows gate" : "No go-ahead"}
-    </span>
-  );
-}
 export function required(view: View) {
   return (
-    view.revision.rules.policy?.require_read &&
+    view.revision.rules?.policy?.require_read &&
     view.revision.items.some((item) => !checked(view.checks, item))
   );
 }
@@ -33,12 +27,10 @@ export function AnswerButtons(props: {
         <button
           type="button"
           class="btn answer"
-          classList={{ go: option.go_ahead }}
           title={option.detail ?? option.label}
           onClick={() => props.choose(option)}
         >
           <bdi class="cut">{option.label}</bdi>
-          <Gate option={option} />
         </button>
       )}
     </For>
@@ -56,8 +48,7 @@ export function Hold(props: { entry: Entry; undo: () => void }) {
         <Show when={held()}>
           {(h) => (
             <>
-              {h().response.option.label} <Gate option={h().response.option} />{" "}
-              · r{h().response.revision}
+              {h().response.option.label} · r{h().response.revision}
             </>
           )}
         </Show>
@@ -86,7 +77,6 @@ export function Respond(props: {
     props.view.revision.options.find(
       (o) =>
         o.id === choice()?.id &&
-        o.go_ahead === choice()?.go_ahead &&
         o.label === choice()?.label &&
         o.detail === choice()?.detail,
     );
@@ -140,13 +130,11 @@ export function Respond(props: {
           </div>
         </Show>
         <Show when={required(props.view)}>
-          <div class="warning">
-            Read every listed item before giving a go-ahead.
-          </div>
+          <div class="warning">Read every listed item before answering.</div>
         </Show>
         <Show when={props.view.entry.held}>
           <div class="warning">
-            Sending replaces your held answer to revision{" "}
+            Recording this response replaces your held answer to revision{" "}
             {props.view.entry.held?.response.revision}.
           </div>
         </Show>
@@ -165,7 +153,6 @@ export function Respond(props: {
                   <Markdown text={option.detail ?? ""} />
                 </Show>
               </span>
-              <Gate option={option} />
             </button>
           )}
         </For>
@@ -173,25 +160,48 @@ export function Respond(props: {
           Note (optional)
           <textarea data-first={props.option ? true : undefined} ref={note} />
         </label>
+        <Show when={props.view.held_comments > 0}>
+          <small>
+            Agents can read your {props.view.held_comments} held{" "}
+            {props.view.held_comments === 1 ? "comment" : "comments"} once this
+            response is recorded.
+          </small>
+        </Show>
         <div role="alert">{error()}</div>
         <button
           type="submit"
           class="btn primary"
-          disabled={
-            busy() ||
-            !selected() ||
-            !!(required(props.view) && selected()?.go_ahead)
-          }
+          disabled={busy() || !selected() || !!required(props.view)}
         >
-          Send response
+          Record response
         </button>
       </form>
     </Overlay>
   );
 }
 
-export function Summary(props: { view: View; close: () => void }) {
+type ReviewMode = Entry["review"]["mode"];
+
+export function Summary(props: {
+  view: View;
+  close: () => void;
+  changeMode: (mode: ReviewMode) => Promise<void>;
+}) {
   const revision = () => props.view.revision;
+  const review = () => props.view.entry.review;
+  const blocking = () => review().mode === "blocking";
+  const targetMode = (): ReviewMode =>
+    blocking() ? "non_blocking" : "blocking";
+  const [changing, setChanging] = createSignal(false);
+  async function changeMode(mode: ReviewMode) {
+    if (changing()) return;
+    setChanging(true);
+    try {
+      await props.changeMode(mode);
+    } finally {
+      setChanging(false);
+    }
+  }
   return (
     <section class="summary" aria-label="Review summary">
       <div class="cap">
@@ -202,6 +212,47 @@ export function Summary(props: { view: View; close: () => void }) {
       </div>
       <div class="contents">
         <h2>{revision().title}</h2>
+        <Show
+          when={
+            review().status === "pending" &&
+            review().latest_revision === revision().revision &&
+            !props.view.entry.held
+          }
+        >
+          <div class="flex reviewMode">
+            <Show
+              when={!blocking() || revision().blocking_required === false}
+              fallback={
+                <small>
+                  {revision().blocking_required
+                    ? "Policy requires a blocking review for this revision."
+                    : "The saved policy for this revision is unavailable."}
+                </small>
+              }
+            >
+              <small class="spacer" role="status">
+                {blocking()
+                  ? "The agent waits for your answer."
+                  : "The agent can continue without an answer."}
+              </small>
+              {/* A press in progress belongs to the action the reader saw. */}
+              <Show when={targetMode()} keyed>
+                {(mode) => (
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={changing()}
+                    onClick={() => changeMode(mode)}
+                  >
+                    {mode === "blocking"
+                      ? "Make blocking"
+                      : "Make informational"}
+                  </button>
+                )}
+              </Show>
+            </Show>
+          </div>
+        </Show>
         <Markdown text={revision().summary} />
         <Show when={revision().notes}>
           <h3>Revision {revision().revision}</h3>
@@ -217,7 +268,6 @@ export function Summary(props: { view: View; close: () => void }) {
                 <bdi>{option.label}</bdi>
                 <Markdown text={option.detail ?? ""} />
               </span>
-              <Gate option={option} />
             </div>
           )}
         </For>
@@ -225,9 +275,14 @@ export function Summary(props: { view: View; close: () => void }) {
           {(answer) => (
             <>
               <h3>
-                Your response · {answer().option.label}{" "}
-                <Gate option={answer().option} />
+                {answer().agent_session ? "Response" : "Your response"} ·{" "}
+                <bdi>{answer().option.label}</bdi>
               </h3>
+              <Show when={answer().agent_session}>
+                <small>
+                  Recorded by agent session <bdi>{answer().agent_session}</bdi>
+                </small>
+              </Show>
               <Markdown text={answer().note ?? ""} />
             </>
           )}
@@ -273,11 +328,16 @@ function Advice(props: { title: string; rubric?: Rubric | null }) {
   );
 }
 
-export function Policy(props: { view: View; close: () => void }) {
-  const rev = () => props.view.revision;
-  const rules = () => rev().rules;
+export function Settings(props: { revision: Revision; close: () => void }) {
+  const rev = () => props.revision;
+  const rules = () => rev().rules ?? {};
   return (
-    <Overlay title="Rubric and policy" close={props.close}>
+    <Overlay title="Settings" class="reviewSettings" close={props.close}>
+      <h2>Rubric and policy</h2>
+      <p>Revision {rev().revision} · Read-only</p>
+      <Show when={!rev().rules}>
+        <p>No rules were saved with this revision.</p>
+      </Show>
       <Show when={rev().payload.policy_notice}>
         {(notice) => (
           <div class="warning">
@@ -285,6 +345,12 @@ export function Policy(props: { view: View; close: () => void }) {
             <pre>{notice().paths.join("\n")}</pre>
           </div>
         )}
+      </Show>
+      <Show when={rev().warnings.length}>
+        <div class="warning">
+          <h3>Review warnings</h3>
+          <pre>{JSON.stringify(rev().warnings, null, 2)}</pre>
+        </div>
       </Show>
       <Show
         when={
@@ -295,20 +361,24 @@ export function Policy(props: { view: View; close: () => void }) {
         <Advice title="Rubric at submission" rubric={rules().rubric} />
       </Show>
       <Advice title="Repository rubric" rubric={rules().repository_rubric} />
-      <h3>Rules at submission · Revision {rev().revision}</h3>
-      <pre>
-        {JSON.stringify(
-          {
-            ...rev().rules,
-            rubric: undefined,
-            repository_rubric: undefined,
-            warnings: rev().warnings,
-            untracked: rev().payload.head.untracked,
-          },
-          null,
-          2,
-        )}
-      </pre>
+      <Show when={rev().rules}>
+        <h3>Rules at submission</h3>
+        <pre>
+          {JSON.stringify(
+            {
+              ...rules(),
+              rubric: undefined,
+              repository_rubric: undefined,
+            },
+            null,
+            2,
+          )}
+        </pre>
+      </Show>
+      <Show when={rev().payload.head.untracked?.length}>
+        <h3>Untracked files</h3>
+        <pre>{JSON.stringify(rev().payload.head.untracked, null, 2)}</pre>
+      </Show>
     </Overlay>
   );
 }

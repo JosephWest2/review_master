@@ -103,6 +103,7 @@ impl Store {
                 default_options,
                 payload: prepared.payload,
                 rules: prepared.rules,
+                blocking_required: Some(prepared.require_blocking),
                 warnings: prepared.settings_warnings,
                 ..Revision::default()
             };
@@ -240,6 +241,7 @@ impl Store {
                 notes: input.notes,
                 payload: prepared.payload,
                 rules: prepared.rules,
+                blocking_required: Some(prepared.require_blocking),
                 warnings: prepared.settings_warnings,
                 options,
                 default_options,
@@ -296,20 +298,49 @@ impl Store {
         input: Amendment,
     ) -> Result<Receipt> {
         let call = Call::new(session, "amend_review", key, &input)?;
+        self.amend_from(call, input, None).await
+    }
+
+    /// The reader can change whether the agent waits on the displayed revision.
+    pub async fn mode(
+        &self,
+        browser: Option<Browser>,
+        key: Option<String>,
+        review: Id,
+        revision: u32,
+        mode: Mode,
+    ) -> Result<()> {
+        let input = Amendment {
+            review,
+            revision,
+            mode: Some(mode),
+            title: None,
+            summary: None,
+            items: None,
+        };
+        let call = Call::with_caller(Caller::Owner, "amend_review", key, &input)?;
+        self.amend_from(call, input, browser).await.map(|_| ())
+    }
+
+    async fn amend_from(
+        &self,
+        call: Call,
+        input: Amendment,
+        browser: Option<Browser>,
+    ) -> Result<Receipt> {
         let id = input.review;
         let n = input.revision;
+        let mode = input.mode;
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
                     return Ok(Break(result));
                 }
                 let base = db.snapshot(id)?;
-                if base.review.response.is_some() && base.review.latest_revision == n {
-                    return Err(Conflict::Answered.into());
-                }
                 if base.review.latest_revision != n {
                     return Err(Conflict::Stale(Box::new(base.review)).into());
                 }
+                db.check_amendment(&base.review, mode)?;
                 if let Some(items) = &input.items {
                     submitted_items(items)?;
                 }
@@ -320,9 +351,23 @@ impl Store {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
-        let (base, prepared) = if let Some(mut items) = input.items {
+        let (base, prepared) = if input.items.is_some() || mode == Some(Mode::NonBlocking) {
             let author = call.author();
             blocking(move || {
+                if mode == Some(Mode::NonBlocking) {
+                    let required = match base.revision.blocking_required {
+                        Some(required) => required,
+                        None => base
+                            .kind
+                            .legacy_requires_blocking(&base.review.scope, &base.revision)?,
+                    };
+                    if required {
+                        return Err(Error::Precondition(Precondition::BlockingRequired));
+                    }
+                }
+                let Some(mut items) = input.items else {
+                    return Ok((base, None));
+                };
                 merge_reader_items(
                     base.kind.as_ref(),
                     &base.review.scope,
@@ -350,9 +395,7 @@ impl Store {
                 return Ok(result);
             }
             let review = base.check(db)?;
-            if review.response.is_some() {
-                return Err(Conflict::Answered.into());
-            }
+            db.check_amendment(&review, mode)?;
             let mut revision = db.revision(id, n)?;
             if prepared.is_some() && revision.items != base.revision.items {
                 return Err(Conflict::Stale(Box::new(review)).into());
@@ -371,10 +414,14 @@ impl Store {
                 .as_ref()
                 .map(|(_, changes)| changes.warnings.clone());
             let prepared = prepared.filter(|(items, _)| *items != revision.items);
-            if fields.get("title").is_some() || fields.get("summary").is_some() {
-                db.event(id, &call.actor(), "review.amended", fields)?;
-            } else if prepared.is_none() {
+            let description = fields.get("title").is_some() || fields.get("summary").is_some();
+            let changed_revision = description || prepared.is_some();
+            let new_mode = mode.filter(|m| *m != review.mode);
+            if !changed_revision && new_mode.is_none() {
                 return Err(Error::Invalid("The amendment changes nothing".into()));
+            }
+            if description {
+                db.event(id, &call.actor(), "review.amended", fields)?;
             }
             if let Some((items, changes)) = prepared {
                 let moved = section_moves(&revision.items, &items);
@@ -404,7 +451,20 @@ impl Store {
                 revision.items = items;
                 revision.changed.extend(changes.changed);
             }
-            db.replace_revision(id, &revision)?;
+            if changed_revision {
+                db.replace_revision(id, &revision)?;
+            }
+            if let Some(mode) = new_mode {
+                db.sql.execute(
+                    "UPDATE reviews SET blocking=? WHERE id=?",
+                    params![mode == Mode::Blocking, id],
+                )?;
+                let mut data = json!({"mode":mode});
+                if let Some(browser) = browser {
+                    data["browser_session"] = json!(browser.id());
+                }
+                db.event(id, &call.actor(), "review.mode_changed", data)?;
+            }
             db.bump_generation(id)?;
             if let Some(advice) = advice {
                 revision.warnings.extend(advice);
@@ -414,7 +474,7 @@ impl Store {
                 Some(id),
                 Receipt {
                     review: id,
-                    mode: review.mode,
+                    mode: mode.unwrap_or(review.mode),
                     revision,
                     carried: vec![],
                 },
@@ -479,39 +539,8 @@ impl Store {
         self.change_hold(id, "hold replaced", move |db| {
             let review = db.active(id)?;
             db.ensure_delivered(id)?;
-            let revision = db.revision(id, n)?;
-            let choice = revision
-                .options
-                .iter()
-                .find(|o| o.id == option)
-                .ok_or(Error::Missing(Missing::Option))?;
-            if displayed.as_ref().is_some_and(|seen| seen != choice) {
-                return Err(Error::Invalid(
-                    "The answer changed. Check the current choices.".into(),
-                ));
-            }
-            if db.answer(id, n)?.is_some() {
-                return Err(Conflict::Answered.into());
-            }
-            db.kind(&review.kind)?
-                .validate_response(&revision, &option, &data)?;
-            let require_read: bool = db.sql.query_row(
-                "SELECT require_read FROM revisions WHERE review=? AND number=?",
-                params![id, n],
-                |r| r.get(0),
-            )?;
-            if require_read && choice.go_ahead && db.checks(id, n)?.len() != revision.items.len() {
-                return Err(Error::Precondition(Precondition::ReadAllItems));
-            }
-            let response = Response {
-                browser_session: browser.map(|b| b.id()),
-                revision: n,
-                option: choice.clone(),
-                repository_options: revision.repository_options,
-                note,
-                data,
-                at: db.now,
-            };
+            let mut response = db.prepare_response(&review, n, option, displayed, note, data)?;
+            response.browser_session = browser.map(|b| b.id());
             db.sql.execute(
                 "DELETE FROM responses WHERE review=? AND state='held'",
                 [id],
@@ -575,11 +604,62 @@ impl Store {
             } else {
                 db.deliver(id)?;
             }
-            db.sql.execute(
-                "UPDATE reviews SET ended='closed',updated=? WHERE id=?",
-                params![db.now, id],
-            )?;
-            db.event(id, "human", "review.closed", json!({}))
+            db.close_review(id, "human")
+        })
+        .await
+    }
+
+    /// Record a delegated answer, close the review, or do both in one transaction.
+    /// Only the reader can replace a private hold or send draft comments.
+    pub async fn record_decision(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: ReviewDecision,
+    ) -> Result<Summary> {
+        if input.option.is_none() {
+            if input.note.is_some() {
+                return Err(Error::Invalid("A response note needs an option".into()));
+            }
+            if !input.close {
+                return Err(Error::Invalid(
+                    "Choose an option or close the review".into(),
+                ));
+            }
+        }
+        let call = Call::new(session, "record_review_decision", key, &input)?;
+        self.run(move |db| {
+            if let Some(result) = call.replay(db)? {
+                return Ok(result);
+            }
+            let id = input.review;
+            let review = db.active(id)?;
+            if review.latest_revision != input.revision {
+                return Err(Conflict::Stale(Box::new(review)).into());
+            }
+            db.ensure_no_hold(id)?;
+            let actor = call.actor();
+            if let Some(option) = input.option {
+                let mut answer = db.prepare_response(
+                    &review,
+                    input.revision,
+                    option,
+                    None,
+                    input.note,
+                    Value::Null,
+                )?;
+                answer.agent_session = Some(call.agent_name().to_owned());
+                let answer = json!(answer);
+                db.sql.execute(
+                    "INSERT INTO responses VALUES(?,?,?,'delivered',NULL)",
+                    params![id, input.revision, answer],
+                )?;
+                db.record_answer(id, &actor, answer)?;
+            }
+            if input.close {
+                db.close_review(id, &actor)?;
+            }
+            call.save(db, Some(id), db.summary(id)?)
         })
         .await
     }
@@ -598,28 +678,6 @@ impl Store {
             )?;
             db.event(id, &call.actor(), "review.withdrawn", json!({}))?;
             call.save(db, Some(id), ())
-        })
-        .await
-    }
-
-    pub async fn mode(&self, id: Id, mode: Mode) -> Result<()> {
-        self.run(move |db| {
-            let review = db.active(id)?;
-            if review.mode != mode {
-                let mut revision = db.revision(id, review.latest_revision)?;
-                if revision.default_options {
-                    let sets = db.kind(&review.kind)?.options(&review.scope);
-                    revision.options = sets.resolve(mode, None)?;
-                    revision.repository_options = sets.repository_options(mode, None);
-                    db.replace_revision(id, &revision)?;
-                }
-                db.sql.execute(
-                    "UPDATE reviews SET blocking=?,generation=generation+1 WHERE id=?",
-                    params![mode == Mode::Blocking, id],
-                )?;
-                db.event(id, "human", "review.mode_changed", json!({"mode":mode}))?;
-            }
-            Ok(())
         })
         .await
     }
@@ -648,16 +706,24 @@ impl Store {
         .await
     }
 
-    /// Only latest revisions participate. A closed answer stands.
-    pub async fn gate(&self, scope: String, identity: String) -> Result<bool> {
+    /// Match the hook's exact answer. Every pending blocker on this tree
+    /// still participates, even if it belongs to a different review.
+    pub async fn gate(
+        &self,
+        scope: String,
+        identity: String,
+        review: Id,
+        revision: u32,
+        option: String,
+    ) -> Result<bool> {
         self.run(move |db| {
             Ok(db.sql.query_row(
-                "SELECT coalesce(max(json_extract(a.answer,'$.option.go_ahead')),0)
+                "SELECT coalesce(max(r.id=? AND v.number=? AND json_extract(a.answer,'$.option.id')=?),0)
                 AND NOT coalesce(max(r.blocking AND r.ended IS NULL AND a.answer IS NULL),0)
              FROM revisions v JOIN reviews r ON r.id=v.review AND r.latest=v.number
              LEFT JOIN responses a ON a.review=r.id AND a.revision=r.latest AND a.state='delivered'
              WHERE r.scope=? AND v.identity=? AND r.ended IS NOT 'withdrawn'",
-                params![scope, identity],
+                params![review, revision, option, scope, identity],
                 |r| r.get(0),
             )?)
         })
@@ -669,16 +735,27 @@ impl Store {
     }
 
     pub async fn get_review(&self, id: Id) -> Result<AgentReview> {
+        self.get_review_at(id, None).await
+    }
+
+    /// Keep the current summary and the selected revision in one read transaction.
+    pub async fn get_review_at(&self, id: Id, number: Option<u32>) -> Result<AgentReview> {
         self.run(move |db| {
             let review = db.summary(id)?;
-            let (mut revision, pin_pending) = db.revision_status(id, review.latest_revision)?;
+            let n = number.unwrap_or(review.latest_revision);
+            let (mut revision, pin_pending) = db.revision_status(id, n)?;
             retain_resource_warnings(&mut revision);
-            let threads = db.review_threads(id, revision.number, false)?;
+            let response = if n == review.latest_revision {
+                review.response.clone()
+            } else {
+                db.answer(id, n)?
+            };
             Ok(AgentReview {
                 pin_pending,
                 review,
                 revision,
-                threads,
+                response,
+                threads: db.review_threads(id, n, false)?,
             })
         })
         .await
@@ -697,6 +774,46 @@ impl Store {
         .await
     }
 
+    /// Read the inbox without opening an entry or loading any discussion bodies.
+    pub async fn inbox_summaries(&self, open_for: Option<String>) -> Result<Vec<InboxSummary>> {
+        self.run(move |db| {
+            let available = open_for
+                .map(|session| -> Result<_> {
+                    Ok(db
+                        .available_threads(None, &session)?
+                        .into_iter()
+                        .filter_map(|(_, review)| review)
+                        .collect::<BTreeSet<_>>())
+                })
+                .transpose()?;
+            let mut stmt = db
+                .sql
+                .prepare("SELECT id FROM reviews ORDER BY updated DESC,id DESC")?;
+            let mut rows = Vec::new();
+            for id in stmt.query_map([], |r| r.get(0))? {
+                let id = id?;
+                if available.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+                    continue;
+                }
+                let r = db.summary(id)?;
+                rows.push(InboxSummary {
+                    id,
+                    scope: r.scope,
+                    title: r.title,
+                    mode: r.mode,
+                    status: r.status,
+                    latest_revision: r.latest_revision,
+                    items: r.items,
+                    open_threads: r.open_threads,
+                    new_activity: r.new_activity,
+                    updated: r.updated,
+                });
+            }
+            Ok(rows)
+        })
+        .await
+    }
+
     /// Load a saved subject without fetching threads, answers or check-offs.
     pub async fn subject(&self, id: Id, number: u32) -> Result<(String, Revision)> {
         self.run(move |db| {
@@ -711,12 +828,20 @@ impl Store {
 
     /// Human view. None selects the latest revision.
     pub async fn view(&self, id: Id, number: Option<u32>) -> Result<View> {
-        self.run(move |db| {
+        let (mut view, legacy) = self.run(move |db| {
             let entry = db.entry(id)?;
             let n = number.unwrap_or(entry.review.latest_revision);
             let (mut revision, pin_pending) = db.revision_status(id, n)?;
             retain_resource_warnings(&mut revision);
-            Ok(View {
+            let legacy = if revision.blocking_required.is_none()
+                && n == entry.review.latest_revision
+                && entry.review.status == Status::Pending
+            {
+                db.kind(&entry.review.kind).ok()
+            } else {
+                None
+            };
+            let view = View {
                 held_comments: db.sql.query_row(
                     "SELECT count(*) FROM comments c JOIN threads t ON c.thread=t.id WHERE t.review=? AND c.draft",
                     [id], |r| r.get(0),
@@ -727,7 +852,20 @@ impl Store {
                 checks: db.checks(id, n)?,
                 response: db.answer(id, n)?,
                 threads: db.review_threads(id, n, true)?,
-            })
+            };
+            Ok((view, legacy))
+        })
+        .await?;
+        let Some(kind) = legacy else {
+            return Ok(view);
+        };
+        blocking(move || {
+            // Keep the discussion readable even when a saved manifest is unavailable.
+            // Only the returned view is enriched. The amendment checks for itself.
+            view.revision.blocking_required = kind
+                .legacy_requires_blocking(&view.entry.review.scope, &view.revision)
+                .ok();
+            Ok(view)
         })
         .await
     }
@@ -1145,6 +1283,60 @@ impl Db {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    fn close_review(&self, id: Id, actor: &str) -> Result<()> {
+        self.sql.execute(
+            "UPDATE reviews SET ended='closed',updated=? WHERE id=?",
+            params![self.now, id],
+        )?;
+        self.event(id, actor, "review.closed", json!({}))
+    }
+
+    fn prepare_response(
+        &self,
+        review: &Summary,
+        n: u32,
+        option: String,
+        displayed: Option<Choice>,
+        note: Option<String>,
+        data: Value,
+    ) -> Result<Response> {
+        let id = review.id;
+        let revision = self.revision(id, n)?;
+        let choice = revision
+            .options
+            .iter()
+            .find(|o| o.id == option)
+            .ok_or(Error::Missing(Missing::Option))?;
+        if displayed.as_ref().is_some_and(|seen| seen != choice) {
+            return Err(Error::Invalid(
+                "The answer changed. Check the current choices.".into(),
+            ));
+        }
+        if self.answer(id, n)?.is_some() {
+            return Err(Conflict::Answered.into());
+        }
+        self.kind(&review.kind)?
+            .validate_response(&revision, &option, &data)?;
+        let require_read: bool = self.sql.query_row(
+            "SELECT require_read FROM revisions WHERE review=? AND number=?",
+            params![id, n],
+            |r| r.get(0),
+        )?;
+        if require_read && self.checks(id, n)?.len() != revision.items.len() {
+            return Err(Error::Precondition(Precondition::ReadAllItems));
+        }
+        Ok(Response {
+            browser_session: None,
+            agent_session: None,
+            revision: n,
+            option: choice.clone(),
+            repository_options: revision.repository_options,
+            note,
+            data,
+            at: self.now,
+        })
+    }
+
     fn answer(&self, id: Id, n: u32) -> Result<Option<Response>> {
         let value = self
             .sql
@@ -1166,11 +1358,17 @@ impl Db {
             return Ok(());
         };
         self.publish(id)?;
+        self.record_answer(id, "human", answer)
+    }
+
+    fn record_answer(&self, id: Id, actor: &str, mut answer: Value) -> Result<()> {
+        // An answer may already have been held when the reader was upgraded.
+        crate::legacy::answer(&mut answer);
         self.sql.execute(
             "UPDATE reviews SET updated=? WHERE id=? AND latest=?",
             params![self.now, id, answer["revision"]],
         )?;
-        self.event(id, "human", "response.set", answer)
+        self.event(id, actor, "response.set", answer)
     }
 
     fn keep_unsent(&self, id: Id) -> Result<()> {
@@ -1178,6 +1376,28 @@ impl Db {
             "UPDATE responses SET state='unsent',due=NULL WHERE review=? AND state='held'",
             [id],
         )?;
+        Ok(())
+    }
+
+    fn check_amendment(&self, review: &Summary, mode: Option<Mode>) -> Result<()> {
+        if review.response.is_some() {
+            return Err(Conflict::Answered.into());
+        }
+        // Holds are private and do not change the revision or its generation.
+        if mode.is_some() {
+            self.ensure_no_hold(review.id)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_no_hold(&self, id: Id) -> Result<()> {
+        if self
+            .sql
+            .prepare_cached("SELECT 1 FROM responses WHERE review=? AND state='held'")?
+            .exists([id])?
+        {
+            return Err(Conflict::AnswerPending.into());
+        }
         Ok(())
     }
 
@@ -1202,10 +1422,10 @@ impl Db {
     }
 
     pub(super) fn summary(&self, id: Id) -> Result<Summary> {
-        let (scope, kind, agent, session, follows, blocking, n, ended, updated) = self
+        let (scope, kind, agent, session, follows, blocking, n, ended, updated, new_activity) = self
             .sql
-            .query_row("SELECT scope,kind,agent,session,follows,blocking,latest,ended,updated FROM reviews WHERE id=?", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, bool>(5)?, r.get(6)?, r.get::<_, Option<String>>(7)?, r.get(8)?))
+            .query_row("SELECT scope,kind,agent,session,follows,blocking,latest,ended,updated,new_activity FROM reviews WHERE id=?", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, bool>(5)?, r.get(6)?, r.get::<_, Option<String>>(7)?, r.get(8)?, r.get(9)?))
             })
             .optional()?
             .ok_or(Error::Missing(Missing::Review))?;
@@ -1239,6 +1459,9 @@ impl Db {
             },
             status,
             latest_revision: n,
+            // A discussion during the reader’s undo period can set the owner marker.
+            // Summary is also returned to agents, who still see that review as pending.
+            new_activity: response.is_some() && new_activity,
             response,
             items: Progress {
                 read: checks.len(),

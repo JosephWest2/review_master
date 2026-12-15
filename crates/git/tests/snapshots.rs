@@ -333,6 +333,208 @@ fn next(id: core::Id, payload: Value) -> core::RevisionInput {
 }
 
 #[test]
+fn discussion_remapping_compares_only_the_selected_source_bytes() {
+    let r = Repo::new();
+    r.file("bytes", b"abc\n\x80\xef\xbf\xbd\xea\x80Z\n");
+    r.commit();
+    let one = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
+    r.file("bytes", b"abc\r\n\x81\xef\xbf\xbd\xe1\x80Z\n");
+    r.commit();
+    let two = r.prepare(json!({"head":"HEAD"}), 2).unwrap();
+    let code = r.code();
+    for (lines, columns, expected, survives) in [
+        ([1, 1], [4, 4], "\n", false),
+        ([1, 1], [1, 3], "abc", true),
+        ([2, 2], [1, 1], "�", false),
+        ([2, 2], [2, 2], "�", true),
+        ([2, 2], [3, 3], "�", false),
+        ([2, 2], [4, 4], "Z", true),
+        ([2, 2], [2, 4], "��Z", false),
+    ] {
+        let location = json!({"path":"bytes","lines":lines,"columns":columns});
+        let anchor = code
+            .anchor(r.scope(), Some(&one), location.clone())
+            .unwrap();
+        assert_eq!(anchor.quote.as_deref(), Some(expected));
+        let mapped = code.remap(r.scope(), &one, &two, &anchor).unwrap();
+        assert_eq!(mapped.is_some(), survives, "{location}");
+    }
+}
+
+#[test]
+fn discussion_legacy_lf_quotes_require_unchanged_original_separators() {
+    let r = Repo::new();
+    r.file("f", "one\r\ntwo\nthree\r\n");
+    r.commit();
+    let one = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
+    let code = r.code();
+    let mut legacy = code
+        .anchor(r.scope(), Some(&one), json!({"path":"f","lines":[1,3]}))
+        .unwrap();
+    legacy.quote = Some("one\ntwo\nthree".into());
+    r.file("f", "intro\none\r\ntwo\nthree\r\n");
+    r.commit();
+    let two = r.prepare(json!({"head":"HEAD"}), 2).unwrap();
+    let moved = code.remap(r.scope(), &one, &two, &legacy).unwrap().unwrap();
+    assert_eq!(moved.data["lines"], json!([2, 4]));
+    assert_eq!(moved.quote.as_deref(), Some("one\r\ntwo\nthree"));
+    r.file("f", "one\ntwo\nthree\r\n");
+    r.commit();
+    let three = r.prepare(json!({"head":"HEAD"}), 3).unwrap();
+    assert!(
+        code.remap(r.scope(), &one, &three, &legacy)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn discussion_legacy_quote_at_the_size_limit_can_still_move() {
+    let r = Repo::new();
+    let first = "x".repeat(65534);
+    r.file("f", format!("{first}\r\ny\n"));
+    r.commit();
+    let one = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
+    let legacy = core::Anchor {
+        summary: "f:1-2".into(),
+        quote: Some(format!("{first}\ny")),
+        data: json!({"path":"f","lines":[1,2]}),
+    };
+    let code = r.code();
+    assert!(
+        code.anchor(r.scope(), Some(&one), legacy.data.clone())
+            .is_err()
+    );
+    r.file("f", format!("intro\n{first}\r\ny\n"));
+    r.commit();
+    let two = r.prepare(json!({"head":"HEAD"}), 2).unwrap();
+    let moved = code.remap(r.scope(), &one, &two, &legacy).unwrap().unwrap();
+    assert_eq!(moved.data["lines"], json!([2, 3]));
+    assert_eq!(moved.quote.as_deref(), legacy.quote.as_deref());
+}
+
+#[test]
+fn discussion_base_path_follows_both_renames_and_rebased_lines() {
+    let r = Repo::new();
+    r.file("before", "first\nselected\nlast\n");
+    let base = r.commit();
+    r.git(&["mv", "before", "after"]);
+    r.commit();
+    let one = r.prepare(json!({"head":"HEAD","base":base}), 1).unwrap();
+    r.git(&["switch", "-c", "rebased", &base]);
+    r.git(&["mv", "before", "before-again"]);
+    r.file("before-again", "prefix\nfirst\nselected\nlast\n");
+    let next_base = r.commit();
+    r.git(&["mv", "before-again", "after-again"]);
+    r.commit();
+    let two = r
+        .prepare(json!({"head":"HEAD","base":next_base}), 2)
+        .unwrap();
+    let code = r.code();
+    for side in ["base", "head"] {
+        for path in ["before", "after"] {
+            for lines in [json!([2, 2]), Value::Null] {
+                let requested = json!({"path":path,"side":side,"lines":lines});
+                let anchor = code.anchor(r.scope(), Some(&one), requested).unwrap();
+                let mapped = code.remap(r.scope(), &one, &two, &anchor).unwrap().unwrap();
+                assert_eq!(mapped.data["path"], "after-again");
+                assert_eq!(mapped.data["side"], side);
+                assert_eq!(mapped.quote, anchor.quote);
+                if lines.is_array() {
+                    assert_eq!(mapped.data["lines"], json!([3, 3]));
+                    assert_eq!(mapped.quote.as_deref(), Some("selected"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn discussion_exploration_recovers_the_source_before_trying_the_other_side() {
+    let r = Repo::new();
+    r.file(
+        "before",
+        "unchanged first line\nselected\nunchanged last line\n",
+    );
+    let base = r.commit();
+    r.git(&["mv", "before", "after"]);
+    r.file(
+        "after",
+        "unchanged first line\nchanged\nunchanged last line\n",
+    );
+    r.commit();
+    let comparison = r.prepare(json!({"head":"HEAD","base":base}), 1).unwrap();
+    let single = r.prepare(json!({"head":base}), 2).unwrap();
+    let code = r.code();
+    let original = code
+        .anchor(
+            r.scope(),
+            Some(&comparison),
+            json!({"path":"after","side":"base","lines":[2,2]}),
+        )
+        .unwrap();
+    // A review revision never changes sides to recover a missing base.
+    assert!(
+        code.remap(r.scope(), &comparison, &single, &original)
+            .unwrap()
+            .is_none()
+    );
+    let moved = code
+        .remap_exploration(r.scope(), &comparison, &single, &original)
+        .unwrap()
+        .unwrap();
+    assert_eq!(moved.data["side"], "head");
+    assert_eq!(moved.data["path"], "before");
+    assert_eq!(moved.quote.as_deref(), Some("selected"));
+    // Returning to the comparison must use its canonical display path.
+    let back = code
+        .remap_exploration(r.scope(), &single, &comparison, &moved)
+        .unwrap()
+        .unwrap();
+    assert_eq!(back.data, original.data);
+    assert_eq!(back.quote, original.quote);
+}
+
+#[test]
+fn snapshots_remember_the_ref_git_resolved_at_capture() {
+    let r = Repo::new();
+    r.file("source", "before");
+    let before = r.commit();
+    r.file("source", "after");
+    let after = r.commit();
+    r.git(&["branch", "shared"]);
+    let branch = r.reader.capture("shared").unwrap();
+    r.git(&["tag", "-a", "shared", "-m", "release", &before]);
+    assert_eq!(branch["requested"], "shared");
+    assert_eq!(branch["requested_ref"], "refs/heads/shared");
+    assert_eq!(branch["commit"], after);
+
+    let review = r
+        .prepare(json!({"head":"heads/shared","base":"shared"}), 1)
+        .unwrap();
+    assert_eq!(review.payload["head"]["requested_ref"], "refs/heads/shared");
+    assert_eq!(review.payload["head"]["commit"], after);
+    assert_eq!(review.payload["base"]["requested_ref"], "refs/tags/shared");
+    assert_eq!(review.payload["base"]["commit"], before);
+    assert_eq!(
+        r.reader.capture("shared").unwrap()["requested_ref"],
+        "refs/tags/shared"
+    );
+
+    r.git(&["tag", &after, &before]);
+    for name in ["HEAD", &after, "main^0"] {
+        let side = r.reader.capture(name).unwrap();
+        assert_eq!(side["commit"], after);
+        assert_eq!(side["requested"], name);
+        assert!(side["requested_ref"].is_null());
+    }
+    assert_eq!(
+        r.reader.capture(&format!("refs/tags/{after}")).unwrap()["commit"],
+        before
+    );
+}
+
+#[test]
 fn merge_base_direct_and_independent_repeatable_pins() {
     let r = Repo::new();
     r.file("common", "a");
@@ -531,6 +733,7 @@ async fn amendments_distinguish_identical_edits_at_different_targets() {
     let edit = core::Amendment {
         review: id,
         revision: 2,
+        mode: None,
         title: None,
         summary: None,
         items: Some(one.revision.items),
@@ -566,6 +769,7 @@ async fn amendments_keep_checks_for_oversized_worktree_targets() {
     let edit = core::Amendment {
         review: id,
         revision: 1,
+        mode: None,
         title: None,
         summary: None,
         items: Some(vec![moved]),
@@ -1018,6 +1222,7 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
     let edit = core::Amendment {
         review: rec.review,
         revision: 1,
+        mode: None,
         title: None,
         summary: None,
         items: Some(vec![addition]),
@@ -1506,6 +1711,7 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
                     core::Amendment {
                         review: id,
                         revision: 2,
+                        mode: None,
                         title: None,
                         summary: None,
                         items: Some(items),

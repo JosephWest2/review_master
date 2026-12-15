@@ -297,6 +297,35 @@ The two pages of navigation data for 20,004 uses in the unified view grew
 from 4,699,651 to 4,859,907 bytes. The viewer reuses the text for repeated
 names on the same page.
 
+**Formatted documentation (#192).** We alternated between two calls with
+different Markdown and JSDoc comments in a TypeScript file with 4,986 calls.
+In each Linux reader and width, all 120 moves had the right underline,
+colored function name and documentation by the next animation frame.
+The readers made no hover requests. These times in milliseconds cover
+pointer dispatch through synchronous layout, excluding presentation.
+
+| Reader | Width | Previous p95 | Formatted p95 | Formatted maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Chrome | 1,440 px | 4.4 | 5.1 | 9.9 |
+| Chrome | 560 px | 3.3 | 7.4 | 14.4 |
+| Packaged Electron | 1,440 px | 3.5 | 6.2 | 8.6 |
+| Packaged Electron | 560 px | 4.1 | 3.8 | 7.8 |
+
+After clipping an overflowing fenced example we repeated the 480 moves.
+All cards were ready at the next frame, again without requests. The four
+p95 times ranged from 1.9 to 5.5 ms. The slowest move took 18.2 ms in
+wide Chrome, longer than one 60 Hz refresh interval.
+
+The single navigation page for 4,995 links grew from 1,135,462 to
+1,135,470 bytes. The two shared excerpts account for all eight extra bytes.
+The startup JavaScript bundle grew from 59,374 to 61,443 bytes with gzip
+level 9. The separate session script added 796 bytes in both builds.
+Across five alternating launches per build with fresh profiles, median time
+from launching Electron to the first visible client element went from
+421 to 440 ms. Other builds and tests shared the machine. Individual
+launches ranged from 352 to 920 ms, so these runs cannot establish the
+startup cost of formatting.
+
 For 5,000 small TypeScript files containing an exported class with one or
 two decorators, we measured parsing and insertion into an empty index.
 We alternated four placements of a comment or blank line. Before checking
@@ -747,6 +776,31 @@ respective budgets.
 - **Desktop handoff.** One macOS CI shell run measured 849 ms through tab
   acknowledgement. That endpoint includes more than the 500 ms link-to-paint
   measurement. Repeat with separate paint and focus timestamps on macOS hardware.
+
+### Opening a folder with no search
+
+On Linux under Xvfb, the installed reader opened the plain directory during
+startup with a second document load. We measured from the CLI request to
+visible source and, inside the page, from decoding the first row to observing
+its text in the DOM. Times below are medians. The first build used four
+fresh profiles per mode, the second ten. The accelerated canvas path used
+SwiftShader on the same private display.
+
+| Graphics mode | Visible before / after | Decode to source before / after |
+| --- | --- | --- |
+| Software | 146 / 153.5 ms | 5.6 / 4.9 ms |
+| Accelerated canvas | 232 / 147 ms | 84.5 / 6.8 ms |
+
+The first clear of the empty Find canvas took 77.2 ms in the accelerated
+case. To isolate that dependency we paused only the test application's
+graphics process at the start of the second document, with a 5.68 s safety
+release. All four accelerated trials stopped in the clear and missed the
+five-second source deadline. Leaving an empty canvas alone let all four
+trials reach the source before release, in at most 172 ms. Both software
+controls passed on each build. These checks include two accelerated trials
+per build with the separate 2D acceleration switch disabled. They reproduce
+the observed timeout locally. Earlier hosted logs lacked the milestones
+needed to identify the blocking call on those particular runs.
 
 ## Navigation regression cases
 

@@ -48,6 +48,7 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                         }
                 }),
                 Some("array") => value.is_array(),
+                Some("object") => value.is_object(),
                 Some("boolean") => value.is_boolean(),
                 _ => {
                     value.is_string()
@@ -63,6 +64,9 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
         if !valid {
             return Err(invalid(format!("Invalid {name} for {}", op.name)));
         }
+    }
+    if op.action == Action::List && obj.contains_key("repo") == (v["all_repositories"] == true) {
+        return Err(invalid("Give either repo or all_repositories: true"));
     }
     if op.action == Action::Add
         && !matches!(
@@ -148,7 +152,7 @@ fn items(values: &[core::Item], url: Option<&str>) -> Value {
 fn list(value: core::ReadingList) -> Value {
     json!({"repo":value.scope,"title":value.title,"items":items(&value.items,None)})
 }
-fn revision(r: &core::Revision, url: &str) -> Value {
+fn revision(r: &core::Revision, url: Option<&str>) -> Value {
     let mut result = r.payload.clone();
     for name in ["head", "base"] {
         if let Some(side) = result[name].as_object_mut() {
@@ -156,7 +160,7 @@ fn revision(r: &core::Revision, url: &str) -> Value {
         }
     }
     result["revision"] = json!(r.number);
-    result["items"] = items(&r.items, Some(url));
+    result["items"] = items(&r.items, url);
     if r.repository_options {
         result["options"] = json!([]);
         result["repository"] = json!({"source":"repository", "options":r.options});
@@ -169,10 +173,12 @@ fn revision(r: &core::Revision, url: &str) -> Value {
 
 // Keep the same attribution on a delivered answer, including in wait events.
 fn attribute_answer(answer: &mut Value) {
-    if answer["repository_options"] == true {
-        let option = answer["option"].take();
+    if answer["repository_options"] == true
+        && let Some(option) = answer
+            .as_object_mut()
+            .and_then(|fields| fields.remove("option"))
+    {
         answer["repository"] = json!({"source":"repository","option":option});
-        answer["option"] = json!({"go_ahead":option["go_ahead"]});
     }
 }
 
@@ -191,17 +197,21 @@ impl Api {
     }
     fn receipt(&self, receipt: core::Receipt) -> Value {
         let url = self.url(receipt.review);
-        let mut result = revision(&receipt.revision, &url);
+        let mut result = revision(&receipt.revision, Some(&url));
         if let Some(warnings) = result["warnings"].as_array_mut() {
             let settings = self.settings.snapshot();
-            for warning in warnings {
-                if let Some(code) = warning["code"].as_str() {
-                    let message = settings.text(&format!("guidance.warnings.{code}"));
-                    if !message.is_empty() {
-                        warning["message"] = json!(message)
-                    }
+            warnings.retain_mut(|warning| {
+                let Some(code) = warning["code"].as_str() else {
+                    return true;
+                };
+                let message = settings.text(&format!("guidance.warnings.{code}"));
+                if message.is_empty() {
+                    // Omitted files and retention failures describe the snapshot itself.
+                    return !matches!(code, "unlisted_changes" | "range_outside_change");
                 }
-            }
+                warning["message"] = json!(message);
+                true
+            });
         }
         result["url"] = json!(url);
         result["review_id"] = json!(core::review_id::format(receipt.review));
@@ -321,7 +331,7 @@ impl Api {
             Some(path) => self.scope(path, op.action).await?,
             None => String::new(),
         };
-        if matches!(op.action, List | GetList | Status) {
+        if matches!(op.action, List | GetList) {
             db.heartbeat(session.clone()).await?;
         }
         let kind = "code".to_owned();
@@ -402,26 +412,88 @@ impl Api {
                 db.withdraw(session, key, review(&v["review_id"])?).await?;
                 json!({"withdrawn":true})
             }
+            Decide => {
+                let mut summary = json!(db.record_decision(session, key, decode(v)?).await?);
+                attribute_answer(&mut summary["response"]);
+                json!({"review":summary})
+            }
+            StartThread => {
+                let (target, snapshot) = match (
+                    v.get("review_id"),
+                    v.get("revision"),
+                    v.get("exploration_id"),
+                ) {
+                    (Some(id), Some(n), None) => (
+                        Target::Review {
+                            review: review(id)?,
+                            revision: decode(n.clone())?,
+                        },
+                        None,
+                    ),
+                    (None, None, Some(id)) => {
+                        let id: String = decode(id.clone())?;
+                        let (target, revision) = self.exploration(&id).await?.thread_target(id);
+                        (target, Some(revision))
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "Give review_id and revision together, or exploration_id alone",
+                        ));
+                    }
+                };
+                let anchor = v["anchor"].take();
+                if anchor
+                    .as_object()
+                    .is_some_and(|fields| fields.values().any(Value::is_null))
+                {
+                    return Err(invalid(
+                        "Omit unused anchor fields instead of setting them to null",
+                    ));
+                }
+                let id = db
+                    .start_thread(
+                        session,
+                        key,
+                        target,
+                        anchor,
+                        decode(v["body"].take())?,
+                        snapshot,
+                    )
+                    .await?;
+                json!({"thread_id":core::thread_id::format(id)})
+            }
             Reply => json!({"thread":db.reply(session,key,decode(v)?).await?}),
             Status => {
                 let id = review(&v["review_id"])?;
-                let state = db.get_review(id).await?;
+                let state = db.get_review_at(id, decode(v["revision"].take())?).await?;
                 let url = self.url(id);
-                let mut rev = revision(&state.revision, &url);
+                // Item links always open the latest list, where an id can mean something else.
+                let latest = state.revision.number == state.review.latest_revision;
+                let mut rev = revision(&state.revision, latest.then_some(&url));
+                rev["title"] = json!(state.revision.title);
                 rev["notes"] = json!(state.revision.notes);
                 rev["summary"] = json!(state.revision.summary);
+                rev["rules"] = crate::settings::agent_rules(&state.revision.rules);
+                rev["response"] = json!(state.response);
+                attribute_answer(&mut rev["response"]);
                 let mut summary = json!(state.review);
                 attribute_answer(&mut summary["response"]);
-                json!({"review":summary,"revision":rev,"url":url,"threads":state.threads,"pin_pending":state.pin_pending})
+                json!({"review":summary,"revision":rev,"url":url,"threads":state.threads,
+                       "thread_state":"current","pin_pending":state.pin_pending})
+            }
+            List if v["all_repositories"] == true => {
+                let open_for = (v["open_threads"] == true).then_some(session);
+                let mut reviews = db.inbox_summaries(open_for).await?;
+                if let Some(status) = v.get("status") {
+                    reviews.retain(|r| json!(r.status) == *status);
+                }
+                json!({"reviews":reviews,"threads":[]})
             }
             List => {
-                let mut reviews = db.list(scope.clone()).await?;
-                let threads = if v["open_threads"] == true {
-                    let threads = db.open_threads(scope, session).await?;
-                    reviews.retain(|r| threads.iter().any(|t| t.review == Some(r.id)));
-                    threads
+                let (mut reviews, threads) = if v["open_threads"] == true {
+                    db.list_open(scope, session).await?
                 } else {
-                    vec![]
+                    (db.list(scope).await?, vec![])
                 };
                 if let Some(status) = v.get("status") {
                     reviews.retain(|r| json!(r.status) == *status);
@@ -474,6 +546,12 @@ impl Api {
             }
             Gate => {
                 let commit: String = decode(v["commit"].take())?;
+                let id = review(&v["review_id"])?;
+                let revision: std::num::NonZeroU32 = decode(v["revision"].take())?;
+                let option: String = decode(v["option"].take())?;
+                if option.trim().is_empty() {
+                    return Err(invalid("Give an option id to match"));
+                }
                 if commit == "WORKTREE" {
                     return Err(invalid("Give a commit to check"));
                 }
@@ -493,7 +571,7 @@ impl Api {
                         invalid("Cannot resolve that commit locally")
                     }
                 })?;
-                json!({"allowed":!tree.is_empty() && db.gate(scope,tree.clone()).await?,"tree":tree})
+                json!({"allowed":!tree.is_empty() && db.gate(scope,tree.clone(),id,revision.get(),option).await?,"tree":tree})
             }
         })
     }
@@ -540,11 +618,30 @@ impl Api {
     ) -> Result<Value> {
         if let Some(op) = operations::OPERATIONS
             .iter()
-            .find(|o| o.settings() && o.name == action)
+            .find(|o| (o.settings() || o.action == Action::Amend) && o.name == action)
         {
             validate(op, &v)?;
             if v.get("caller").is_some() {
                 return Err(invalid("The browser session identifies this request"));
+            }
+            if op.action == Action::Amend {
+                if v.as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "review_id" | "revision" | "mode" | "key"))
+                {
+                    return Err(invalid("The reader can amend only the review mode"));
+                }
+                self.store
+                    .mode(
+                        Some(browser),
+                        decode(v["key"].take())?,
+                        review(&v["review_id"])?,
+                        decode(v["revision"].take())?,
+                        decode(v["mode"].take())?,
+                    )
+                    .await?;
+                return Ok(json!({"received":true}));
             }
             return self
                 .settings_operation(op, format!("browser:{}", browser.id()), v)

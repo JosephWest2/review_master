@@ -128,6 +128,12 @@ struct RustTraitImport {
     library_root: Option<usize>,
 }
 
+struct Documentation {
+    plain: Box<str>,
+    // Only keep a second spelling when layout matters.
+    lines: Option<Box<str>>,
+}
+
 struct Definition {
     pos: u32,
     kind: Kind,
@@ -145,7 +151,7 @@ struct Definition {
     owner: Option<Name>,
     hint: Option<Name>,
     signature: Name,
-    documentation: Option<Box<str>>,
+    documentation: Option<Box<Documentation>>,
     local: bool,
     exported: bool,
     // Class and function names that shadow a JavaScript value binding.
@@ -251,7 +257,12 @@ impl Symbols {
                     112 + v.capacity() * size_of::<Definition>()
                         + v.iter()
                             .map(|d| {
-                                d.signature.len() + d.documentation.as_deref().map_or(0, str::len)
+                                d.signature.len()
+                                    + d.documentation.as_deref().map_or(0, |doc| {
+                                        size_of::<Documentation>()
+                                            + doc.plain.len()
+                                            + doc.lines.as_deref().map_or(0, str::len)
+                                    })
                             })
                             .sum::<usize>()
                 })
@@ -317,6 +328,8 @@ pub struct Location<'a> {
     pub signature: Option<&'a str>,
     #[serde(skip)]
     pub documentation: Option<&'a str>,
+    #[serde(skip)]
+    pub documentation_lines: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<&'a str>,
     pub changed: bool,
@@ -603,6 +616,10 @@ impl Index {
         let n = names
             .get(names.partition_point(|n| (n.span.line, n.span.columns[1]) < (line, column)))?;
         (n.span.line == line && n.span.columns[0] <= column).then_some((file, n))
+    }
+    /// The source name at a point, even when its definition is ambiguous.
+    pub fn name_span(&self, path: &str, line: u32, column: u32) -> Option<Span> {
+        self.at(path, line, column).map(|(_, name)| name.span)
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)

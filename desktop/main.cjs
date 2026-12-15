@@ -53,6 +53,7 @@ function restrict(contents, origin) {
   contents.on("will-frame-navigate", (event) => {
     const url = webURL(event.url);
     if (event.isMainFrame && url?.origin === origin) return;
+    if (!event.isMainFrame && url?.href === `${origin}/diagram.html`) return;
     event.preventDefault();
     if (event.isMainFrame) external(url);
   });
@@ -119,6 +120,11 @@ async function run() {
       if (path) {
         if (!path.startsWith("/") || webURL(origin + path)?.origin !== origin) throw Error();
         await window.loadURL(origin + path);
+        // The hidden pairing page precedes the reader's own jump history.
+        if (first) {
+          const history = window.webContents.navigationHistory;
+          if (history.getEntryAtIndex(0)?.url === `${origin}/health`) history.removeEntryAtIndex(0);
+        }
       }
       raise(window);
       return { window, origin };
@@ -144,6 +150,13 @@ async function run() {
   const window = new BrowserWindow({
     width: 1280,
     height: 840,
+    titleBarStyle: "hidden",
+    titleBarOverlay:
+      process.platform === "darwin"
+        ? { height: 48 }
+        : { height: 48, color: "#00000000", symbolColor: "#c3cbda" },
+    ...(process.platform === "darwin" && { trafficLightPosition: { x: 14, y: 17 } }),
+    backgroundColor: "#14171e",
     show: false,
     icon: join(__dirname, "review-master.png"),
     webPreferences: {

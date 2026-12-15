@@ -22,7 +22,7 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
 
 ```
 +----------------------------------------------------------------------------------------------+
-| Move sessions to the database    BLOCKING           [Summary] [Request changes]  [Approve]   |
+| Move sessions to the database    BLOCKING [Settings] [Summary] [Request changes] [Approve]   |
 +------------------------+------------------------------------------------------------------+--+
 | READING LIST  2/5 [eye]| src / auth / session.rs                             Unified  ... |  |
 | Session storage        |------------------------------------------------------------------|= |
@@ -42,12 +42,11 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
 +------------------------+------------------------------------------------------------------+--+
 ```
 
-- **Header.** The title, a *Blocking* mark when the review is blocking, a *Summary* button, and the review's
-  response options. The options are whatever the submission set, so the two in the picture are
-  an example and not a fixture. See [Responding](#responding). There are no counters in the
-  header and no sign of whether an agent is listening. A review that is not blocking shows no
-  mark at all: there is no "non-blocking" label, here or in the launcher's list. How blocking is
-  stored is left to the implementation.
+- **Header.** The title, a *Blocking* mark when the review is blocking, the
+  [Settings](#settings) gear, *Summary* and the review's response options. The submission
+  sets the options. The two in the picture are examples. See [Responding](#responding).
+  The header has no counters or indication of whether an agent is listening. Only blocking
+  reviews carry a mark, both here and in the launcher.
 - **Summary.** The *Summary* button, beside the response options, shows and hides the summary of
   the whole review. It opens as a box at the top right, under the header and over everything
   else there, the assistant included. The box is big enough to read a real summary, with
@@ -55,22 +54,32 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). The summary is the one the agent
   wrote, or the pull request's description when the review was opened from a pull request
   ([D31](decisions.md#d31-a-pull-request-can-be-reviewed-and-its-description-is-the-summary)).
-- **Note bar.** One line above the code carries the note for the open item, and a control that
-  expands it to the whole note and collapses it again. It carries nothing else: no priority and
-  no "1 of 5".
+- **Waiting for an answer.** On the latest pending revision, open *Summary* and choose
+  *Make informational* to let the agent continue, or *Make blocking* to ask it to wait.
+  A policy that requires blocking appears here in place of the button. The control
+  stays hidden while an answer is held. A change from here or from an agent updates
+  the header, summary and launcher filters without moving you or changing the choices.
+- **Note bar.** The open item's note has one line above the code. If the rendered Markdown
+  fits across the whole bar, there's no button. When a line wraps or more content follows,
+  click anywhere on the bar to expand or collapse it, or focus the button and press Enter or
+  Space. A click on text waits briefly so you can double-click to select a word. Clicking empty
+  space or the button works immediately. Selecting text and clicking links leave the bar alone.
+  The first line stays in place and a long note scrolls separately from the code.
+  The bar checks the fit again when you resize, toggle a panel or zoom. Opening another item
+  starts with its note folded.
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
   or an annotation is a marker beside its line (`i` and `2` in the picture), and what it holds
   opens over the code. See [Over the code, never between the lines](#over-the-code-never-between-the-lines).
-- **Marks strip.** At the right edge, the whole file zoomed out, with a coloured mark where each
-  annotation, comment and question is. Clicking a mark goes to it.
+- **Marks strip.** The scrollbar at the right edge shows the whole file, with a coloured mark
+  for each annotation, comment and question. Click a mark to go to it.
 - **Right panel.** It can be put away, and so can the left panel. It is where you talk to the
   assistant, including asking it to write a reading list
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). It holds no list of the threads
   or annotations in a file. The [symbols list](#finding-things) opens here when asked for.
-- **Location list.** A panel that opens along the bottom when something produces a set of places:
-  find-references, a search in all files, or the assistant.
+- **Location list.** A floating panel on the right shows possible definitions, uses,
+  search results and places an agent has picked out.
 
 You move between reviews and repositories with a launcher: a button at the top left opens it
 over the whole window, with reviews (open, then resolved) beside repositories. This is the working
@@ -91,6 +100,14 @@ permission also show a desktop notification. The viewer never asks for that perm
 ### The review client
 
 The same client runs at the paired browser origin and inside the desktop window.
+The desktop window uses the review header or launcher as its title bar. Drag the title
+or empty space to move the window. The system window controls stay clear of the review
+actions and search field, including when you zoom. If the review actions scroll
+sideways, you can still drag the window by the text above the scrollbar.
+The launcher list scrolls below
+the header. In narrow windows its search field and Back to code move below the
+window controls. Fullscreen and browser tabs use the regular header.
+
 `l` opens the launcher. The repositories column filters reviews. Use `rvw .` to explore a
 repository or a plain directory. In a review, *Revision* chooses the submission to read.
 *At* and *Compare with* change the code shown alongside it.
@@ -137,8 +154,19 @@ COMPARE WITH
 - *Working tree* and the local branch names. In a review, *Compare with* also offers earlier
   revisions.
 
-Type to find a tag or enter a commit id or expression such as `HEAD~1`. An agent can set
-either picker to any commit ([mcp-api.md](mcp-api.md#show-and-annotate)).
+The menu scrolls vertically, with one choice per row. Long names wrap within the row.
+When you reopen a menu, the current choice is highlighted at the top, just after *None*
+if that option is present. The arrow keys move through the list, including earlier revisions.
+The highlight stays on the same choice as branches load. Typing narrows the list and keeps
+the current choice in view if it still matches. You can also find a tag or enter a commit id
+or expression such as `HEAD~1`. An agent can set either picker to any commit
+([mcp-api.md](mcp-api.md#show-and-annotate)).
+
+Git resolves a name you type. When a branch and tag share a name, you can pick a specific
+row by clicking it or using the arrow keys and Enter. Confirming the checked row keeps the
+snapshot you are reading, even if the branch has moved or a tag with the same name has
+appeared. The menu remembers which branch or tag Git chose. For an expression or an older
+snapshot without that information, it keeps the original name.
 
 Changing either one changes what the diff layer shows and nothing else. The file stays open at the
 same place, and the explorer, highlighting, navigation, search, the assistant and voice carry on as
@@ -208,7 +236,7 @@ uncheck. If the item changed or disappeared, refresh the list, checkboxes and pr
 count. Explain the change and leave the next action to the reader. This also applies to
 `x`, which advances only after a successful check.
 
-The book beside the list shows the rubric, the saved rules, policy changes and warnings.
+The eye hides or shows read items. Open [Settings](#settings) for the review's rubric.
 The plus button adds a path and optional line ranges, section and note. You can remove
 your additions. A missing target stays on the list with its original path and ranges.
 Choose an earlier revision to inspect it. The missing item has its own checkbox and
@@ -216,14 +244,24 @@ Choose an earlier revision to inspect it. The missing item has its own checkbox 
 
 ## Responding
 
-The header shows the answers this review offers, as buttons. The submitting agent chose them, so
-one review may offer only *Seen*, another *Approve* and *Reject*, another three alternatives. Each
-can carry a line saying what the agent will do if you choose it.
+The header shows each answer as a button with the label supplied for this review.
+One review may offer only *Seen*, another *Approve* and *Reject*, another three alternatives.
+The summary, response dialog, undo notice and history use those same labels.
+If you give the choice to a coding agent, the summary shows which agent session
+recorded it. The history can show a closed review and its chosen answer together.
 
-`r` opens them from the keyboard: a number picks an option, and there is a field for a note.
-The option's gate indicator always comes from its saved go-ahead flag. By default
-you can answer at any time. With required reading, a go-ahead waits for a check on every
-listed item, including missing ones. Other answers remain available. See [review-model.md](review-model.md#responding).
+`r` opens the choices from the keyboard. A number picks an option, and there is a field
+for a note. Each option can include a description of what the agent will do next.
+All choices have equal emphasis. By default you can answer at any time. When required
+reading is on, every choice waits for a check on every listed item, including missing
+ones. You can still close without answering.
+
+Choose *Record response* to save the answer on this revision. You have 15 seconds
+to undo by default. When the undo period ends, the answer, note and any held
+comments become visible to agents together. The dialog shows how many held
+comments will be published. Drafts left in the editor with Escape stay in that tab.
+An agent waiting for feedback can pick up the response right away. Others can read
+it later. See [review-model.md](review-model.md#responding).
 
 ## File explorer
 
@@ -234,6 +272,10 @@ leaving out what the ignore files leave out.
 - The tree shows every file in the snapshot, changed or not. When there is a comparison, changed
   files carry a status letter (added, modified, deleted), and files in the reading list carry a dot.
   Directories show a count of changed files beneath them.
+- The Files tree uses [Symbols](https://github.com/miguelsolorio/vscode-symbols) icons for
+  folders and familiar filenames and extensions. Other files get a document icon. The icons
+  ship together with the reader and work offline. The arrow beside a folder shows whether
+  it is open.
 - **Opening any file reveals it in the tree**: the tree expands to the file and scrolls it into
   view, whether you got there from the reading list, a link, or go-to-definition.
 - The tree shows everything until you narrow it. See [Filters](#filters).
@@ -241,8 +283,8 @@ leaving out what the ignore files leave out.
 
 ### Filters
 
-A *Filter* button at the top of the explorer drops a small panel over the tree. It holds four
-filters, and each is off until you use it
+A *Filter* button at the top of the explorer opens a small panel over the tree. It
+shows Include, Exclude and Contains. A comparison adds Changed only. Each filter is off until you use it
 ([D30](decisions.md#d30-four-file-filters-in-the-explorer)):
 
 ```
@@ -275,7 +317,9 @@ The details below are proposed:
   narrows the tree, where the search lists the matching lines. It looks in the snapshot you are
   looking at, so a deleted file never matches, and the tree fills in as files are found.
   It finds literal text without regard to case, independently of the search bar options.
-- With no comparison, Changed only is greyed out.
+- With no comparison, Changed only is hidden and has no effect on the files or the filter count.
+  Its previous choice returns with the comparison. The *Clear* button resets all four filters,
+  including any hidden choice.
 - The filters narrow the explorer only. The reading list and the file finder are not affected.
 - The filters stay as they are when you open another file or change either picker.
 
@@ -322,7 +366,14 @@ side. Ctrl-C or Cmd-C copies that side from the saved source, with the original 
 endings, including unmounted rows and context between changes. The operating system
 may normalize line endings on the clipboard. Soft wraps and the gutter add no text.
 
-The green track beside the scrollbar marks changes and the amber track marks requested
+Drag the shaded thumb on the right to scroll. You can also start a drag anywhere on
+the strip and keep moving outside it. Dragging across or away from a mark leaves its
+discussion closed. You can keep dragging through a live comment update or a resize.
+Page Up and Page Down work from the visible page when you have scrolled away
+from the active line. Click the strip to jump to a line. The thumb disappears
+when the whole file fits.
+
+The green track in the scrollbar marks changes and the amber track marks requested
 ranges. Their positions follow display rows across the file, with mark heights limited
 to 3–24 pixels for legibility. Clicking an amber mark targets its first row on the
 marked side, even on a shared line. Where amber marks overlap, clicking the overlap
@@ -355,6 +406,13 @@ A Markdown file can be shown two ways, and `m` switches between them:
   with.
 - **Source**, as text with highlighting. This is the default when the file has changes to compare,
   because a diff is about exact lines.
+
+Rendered Markdown draws fenced `mermaid` blocks locally, including flowcharts,
+sequences, state diagrams and entity relationships. Open **Diagram source** to
+read or copy the text. Wide diagrams use the margins beside the document.
+Scroll sideways to read the labels, or choose **Fit width** for an overview and
+**Enlarge** to return. The text remains readable while a diagram loads and if
+it cannot be drawn. The same rendering works in review summaries, notes and comments.
 
 The rendered view is not a dead end for review. Pointing works there as it does in code: the target
 is the block under the pointer, and `c` and `q` act on it. A comment made on a rendered paragraph
@@ -449,10 +507,30 @@ or with any comparison.
   leaves you in the file.
 - **Documentation** appears with the underline when you point at a resolved
   name or move to it with the left or right arrow. The card shows the signature,
-  how the viewer found it and any attached documentation. It sits 16 pixels to
-  the right of the visible source in that pane, aligned with the line. If it
-  cannot fit there, a shorter card floats above the code. At the top of a small
-  window it can go below the name to keep it visible. The card ignores clicks
+  how the viewer found it, the owner when known, the path and line, and any
+  attached documentation. Recognizable declaration tokens use the source colors.
+  The text keeps its original spelling and spacing. Offline references show
+  the bundled version and origin.
+
+  The excerpt separates paragraphs, headings, lists and fenced examples. It
+  shows inline code and emphasis, and gives parameters, returns and exceptions
+  their own lines. Code can contain punctuation such as `*.rs` inside
+  emphasis. File patterns such as `**/*.txt` and `"*.py"` keep their wildcards.
+  Names such as `__init__`, HTML, links and images stay as text.
+  Fenced examples can include options such as `rust,no_run`. An unfinished
+  example runs to the end of the excerpt. The reader understands common
+  JSDoc and Javadoc tags, including optional parameters with array defaults.
+  PHPDoc and unrecognized tags stay literal.
+
+  Long signatures wrap. In a short window the card keeps the location in
+  view and brings the recognized function name into the visible part of
+  the declaration. Longer comments show their first few lines. Follow the
+  name to read the full comment in the source.
+
+  The card sits 16 pixels to the right of the visible source in that pane,
+  aligned with the line. If it cannot fit there, a shorter card floats above
+  the code. At the top of a small window it can go below the name to keep it
+  visible. The card ignores clicks
   and leaves wrapping and selection alone. Selecting the name, moving it
   by scrolling, leaving the viewer or losing focus hides the card. Pointing at a name as
   scrolling finishes shows its card at the new position. The card stays visible
@@ -521,8 +599,11 @@ a line. In the open file, each occurrence counts, including those on removed lin
 Across files, each matching line in the selected snapshot appears once. Editing the query
 replaces the results immediately. Pressing `Enter` or `F8` before the first matches arrive
 steps into the new results when they appear. Changing or closing the query cancels that
-pending jump. A directory limits results to the subtree at that relative path. The status shows
-skipped files and result limits. The file finder looks through the whole selected snapshot.
+pending jump. A newer jump, including keyboard movement or extending a selection,
+takes priority over a match still loading in the open file. The list moves clear
+of the destination once its row is drawn. Scrolling alone leaves the list in place.
+A directory limits results to the subtree at that relative path. The status shows skipped files and result limits. The file finder looks through
+the whole selected snapshot.
 
 **The symbols list** is every function, type and method in the open file, in file order and nested
 as the code is. It is hidden until you ask for it, and then it stays open in the right panel as
@@ -547,9 +628,23 @@ entry opens it in the viewer with the range highlighted. Two keys step to the ne
 entry from anywhere (`F8` and `Shift-F8`), so you can walk a list while your attention stays on the
 code.
 
-Where-used, search in all files and the assistant all fill this one panel. A list stays until it is
-replaced. *Earlier lists* recalls up to eight previous lists in this window. The command
+The list opens over the code, towards the bottom right when you're reading near the top and
+towards the top right when you're near the bottom. On a narrow screen it can span most of
+the width. The list takes clicks and scrolls independently, even where it covers
+a comment or annotation marker. Opening it, loading more results or closing it leaves
+the code at the same size and position, with the same selection. Use the close button or
+press `Escape` to dismiss definition or use results. When you follow a result, step through
+matches or use Go to Line, the list moves above or below the destination. On a wrapped
+line it leaves the matched text visible. Go to Line keeps the text on the chosen side
+clear of the list, including deleted lines on the base side. If the line, name or
+match takes more than half the view, it keeps the start of the text visible so
+there is still room for results.
+
+Definitions, Where used, search in all files and agent lists share this panel. A list stays
+until it is replaced or closed. *Earlier lists* recalls up to eight previous lists in this window. The command
 palette can also reopen the last one. Each entry opens the snapshot it came from.
+If another list replaced the results of a repository search, returning to the search
+field runs the same query again.
 
 ### Why a custom viewer
 
@@ -584,11 +679,26 @@ feedback, as you go or held until you respond, as
 [review-model.md](review-model.md#feedback-as-you-go) describes. It is not answered on the spot.
 For an answer now, ask the assistant with `q`.
 
+You can also select text and ask a coding agent to send the author a question.
+The [published discussion](mcp-api.md#start_thread) appears beside the selected
+code under that agent's session name. **Hold until I publish** still applies to
+your own comments. An annotation leaves a note for you without sending feedback.
+
 In the review client, **Feedback** in the footer holds the file and review commands,
 the switch **Hold until I publish**, the count of held messages and **Publish**.
+You can open Feedback while the file loads. The menu stays open when the code appears.
+Changing files or reviews closes it and keeps any unfinished draft.
 Use **Read threads** and **Next thread** to go through conversations one at a time,
 including whole-file, review and outdated threads. An outdated thread shows the
 original quote. The reading list counts open published threads on its ranges.
+
+On a published discussion, **Resolve** marks it settled and **Reopen** returns it
+to open work. You can also ask an agent to do either, including the agent that made
+the fix. When an agent changes the state, its session appears beside the state.
+The last reply and the claim each show their own author. An agent can give up
+its claim while leaving the thread open. These changes appear as you read, both in
+a review and while exploring. On an answered review, a new discussion, reply or change of state
+marks the history entry until you open it again.
 
 Escape keeps unfinished text in this tab through a reload. Return to its marker or
 repeat the file or review command to continue. Emptying the box clears that draft.
@@ -624,8 +734,8 @@ strip targets its line on the marked side, even when both sides share a row in u
 Closing the box leaves that target in place. There is no separate list of the threads or
 annotations in a file.
 
-An agent's location list opens below the code without moving the reader. `F8` and `Shift-F8`
-step through verified places. A tour adds the current stop's narration beside the code.
+An agent's location list opens over the code without moving the reader. `F8` and `Shift-F8`
+step through verified places. A tour adds the current stop's narration above the results.
 A single untitled place opens directly and goes into jump history. `Alt-Left` returns to
 the earlier position. While the tour is open, Back and Forward restore the stop and its
 narration. Changing either comparison picker, including hiding the comparison with `d`,
@@ -719,7 +829,19 @@ no other key. A speech provider is chosen automatically for the platform. See
 
 ## Settings
 
-Ask a coding agent to change a setting, or use `rvw config`. The viewer shows a
+In a review, click the gear beside *Summary* or press `Ctrl-,` (`Cmd-,` on macOS).
+The palette offers both *Settings* and *Rubric and policy*. Press `Esc` to close.
+
+*Rubric and policy* shows the read-only record for the selected revision. Choose an
+earlier revision to see the rubric and rules saved with it. Repository advice is
+labelled separately when a local override supplied different advice. If an older
+revision has no saved rules, Settings says so. Its response options still work.
+
+The gear turns amber for a change to repository policy files or a review warning.
+The notice below the reading list opens the same record, including affected paths
+and warning details. The gear stays available when the left panel is hidden.
+
+To change the defaults, ask a coding agent or use `rvw config`. The viewer shows a
 notice with the change and an undo action. Use `rvw config log` to see the history.
 A searchable settings page and the built-in assistant are planned. See
 [configuration.md](configuration.md).
@@ -769,11 +891,12 @@ The table also marks proposed shortcuts for future features.
 | Copy the selection | `Ctrl-c` |
 | Command palette | `p`, or `Ctrl-Shift-p`, or the button in the footer |
 | Dictate (hold or tap) | `Ctrl-Space` (planned) |
-| Settings | `Ctrl-,` (planned) |
+| Review settings | `Ctrl-,` (`Cmd-,` on macOS) |
 | Show all keys | `?` |
 
 Jump history is tied to the browser's history, so the browser's own back and forward buttons and
-keys do the same thing.
+keys do the same thing. In the desktop app, Back stops at the first screen you opened,
+whether you started in the launcher or followed a link straight to a review.
 
 Some of these keys (`Ctrl-p`, `Ctrl-Shift-p`, `Ctrl-Shift-f`) belong to the browser when the UI
 runs in an ordinary tab, and not every browser lets a page take them. The defaults are therefore
@@ -808,7 +931,8 @@ Use `Up` and `Down` to move by line and `Left` and `Right` to move through names
 Hold `Shift` with `Up` or `Down` to select whole lines. Moving the mouse hands the target
 back to the pointer.
 
-The code is a focusable list. Its active row names the side, line number and source text.
+The code is a focusable list. A highlight and a short gutter stroke mark the active
+line. The viewport has no focus frame. The active row names the side, line number and source text.
 The viewer mounts rows near the viewport and updates the active row as you move, including
 after a page loads. In Chrome on Linux, Orca announced lines while moving by arrow key,
 page, `Home` and `End` in a 20,000-line file. Press `Escape` to focus the code and

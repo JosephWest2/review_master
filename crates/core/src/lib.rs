@@ -7,6 +7,7 @@ mod browsers;
 pub use browsers::*;
 mod effects;
 mod kind;
+mod legacy;
 mod lists;
 mod model;
 mod owner;
@@ -15,6 +16,7 @@ mod threads;
 mod wait;
 
 pub use kind::*;
+pub use legacy::normalize_saved_option_set;
 pub use model::*;
 pub use wait::*;
 
@@ -101,8 +103,10 @@ pub enum Missing {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Precondition {
-    #[error("Read all items before giving the go-ahead")]
+    #[error("Read all listed items before answering")]
     ReadAllItems,
+    #[error("The policy saved for this revision requires a blocking review")]
+    BlockingRequired,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -121,12 +125,16 @@ pub enum Conflict {
     Answered,
     #[error("Thread is not open")]
     ThreadNotOpen,
+    #[error("Thread has no claim to release")]
+    Unclaimed,
     #[error("Thread already in that state")]
     Unchanged,
     #[error("Only history entries can be removed")]
     Pending,
     #[error("Delivery of the due response is pending")]
     DeliveryPending,
+    #[error("The reader has an answer awaiting delivery")]
+    AnswerPending,
 }
 
 #[derive(Clone)]
@@ -185,7 +193,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn open_database(path: &Path) -> Result<Connection> {
@@ -307,6 +315,18 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
              PRAGMA user_version=3;",
         )?;
     }
+    if found < 4 {
+        // A later reader or automatic transition supersedes any earlier agent.
+        tx.execute_batch(
+            "ALTER TABLE threads ADD COLUMN state_session TEXT;
+             UPDATE threads SET state_session=substr(e.actor,7)
+             FROM events e WHERE e.seq IN (
+                 SELECT max(seq) FROM events WHERE name='thread.state_changed'
+                 GROUP BY data->>'thread'
+             ) AND e.actor GLOB 'agent:*' AND threads.id=substr(e.data->>'thread',4);
+             PRAGMA user_version=4;",
+        )?;
+    }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS scopes(name TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS browsers(
@@ -384,6 +404,7 @@ fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value
     )?;
     let rows = query.query_map(params![after, notices], |row| {
         let mut data: Value = row.get(3)?;
+        legacy::settings(&mut data);
         data["id"] = json!(row.get::<_, Id>(0)?);
         data["by"] = json!(row.get::<_, String>(1)?);
         data["at"] = json!(row.get::<_, Time>(2)?);
@@ -628,7 +649,9 @@ impl Store {
             }
             result => result?,
         };
-        Ok(saved.unwrap_or_default())
+        let mut saved = saved.unwrap_or_default();
+        normalize_saved_option_set(key, &mut saved);
+        Ok(saved)
     }
 
     pub async fn settings_events(&self, after: Id, wait: Duration) -> Result<Vec<Value>> {
@@ -788,6 +811,7 @@ impl Call {
             return Err(Error::Removed);
         }
         if original != self.input {
+            legacy::submission(self.tool, &mut original);
             // Old calls used "priority" in the serialized request. Normalize
             // only the list, never an opaque kind payload or item target.
             let items = match self.tool {
