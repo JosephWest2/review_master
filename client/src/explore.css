@@ -196,13 +196,15 @@ main:has(> .findBar.pinned) {
 .locations {
   position: absolute;
   right: min(2rem, 3%);
-  bottom: 0.7rem;
+  --list-inset: 0.7rem;
+  bottom: var(--list-inset);
   width: min(94%, 62rem);
   max-height: min(
     32rem,
     max(46%, 13rem),
     min(100%, var(--room, 100%)) -
-    1.4rem
+    2 *
+    var(--list-inset)
   );
   overflow: auto;
   overscroll-behavior: contain;
@@ -214,7 +216,7 @@ main:has(> .findBar.pinned) {
   flex-direction: column;
 }
 .locations.above {
-  top: 0.7rem;
+  top: var(--list-inset);
   bottom: auto;
 }
 .locationHeader strong {
@@ -295,6 +297,10 @@ main:has(> .findBar.pinned) {
 .navigationResults .results button span:last-child {
   color: var(--muted);
   font-size: 0.9rem;
+}
+/* Keep a 28px choice and its two borders clear beside a wrapped match. */
+.findBar.pinned ~ .readingSurface .locations {
+  --list-inset: clamp(0px, (var(--room, 100%) - 30px) / 2, 0.7rem);
 }
 .findBar.pinned ~ .readingSurface .locations.overToolbar {
   top: auto;

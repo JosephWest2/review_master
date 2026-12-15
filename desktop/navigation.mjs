@@ -1229,23 +1229,25 @@ export async function visibleDestinations(page, review, window) {
 
     // A short toolbar leaves no room above the source, but the space
     // below the last wrap still fits a full selected result.
-    await openFile(640, 350, true, "tall.ts");
-    await press("Control+Shift+f");
-    await page.getByLabel("Regular expression", { exact: true }).click();
-    await all.fill("^const item2 = .*");
-    await results.locator("button").first().waitFor();
-    await all.press("Enter");
-    const chosenRow = results.locator(".chosen");
-    await chosenRow.waitFor();
-    await visibleMatch(1, "hello ".repeat(40).trimEnd());
-    assert.ok(
-      await chosenRow.evaluate((button) => {
-        const row = button.getBoundingClientRect();
-        const list = button.closest(".locations").getBoundingClientRect();
-        return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
-      }),
-      "the complete selected result should fit below the match",
-    );
+    for (const height of [350, 345, 330]) {
+      await openFile(640, height, true, "tall.ts");
+      await press("Control+Shift+f");
+      await page.getByLabel("Regular expression", { exact: true }).click();
+      await all.fill("^const item2 = .*");
+      await results.locator("button").first().waitFor();
+      await all.press("Enter");
+      const chosenRow = results.locator(".chosen");
+      await chosenRow.waitFor();
+      await visibleMatch(1, "hello ".repeat(40).trimEnd());
+      assert.ok(
+        await chosenRow.evaluate((button) => {
+          const row = button.getBoundingClientRect();
+          const list = button.closest(".locations").getBoundingClientRect();
+          return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
+        }),
+        "the complete selected result should fit below the match",
+      );
+    }
 
     // A change can resolve to the base side only after its row is loaded.
     await openFile(520, 385, true, "dropped.ts");

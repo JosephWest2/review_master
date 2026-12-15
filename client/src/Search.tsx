@@ -49,10 +49,13 @@ function LocationPanel(props: {
       area && card ? area.top - card.getBoundingClientRect().bottom : 0;
     // Measure the whole match first. Even without room in the toolbar,
     // the gap below the last wrap may be enough for a selected result.
+    // One 28px result and the list's two borders. In a tight gap the
+    // list insets shrink before any part of a fitting match is covered.
+    const minList = 30;
     const limit =
       card && l.index() >= 0
         ? Infinity
-        : spare >= 32
+        : spare >= minList
           ? area?.height
           : undefined;
     let line = viewer && target && viewer.rect(target.row, columns, limit);
@@ -62,10 +65,10 @@ function LocationPanel(props: {
       target &&
       area &&
       line &&
-      spare < 32 &&
-      Math.max(line.top - area.top, area.bottom - line.bottom) < 50
+      spare < minList &&
+      Math.max(line.top - area.top, area.bottom - line.bottom) < minList
     ) {
-      // No room on either side for one row and the list margins. Keep
+      // No room on either side for even one complete row. Keep
       // the first fragment clear, as for an oversized destination.
       line = viewer.rect(target.row, columns, 0);
     }
@@ -74,7 +77,7 @@ function LocationPanel(props: {
     panel.classList.toggle("above", above > below);
     panel.classList.toggle(
       "overToolbar",
-      spare >= 32 && !!line && Math.max(above, below) < 50,
+      spare >= minList && !!line && Math.max(above, below) < minList,
     );
     panel.style.setProperty("--toolbar-room", `${spare}px`);
     // Leave the whole line clear even when a short window or zoom
