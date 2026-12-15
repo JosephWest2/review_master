@@ -523,8 +523,10 @@ benchmarks in files such as `examples/demo.rs` or `tests/demo/main.rs`.
 Their modules can reach a nested `src/` tree even if it has its own
 package manifest. Navigation keeps the list when that tree could
 belong to the enclosing target. An enabled `build.rs` can reach the same
-files through `mod src;` or `mod src { ... }`, even when the manifest
-doesn't mention the script. A helper loaded with `#[path = "setup.rs"]`
+files even when the manifest doesn't mention the script. For example,
+`mod src;` can load the package's own sources, and a `demo` module
+can reach `demo/src/` whether declared inline or in a separate file.
+A helper loaded with `#[path = "setup.rs"]`
 can also declare `mod src;` beside `setup.rs`. Navigation accounts for
 children relative to a redirected file's directory.
 With `autolib = false`, an implicit

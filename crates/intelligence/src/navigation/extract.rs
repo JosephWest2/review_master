@@ -330,6 +330,8 @@ impl Grammar {
             rust_macro_use: false,
             rust_block_macros: vec![],
             definitions: HashMap::new(),
+            rust_types: HashMap::new(),
+            rust_root_modules: vec![],
             containers: vec![],
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
@@ -565,11 +567,30 @@ impl Grammar {
                         if conditions.uncertain.contains(&n.byte) {
                             def.uncertain_from = n.byte;
                         }
+                        def.pos = out.names.len() as u32;
+                        let defs = out.definitions.entry(n.name.clone()).or_default();
                         if self == Grammar::Rust {
                             site.rust_declaration(&mut def, &rust_types, &mut pool);
+                            // In `mod a { mod b; }`, only a/ is a possible child
+                            // of the target directory. A block alone adds no prefix.
+                            if def.kind == Kind::Module
+                                && !site
+                                    .ancestors
+                                    .iter()
+                                    .rev()
+                                    .skip(1)
+                                    .any(|e| e.node.kind() == "mod_item")
+                            {
+                                out.rust_root_modules.push(def.pos);
+                            }
+                            if matches!(def.kind, Kind::Type | Kind::Module) {
+                                out.rust_types
+                                    .entry(n.name.clone())
+                                    .or_default()
+                                    .push(defs.len() as u32);
+                            }
                         }
-                        def.pos = out.names.len() as u32;
-                        out.definitions.entry(n.name.clone()).or_default().push(def);
+                        defs.push(def);
                         n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()

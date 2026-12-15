@@ -318,7 +318,7 @@ impl Blobs {
         }
         let mut index = index.write().unwrap();
         for script in scripts {
-            stats.estimated_bytes += index.rust_build_script(&script);
+            stats.estimated_bytes += index.rust_auto_target(&script);
         }
         // Check both examples/name.rs and examples/name/main.rs (likewise
         // tests and benches). Scan once, even for nested Cargo packages.
@@ -511,6 +511,62 @@ mod tests {
                     let paths = rust_answer(&files, &caller, direct.then_some(&lib));
                     if !direct {
                         assert_eq!(paths, [lib.as_str(), target.as_str()]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn build_scripts_can_own_a_nested_src_tree() {
+        let caller = "demo/src/caller.rs";
+        let lib = "demo/src/lib.rs";
+        let package = "[package]\nname='app'\nversion='0.1.0'\nedition='2024'";
+        for (settings, module, direct) in [
+            (
+                "",
+                "mod demo { pub mod src { pub mod caller; pub mod lib; } }",
+                false,
+            ),
+            ("", "mod demo;", false),
+            ("build=true", "mod r#demo;", false),
+            ("build='build.rs'", "mod demo;", false),
+            ("build=false", "mod demo;", true),
+            ("", "mod other;", true),
+            ("", "mod other { pub mod demo {} }", true),
+            (
+                "",
+                "macro_rules! load { () => { mod demo; } } load!();",
+                false,
+            ),
+        ] {
+            let manifest = format!("{package}\n{settings}");
+            let build = format!(
+                "pub struct A; impl A {{ pub fn respond(&self) -> bool {{ true }} }} {module} fn main() {{}}"
+            );
+            for helper in ["demo.rs", "demo/mod.rs"] {
+                let mut files = vec![
+                    ("Cargo.toml", manifest.as_str()),
+                    ("src/lib.rs", ""),
+                    ("build.rs", &build),
+                    (helper, "pub mod src { pub mod caller; pub mod lib; }"),
+                    ("other.rs", ""),
+                    (
+                        lib,
+                        "pub mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    ("demo/src/lib/caller.rs", ""),
+                    (caller, "pub fn check(x: crate::A) { x.respond(); }"),
+                ];
+                for extra in [
+                    None,
+                    Some(("demo/Cargo.toml", package)),
+                    Some(("other/src/skip.rs", "\0")),
+                ] {
+                    files.extend(extra);
+                    let paths = rust_answer(&files, caller, direct.then_some(lib));
+                    if !direct {
+                        assert_eq!(paths, [lib, "build.rs"]);
                     }
                 }
             }

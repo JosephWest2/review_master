@@ -277,6 +277,10 @@ pub struct Symbols {
     rust_macro_use: bool,
     rust_block_macros: Vec<RustMacro>,
     definitions: HashMap<Name, Vec<Definition>>,
+    // Indices into each spelling's definitions. Enum variants and other
+    // values can vastly outnumber the types sharing their name.
+    rust_types: HashMap<Name, Vec<u32>>,
+    rust_root_modules: Vec<u32>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
     uncertain_bindings: bool,
@@ -331,6 +335,13 @@ impl Symbols {
                 .imports
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
+                .sum::<usize>()
+            + self.rust_root_modules.capacity() * size_of::<u32>()
+            + self.rust_types.capacity() * (size_of::<(Name, Vec<u32>)>() + 1)
+            + self
+                .rust_types
+                .values()
+                .map(|v| v.capacity() * size_of::<u32>())
                 .sum::<usize>()
             + self.rust_calls.capacity() * size_of::<RustCall>()
             + self.rust_block_macros.capacity() * size_of::<RustMacro>()

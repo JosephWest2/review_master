@@ -1651,12 +1651,45 @@ fn a_path_in_a_different_crate_can_share_the_callers_source() {
     }
 }
 
+#[test]
+fn variants_do_not_hide_types_or_defeat_local_shadowing() {
+    let src = "enum Before { Item(u8), r#model }
+mod model;
+struct Item;
+impl Item { fn respond(&self) {} }
+enum After { r#Item, model }
+struct Holder { item: Item }
+fn direct(h: Holder) { h.item.respond(); }
+fn qualified(x: model::Item) { x.respond(); }
+fn shadow() { type r#Item = model::Item; let x: Item = get(); x.respond(); }
+fn nested() { mod r#model { pub struct Item; } let x: model::Item = get(); x.respond(); }";
+    let idx = index(&[
+        ("lib.rs", src),
+        (
+            "model.rs",
+            "pub struct Item; impl Item { pub fn respond(&self) {} }",
+        ),
+    ]);
+    check(
+        &idx,
+        "lib.rs",
+        src,
+        &[
+            Some(("lib.rs", 4, "Item")),
+            Some(("model.rs", 1, "Item")),
+            None,
+            None,
+        ],
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Calls {
     Repeated,
     BlockImport,
     Field,
     DistinctFields,
+    VariantNames,
     Distinct,
 }
 
@@ -1676,7 +1709,9 @@ fn repeated_typed_calls(
         }
     };
     let mut sinks = String::new();
-    for i in 0..64 {
+    let variants = calls == Calls::VariantNames;
+    let distinct_fields = variants || calls == Calls::DistinctFields;
+    for i in 0..if variants { 1 } else { 64 } {
         sinks.push_str(&format!("pub struct Sink{i}(pub u32);\nimpl Sink{i} {{\n"));
         for j in 0..names {
             sinks.push_str(&format!(
@@ -1690,12 +1725,15 @@ fn repeated_typed_calls(
     if local {
         sinks.push_str("pub struct Event; impl Event { pub const OPEN: u32 = 0; }\n");
     }
-    let (module, ty, field) = if matches!(calls, Calls::Field | Calls::DistinctFields) {
+    let (module, ty, field) = if calls == Calls::Field || distinct_fields {
         for i in 0..8192 {
             sinks.push_str(&format!(
                 "pub struct Holder{i} {{ pub item: Sink{} }}\n",
-                i % 64
+                if variants { 0 } else { i % 64 }
             ));
+            if variants {
+                sinks.push_str(&format!("pub enum Row{i} {{ Sink0(Sink0), Empty }}\n"));
+            }
         }
         ("pub mod sinks;", "Holder", "item.")
     } else {
@@ -1711,7 +1749,7 @@ fn repeated_typed_calls(
     }
     src.push('\n');
     for k in 0..98 {
-        if calls == Calls::DistinctFields {
+        if distinct_fields {
             let args = (0..48)
                 .map(|j| format!("mut s{j}: sinks::Holder{}", k * 48 + j))
                 .collect::<Vec<_>>()
@@ -1759,7 +1797,7 @@ fn repeated_typed_calls(
         times.push(start.elapsed());
         assert_eq!(
             links.len(),
-            if calls == Calls::DistinctFields {
+            if distinct_fields {
                 4704 + 3 * (4704 - 98)
             } else if local {
                 98 * 4
@@ -1779,7 +1817,9 @@ fn repeated_typed_calls(
                 && target.kind == Some(Kind::Method)
             {
                 assert_eq!(target.path, "sinks.rs");
-                let owner = if calls == Calls::DistinctFields {
+                let owner = if variants {
+                    0
+                } else if distinct_fields {
                     methods % 64
                 } else {
                     methods / 48 % 64
@@ -1883,6 +1923,12 @@ fn statement_macro_resolution_budget() {
 #[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
 fn distinct_field_owners_resolution_budget() {
     check_budget(repeated_typed_calls(21, 48, None, Calls::DistinctFields));
+}
+
+#[test]
+#[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
+fn field_type_sharing_a_name_with_enum_variants_resolution_budget() {
+    check_budget(repeated_typed_calls(21, 48, None, Calls::VariantNames));
 }
 
 fn check_budget(mut times: Vec<Duration>) {

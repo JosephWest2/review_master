@@ -250,6 +250,23 @@ impl File {
         self.named(name).chain(self.named(&format!("r#{name}")))
     }
 
+    fn rust_types_named<'a>(
+        &'a self,
+        name: &str,
+    ) -> impl Iterator<Item = &'a Definition> + use<'a> {
+        let types = |key: &str| {
+            self.symbols
+                .rust_types
+                .get_key_value(key)
+                .into_iter()
+                .flat_map(|(name, indices)| {
+                    let defs = &self.symbols.definitions[name];
+                    indices.iter().map(move |&i| &defs[i as usize])
+                })
+        };
+        types(name).chain(types(&format!("r#{name}")))
+    }
+
     // Both containers and each spelling's definitions are in source order.
     // A nominal type is top-level. Search only its body, even when thousands
     // of other types declare the same field. Check nested scopes and raw
@@ -311,9 +328,8 @@ impl File {
     // scope. It contains the module name, but ends before the scope of
     // the module's siblings, which also contains that name.
     fn rust_child(&self, name: &str, inline: Option<&Definition>) -> Option<&Definition> {
-        unique(self.rust_named(name).filter(|d| {
+        unique(self.rust_types_named(name).filter(|d| {
             d.owner.is_none()
-                && matches!(d.kind, Kind::Module | Kind::Type)
                 && inline.map_or(!d.local, |parent| {
                     d.local
                         && d.scope.end < parent.scope.end
@@ -327,9 +343,10 @@ impl File {
         if self.symbols.uncertain_bindings {
             return None;
         }
-        unique(self.rust_named(name).filter(|d| {
-            matches!(d.kind, Kind::Type | Kind::Module) && !d.local && d.owner.is_none()
-        }))
+        unique(
+            self.rust_types_named(name)
+                .filter(|d| !d.local && d.owner.is_none()),
+        )
         .filter(|d| d.rust == RustDecl::Nominal)
     }
 }
@@ -391,38 +408,28 @@ impl Index {
         bytes
     }
 
-    /// An example, integration test or benchmark may own modules under
+    /// A build script, example, integration test or benchmark may own modules under
     /// a nested src/, even across another Cargo.toml. Only its possible
     /// child directories compete with a conventional library there.
     pub fn rust_auto_target(&mut self, path: &str) -> usize {
         let dir = directory(path);
         let Some(file) = self.rust_file(path).filter(|f| !f.symbols.rust_file_macro) else {
+            // At the repository root there is no directory prefix to match.
+            if dir.is_empty() {
+                self.unknown_rust_path = true;
+                return 0;
+            }
             self.redirected_rust_roots.insert(dir.to_owned());
             return dir.len() + size_of::<String>();
         };
         let symbols = Arc::clone(&file.symbols);
         let mut bytes = 0;
-        for (name, defs) in &symbols.definitions {
-            if defs.iter().any(|d| d.kind == Kind::Module) {
-                let root = child(dir, name.strip_prefix("r#").unwrap_or(name));
-                bytes += root.len() + size_of::<String>();
-                self.redirected_rust_roots.insert(root);
-            }
+        for &pos in &symbols.rust_root_modules {
+            let name = &symbols.names[pos as usize].name;
+            let root = child(dir, name.strip_prefix("r#").unwrap_or(name));
+            bytes += root.len() + size_of::<String>();
+            self.redirected_rust_roots.insert(root);
         }
-        bytes
-    }
-
-    /// Check conventional build scripts after parsing all files. A script
-    /// can reach src/caller.rs through either mod src; or mod src { ... }.
-    pub fn rust_build_script(&mut self, path: &str) -> usize {
-        if self.rust_file(path).is_some_and(|file| {
-            !file.symbols.rust_file_macro && !file.rust_named("src").any(|d| d.kind == Kind::Module)
-        }) {
-            return 0;
-        }
-        let root = child(directory(path), "src");
-        let bytes = root.len() + size_of::<String>();
-        self.redirected_rust_roots.insert(root);
         bytes
     }
 
@@ -670,8 +677,8 @@ impl Index {
         let name = self.rust_libraries.get(source)?;
         if !dependency.renamed && *name != i.module
             || matches!(i.module.as_str(), "crate" | "self" | "super")
-            || f.rust_named(&i.module)
-                .any(|d| matches!(d.kind, Kind::Module | Kind::Type) && d.scope.contains(&i.byte))
+            || f.rust_types_named(&i.module)
+                .any(|d| d.scope.contains(&i.byte))
             || affected(&self.redirected_rust_roots, source_root(source))
         {
             return None;
@@ -700,11 +707,8 @@ impl Index {
         let pos = from.symbols.names[binding.pos as usize].byte;
         let first = path.split("::").next()?;
         let shadowed = |key, imported| {
-            from.rust_named(key).any(|d| {
-                matches!(d.kind, Kind::Type | Kind::Module)
-                    && d.scope.contains(&pos)
-                    && (d.local || imported || d.owner.is_some())
-            })
+            from.rust_types_named(key)
+                .any(|d| d.scope.contains(&pos) && (d.local || imported || d.owner.is_some()))
         };
         if shadowed(first, false) || binding.rust.imported() && shadowed(name, true) {
             return None;
