@@ -283,8 +283,14 @@ export async function readingContext(page, repo, agent, window) {
     await resize(1210, 830);
     await setWrap(true);
     await click("opening");
-    await check(6, 7);
+    const opening = await check(6, 7);
     await click("short");
+    await check(591, 602);
+    await press("Alt+ArrowLeft");
+    await code.locator("#row-6.active .range").waitFor();
+    await code.locator("#row-5").waitFor();
+    assert.equal((await check(6, 7)).scroll, opening.scroll);
+    await press("Alt+ArrowRight");
     await check(591, 602);
     await click("opening");
     await check(6, 7);

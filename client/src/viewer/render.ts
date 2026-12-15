@@ -1021,7 +1021,13 @@ export function renderCode(
     return start - Math.max(0, host.clientHeight / 3 - span / 2);
   }
   host.scrollTop = openingTop();
-  if (wrap && options.snippet) openingScroll = host.scrollTop;
+  // A saved offset can hit the same provisional file edge as a new
+  // snippet. Reapply it once the surrounding rows have been measured.
+  if (
+    wrap &&
+    (options.snippet || (restored && options.position?.offset !== undefined))
+  )
+    openingScroll = host.scrollTop;
   host.scrollLeft = options.position?.left ?? 0;
   draw();
   if (!wrap && options.snippet) {
