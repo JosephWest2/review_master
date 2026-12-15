@@ -12,6 +12,7 @@ export interface Position {
     side: Side;
     line: number;
     column: number;
+    lastColumn?: number;
     offset: number;
     headLine?: number;
     marker?: boolean;

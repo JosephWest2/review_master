@@ -19,9 +19,6 @@
 }
 .signature {
   position: fixed;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0.4rem 0.6rem;
   width: min(320px, 100vw - 16px);
   max-width: none;
   user-select: none;
@@ -38,45 +35,110 @@
   border: solid var(--edge);
   border-width: 0 0 1px 1px;
 }
-.signature code,
-.signature .documentation {
-  grid-column: 1 / -1;
-  min-width: 0;
+.symbolCard {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.45rem 0.6rem;
   overflow-wrap: anywhere;
+}
+.symbolCard .declaration,
+.symbolCard .documentation {
+  grid-column: 1 / -1;
+  align-self: stretch;
+  min-width: 0;
+}
+.symbolCard .declaration {
+  white-space: pre-wrap;
+  tab-size: 4;
+  user-select: text;
+}
+.signature .declaration {
+  overflow: hidden;
+}
+.signature .documentation {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 5;
+  -webkit-line-clamp: 9;
   overflow: hidden;
 }
-.signature .documentation {
+.symbolCard .documentation {
   grid-row: 2;
+  line-height: 1.45;
+  border-top: 1px solid var(--edge);
+  padding-top: 0.45rem;
 }
-.signature .definitionPath {
+.documentation > * {
+  margin: 0;
+}
+.documentation > * + * {
+  margin-top: 0.35rem;
+}
+.documentation > .docTag + .docTag {
+  margin-top: 0.18rem;
+}
+.documentation code,
+.documentation pre {
+  font: 0.94rem / 1.45 var(--mono);
+  white-space: pre-wrap;
+  color: #c3dbff;
+  background: var(--line);
+  border-radius: 0.25rem;
+  padding-inline: 0.24rem;
+}
+.documentation pre {
+  padding-inline: 0.55rem;
+  border-block: 0.4rem solid var(--panel);
+  overflow: clip;
+  tab-size: 4;
+  background: var(--panel);
+}
+.documentation ul,
+.documentation ol {
+  padding-left: 1.6rem;
+}
+.documentation li::marker,
+.documentation .docLabel {
+  color: var(--blue);
+}
+.documentation .docLabel {
+  font-weight: 550;
+}
+.documentation .docType {
   color: var(--muted);
-  font-size: 0.85rem;
 }
+.docHeading {
+  display: block;
+}
+.definitionPath {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 0.55rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.definitionPath strong {
+  color: #ced9ec;
+  font-weight: 550;
+  max-width: 45%;
+}
+/* Reserve the last row for provenance even when the viewport limits the card. */
 .signature.aboveSource {
-  grid-template-columns: minmax(0, 1fr) auto;
-  row-gap: 0.25rem;
-  padding-block: 0.35rem;
+  grid-template-rows: minmax(0, max-content) auto;
+  row-gap: 0.3rem;
+  padding-block: 0.45rem;
   overflow: hidden;
 }
-.signature.aboveSource .definitionPath:not(.withOwner) {
-  display: none;
+.signature.aboveSource:has(.documentation) {
+  grid-template-rows: minmax(0, max-content) minmax(0, auto) auto;
 }
-.signature.aboveSource .definitionPath.withOwner {
-  grid-column: 1 / -1;
-}
-.signature code,
 .signature.aboveSource .documentation {
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 5;
 }
-.signature code,
+.symbolCard .declaration,
 .excerpt {
   font: 0.98rem / 1.6 var(--mono);
-}
-.signature.aboveSource code {
-  grid-column: 1;
 }
 .provenance {
   flex: none;

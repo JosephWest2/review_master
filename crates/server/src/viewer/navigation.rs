@@ -202,9 +202,15 @@ impl Subject {
             Action::References => index.references(&req.path, line, column, req.offset),
             _ => index.lookup(&req.path, line, column),
         };
-        json(
-            serde_json::json!({"pending":pending,"incomplete":pending||index.incomplete,"answer":answer}),
-        )
+        // A point lookup can reach the reader before the streamed links.
+        // Return the same parser range for positioning the results then.
+        let columns = index.name_span(&req.path, line, column).map(|s| s.columns);
+        json(serde_json::json!({
+            "pending": pending,
+            "incomplete": pending || index.incomplete,
+            "columns": columns,
+            "answer": answer,
+        }))
     }
 
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {
@@ -239,7 +245,7 @@ fn links(side: &Side, path: &str, offset: usize) -> Result<Vec<u8>> {
             break;
         }
         if let Answer::Jump { target, .. } = &link.answer
-            && let Some(text) = target.documentation
+            && let Some(text) = target.documentation_lines.or(target.documentation)
         {
             let id = ids.len();
             if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(text) {

@@ -312,9 +312,13 @@ For `WORKTREE`, `head.commit` is null. The result lists `head.untracked` and giv
 captured tree id, or null when a file exceeded the content budget. Omitted entries are
 reported by `omitted_count` and the first 32 paths in `omitted` on the affected side.
 The caller gets `paths_omitted` with the side, count and sample (proposed). For a comparison, `base.requested_commit` is the resolved
-request and `base.commit` is the effective comparison point (proposed). Revision names
-starting with a dash, revision sets and path expressions are refused. A shallow repository
-or missing local object needs a complete local copy. The daemon never fetches.
+request and `base.commit` is the effective comparison point (proposed). On either side,
+`requested` keeps the original input. When Git resolves a short branch or tag name,
+`requested_ref` records its full name, such as `refs/heads/main`. Older snapshots can
+omit this field.
+
+Revision names starting with a dash, revision sets and path expressions are refused.
+A shallow repository or missing local object needs a complete local copy. The daemon never fetches.
 
 The code kind accepts a path and optional arrays of inclusive pairs in `lines` and
 `base_lines`. It normalises a leading `./`, either side of a rename and repeated ranges

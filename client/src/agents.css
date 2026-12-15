@@ -37,6 +37,9 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
+.narration {
+  flex: none;
+}
 .agentBanner span,
 .narration b {
   color: var(--blue);
@@ -51,7 +54,7 @@
   padding: 0;
   font: inherit;
 }
-.locations .markdown > * {
+.locations :is(.locationHeader, .results) .markdown > * {
   margin: 0;
   white-space: nowrap;
   overflow: hidden;

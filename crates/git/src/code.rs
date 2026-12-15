@@ -121,13 +121,21 @@ fn invalid(e: anyhow::Error) -> core::Error {
 }
 
 impl Operation<'_> {
-    fn save(&mut self, snapshot: &Snapshot, requested: &str) -> Result<Value> {
+    fn save(
+        &mut self,
+        snapshot: &Snapshot,
+        requested: &str,
+        reference: Option<String>,
+    ) -> Result<Value> {
         let bytes = serde_json::to_vec(snapshot)?;
         self.charge(bytes.len())?;
         let key = hash(&bytes, gix_hash::Kind::Sha256)?;
         self.reader.store.put(&key, &bytes)?;
         self.check()?;
         let mut value = json!({"requested":requested,"commit":snapshot.commit,"tree":(!snapshot.tree.is_empty()).then_some(&snapshot.tree),"manifest":key});
+        if let Some(reference) = reference {
+            value["requested_ref"] = Value::String(reference);
+        }
         if snapshot.omitted_count > 0 || snapshot.commit.is_none() {
             value["omitted"] = json!(snapshot.omitted);
             value["omitted_count"] = json!(snapshot.omitted_count);
@@ -215,18 +223,18 @@ impl Operation<'_> {
     }
     fn prepare(&mut self, payload: Value, policy: Option<&Policy>) -> Result<Prepared> {
         let req: Request = serde_json::from_value(payload)?;
-        let head = if req.head == "WORKTREE" {
-            self.worktree()?
+        let (head, head_ref) = if req.head == "WORKTREE" {
+            (self.worktree()?, None)
         } else {
-            let id = self.resolve(&req.head)?;
-            self.commit(&id)?
+            let (id, reference) = self.resolve(&req.head)?;
+            (self.commit(&id)?, reference)
         };
         let mut require_blocking = policy.is_some_and(|p| p.blocks(&head, None));
         let mut base = Value::Null;
         let mut stats = Value::Null;
         let mut policy_notice = Value::Null;
         if let Some(name) = req.base {
-            let requested = self.resolve(&name)?;
+            let (requested, reference) = self.resolve(&name)?;
             let effective = if req.compare == Compare::Direct {
                 requested.clone()
             } else {
@@ -239,11 +247,11 @@ impl Operation<'_> {
             let before = self.commit(&effective)?;
             (stats, policy_notice) = self.comparison_summary(&head, &before)?;
             require_blocking = policy.is_some_and(|p| p.blocks(&head, Some(&before)));
-            base = self.save(&before, &name)?;
+            base = self.save(&before, &name, reference)?;
             base["requested_commit"] = json!(requested);
             base["compare"] = json!(req.compare);
         }
-        let mut after = self.save(&head, &req.head)?;
+        let mut after = self.save(&head, &req.head, head_ref)?;
         if head.commit.is_none() {
             after["untracked"] = json!(head.untracked);
             after["checkout"] = json!(head.checkout);
@@ -461,15 +469,14 @@ impl Reader {
     /// Capture a single side without review policy, pins or a nonempty diff.
     pub fn capture(&self, name: &str) -> core::Result<Value> {
         let mut op = self.operation();
-        let snapshot = if name == "WORKTREE" {
-            op.worktree()
+        let (snapshot, reference) = if name == "WORKTREE" {
+            (op.worktree().map_err(invalid)?, None)
         } else {
             // Direct comparisons only need the named local commits.
-            let id = op.resolve_local(name).map_err(invalid)?;
-            op.commit(&id)
-        }
-        .map_err(invalid)?;
-        let mut side = op.save(&snapshot, name).map_err(invalid)?;
+            let (id, reference) = op.resolve_local(name).map_err(invalid)?;
+            (op.commit(&id).map_err(invalid)?, reference)
+        };
+        let mut side = op.save(&snapshot, name, reference).map_err(invalid)?;
         if name == "WORKTREE" {
             side["live"] = Value::Bool(true);
         }
