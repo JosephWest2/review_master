@@ -3,6 +3,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   Show,
   untrack,
@@ -14,29 +15,92 @@ import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import type { Viewer } from "./viewer/target";
 
-function LocationPanel(props: { locations: Locations; close: () => void }) {
+function LocationPanel(props: {
+  locations: Locations;
+  viewer: () => Viewer | undefined;
+  close: () => void;
+}) {
   const { locations: l } = props;
+  let panel!: HTMLElement;
   let scroller!: HTMLDivElement;
+  const source = createMemo(() => l.list()?.origin ?? l.list()?.snapshot);
+  // Pick the other half of the code area on opening and after a jump.
+  // Paging or moving the pointer over the list must not move its controls.
+  function place(opening: boolean) {
+    if (!panel.isConnected) return;
+    const viewer = props.viewer();
+    const target = viewer?.target();
+    const area = panel.parentElement?.getBoundingClientRect();
+    // The point lookup can finish before the file's links. Use its full
+    // source range on opening, then the visited destination when stepping.
+    const from = opening && l.index() < 0 ? l.list()?.source : undefined;
+    const columns =
+      from &&
+      target &&
+      from.path === target.path &&
+      from.side === target.side &&
+      from.line === target.cell.line
+        ? from.columns
+        : undefined;
+    const line = viewer && target && viewer.rect(target.row, columns);
+    const above = line && area ? line.top - area.top : 0;
+    const below = line && area ? area.bottom - line.bottom : 0;
+    panel.classList.toggle("above", above > below);
+    // Leave the whole line clear even when a short window or zoom
+    // makes the normal panel taller than half the reading area.
+    if (line && area)
+      panel.style.setProperty("--room", `${Math.max(above, below)}px`);
+    else panel.style.removeProperty("--room");
+    if (opening || l.index() >= 0) reveal(l.index());
+  }
+  // The banner resizes the code before a same-file jump. Measure once
+  // the jump has painted its target and the list has its final height.
+  createEffect(
+    on([props.viewer, source, l.landed], ([, origin], previous) => {
+      const opening = !previous || previous[1] !== origin;
+      queueMicrotask(() => place(opening));
+    }),
+  );
   const [offset, setOffset] = createSignal(0);
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
   const visible = createMemo(() => rows().slice(first(), first() + 48));
-  createEffect(() => {
-    const index = l.index();
+  function reveal(index: number) {
     if (!scroller) return;
-    if (index < 0) scroller.scrollTop = 0;
-    else if (
-      index * 28 < scroller.scrollTop ||
-      (index + 1) * 28 > scroller.scrollTop + scroller.clientHeight
-    )
-      scroller.scrollTop = Math.max(0, index * 28 - scroller.clientHeight / 2);
-  });
+    if (index < 0) {
+      scroller.scrollTop = 0;
+      return;
+    }
+    const top = index * 28;
+    const height = scroller.clientHeight;
+    if (top < scroller.scrollTop || top + 28 > scroller.scrollTop + height)
+      scroller.scrollTop = top - (height - 28) / 2;
+    // With a tall header and only one row of space, the outer panel can
+    // also scroll. Keep the choice visible without scrolling the reader.
+    if (panel.scrollHeight > panel.clientHeight) {
+      const box = panel.getBoundingClientRect();
+      const y = scroller.getBoundingClientRect().top + top - scroller.scrollTop;
+      if (y + 28 > box.bottom)
+        panel.scrollTop += Math.ceil(y + 28 - box.bottom);
+      else if (y < box.top) panel.scrollTop -= Math.ceil(box.top - y);
+    }
+  }
+  createEffect(() => reveal(l.index()));
   return (
-    <section class="locations" aria-label="Location list">
+    <section
+      ref={panel}
+      class="locations"
+      classList={{ navigationResults: !!l.list()?.origin }}
+      aria-label="Location list"
+    >
       <div class="locationHeader">
         <Show
           when={l.list()?.by}
-          fallback={<strong class="cut">{l.list()?.title}</strong>}
+          fallback={
+            <strong class="cut" title={l.list()?.title}>
+              {l.list()?.title}
+            </strong>
+          }
         >
           <strong class="cut">
             <Markdown
@@ -46,14 +110,16 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
           </strong>
           <span class="cut">{l.list()?.by}</span>
         </Show>
-        <span>
+        <span class="locationCount">
           {l.index() >= 0 ? `${l.index() + 1} / ` : ""}
           {rows().length}
         </span>
         <Show when={l.list()?.badge}>
           {(badge) => <span class="provenance">{badge()}</span>}
         </Show>
-        <small>{l.list()?.status}</small>
+        <Show when={l.list()?.status}>
+          <small>{l.list()?.status}</small>
+        </Show>
         <Show when={l.list()?.more}>
           {(more) => (
             <button type="button" class="link" onClick={() => more()()}>
@@ -100,6 +166,20 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
           ×
         </button>
       </div>
+      <Show
+        when={
+          l.list()?.tour &&
+          props.viewer() &&
+          l.list()?.locations[l.index()]?.narration
+        }
+      >
+        {(text) => (
+          <div class="narration">
+            <b>Stop {l.index() + 1}</b>
+            <Markdown text={text()} />
+          </div>
+        )}
+      </Show>
       <div
         class="results"
         ref={scroller}
@@ -130,7 +210,9 @@ function LocationPanel(props: { locations: Locations; close: () => void }) {
                   style={{ top: `${index() * 28}px` }}
                   onClick={() => l.select(index())}
                 >
-                  <span class="cut">{showGroup() ? group() : ""}</span>
+                  <span class="cut">
+                    <bdi dir="ltr">{showGroup() ? group() : ""}</bdi>
+                  </span>
                   <small>
                     {range
                       ? range[0] === range[1]
@@ -179,6 +261,7 @@ export function searchTools(
   fail: (e: unknown) => void,
 ) {
   const [mode, setMode] = createSignal<Mode>();
+  const [refresh, setRefresh] = createSignal(0);
   const [text, setText] = createSignal("");
   const [directory, setDirectory] = createSignal("");
   const [changed, setChanged] = createSignal(false);
@@ -192,6 +275,12 @@ export function searchTools(
   let version = 0;
   let results: LocationList | undefined;
   let pendingStep = 0;
+  // A definition or use list may have displaced even a partially streamed
+  // search. Keep the query in the bar and run it again on returning to it.
+  function resume() {
+    if (mode() === "all" && results && locations.list() !== results)
+      setRefresh((n) => n + 1);
+  }
   function start(next: Mode) {
     if (next === "file") source();
     setMode(next);
@@ -205,8 +294,10 @@ export function searchTools(
     viewer()?.focus();
   }
   function dismiss() {
+    const floating = locations.list()?.origin;
     locations.show();
-    if (mode() === "all") close();
+    if (floating) viewer()?.focus();
+    else if (mode() === "all") close();
   }
   function stepLocation(delta: number) {
     if (results && results === locations.list() && !results.locations.length)
@@ -215,6 +306,7 @@ export function searchTools(
   }
   async function step(delta: number) {
     if (mode() === "all") {
+      resume();
       if (results && results === locations.list()) stepLocation(delta);
       return;
     }
@@ -224,10 +316,13 @@ export function searchTools(
     const i = ((index() < 0 && delta < 0 ? 0 : index()) + delta + n) % n;
     setIndex(i);
     const hit = hits()[i];
-    const row = await v.rows.locate(hit.side, hit.line);
+    // A newer jump can leave both the viewer and the Find cursor intact.
+    const before = locations.jumped();
+    const row = await v.rows.destination(hit.side, hit.line);
+    if (locations.jumped() !== before) return;
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
-    v.jump(row, hit.side, hit.start + 1);
+    v.jump(row, hit.side, hit.start + 1, hit.end);
     if (keep) field?.focus();
   }
   createEffect(() => {
@@ -245,6 +340,7 @@ export function searchTools(
     results = undefined;
     if (!kind || !value) return;
     const local = kind === "file";
+    if (!local) refresh();
     const at = snapshot();
     const input = {
       ...at,
@@ -297,6 +393,8 @@ export function searchTools(
                 path: hit.path,
                 lines: [[hit.line, hit.line] as Interval],
               },
+              column: hit.start + 1,
+              lastColumn: hit.end,
               preview: hit.preview,
             }));
             update({ ...list, locations: list.locations.concat(entries) });
@@ -337,7 +435,11 @@ export function searchTools(
       stepLocation(e.shiftKey ? -1 : 1);
       return true;
     }
-    if (e.key === "Escape" && mode()) {
+    if (
+      e.key === "Escape" &&
+      mode() &&
+      (!locations.list()?.origin || e.target === field)
+    ) {
       e.preventDefault();
       close();
       return true;
@@ -357,6 +459,12 @@ export function searchTools(
     return false;
   }
   const commands = (): Command[] => [
+    {
+      name: "Close locations",
+      key: "Escape",
+      enabled: !!locations.list()?.origin,
+      run: dismiss,
+    },
     {
       name: "Search in the file",
       key: "Ctrl-f",
@@ -414,6 +522,7 @@ export function searchTools(
           }
           placeholder="Find…"
           value={text()}
+          onFocus={resume}
           onInput={(e) => setText(e.currentTarget.value)}
         />
         <button
@@ -494,21 +603,7 @@ export function searchTools(
   );
   const Panel = () => (
     <Show when={locations.list()}>
-      <Show
-        when={
-          locations.list()?.tour &&
-          viewer() &&
-          locations.list()?.locations[locations.index()]?.narration
-        }
-      >
-        {(text) => (
-          <div class="narration">
-            <b>Stop {locations.index() + 1}</b>
-            <Markdown text={text()} />
-          </div>
-        )}
-      </Show>
-      <LocationPanel locations={locations} close={dismiss} />
+      <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
     </Show>
   );
   return { commands, start, Bar, Panel, key, stop: () => setMode() };

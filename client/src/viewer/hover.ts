@@ -1,9 +1,9 @@
 import type { Side } from "../api";
 import { reference } from "../reference";
 import { badges, type Link } from "./links";
-import { element } from "./paint";
 import type { Rows } from "./rows";
 import { shade } from "./selection";
+import { signatureCard } from "./signature";
 import type { CodeTarget } from "./target";
 
 // Measure the ink, since the source elements fill their cells. Keep the
@@ -63,12 +63,29 @@ function place(
   const below = box.bottom + 8;
   if (above >= height + 6) {
     hint.style.top = `${Math.max(6, Math.min(view.top, box.top) - 8 - height)}px`;
-  } else if (innerHeight - below >= above) {
-    hint.style.top = `${below}px`;
-    hint.style.maxHeight = `${Math.max(0, innerHeight - below - 6)}px`;
-  } else {
-    hint.style.top = "6px";
-    hint.style.maxHeight = `${Math.max(0, above - 6)}px`;
+    return;
+  }
+  const under = innerHeight - below;
+  hint.style.top = under >= above ? `${below}px` : "6px";
+  const space = Math.max(under, above) - 6;
+  if (height <= space) return;
+  hint.style.height = `${Math.max(0, space)}px`;
+
+  // In a short viewport the declaration itself can run out of space.
+  // Scroll only its own box, leaving the source and the path in place.
+  const code = hint.querySelector<HTMLElement>(".declaration");
+  if (!code || code.scrollHeight <= code.clientHeight) return;
+  const functions = code.querySelectorAll(".t-function");
+  const name = range.toString();
+  const symbol =
+    Array.from(functions).find((span) => span.textContent === name) ??
+    (functions.length === 1 ? functions[0] : undefined);
+  if (symbol) {
+    const box = symbol.getBoundingClientRect();
+    code.scrollTop +=
+      box.top -
+      code.getBoundingClientRect().top -
+      (code.clientHeight - box.height) / 2;
   }
 }
 
@@ -94,6 +111,7 @@ function sameHover(a: Link, b: Link) {
     x.columns[0] === y.columns[0] &&
     x.columns[1] === y.columns[1] &&
     x.signature === y.signature &&
+    x.container === y.container &&
     a.answer.badge === b.answer.badge &&
     a.documentation === b.documentation
   );
@@ -121,7 +139,12 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   }
 
   let last:
-    | { node: HTMLElement; side: Side; rest: boolean; link: Link }
+    | {
+        node: HTMLElement;
+        side: Side;
+        rest: boolean;
+        link: Link;
+      }
     | undefined;
   function hide() {
     clearTimeout(timer);
@@ -155,13 +178,12 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         visible.dirty = false;
         hint.classList.remove("aboveSource");
         hint.style.width = "";
-        hint.style.maxHeight = "";
+        hint.style.height = "";
         place(hint, range, lines);
       }
       return;
     }
     clear();
-    last = { node, side, link, rest };
     const layer = shade(
       rows,
       lines,
@@ -172,6 +194,8 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       },
       "follow",
     );
+    const range = layer?.values().next().value as Range | undefined;
+    last = { node, side, link, rest };
     const answer = link.answer;
     if (!rest) return;
     const card =
@@ -183,12 +207,17 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
               tag: badges[answer.badge],
               origin: `${answer.target.path} · ${answer.target.line}`,
               help: link.documentation,
+              path: answer.target.path,
+              language:
+                answer.target.path === target.path
+                  ? (rows.page?.[side].language ?? undefined)
+                  : undefined,
+              container: answer.target.container,
             }
           : undefined;
     if (!card) return;
     const display = () => {
       pending = undefined;
-      const range = layer?.values().next().value;
       if (
         !range ||
         !node.isConnected ||
@@ -197,21 +226,22 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       )
         return;
 
-      const hint = element("div", "signature");
+      const hint = signatureCard(card);
+      hint.classList.add("signature");
       hint.role = "tooltip";
-      hint.append(
-        element("code", "", card.form),
-        element("span", "provenance", card.tag),
-        element("span", "cut definitionPath", card.origin),
-      );
-      if (card.help) hint.append(element("p", "documentation", card.help));
       document.body.append(hint);
-      visible = { hint, range: range as Range, dirty: false };
+      visible = { hint, range, dirty: false };
       place(hint, visible.range, lines);
     };
     if (delay === 0) return display();
     pending = { since: performance.now(), display };
     setDelay(delay);
   }
-  return { show, clear, hide, setDelay, layoutChanged };
+  return {
+    show,
+    clear,
+    hide,
+    setDelay,
+    layoutChanged,
+  };
 }
