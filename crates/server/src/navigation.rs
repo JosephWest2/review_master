@@ -85,7 +85,7 @@ fn rust_package(
     snapshot: &Snapshot,
     path: &str,
     bytes: Option<&[u8]>,
-    scripts: &mut Vec<String>,
+    targets: &mut Vec<String>,
     target_dirs: &mut HashSet<String>,
 ) -> usize {
     let Some(manifest) = bytes
@@ -105,7 +105,7 @@ fn rust_package(
     if build.is_none() && !disabled("build") {
         let script = sibling("build.rs");
         if snapshot.files().contains_key(&script) {
-            scripts.push(script);
+            targets.push(script);
         }
     }
     // A pathless target also uses the conventional layout when automatic
@@ -124,6 +124,31 @@ fn rust_package(
             target_dirs.insert(sibling(dir));
         }
     }
+    if !disabled("autobins") {
+        target_dirs.insert(sibling("src/bin"));
+    } else {
+        // An explicit bin without a path still selects its namesake.
+        for bin in manifest
+            .get("bin")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if bin.get("path").is_none()
+                && let Some(name) = bin.get("name").and_then(toml::Value::as_str)
+            {
+                for path in [
+                    format!("src/bin/{name}.rs"),
+                    format!("src/bin/{name}/main.rs"),
+                ] {
+                    let path = sibling(&path);
+                    if snapshot.files().contains_key(&path) {
+                        targets.push(path);
+                    }
+                }
+            }
+        }
+    }
     let lib = manifest.get("lib");
     let implicit_disabled = lib.is_none() && disabled("autolib");
     let library = if implicit_disabled && snapshot.files().contains_key(&sibling("src/lib.rs")) {
@@ -136,12 +161,25 @@ fn rust_package(
     let library_name = lib
         .and_then(|l| l.get("name")?.as_str())
         .or_else(|| text("name"));
-    let others = ["bin", "example", "test", "bench"]
+    let mut others = Vec::new();
+    for target in ["bin", "example", "test", "bench"]
         .into_iter()
         .filter_map(|kind| manifest.get(kind)?.as_array())
         .flatten()
         .filter_map(|target| target.get("path")?.as_str())
-        .filter(|p| *p != "src/main.rs" && (!p.starts_with("src/bin/") || p.contains("..")));
+        .filter(|p| *p != "src/main.rs")
+    {
+        // Keep explicit targets under src/bin local to their modules.
+        // Noncanonical paths still take the general custom-target path.
+        if target.starts_with("src/bin/") {
+            let path = sibling(target);
+            if snapshot.files().contains_key(&path) {
+                targets.push(path);
+                continue;
+            }
+        }
+        others.push(target);
+    }
     let dependencies = manifest
         .get("dependencies")
         .and_then(toml::Value::as_table)
@@ -200,7 +238,7 @@ impl Blobs {
         }
         let mut stats = Stats::default();
         let mut skipped_sources = Vec::new();
-        let mut scripts = Vec::new();
+        let mut targets = Vec::new();
         let mut target_dirs = HashSet::new();
         let mut entries = snapshot
             .files()
@@ -282,7 +320,7 @@ impl Blobs {
                         snapshot,
                         path,
                         data[i].as_deref(),
-                        &mut scripts,
+                        &mut targets,
                         &mut target_dirs,
                     );
                 }
@@ -317,11 +355,11 @@ impl Blobs {
             }
         }
         let mut index = index.write().unwrap();
-        for script in scripts {
-            stats.estimated_bytes += index.rust_auto_target(&script);
+        for target in targets {
+            stats.estimated_bytes += index.rust_auto_target(&target);
         }
         // Check both examples/name.rs and examples/name/main.rs (likewise
-        // tests and benches). Scan once, even for nested Cargo packages.
+        // tests, benches and src/bin). Scan once, even for nested Cargo packages.
         if !target_dirs.is_empty() {
             for path in snapshot.files().keys() {
                 let Some((dir, file)) = path.rsplit_once('/') else {
@@ -441,6 +479,83 @@ mod tests {
                 caller,
                 expected,
             );
+        }
+    }
+
+    const BINARY_MODULE: &str = "pub struct A; pub struct B; \
+        impl B { pub fn respond(&self) -> bool { true } } \
+        impl std::ops::Deref for A { type Target = B; fn deref(&self) -> &B { &B } } \
+        pub fn check(x: &A) { let _ = x.respond(); } pub fn main() { check(&A); }";
+
+    #[test]
+    fn binary_module_can_have_a_library_only_impl() {
+        for (caller, owner) in [
+            ("src/bin/tool.rs", "bin::tool"),
+            ("src/bin/tool/main.rs", "bin::tool::main"),
+        ] {
+            let lib =
+                format!("pub mod bin; impl {owner}::A {{ pub fn respond(&self) -> u8 {{ 1 }} }}");
+            for (settings, shared) in [
+                ("".to_owned(), true),
+                ("autobins=false".to_owned(), false),
+                ("autobins=false\n[[bin]]\nname='tool'".to_owned(), true),
+                (
+                    format!("autobins=false\n[[bin]]\nname='other'\npath='{caller}'"),
+                    true,
+                ),
+            ] {
+                let manifest =
+                    format!("[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n{settings}");
+                let mut files = vec![
+                    ("Cargo.toml", manifest.as_str()),
+                    ("src/lib.rs", lib.as_str()),
+                    ("src/bin.rs", "pub mod tool;"),
+                    (caller, BINARY_MODULE),
+                ];
+                if caller.ends_with("/main.rs") {
+                    files.push(("src/bin/tool/mod.rs", "pub mod main;"));
+                }
+                for extra in [None, Some(("other/src/skip.rs", "\0"))] {
+                    files.extend(extra);
+                    let paths = rust_answer(&files, caller, (!shared).then_some("src/lib.rs"));
+                    if shared {
+                        assert_eq!(paths, ["src/lib.rs", caller]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_binary_can_also_share_a_child_module_with_the_library() {
+        let caller = "src/bin/tool/shared.rs";
+        for (module, direct) in [
+            ("pub mod shared; fn main() {}", false),
+            ("fn main() {}", true),
+        ] {
+            let mut files = vec![
+                (
+                    "Cargo.toml",
+                    "[package]\nname='app'\nversion='0.1.0'\nedition='2024'",
+                ),
+                (
+                    "src/lib.rs",
+                    "pub mod bin; impl bin::tool::shared::A { pub fn respond(&self) -> u8 { 1 } }",
+                ),
+                ("src/bin.rs", "pub mod tool;"),
+                ("src/bin/tool/mod.rs", "pub mod shared;"),
+                ("src/bin/tool/main.rs", module),
+                (caller, BINARY_MODULE),
+            ];
+            let paths = rust_answer(&files, caller, direct.then_some("src/lib.rs"));
+            if !direct {
+                assert_eq!(paths, ["src/lib.rs", caller]);
+            }
+            let local = BINARY_MODULE
+                .replace("x: &A", "x: &B")
+                .replace("check(&A)", "check(&B)");
+            files.last_mut().unwrap().1 = &local;
+            rust_answer(&files, caller, Some(caller));
         }
     }
 

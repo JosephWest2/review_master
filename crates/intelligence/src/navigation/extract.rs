@@ -325,6 +325,7 @@ impl Grammar {
             csharp: Default::default(),
             names: vec![],
             rust_calls: vec![],
+            rust_scopes: HashMap::new(),
             rust_paths: vec![],
             rust_file_macro: false,
             rust_macro_use: false,
@@ -643,6 +644,24 @@ impl Grammar {
                                 until = until.max(d.scope.end);
                             }
                             e.until = until;
+                        }
+                    }
+                    if self == Grammar::Rust {
+                        for (name, defs) in &out.definitions {
+                            if defs.len() < RUST_SCOPE_THRESHOLD {
+                                continue;
+                            }
+                            // Scopes can nest or start before the preceding
+                            // declaration. Keep the latest end up to each
+                            // position and earliest start from there onward.
+                            let mut bounds: Vec<_> = defs.iter().map(|d| d.scope.clone()).collect();
+                            for i in 1..bounds.len() {
+                                bounds[i].end = bounds[i].end.max(bounds[i - 1].end);
+                            }
+                            for i in (1..bounds.len()).rev() {
+                                bounds[i - 1].start = bounds[i - 1].start.min(bounds[i].start);
+                            }
+                            out.rust_scopes.insert(name.clone(), bounds);
                         }
                     }
                     namespaces.suppress(&mut out.names, deadline)?;

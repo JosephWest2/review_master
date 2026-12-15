@@ -1984,6 +1984,57 @@ fn field_type_repeated_in_disjoint_modules_resolution_budget() {
     check_budget(repeated_typed_calls(21, 48, None, Calls::NestedTypes));
 }
 
+#[test]
+fn repeated_parameter_names_still_respect_nested_bindings() {
+    let mut src = MODELS.to_owned();
+    let mut expected = vec![];
+    for i in 0..32 {
+        src.push_str(&format!(
+            "fn check_{i}(x: &A, y: &mut B) {{ x.respond(); y.respond(); }}\n"
+        ));
+        expected.extend([A, B]);
+    }
+    src.push_str("fn nested(x: &A) {");
+    src.push_str(&"{ let x: &mut B = &mut B; x.respond(); }".repeat(8));
+    expected.extend([B; 8]);
+    src.push_str("x.respond(); }");
+    expected.push(A);
+    check(&index(&[(LIB, &src)]), LIB, &src, &expected);
+}
+
+#[test]
+#[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
+fn many_small_methods_resolution_budget() {
+    let mut src = String::from(
+        "pub struct Sink;\nimpl Sink { pub fn respond(&self) {} }\npub struct Holder { pub item: Sink }\nimpl Holder {\n",
+    );
+    for i in 0..1568 {
+        src.push_str(&format!("    pub fn send_{i}(&self) {{ self.item.respond();\n        self.item.respond();\n        self.item.respond(); }}\n"));
+    }
+    // An overlapping pair of self scopes must not force a scan of every method.
+    src.push_str("    pub fn nested(&self) { struct Inner; impl Inner { fn get(&self) {} } Inner.get(); }\n}\n");
+    src.push_str(&"\n".repeat(290));
+    assert_eq!(src.lines().count(), 5000);
+    let idx = index(&[("lib.rs", &src)]);
+    let mut times = vec![];
+    for _ in 0..21 {
+        let start = Instant::now();
+        let links = std::hint::black_box(idx.links("lib.rs").collect::<Vec<_>>());
+        times.push(start.elapsed());
+        let mut methods = 0;
+        for link in links {
+            if let Answer::Jump { target, .. } = link.answer
+                && target.kind == Some(Kind::Method)
+            {
+                assert_eq!((target.container, target.span.line), (Some("Sink"), 2));
+                methods += 1;
+            }
+        }
+        assert_eq!(methods, 4704);
+    }
+    check_budget(times);
+}
+
 fn check_budget(mut times: Vec<Duration>) {
     times.sort_unstable();
     eprintln!("median {:?}, p95 {:?}", times[10], times[19]);

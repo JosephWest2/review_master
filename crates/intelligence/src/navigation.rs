@@ -266,12 +266,16 @@ struct JsThis {
     is_static: bool,
 }
 
+const RUST_SCOPE_THRESHOLD: usize = 16;
+
 pub struct Symbols {
     grammar: Grammar,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
     rust_calls: Vec<RustCall>,
+    // For repeated spellings, bound the slice of definitions in scope.
+    rust_scopes: HashMap<Name, Vec<std::ops::Range<u32>>>,
     rust_paths: Vec<RustPath>,
     rust_file_macro: bool,
     rust_macro_use: bool,
@@ -347,6 +351,12 @@ impl Symbols {
                 .rust_types
                 .values()
                 .map(|v| v.capacity() * size_of::<RustTypeEntry>())
+                .sum::<usize>()
+            + self.rust_scopes.capacity() * (size_of::<(Name, Vec<std::ops::Range<u32>>)>() + 1)
+            + self
+                .rust_scopes
+                .values()
+                .map(|v| v.capacity() * size_of::<std::ops::Range<u32>>())
                 .sum::<usize>()
             + self.rust_calls.capacity() * size_of::<RustCall>()
             + self.rust_block_macros.capacity() * size_of::<RustMacro>()
@@ -435,6 +445,7 @@ pub struct Link<'a> {
 
 struct File {
     path: String,
+    rust_target: bool,
     symbols: Arc<Symbols>,
     changed: bool,
 }
@@ -548,6 +559,7 @@ impl Index {
         }
         self.files.push(File {
             path,
+            rust_target: false,
             symbols,
             changed,
         });

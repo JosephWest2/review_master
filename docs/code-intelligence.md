@@ -518,7 +518,13 @@ can matter. A `#[path]` attribute, an `include!` or a custom target in a
 saved `Cargo.toml` can attach the same source to two crates. Then `crate`
 and `super` can have different meanings at the same call. Navigation keeps
 lists for each affected tree. A separate `examples/` target leaves the
-library's `src/` tree alone. Cargo also discovers examples, tests and
+library's `src/` tree alone. A binary such as `src/bin/tool.rs` or
+`src/bin/tool/main.rs` can also be a library module. When the binary and
+library share a file, an impl in another file may belong only to the
+library, even for a type declared beside the call. Navigation keeps the
+list in that case. With `autobins = false`, only declared binaries count.
+
+Cargo also discovers examples, tests and
 benchmarks in files such as `examples/demo.rs` or `tests/demo/main.rs`.
 Their modules can reach a nested `src/` tree even if it has its own
 package manifest. Navigation keeps the list when that tree could

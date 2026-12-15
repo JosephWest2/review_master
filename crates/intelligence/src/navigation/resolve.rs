@@ -57,6 +57,22 @@ impl File {
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
         self.symbols.definitions.get(name).into_iter().flatten()
     }
+    // Thousands of methods can each have their own self parameter.
+    // Skip whole prefixes and suffixes that cannot contain the use.
+    // Callers still check visibility on the remaining definitions in order.
+    fn scope_candidates(&self, name: &str, byte: u32) -> &[Definition] {
+        let Some(defs) = self.symbols.definitions.get(name) else {
+            return &[];
+        };
+        if defs.len() < RUST_SCOPE_THRESHOLD || self.symbols.grammar != Grammar::Rust {
+            return defs;
+        }
+        let bounds = &self.symbols.rust_scopes[name];
+        let end = bounds.partition_point(|r| r.start <= byte);
+        let start = bounds[..end].partition_point(|r| r.end <= byte);
+        &defs[start..end]
+    }
+
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
         if d.kind != Kind::Variable {
             return None;
@@ -287,7 +303,7 @@ impl Index {
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
-        for d in f.named(name) {
+        for d in f.scope_candidates(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
             if d.js_member {

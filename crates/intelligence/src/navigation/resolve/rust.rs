@@ -328,7 +328,9 @@ impl File {
         let mut best = None;
         let mut key = None;
         for d in self
-            .rust_named(name)
+            .scope_candidates(name, n.byte)
+            .iter()
+            .chain(self.scope_candidates(&format!("r#{name}"), n.byte))
             .filter(|d| d.local && d.visible_at(n) && d.scope.start >= function)
         {
             let rank = (d.scope.len(), Reverse(d.hidden.end));
@@ -427,10 +429,13 @@ impl Index {
         bytes
     }
 
-    /// A build script, example, integration test or benchmark may own modules under
+    /// A build script, binary, example, integration test or benchmark may own modules under
     /// a nested src/, even across another Cargo.toml. Only its possible
     /// child directories compete with a conventional library there.
     pub fn rust_auto_target(&mut self, path: &str) -> usize {
+        if let Some(&id) = self.paths.get(path) {
+            self.files[id].rust_target = true;
+        }
         let dir = directory(path);
         let Some(file) = self.rust_file(path).filter(|f| !f.symbols.rust_file_macro) else {
             // At the repository root there is no directory prefix to match.
@@ -836,6 +841,13 @@ impl Index {
             .owners
             .get(&(owner.path.as_str(), ty.pos))
             .copied()??;
+        // A binary and the library can both include this module. Even a
+        // locally declared type can have an impl only in the library.
+        if !std::ptr::eq(file, f)
+            && (f.rust_target || affected(&self.redirected_rust_roots, f.rust_module_path(root)?))
+        {
+            return None;
+        }
         let (expected, arity) = method.rust.method()?;
         // A generated constant, static or import can hide even a parameter
         // before the invocation. The self keyword cannot be rebound.
