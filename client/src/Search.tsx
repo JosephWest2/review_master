@@ -47,12 +47,28 @@ function LocationPanel(props: {
     const card = panel.closest("main")?.querySelector(".findBar.pinned");
     const spare =
       area && card ? area.top - card.getBoundingClientRect().bottom : 0;
-    // A result jump also scrolls the chosen button into view. With a
-    // passive list (for instance Go to Line during Where used), keep room
-    // for the list if the destination is taller than the entire viewport.
+    // Measure the whole match first. Even without room in the toolbar,
+    // the gap below the last wrap may be enough for a selected result.
     const limit =
-      spare < 32 ? undefined : l.index() >= 0 ? Infinity : area?.height;
-    const line = viewer && target && viewer.rect(target.row, columns, limit);
+      card && l.index() >= 0
+        ? Infinity
+        : spare >= 32
+          ? area?.height
+          : undefined;
+    let line = viewer && target && viewer.rect(target.row, columns, limit);
+    if (
+      card &&
+      viewer &&
+      target &&
+      area &&
+      line &&
+      spare < 32 &&
+      Math.max(line.top - area.top, area.bottom - line.bottom) < 50
+    ) {
+      // No room on either side for one row and the list margins. Keep
+      // the first fragment clear, as for an oversized destination.
+      line = viewer.rect(target.row, columns, 0);
+    }
     const above = line && area ? line.top - area.top : 0;
     const below = line && area ? area.bottom - line.bottom : 0;
     panel.classList.toggle("above", above > below);
