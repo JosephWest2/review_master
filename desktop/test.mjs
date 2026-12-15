@@ -32,6 +32,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteReview } from "./notes.mjs";
+import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
@@ -881,6 +882,7 @@ async function installed(t, phase) {
   phase("desktop actions");
   phase("desktop opening context");
   const submission = fixture(root, env, rvw);
+  await readingContext(page, code.repo, submission.agent, window);
   cli("open");
   await page.waitForURL(`${origin}/`);
   await page.locator("#root > *").first().waitFor();
@@ -1132,6 +1134,8 @@ async function installed(t, phase) {
   await visibleDestinations(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
+  phase("browser reading-list placement");
+  await readingContext(tab, code.repo, submission.agent);
   phase("browser file notes");
   await fileNotes(tab, notes);
   submission.agent("withdraw", { review_id: notes.review_id });
