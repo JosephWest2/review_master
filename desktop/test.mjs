@@ -26,6 +26,7 @@ import {
   followNames,
   lateAnswers,
   startupDocumentation,
+  visibleDestinations,
 } from "./navigation.mjs";
 import { browserSelections } from "./selections.mjs";
 
@@ -423,6 +424,7 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
   await followNames(page);
+  await visibleDestinations(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
   const submission = fixture(root, env, rvw);

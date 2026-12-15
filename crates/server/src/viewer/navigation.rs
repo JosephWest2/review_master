@@ -202,9 +202,15 @@ impl Subject {
             Action::References => index.references(&req.path, line, column, req.offset),
             _ => index.lookup(&req.path, line, column),
         };
-        json(
-            serde_json::json!({"pending":pending,"incomplete":pending||index.incomplete,"answer":answer}),
-        )
+        // A point lookup can reach the reader before the streamed links.
+        // Return the same parser range for positioning the results then.
+        let columns = index.name_span(&req.path, line, column).map(|s| s.columns);
+        json(serde_json::json!({
+            "pending": pending,
+            "incomplete": pending || index.incomplete,
+            "columns": columns,
+            "answer": answer,
+        }))
     }
 
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {

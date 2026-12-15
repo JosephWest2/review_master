@@ -74,8 +74,8 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   assistant, including asking it to write a reading list
   ([D26](decisions.md#d26-a-right-panel-that-can-be-put-away)). It holds no list of the threads
   or annotations in a file. The [symbols list](#finding-things) opens here when asked for.
-- **Location list.** A panel that opens along the bottom when something produces a set of places:
-  find-references, a search in all files, or the assistant.
+- **Location list.** A floating panel on the right shows possible definitions, uses,
+  search results and places an agent has picked out.
 
 You move between reviews and repositories with a launcher: a button at the top left opens it
 over the whole window, with reviews (open, then resolved) beside repositories. This is the working
@@ -546,8 +546,11 @@ a line. In the open file, each occurrence counts, including those on removed lin
 Across files, each matching line in the selected snapshot appears once. Editing the query
 replaces the results immediately. Pressing `Enter` or `F8` before the first matches arrive
 steps into the new results when they appear. Changing or closing the query cancels that
-pending jump. A directory limits results to the subtree at that relative path. The status shows
-skipped files and result limits. The file finder looks through the whole selected snapshot.
+pending jump. A newer jump, including keyboard movement or extending a selection,
+takes priority over a match still loading in the open file. The list moves clear
+of the destination once its row is drawn. Scrolling alone leaves the list in place.
+A directory limits results to the subtree at that relative path. The status shows skipped files and result limits. The file finder looks through
+the whole selected snapshot.
 
 **The symbols list** is every function, type and method in the open file, in file order and nested
 as the code is. It is hidden until you ask for it, and then it stays open in the right panel as
@@ -572,9 +575,23 @@ entry opens it in the viewer with the range highlighted. Two keys step to the ne
 entry from anywhere (`F8` and `Shift-F8`), so you can walk a list while your attention stays on the
 code.
 
-Where-used, search in all files and the assistant all fill this one panel. A list stays until it is
-replaced. *Earlier lists* recalls up to eight previous lists in this window. The command
+The list opens over the code, towards the bottom right when you're reading near the top and
+towards the top right when you're near the bottom. On a narrow screen it can span most of
+the width. The list takes clicks and scrolls independently, even where it covers
+a comment or annotation marker. Opening it, loading more results or closing it leaves
+the code at the same size and position, with the same selection. Use the close button or
+press `Escape` to dismiss definition or use results. When you follow a result, step through
+matches or use Go to Line, the list moves above or below the destination. On a wrapped
+line it leaves the matched text visible. Go to Line keeps the text on the chosen side
+clear of the list, including deleted lines on the base side. If the line, name or
+match takes more than half the view, it keeps the start of the text visible so
+there is still room for results.
+
+Definitions, Where used, search in all files and agent lists share this panel. A list stays
+until it is replaced or closed. *Earlier lists* recalls up to eight previous lists in this window. The command
 palette can also reopen the last one. Each entry opens the snapshot it came from.
+If another list replaced the results of a repository search, returning to the search
+field runs the same query again.
 
 ### Why a custom viewer
 
@@ -662,8 +679,8 @@ strip targets its line on the marked side, even when both sides share a row in u
 Closing the box leaves that target in place. There is no separate list of the threads or
 annotations in a file.
 
-An agent's location list opens below the code without moving the reader. `F8` and `Shift-F8`
-step through verified places. A tour adds the current stop's narration beside the code.
+An agent's location list opens over the code without moving the reader. `F8` and `Shift-F8`
+step through verified places. A tour adds the current stop's narration above the results.
 A single untitled place opens directly and goes into jump history. `Alt-Left` returns to
 the earlier position. While the tour is open, Back and Forward restore the stop and its
 narration. Changing either comparison picker, including hiding the comparison with `d`,

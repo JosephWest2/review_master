@@ -554,6 +554,8 @@ main {
   display: flex;
   flex: 1;
   min-height: 0;
+  /* Keep gutter and overview markers beneath the floating location list. */
+  isolation: isolate;
 }
 .code {
   overflow: auto;

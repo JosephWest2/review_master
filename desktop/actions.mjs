@@ -309,15 +309,26 @@ export async function viewerActions(
     view: context.view,
     title: "Tour",
     tour: true,
-    locations: list.locations.map((p, i) => ({ ...p, narration: `Stop **story ${i}**` })),
+    locations: Array.from({ length: 24 }, (_, i) => ({
+      ...list.locations[i % list.locations.length],
+      narration: `Stop **story ${i}**`,
+    })),
   };
   assert.deepEqual(
     mcp("show", tour).locations.map((p) => p.status),
-    result.locations.map((p) => p.status),
+    tour.locations.map((_, i) => result.locations[i % result.locations.length].status),
   );
   await panel.getByText("Tour", { exact: true }).first().waitFor();
   await press("F8");
   await page.locator(".narration strong").filter({ hasText: "story 0" }).waitFor();
+  assert.ok(
+    await page.locator(".narration").evaluate((node) => {
+      const line = node.querySelector("strong").getBoundingClientRect();
+      const box = node.getBoundingClientRect();
+      return line.top >= box.top && line.bottom <= box.bottom;
+    }),
+    "a long list of stops must leave room for the current caption",
+  );
   await panel.getByRole("button", { name: "Close locations" }).click();
   const base = { path, side: "base", quote: "old column", lines: [3, 3] };
   const single = mcp("show", { ...target, locations: [base] });
