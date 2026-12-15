@@ -309,6 +309,9 @@ and task lists. The client draws the same events in files and review text.
   sandboxed frame processes them in turn and stops after 30 seconds of inactivity.
   The frame has no network access. Only pixels, dimensions and an accessible
   description pass back to the reader. Diagram links are inert.
+  User journeys use SVG text for task and section labels. Actor names stay
+  on one line. When a task or section has more than two explicit lines, the
+  renderer joins them with spaces so they fit in the box.
   A failed render leaves the source in place. The same applies beyond 16,384
   UTF-16 code units, 256 graph edges, 8,192 pixels on either axis or eight million
   pixels at natural size. The reader allows up to five seconds to load the

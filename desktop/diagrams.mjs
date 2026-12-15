@@ -9,6 +9,136 @@ const chart = [
   '  click B "https://example.invalid/"',
   "",
 ].join("\n");
+const journeys = [
+  {
+    source: [
+      "journey",
+      "    title My working day",
+      "    section Go to work",
+      "      Make tea: 5: Me",
+      "      Go upstairs: 3: Me",
+      "",
+    ].join("\n"),
+    labels: ["My working day", "Go to work", "Make tea", "Go upstairs", "Me"],
+  },
+  {
+    source: [
+      "journey",
+      "  title A long day preparing release notes and checking the final build before publication",
+      "  section Check the first release candidate with the whole team",
+      "    Review changes since the previous release: 4: Release coordinator, Me",
+      "  section Publish",
+      "    Send the announcement to everyone: 5: Me",
+      "",
+    ].join("\n"),
+    labels: [
+      "A long day preparing release notes and checking the final build before publication",
+      "Check the first release candidate with the whole team",
+      "Review changes since the previous release",
+      "Publish",
+      "Send the announcement to everyone",
+      "Release coordinator",
+      "Me",
+    ],
+  },
+];
+const invalid = [
+  "journey\n  section Broken\n    Missing score\n",
+  "journey\n  section Broken\n    Bad score: nope: Me\n",
+];
+
+// Inspect the test fixture in the sandbox at rasterization time. Record the
+// actual text bounds so a matching title or a nonempty canvas alone can't pass.
+function traceJourneys() {
+  if (location.pathname !== "/diagram.html") return;
+  window.journeys = [];
+  const serialize = XMLSerializer.prototype.serializeToString;
+  XMLSerializer.prototype.serializeToString = function (svg) {
+    const result = serialize.call(this, svg);
+    if (svg.getAttribute?.("aria-roledescription") === "journey") {
+      const copy = document.body.appendChild(document.importNode(svg, true));
+      const bounds = copy.getBoundingClientRect();
+      window.journeys.push(
+        Array.from(copy.querySelectorAll("text"), (text) => {
+          const box = text.getBoundingClientRect();
+          const rect = text.parentElement.querySelector(":scope > rect")?.getBoundingClientRect();
+          return {
+            label: text.textContent,
+            x: box.x - bounds.x,
+            y: box.y - bounds.y,
+            width: box.width,
+            height: box.height,
+            fits: !rect || (box.left >= rect.left && box.right <= rect.right),
+          };
+        }),
+      );
+      copy.remove();
+    }
+    return result;
+  };
+}
+
+async function checkJourneys(page, doc) {
+  for (const [i, { source, labels }] of journeys.entries()) {
+    const heading = doc.getByRole("heading", { name: `Journey ${i}` });
+    await heading.scrollIntoViewIfNeeded();
+    const figure = doc
+      .locator("figure")
+      .filter({ has: page.locator("pre").filter({ hasText: source.trim() }) });
+    const canvas = figure.locator("canvas");
+    await canvas.waitFor();
+    const frame = page.frames().find((f) => f.url().endsWith("/diagram.html"));
+    const boxes = await frame.evaluate(
+      (title) => window.journeys.find((drawing) => drawing.some((box) => box.label === title)),
+      labels[0],
+    );
+    assert.deepEqual(boxes.map((box) => box.label).sort(), [...labels].sort());
+    assert.ok(
+      await canvas.evaluate((image, boxes) => {
+        const c = document.createElement("canvas");
+        c.width = image.width;
+        c.height = image.height;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(image, 0, 0);
+        return boxes.every(({ x, y, width, height, fits }) => {
+          if (!fits || x < 0 || y < 0 || x + width > c.width || y + height > c.height) return false;
+          const pixels = ctx.getImageData(x, y, width, height).data;
+          for (let j = 0; j < pixels.length; j += 4) {
+            if (
+              pixels[j] > 180 &&
+              pixels[j + 1] > 180 &&
+              pixels[j + 2] > 180 &&
+              pixels[j + 3] > 180
+            )
+              return true;
+          }
+          return false;
+        });
+      }, boxes),
+      "every journey label has visible ink inside the drawing",
+    );
+    await figure.locator("summary").click();
+    assert.equal(await figure.locator("pre").textContent(), source);
+    await figure.locator("summary").click();
+    if (i === 1) {
+      const view = figure.locator(".diagram-view");
+      await view.evaluate((el) => {
+        el.style.width = "320px";
+      });
+      await figure.getByText("Fit width").click();
+      assert.ok(await view.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      await figure.getByText("Enlarge").click();
+      assert.ok(await view.evaluate((el) => el.scrollWidth > el.clientWidth));
+    }
+  }
+  await doc.getByText("After journey").scrollIntoViewIfNeeded();
+  await doc.getByRole("img", { name: "Still working" }).waitFor();
+  for (const source of invalid) {
+    const fallback = doc.locator("article > pre").filter({ hasText: source.trim() });
+    assert.equal(await fallback.textContent(), source);
+  }
+}
+
 const file = [
   "# How it works",
   "",
@@ -28,6 +158,14 @@ const file = [
   "",
   "~~~ts",
   "const answer = 42;",
+  "~~~",
+  ...journeys.map(({ source }, i) => `\n## Journey ${i}\n\n~~~mermaid\n${source}~~~\n`),
+  ...invalid.map((source) => `~~~mermaid\n${source}~~~\n`),
+  "## After journey",
+  "~~~mermaid",
+  "flowchart LR",
+  "accTitle: Still working",
+  "C --> D",
   "~~~",
 ].join("\n");
 
@@ -114,6 +252,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     await page.goto(review.items[0].url);
     await page.locator(".note pre").waitFor();
     assert.ok(!requests.some((r) => r.pathname.includes("diagram")));
+    const capture = await page.addInitScript(traceJourneys);
     const tracing = await page.addInitScript(traceDiagram);
     start = performance.now();
     const [response] = await Promise.all([
@@ -152,6 +291,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
       throw error;
     }
     await tracing.dispose();
+    await capture.dispose();
     const policy = response.headers()["content-security-policy"];
     assert.match(policy, /default-src 'none'/);
     assert.match(policy, /sandbox allow-scripts;/);
@@ -174,6 +314,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     await doc.locator("blockquote canvas").waitFor();
     await doc.locator(":scope > article > pre").filter({ hasText: "A -->" }).waitFor();
     await doc.locator("pre span").filter({ hasText: "answer" }).first().waitFor();
+    await checkJourneys(page, doc);
     assert.equal(await doc.locator("svg,iframe,a,img,script").count(), 0);
     await page.getByRole("button", { name: "Summary", exact: true }).click();
     // Summary also renders the response option. Closing it mid-draw
