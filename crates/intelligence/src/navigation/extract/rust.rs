@@ -50,20 +50,23 @@ impl Imports {
             .parent()
             .is_some_and(|p| p.kind() == "source_file" || p.kind() == "block")
             && !conditional(node, src);
-        let mut clauses = vec![(root, String::new())];
-        while let Some((item, mut prefix)) = clauses.pop() {
+        let mut clauses = vec![(root, String::new(), None)];
+        while let Some((item, mut prefix, group_name)) = clauses.pop() {
             if self.count >= 1024 {
                 return;
             }
             let part = |node: Node<'_>| &src[node.byte_range()];
             match item.kind() {
                 "scoped_use_list" => {
-                    if let Some(path) = item.child_by_field_name("path") {
+                    // A grouped self imports the last identifier of this path.
+                    // The written prefix can contain spaces or comments after ::.
+                    let group_name = item.child_by_field_name("path").map(|path| {
                         prefix.push_str(part(path));
-                    }
+                        part(path.child_by_field_name("name").unwrap_or(path))
+                    });
                     prefix.push_str("::");
                     if let Some(list) = item.child_by_field_name("list") {
-                        clauses.push((list, prefix));
+                        clauses.push((list, prefix, group_name));
                     }
                 }
                 "use_list" => {
@@ -71,7 +74,7 @@ impl Imports {
                         .named_children(&mut item.walk())
                         .filter(|c| !c.is_extra())
                     {
-                        clauses.push((child, prefix.clone()));
+                        clauses.push((child, prefix.clone(), group_name));
                     }
                 }
                 "use_wildcard" => {} // Already recorded as uncertain by the symbol walk.
@@ -81,12 +84,8 @@ impl Imports {
                     let name = alias
                         .or_else(|| item.child_by_field_name("name"))
                         .map_or_else(|| part(item), part);
-                    let name = if name == "self" && !prefix.is_empty() {
-                        prefix
-                            .trim_end_matches("::")
-                            .rsplit("::")
-                            .next()
-                            .unwrap_or("")
+                    let name = if name == "self" {
+                        group_name.unwrap_or(name)
                     } else {
                         name
                     };

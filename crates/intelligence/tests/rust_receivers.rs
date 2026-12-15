@@ -585,6 +585,36 @@ fn neither_candidate_limits_nor_a_shared_parse_across_snapshots_prove_a_jump() {
 }
 
 #[test]
+fn grouped_self_imports_bind_the_identifier_even_when_the_path_contains_trivia() {
+    for path in [
+        "crate::inner::A::{self}",
+        "crate::inner:: A::{self}",
+        "crate::inner::\n A::{self}",
+        "crate::inner::/* owner */A::{self}",
+        "crate::{inner::/* owner */A::{self}}",
+        "crate::inner:: r#A::{self}",
+    ] {
+        let src = format!(
+            "pub struct A;
+impl A {{ pub fn respond(&self) -> u8 {{ 1 }} }}
+pub struct B;
+impl B {{ pub fn respond(&self) -> bool {{ true }} }}
+pub mod inner {{ pub type A = super::B; }}
+pub fn before(x: &A) -> u8 {{ x.respond() }}
+pub fn run() -> bool {{
+    use {path};
+    let x: &A = &B;
+    x.respond()
+}}
+pub fn after(x: &A) -> u8 {{
+    x.respond()
+}}"
+        );
+        check(&index(&[(LIB, &src)]), LIB, &src, &[A, None, A]);
+    }
+}
+
+#[test]
 fn a_local_use_can_hide_a_value_or_the_module_in_a_type_path() {
     let src = format!(
         "{MODELS}
