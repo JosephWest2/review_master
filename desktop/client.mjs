@@ -204,7 +204,27 @@ Count all three.`,
   await button("Expand").click();
   await find(".expanded li").waitFor();
   await button("Collapse").click();
+  // Summary is a view toggle. A divider separates it from the offered
+  // answers, including the single Respond control on narrow screens.
+  const checkHeader = async (control) => {
+    const summary = button("Summary");
+    await summary.locator('svg[aria-hidden="true"]').waitFor();
+    const separator = find(".top .answerDivider");
+    const [info, line, answer] = await Promise.all(
+      [summary, separator, control].map((el) => el.boundingBox()),
+    );
+    assert.ok(info.x + info.width < line.x && line.x + line.width < answer.x);
+    assert.ok(line.height > info.height / 2 && line.width === 1);
+    const background = (el) => el.evaluate((node) => getComputedStyle(node).backgroundColor);
+    assert.notEqual(await background(separator), "rgba(0, 0, 0, 0)");
+    assert.notEqual(await background(summary), await background(control));
+  };
+  await checkHeader(find(".answers button").first());
+  await page.setViewportSize({ width: 620, height: 740 });
+  await checkHeader(button("Respond"));
+  await page.setViewportSize({ width: 1440, height: 900 });
   await button("Summary").click();
+  assert.equal(await button("Summary").getAttribute("aria-expanded"), "true");
   await find(".summary strong")
     .getByText("Check", { exact: true })
     .or(find(".summary strong").filter({ hasText: "Check" }))
@@ -634,6 +654,7 @@ Count all three.`,
   await note.fill("Ready.");
   await button("Record response").click();
   assert.equal(await find(".top .response").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .answerDivider").count(), 0);
   assert.equal(read().response.note, "Ready.");
   assert.deepEqual(read().response.option, submission.options[0]);
   await button("Summary").click();
