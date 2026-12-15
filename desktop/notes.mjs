@@ -14,6 +14,8 @@ export function noteReview({ agent }, repo) {
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
       { id: "inline", path: "more.ts", note: "- Check `foo`" },
+      { id: "table", path: "more.ts", note: "|A|B|\n|---|---|" },
+      { id: "rows", path: "more.ts", note: "|A|B|\n|---|---|\n|1|2|" },
       { id: "quote", path: "locations.ts", note: "> # Heading" },
       { id: "small", path: "locations.ts", note: "- ###### Heading" },
       { id: "numbered", path: "locations.ts", note: "1. ##### Heading" },
@@ -151,6 +153,31 @@ export async function fileNotes(page, review, window) {
         await fits();
       }
     }
+    // At 80% native zoom the outer table borders alone can trigger
+    // Expand. Exercise the same rounding even on high-density displays.
+    await open("table");
+    const table = bar.locator("table");
+    await table.waitFor();
+    await fits();
+    await table.evaluate((el) => {
+      el.style.borderWidth = "2px";
+    });
+    await resize(1200);
+    await page.waitForFunction(() => innerWidth === 1200);
+    await page.waitForFunction(() => {
+      const note = document.querySelector(".note");
+      return (
+        parseFloat(note.style.getPropertyValue("--note-line")) + 0.1 >=
+        note.querySelector("table").getBoundingClientRect().height
+      );
+    });
+    await fits();
+    await resize(1240);
+    await open("rows");
+    await table.locator("tr").nth(1).waitFor();
+    await folded();
+    await toggle.click();
+    await expanded();
     await open("inline");
     const inline = bar.locator("li code");
     await inline.waitFor();

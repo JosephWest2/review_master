@@ -76,7 +76,11 @@ export function Note(props: {
         item ? parseFloat(getComputedStyle(item).lineHeight) : 0,
         parseFloat(style.lineHeight) +
           parseFloat(style.paddingTop) +
-          parseFloat(style.paddingBottom),
+          parseFloat(style.paddingBottom) +
+          // A table's collapsed borders can each be more than one CSS
+          // pixel at fractional zoom, even with a single row.
+          parseFloat(style.borderTopWidth) +
+          parseFloat(style.borderBottomWidth),
       );
       bar.style.setProperty("--note-line", `${line}px`);
       // At fractional zoom a monospace span can raise the line box by a
