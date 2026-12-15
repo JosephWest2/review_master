@@ -640,6 +640,8 @@ your own comments. An annotation leaves a note for you without sending feedback.
 
 In the review client, **Feedback** in the footer holds the file and review commands,
 the switch **Hold until I publish**, the count of held messages and **Publish**.
+You can open Feedback while the file loads. The menu stays open when the code appears.
+Changing files or reviews closes it and keeps any unfinished draft.
 Use **Read threads** and **Next thread** to go through conversations one at a time,
 including whole-file, review and outdated threads. An outdated thread shows the
 original quote. The reading list counts open published threads on its ranges.

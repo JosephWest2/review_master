@@ -56,10 +56,32 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
   for (const side of ["base", "head"]) {
     const reviewing = side === "base";
     if (reviewing) {
-      await page.goto(review.items[0].url);
+      // The footer is usable before the first rows arrive. Loading them
+      // must leave the menu open and the focus on the chosen control.
+      const rows = "**/owner/file_rows";
+      const release = Promise.withResolvers();
+      const pause = async (route) => {
+        await release.promise;
+        await route.continue();
+      };
       const feedback = page.getByRole("button", { name: /^Feedback/ });
-      await feedback.click();
-      await page.getByLabel("Hold until I publish").click();
+      const hold = page.getByLabel("Hold until I publish");
+      await page.route(rows, pause);
+      try {
+        await page.goto(review.items[0].url);
+        await feedback.click();
+        await hold.waitFor();
+        await feedback.focus();
+        assert.equal(await page.locator(".code .source").count(), 0);
+        release.resolve();
+        await page.locator(".code .source").first().waitFor();
+        assert.ok(await hold.isVisible());
+        assert.ok(await feedback.evaluate((el) => el === document.activeElement));
+      } finally {
+        release.resolve();
+        await page.unroute(rows, pause);
+      }
+      await hold.click();
       await feedback.filter({ hasText: "Holding" }).waitFor();
       await page.getByText("Comment on review", { exact: true }).click();
       const field = page.locator(".blurb textarea");
