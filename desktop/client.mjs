@@ -141,6 +141,18 @@ Count all three.`,
   assert.equal(await find("dialog").getByText("tour", { exact: true }).count(), 1);
   await press("Escape");
   await find('.file.current[data-path="src/plan.rs"]').waitFor();
+  for (const [path, icon] of [
+    ["src", "folder-orange-code"],
+    ["src/plan.rs", "rust"],
+    ["extra", "document"],
+  ]) {
+    const glyph = find(
+      `.file[data-path="${path}"] svg[aria-hidden=true] use[href="#file-icon-${icon}"]`,
+    );
+    // The reference can exist even when the packaged drawing is missing.
+    await glyph.waitFor({ state: "visible" });
+    assert.ok(await glyph.evaluate((el) => el.getBBox().width > 0));
+  }
   assert.deepEqual(await find(".items h3").allTextContents(), ["Δ → fruit", "Read second"]);
   assert.deepEqual(await find(".itemLink .cut:first-child").allTextContents(), [
     "plan.rs",

@@ -255,6 +255,10 @@ leaving out what the ignore files leave out.
 - The tree shows every file in the snapshot, changed or not. When there is a comparison, changed
   files carry a status letter (added, modified, deleted), and files in the reading list carry a dot.
   Directories show a count of changed files beneath them.
+- The Files tree uses [Symbols](https://github.com/miguelsolorio/vscode-symbols) icons for
+  folders and familiar filenames and extensions. Other files get a document icon. The icons
+  ship together with the reader and work offline. The arrow beside a folder shows whether
+  it is open.
 - **Opening any file reveals it in the tree**: the tree expands to the file and scrolls it into
   view, whether you got there from the reading list, a link, or go-to-definition.
 - The tree shows everything until you narrow it. See [Filters](#filters).

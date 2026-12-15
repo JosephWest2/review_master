@@ -58,7 +58,9 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
 
   execFileSync(process.execPath, ["desktop/package.mjs", prefix]);
   assert.equal(readFileSync(rvw).equals(readFileSync("target/release/rvw")), true);
-  assert.match(readFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), "utf8"), /Electron 45.7.0/);
+  const notices = readFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), "utf8");
+  assert.match(notices, /Electron 45.7.0/);
+  assert.ok(notices.includes(readFileSync("scripts/licenses/symbols", "utf8").trim()));
   if (mac) {
     const plist = join(runtime, "Info.plist");
     const field = (name) =>
