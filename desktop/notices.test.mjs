@@ -88,8 +88,21 @@ test("the installed command uses the app's binary and notices", (t) => {
     "ibm-plex-mono",
   ]) {
     const name = `@fontsource/${font}`;
-    assert.ok(notices.includes(`=== ${name} `), `Missing font notice for ${name}`);
-    assert.ok(notices.includes(read(`client/node_modules/${name}/LICENSE`).trim()));
+    const start = notices.indexOf(`=== ${name} `);
+    assert.ok(start >= 0, `Missing font notice for ${name}`);
+    const section = notices.slice(start).split("\n=== ", 1)[0];
+    assert.ok(section.includes(read(`client/node_modules/${name}/LICENSE`).trim()));
+    if (font === "source-code-pro") {
+      assert.ok(
+        section.includes("© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’"),
+      );
+    } else if (font === "commit-mono") {
+      assert.ok(
+        section.includes(
+          "Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)",
+        ),
+      );
+    }
   }
 
   const runtime = "desktop/node_modules/electron/dist";
