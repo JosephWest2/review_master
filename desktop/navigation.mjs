@@ -645,7 +645,10 @@ export async function declaredMethods(page, review) {
     ]) {
       await point(page, "self.state.respond", "respond", side);
       const path = card.locator(".definitionPath");
-      await path.locator("strong").filter({ hasText: /^GlobalState$/ }).waitFor();
+      await path
+        .locator("strong")
+        .filter({ hasText: /^GlobalState$/ })
+        .waitFor();
       assert.equal(await path.locator("span").textContent(), "state.rs · 5");
       assert.equal(
         await card.locator("code").textContent(),
