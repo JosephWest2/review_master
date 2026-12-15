@@ -139,6 +139,7 @@ async function installed(t, phase) {
     );
   }
 
+  const actionTimeout = 5000;
   const launch = async (startup = false) => {
     app = await _electron.launch({
       executablePath,
@@ -150,7 +151,7 @@ async function installed(t, phase) {
     assert.ok(!app.process().spawnargs.includes("--no-sandbox"));
     assert.ok(!app.process().spawnargs.some((arg) => /rvwt_|rvwb_/.test(arg)));
     const page = await app.firstWindow({ timeout: 10000 });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(actionTimeout);
     if (!startup) await page.locator("#root > *").first().waitFor();
     assert.equal(app.windows().length, 1);
     return page;
@@ -287,8 +288,25 @@ async function installed(t, phase) {
     state.visibleMs = elapsed();
     // A fragment change can succeed on the old build. Require two documents.
     assert.equal(state.documents, 2);
+    // Starting the reader with no search must not draw the Find overview.
+    // Use the recorded milestones. A stalled renderer cannot answer another query.
+    assert.ok(state.stages?.overview !== undefined);
+    assert.ok(state.stages.inserted !== undefined);
+    assert.equal(state.stages.emptyFind, undefined);
+    // Removing the init script also needs a responsive renderer. Use the
+    // remainder of the source deadline and report the same milestones.
+    const remaining = actionTimeout - (elapsed() - state.cliMs);
+    await Promise.race([
+      startupTiming.dispose(),
+      new Promise((_, reject) =>
+        setTimeout(
+          reject,
+          Math.max(0, remaining),
+          new DOMException("Startup cleanup", "TimeoutError"),
+        ).unref(),
+      ),
+    ]);
   });
-  await startupTiming.dispose();
   await titleBar(".top");
   const opened = new URL(page.url()).pathname;
   assert.deepEqual(await history(), ["/", opened]);
@@ -807,10 +825,37 @@ async function installed(t, phase) {
 // cancelled after its first record has already been decoded and painted.
 function traceStartup() {
   if (!location.hash.startsWith("#explore=")) return;
-  performance.mark("startup");
+  // Forward just the first occurrence of each fixed milestone. The test
+  // process can still report the last one if the page stops responding.
+  const sent = new Set();
+  function mark(stage) {
+    if (sent.has(stage)) return;
+    sent.add(stage);
+    performance.mark(stage);
+    console.debug(`handoff:${stage}`);
+  }
+  mark("startup");
+  const replace = Element.prototype.replaceChildren;
+  Element.prototype.replaceChildren = function (...nodes) {
+    const result = replace.apply(this, nodes);
+    if (nodes[0]?.classList?.contains("block")) mark("mount");
+    return result;
+  };
+  const context = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (...args) {
+    // The overview asks for a context after measuring the rail.
+    mark(this.classList.contains("findMarks") ? "emptyFind" : "overview");
+    return context.apply(this, args);
+  };
+  const insert = Node.prototype.insertBefore;
+  Node.prototype.insertBefore = function (...args) {
+    const result = insert.apply(this, args);
+    if (this.classList?.contains("block")) mark("inserted");
+    return result;
+  };
   const decoded = (value) => {
     if (value?.path === "example.txt" && value.rows?.[0]?.head?.text === "Plain directory") {
-      performance.mark("decoded");
+      mark("decoded");
     }
     return value;
   };
@@ -827,7 +872,10 @@ function traceStartup() {
   const observer = new MutationObserver(() => {
     const source = document.querySelector(".source");
     if (source?.textContent !== "Plain directory") return;
-    performance.mark("source");
+    mark("source");
+    Element.prototype.replaceChildren = replace;
+    HTMLCanvasElement.prototype.getContext = context;
+    Node.prototype.insertBefore = insert;
     source.setAttribute("elementtiming", "startup");
     observer.disconnect();
   });
@@ -861,6 +909,16 @@ async function checkHandoff(t, page, window, run) {
     if (counts) counts[event] = (counts[event] ?? 0) + 1;
   };
   const listeners = {
+    console: (message) => {
+      if (message.type() !== "debug") return;
+      const stage = /^handoff:(startup|decoded|mount|overview|inserted|emptyFind|source)$/.exec(
+        message.text(),
+      )?.[1];
+      if (stage) {
+        state.stages ??= {};
+        state.stages[stage] ??= elapsed();
+      }
+    },
     request: (request) => {
       if (request.isNavigationRequest()) {
         const url = new URL(request.url());
