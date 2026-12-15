@@ -1339,6 +1339,15 @@ mod tests {
         );
         let index = index.into_inner().unwrap();
         let call = files.iter().find(|(p, _)| *p == path).unwrap().1;
+        check_rust_answer(&index, path, call, expected)
+    }
+
+    fn check_rust_answer(
+        index: &Index,
+        path: &str,
+        call: &str,
+        expected: Option<&str>,
+    ) -> Vec<String> {
         let column = call.find(".respond").unwrap() as u32 + 2;
         let link = index
             .links(path)
@@ -1850,6 +1859,113 @@ mod tests {
                     if edition == "2015" {
                         assert_eq!(paths, ["src/model.rs", "src/child/model.rs"]);
                     }
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rust_method_owners_follow_saved_links_on_each_side() {
+        let caller = "app/src/caller.rs";
+        let app = "app/src/lib.rs";
+        let support = "support/src/lib.rs";
+        for (declaration, links) in [
+            (
+                r#"include!("bridge.in");"#,
+                vec![("bridge.in", "../../app/src/caller.rs")],
+            ),
+            (
+                "mod caller;",
+                vec![("caller.rs", "../../app/src/caller.rs")],
+            ),
+            (
+                r#"#[path="shared/caller.rs"] mod other;"#,
+                vec![("shared", "../../app/src")],
+            ),
+            (
+                r#"include!("nested.in");"#,
+                vec![("shared", "hop"), ("hop", "../../app/src")],
+            ),
+            (
+                r#"include!("shared/src/caller.rs");"#,
+                vec![("shared", "../../app")],
+            ),
+            (
+                r#"include!("bridge.in");"#,
+                vec![("bridge.in", "../../vendor/deep/src/entry.rs")],
+            ),
+            ("mod shared;", vec![("shared", "../../app")]),
+            (
+                r#"include!("bridge.in");"#,
+                vec![("bridge.in", "bridge.in")],
+            ),
+            ("", vec![("unused", "../../app/src")]),
+            ("", vec![("unused.rs", "../../app/src/caller.rs")]),
+        ] {
+            for gap in ["", "\0"] {
+                let root = tempfile::tempdir().unwrap();
+                let objects = tempfile::tempdir().unwrap();
+                let call = "pub fn call(x: &crate::A) { x.respond(); }";
+                for (file, src) in [
+                    (
+                        "app/Cargo.toml",
+                        "[package]\nname='app'\nversion='0.1.0'\nedition='2024'",
+                    ),
+                    (
+                        "support/Cargo.toml",
+                        "[package]\nname='support'\nversion='0.1.0'\nedition='2024'",
+                    ),
+                    (
+                        app,
+                        "pub mod caller; pub struct A; impl A { pub fn respond(&self) -> u8 { 1 } }",
+                    ),
+                    (caller, call),
+                    (
+                        support,
+                        &format!(
+                            "pub struct A; impl A {{ pub fn respond(&self) -> bool {{ true }} }} {declaration}"
+                        ),
+                    ),
+                    (
+                        "vendor/deep/src/entry.rs",
+                        r#"include!("../../app/src/caller.rs");"#,
+                    ),
+                    ("support/src/nested.in", r#"include!("shared/caller.rs");"#),
+                    ("other/src/gap.rs", gap),
+                ] {
+                    let path = root.path().join(file);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, src).unwrap();
+                }
+                if declaration == "mod shared;" {
+                    fs::write(root.path().join("app/mod.rs"), "pub mod src;").unwrap();
+                    fs::write(root.path().join("app/src/mod.rs"), "pub mod caller;").unwrap();
+                }
+                let dir = root.path().join("support/src");
+                for &(name, target) in &links {
+                    std::os::unix::fs::symlink(target, dir.join(name)).unwrap();
+                }
+                let reader = Reader::new(
+                    root.path(),
+                    Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+                )
+                .unwrap();
+                let shot = reader.snapshot("WORKTREE").unwrap();
+                for &(name, _) in &links {
+                    fs::remove_file(dir.join(name)).unwrap();
+                }
+                let index = RwLock::new(Index::default());
+                let stats = Blobs::default()
+                    .build(&reader, &shot, &HashSet::new(), &index, || false)
+                    .unwrap();
+                assert!(!stats.limited);
+                assert_eq!(stats.skipped, usize::from(!gap.is_empty()));
+                let index = index.into_inner().unwrap();
+                let expected = declaration.is_empty().then_some(app);
+                let paths = check_rust_answer(&index, caller, call, expected);
+                if expected.is_none() {
+                    assert_eq!(paths, [app, support]);
                 }
             }
         }

@@ -525,7 +525,10 @@ saved `Cargo.toml` can attach the same source to two crates. Then `crate`
 and `super` can have different meanings at the same call. Navigation keeps
 lists for each affected tree. It follows literal includes through saved
 fragments such as `bridge.in`, even when the fragment has no Rust file
-extension. If the source walk runs out of time, bytes or files, another
+extension. When a module, include or target crosses a saved file or
+directory link, the tree containing the saved source also keeps the list.
+The index uses the link text in the snapshot, including through chains.
+If the source walk runs out of time, bytes or files, another
 owner may be hidden. A separate `examples/` target leaves the
 library's `src/` tree alone. A binary such as `src/bin/tool.rs` or
 `src/bin/tool/main.rs` can also be a library module. When the binary and

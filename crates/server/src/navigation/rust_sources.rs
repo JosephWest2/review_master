@@ -298,7 +298,17 @@ impl<'a> Sources<'a> {
                 }
             }
         }
-        let mut resolve = |dir: &'a str, literal: &str| {
+        #[derive(Clone, Copy)]
+        enum Origin {
+            // The prelude walk also inspects detached .rs links. Their
+            // existence alone does not attach a file to another crate.
+            Probe,
+            Direct,
+            FileAlias,
+        }
+        let mut redirects = HashSet::new();
+        let mut unknown_link = false;
+        let mut resolve = |dir: &'a str, literal: &str, origin: Origin| {
             let mut path = dir.to_owned();
             let mut linked = false;
             match source(
@@ -309,27 +319,49 @@ impl<'a> Sources<'a> {
                 &mut path_bytes,
                 &mut linked,
             ) {
-                Some(Saved::File(name, saved)) => Ok((name, saved)),
-                _ => Err(Missing {
-                    owner: missing_owner(snapshot, cargo, dir, &path),
-                    linked,
-                }),
+                Some(Saved::File(name, saved)) => {
+                    // Directory links can leave name == saved. Conversely a
+                    // file link changes the base of the next relative include
+                    // even when that include crosses no further links.
+                    if matches!(origin, Origin::FileAlias)
+                        || linked && matches!(origin, Origin::Direct)
+                    {
+                        redirects.insert(saved);
+                    }
+                    Ok((name, saved))
+                }
+                missing => {
+                    // An absolute or unwalkable link has no reliable landing
+                    // tree. Keep this separate from prelude evidence.
+                    if missing.is_none() && linked && !matches!(origin, Origin::Probe) {
+                        unknown_link = true;
+                    }
+                    Err(Missing {
+                        owner: missing_owner(snapshot, cargo, dir, &path),
+                        linked,
+                    })
+                }
             }
         };
 
         let mut targets = self.automatic;
-        for (owner, dir, literal) in self
+        for (owner, dir, literal, origin) in self
             .links
             .into_iter()
             .filter(|p| Grammar::detect(p, "") == Some(Grammar::Rust))
             .flat_map(|p| {
-                std::iter::once(cargo.package(directory(p)))
-                    .chain(target_owners(snapshot, p, false))
-                    .map(move |owner| (owner, "", p))
+                std::iter::once((cargo.package(directory(p)), "", p, Origin::Probe)).chain(
+                    target_owners(snapshot, p, false)
+                        .map(move |owner| (owner, "", p, Origin::Direct)),
+                )
             })
-            .chain(discovered.iter().map(|(dir, p)| (*dir, *dir, p.as_str())))
+            .chain(
+                discovered
+                    .iter()
+                    .map(|(dir, p)| (*dir, *dir, p.as_str(), Origin::Direct)),
+            )
         {
-            match resolve(dir, literal) {
+            match resolve(dir, literal, origin) {
                 Ok(target) => {
                     targets.push((owner, target.0));
                     pending.push(target);
@@ -343,7 +375,7 @@ impl<'a> Sources<'a> {
             let start = targets.len();
             let mut missing = Vec::new();
             for path in paths {
-                match resolve(owner, path) {
+                match resolve(owner, path, Origin::Direct) {
                     Ok(target) => {
                         targets.push((*owner, target.0));
                         pending.push(target);
@@ -427,6 +459,12 @@ impl<'a> Sources<'a> {
                 } else {
                     Directory::Below
                 };
+                let origin = if name == path {
+                    Origin::Direct
+                } else {
+                    Origin::FileAlias
+                };
+                let mut resolve = |literal: &str| resolve(dir, literal, origin);
                 let mut site = 0;
                 for module in symbols.rust_module_paths() {
                     site += 1;
@@ -461,8 +499,8 @@ impl<'a> Sources<'a> {
                                 directory,
                                 fallback: false,
                             };
-                            let file = resolve(dir, &format!("{base}.rs"));
-                            let folder = resolve(dir, &format!("{base}/mod.rs"));
+                            let file = resolve(&format!("{base}.rs"));
+                            let folder = resolve(&format!("{base}/mod.rs"));
                             if let (Err(a), Err(b)) = (file, folder) {
                                 check(site, &[a, b], kind);
                                 continue;
@@ -475,7 +513,7 @@ impl<'a> Sources<'a> {
                                 select(folder, Directory::Beside);
                             }
                         } else {
-                            let target = resolve(dir, base);
+                            let target = resolve(base);
                             let kind = Selection::Module {
                                 directory,
                                 fallback: directory == Directory::Either || directory == usual,
@@ -489,7 +527,7 @@ impl<'a> Sources<'a> {
                 }
                 includes.record(name, path, symbols, |literal| {
                     site += 1;
-                    let target = resolve(dir, literal);
+                    let target = resolve(literal);
                     // A missing fragment can itself be the caller of
                     // another saved file, regardless of its suffix.
                     check(site, target.err().as_slice(), Selection::Include);
@@ -533,6 +571,13 @@ impl<'a> Sources<'a> {
         }
         if path_bytes == 0 || work == 0 {
             return Ok(uncertain());
+        }
+        // The walk borrows indexed symbols under a read lock. Apply the
+        // landing paths afterwards, including on a partial index.
+        if unknown_link {
+            index.write().unwrap().rust_source_gap(None);
+        } else {
+            index.write().unwrap().rust_linked_sources(redirects);
         }
         if skipped_rust {
             return Ok(RustIncludes::uncertain_side());

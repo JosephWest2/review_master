@@ -478,6 +478,14 @@ impl Index {
         }
     }
 
+    /// A saved link can attach a module to a different crate. Its storage
+    /// tree is then just as uncertain as a literal #[path] destination.
+    pub fn rust_linked_sources<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
+        for path in paths {
+            self.redirect_rust_path(directory(path));
+        }
+    }
+
     // A #[path] makes both trees uncertain. The declaring crate may
     // include unseen impls, and a shared file's crate or super can now
     // denote two different modules. Resolve per path, never per blob.
