@@ -49,6 +49,7 @@ export function codeFixture(root, env, rvw) {
   const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
   counts[49] += ` // ${"detail ".repeat(90)}`;
   for (const n of [1, 2]) {
+    if (n === 2) file("words.md", "Words here.\n".repeat(80));
     counts[6] = `            countCalls(${n === 1 ? 0 : 7});`;
     file(
       "dropped.ts",
@@ -904,6 +905,10 @@ export async function visibleDestinations(page, review, window) {
     await press("Control+p");
     await page.getByRole("textbox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
+    if (path === "words.md") {
+      await page.locator(".document").waitFor();
+      return;
+    }
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
     if (!(await file.evaluate((e) => e.classList.contains("split")))) await press("s");
@@ -1046,6 +1051,45 @@ export async function visibleDestinations(page, review, window) {
     await card.waitFor({ state: "detached" });
     assert.deepEqual(await reading(), atMatch);
 
+    // Opening the full source must keep the same search and selected hit.
+    for (const [path, word] of [
+      ["words.md", "Words"],
+      ["counts.ts", "countCalls"],
+    ]) {
+      await openFile(1280, 840, false, path);
+      if (path === "counts.ts") {
+        await page.getByRole("button", { name: "Changes only" }).click();
+        await page.getByRole("button", { name: "Whole file" }).waitFor();
+      }
+      await press("Control+f");
+      await local.fill(word);
+      await card
+        .locator(".findCount")
+        .filter({ hasText: /^0 \/ [1-9]/ })
+        .waitFor();
+      const total = (await card.locator(".findCount").textContent()).split(" / ")[1];
+      if (path === "words.md") {
+        assert.equal(total, "80");
+        assert.ok(await page.locator(".document").isVisible());
+      } else assert.ok(await page.getByRole("button", { name: "Whole file" }).isVisible());
+      for (const [key, i] of [
+        ["Enter", 1],
+        ["Enter", 2],
+        ["Shift+Enter", 1],
+      ]) {
+        await press(key);
+        await file.locator(".row.active").waitFor();
+        await checkFindCard(local, true);
+        assert.equal(await card.locator(".findCount").textContent(), `${i} / ${total}`);
+        assert.equal(
+          await page.evaluate(() =>
+            CSS.highlights.get("current-match")?.values().next().value?.toString(),
+          ),
+          word,
+        );
+      }
+    }
+
     // A draft in the head gutter sits directly beneath the first result.
     await openFile(520, 385, false, "counts.ts");
     await file.locator('[data-row="7"] [data-side=head] .source').hover();
@@ -1091,6 +1135,50 @@ export async function visibleDestinations(page, review, window) {
     await results.locator(".chosen").waitFor();
     await visibleMatch(1);
     await checkFindCard(all, true);
+
+    // Keep the first result clickable before Enter, including at 200% zoom.
+    for (const zoom of [1, 2]) {
+      await openFile(zoom === 1 ? 520 : 600, zoom === 1 ? 385 : 520, true, "counts.ts");
+      if (zoom === 2) {
+        if (window) await window.evaluate((w) => w.webContents.setZoomFactor(2));
+        else await resize(300, 260);
+      }
+      try {
+        await press("Control+Shift+f");
+        await all.fill("countCalls");
+        const first = results.locator("button").first();
+        await first.waitFor();
+        await checkFindCard(all, false);
+        assert.ok(
+          await first.evaluate((button) => {
+            const row = button.getBoundingClientRect();
+            return [row.top + 1, row.bottom - 1].every(
+              (y) =>
+                document.elementFromPoint(row.left + row.width / 2, y)?.closest("button") ===
+                button,
+            );
+          }),
+          "Find covered the first result",
+        );
+        await first.click();
+        await results.locator(".chosen").waitFor();
+        await visibleMatch(1);
+        assert.ok(await page.locator(".findBar.pinned").isVisible());
+        assert.ok(
+          await results.locator(".chosen").evaluate((button) => {
+            const row = button.getBoundingClientRect();
+            return (
+              document
+                .elementFromPoint(row.left + row.width / 2, row.top + row.height / 2)
+                ?.closest("button") === button
+            );
+          }),
+          "Selected result should remain reachable after docking",
+        );
+      } finally {
+        if (zoom === 2 && window) await window.evaluate((w) => w.webContents.setZoomFactor(1));
+      }
+    }
 
     // A change can resolve to the base side only after its row is loaded.
     await openFile(520, 385, true, "dropped.ts");

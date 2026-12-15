@@ -557,10 +557,16 @@ The search card opens in the middle of the window with the previous query select
 Type immediately, or choose the scope and matching options. Opening the card, editing
 the query and closing the card leave the code in place. In rendered Markdown and
 *Changes only*, you stay in that view until you follow a match into the full source.
+That match stays selected, so the next `Enter` advances from it.
 
-Press `Enter` to follow a match. The card moves to the top center of the code pane,
-over the file toolbar, leaving the first line readable. It stays centered when you
-toggle the sidebar. Press the search shortcut again or choose *Search options* to
+In all-files search the results appear below the centered card. On short screens the
+options scroll within the card to leave room for the first result.
+
+Press `Enter` or click a result to follow it. The card moves to the top center of the code pane,
+over the file toolbar, leaving the first line readable. When zoom leaves too little
+space for a result beside the match, the list can use the remaining toolbar space
+below the card. The card stays centered when you toggle the sidebar.
+Press the search shortcut again or choose *Search options* to
 return to the full card. `Escape` closes the search.
 
 Search in the file is the viewer's own and not the browser's, because the viewer draws only the

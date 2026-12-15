@@ -746,7 +746,13 @@ export function App() {
       setRendered(false);
     });
   }
-  const locations = locationLists(() => place()?.target?.checked?.id, visit);
+  const locations = locationLists(
+    () => place()?.target?.checked?.id,
+    (...args) => {
+      search.pin();
+      visit(...args);
+    },
+  );
   const follow = followCode(
     snapshot,
     viewer,

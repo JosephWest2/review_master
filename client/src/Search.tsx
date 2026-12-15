@@ -46,6 +46,16 @@ function LocationPanel(props: {
     const above = line && area ? line.top - area.top : 0;
     const below = line && area ? area.bottom - line.bottom : 0;
     panel.classList.toggle("above", above > below);
+    // At high zoom the wrapped toolbar can leave less than one result
+    // beside the match. Use its spare space below the docked Find card.
+    const card =
+      area && line && Math.max(above, below) < 50
+        ? panel.closest("main")?.querySelector(".findBar.pinned")
+        : undefined;
+    const spare =
+      area && card ? area.top - card.getBoundingClientRect().bottom : 0;
+    panel.classList.toggle("overToolbar", spare >= 32);
+    panel.style.setProperty("--toolbar-room", `${spare}px`);
     // Leave the whole line clear even when a short window or zoom
     // makes the normal panel taller than half the reading area.
     if (line && area)
@@ -260,6 +270,9 @@ export function searchTools(
   showSource: (location: Location) => void,
   fail: (e: unknown) => void,
 ) {
+  // Following a hit can replace the view without changing the file.
+  // Only a new path or snapshot should invalidate the same query.
+  const filePath = createMemo(path);
   const [mode, setMode] = createSignal<Mode>();
   const [pinned, setPinned] = createSignal(false);
   const [refresh, setRefresh] = createSignal(0);
@@ -370,7 +383,7 @@ export function searchTools(
       case_sensitive: sensitive(),
       word: word(),
       regex: regex(),
-      path: local ? path() : undefined,
+      path: local ? filePath() : undefined,
       directory: local ? "" : directory(),
       changed_only: !local && compared() && changed(),
     };
@@ -471,7 +484,7 @@ export function searchTools(
       return true;
     }
     if (e.key === "F8" && locations.list()) {
-      if (mode()) setPinned(true);
+      pin();
       e.preventDefault();
       stepLocation(e.shiftKey ? -1 : 1);
       return true;
@@ -671,5 +684,8 @@ export function searchTools(
       <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
     </Show>
   );
-  return { commands, start, Bar, Panel, key, stop: () => setMode() };
+  function pin() {
+    if (mode()) setPinned(true);
+  }
+  return { commands, start, Bar, Panel, key, pin, stop: () => setMode() };
 }

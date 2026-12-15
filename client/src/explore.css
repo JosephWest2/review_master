@@ -296,6 +296,37 @@ main:has(> .findBar.pinned) {
   color: var(--muted);
   font-size: 0.9rem;
 }
+.findBar.pinned ~ .readingSurface .locations.overToolbar {
+  top: auto;
+  bottom: 100%;
+  max-height: var(--toolbar-room);
+}
+/* Share the space below the centered card with the result list. Allow
+   one header and one row even when zoom leaves only a few lines. */
+main:has(> .findBar:not(.pinned) .searchScope) {
+  --find-height: clamp(4rem, 100dvh - 16rem, 12rem);
+  & > .findBar {
+    max-height: var(--find-height);
+  }
+  & .locations {
+    top: auto;
+    bottom: 0.7rem;
+    /* Leave room for the footer and the gap above the list. */
+    max-height: min(
+      max(46%, 13rem),
+      32rem,
+      50dvh -
+      var(--find-height) /
+      2 -
+      3rem
+    );
+  }
+  & .locationHeader {
+    flex-wrap: nowrap;
+    overflow: auto;
+    padding-block: 0.2rem;
+  }
+}
 .findMarks {
   pointer-events: none;
   position: absolute;
