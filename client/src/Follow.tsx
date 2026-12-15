@@ -412,6 +412,14 @@ export function followCode(
       placement.observe(pane);
       function activate(event: Event) {
         if (!(event.target instanceof Element)) return;
+        // Closing a modal restores the old focus, which can be in the
+        // other reader. Keep the last reader chosen by the user.
+        if (
+          event instanceof FocusEvent &&
+          event.relatedTarget instanceof Element &&
+          event.relatedTarget.closest("dialog")
+        )
+          return;
         if (!area?.contains(event.target)) {
           if (event instanceof PointerEvent) pointer = undefined;
           return;

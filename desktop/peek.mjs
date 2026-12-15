@@ -281,6 +281,22 @@ export async function scrollPeek(page, review, window) {
       assert.equal(checks.length, 0);
       await press("Escape");
 
+      // A native dialog restores the previously focused element. The
+      // pointer can still belong to Peek even if main had keyboard focus.
+      await point(page, "cost =", "subtotal", "head", main);
+      await page.mouse.down();
+      await page.mouse.up();
+      await point(page, "return rate", "rate", "head", source);
+      await press("Control+g");
+      const goto = page.getByRole("dialog", { name: "Go to line" });
+      await goto.waitFor();
+      await press("Escape");
+      await goto.waitFor({ state: "detached" });
+      await press("c");
+      await press("g");
+      assert.equal(await page.locator(".locations, .blurb, dialog[open]").count(), 0);
+      assert.equal(await pane.count(), 1);
+
       // Escape in Find returns commands to the reader under the mouse.
       await point(page, "return rate", "rate", "head", source);
       await press("Control+f");
