@@ -3797,6 +3797,9 @@ async fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
         assert_eq!(&reply, b"ok\n");
         socket.set_nonblocking(true).unwrap();
         let socket = tokio::net::UnixStream::from_std(socket).unwrap();
+        // The greeting advertises the startup address. Also check that
+        // the public listener is still serving requests there.
+        assert!(get(address, "/health", &address.to_string(), "").ends_with("\r\n\r\nok\n"));
         (socket.peer_cred().unwrap().pid().unwrap(), address)
     };
     let initial = daemon();
@@ -3829,7 +3832,7 @@ async fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
     let recovered = get();
     assert!(recovered["file_error"].is_string());
     assert_eq!(recovered["settings"][0]["value"], port);
-    assert_eq!(h.connect().1.port(), port);
+    assert_eq!(daemon().1.port(), port);
     let other = Home::repo();
     assert_eq!(
         rvw_server::settings::Snapshot::configured_port(
@@ -3845,7 +3848,7 @@ async fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
     fs::write(h.config_file(), "server.port=bad").unwrap();
     h.stop();
     assert_eq!(get()["settings"][0]["layer"], "default");
-    assert_eq!(h.connect().1.port(), pinned);
+    assert_eq!(daemon().1.port(), pinned);
 }
 
 #[test]
