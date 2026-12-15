@@ -655,6 +655,25 @@ impl Grammar {
                             // declaration. Keep the latest end up to each
                             // position and earliest start from there onward.
                             let mut bounds: Vec<_> = defs.iter().map(|d| d.scope.clone()).collect();
+                            // A sequence of lets in one block shares its lexical
+                            // scope. The initializer can still use the previous
+                            // binding. Same-pattern alternatives take effect
+                            // together, so keep them tied.
+                            if defs
+                                .iter()
+                                .all(|d| d.local && d.kind == Kind::Variable && d.hidden.start == 0)
+                            {
+                                for (i, d) in defs.iter().enumerate() {
+                                    let own = out.names[d.pos as usize].byte;
+                                    bounds[i].start = bounds[i].start.max(own.min(d.hidden.end));
+                                    if let Some(next) = defs.get(i + 1)
+                                        && d.scope == next.scope
+                                        && d.hidden.end < next.hidden.end
+                                    {
+                                        bounds[i].end = bounds[i].end.min(next.hidden.end);
+                                    }
+                                }
+                            }
                             for i in 1..bounds.len() {
                                 bounds[i].end = bounds[i].end.max(bounds[i - 1].end);
                             }

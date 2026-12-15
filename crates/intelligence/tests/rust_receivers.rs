@@ -1985,6 +1985,53 @@ fn field_type_repeated_in_disjoint_modules_resolution_budget() {
 }
 
 #[test]
+fn repeated_bindings_keep_the_previous_value_during_initialization() {
+    let mut src = format!("{MODELS}fn send() {{\nlet item: A = A;\n");
+    let mut expected = vec![];
+    for _ in 0..24 {
+        src.push_str("let mut item: B = { item.respond(); B };\n");
+        src.push_str("let item: A = { item.respond(); A };\n");
+        expected.extend([A, B]);
+    }
+    src.push_str("{ let item = opaque(); item.respond(); }\nitem.respond();\n}");
+    expected.extend([None, A]);
+    check(&index(&[(LIB, &src)]), LIB, &src, &expected);
+}
+
+#[test]
+#[ignore = "run alone in release mode to measure the 5,000-line resolution budget"]
+fn successive_bindings_resolution_budget() {
+    let mut src = "// Generated dispatch table.\n".repeat(14);
+    src.push_str("pub struct Sink;\nimpl Sink {\n    pub fn respond(&self, _value: u32) {}\n}\npub struct Holder {\n    pub item: Sink,\n}\npub fn send(create: impl Fn(u32) -> Holder) {\n");
+    for i in 0..553 {
+        src.push_str(&format!("    let state: Holder = create({i});\n"));
+        for value in 0..8 {
+            src.push_str(&format!("    state.item.respond({value});\n"));
+        }
+    }
+    src.push_str("}\n");
+    assert_eq!(src.lines().count(), 5000);
+    let idx = index(&[(LIB, &src)]);
+    let mut times = vec![];
+    for _ in 0..21 {
+        let start = Instant::now();
+        let links = std::hint::black_box(idx.links(LIB).collect::<Vec<_>>());
+        times.push(start.elapsed());
+        let mut methods = 0;
+        for link in links {
+            if let Answer::Jump { target, .. } = link.answer
+                && target.kind == Some(Kind::Method)
+            {
+                assert_eq!((target.container, target.span.line), (Some("Sink"), 17));
+                methods += 1;
+            }
+        }
+        assert_eq!(methods, 4424);
+    }
+    check_budget(times);
+}
+
+#[test]
 fn repeated_parameter_names_still_respect_nested_bindings() {
     let mut src = MODELS.to_owned();
     let mut expected = vec![];
