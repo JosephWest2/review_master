@@ -84,7 +84,13 @@ export function App() {
   );
   const narrow = window.matchMedia("(max-width: 57rem)");
   const [sidebar, setSidebar] = createSignal(!narrow.matches);
-  const resize = () => setSidebar(!narrow.matches);
+  const resize = () => {
+    // Keep a focused filter visible when zoom turns the sidebar into
+    // an overlay. Hiding it would send the next letter to the reader.
+    if (narrow.matches && document.activeElement?.closest(".workspace > aside"))
+      return;
+    setSidebar(!narrow.matches);
+  };
   const dismissSidebar = () => {
     if (narrow.matches) setSidebar(false);
   };

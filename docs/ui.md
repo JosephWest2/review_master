@@ -108,7 +108,9 @@ code and closes when you choose a file or item, press Escape or click the backdr
 `?` opens the commands and keys. The footer has the same command. Zoom scales the whole interface.
 In the desktop app, press `Ctrl-+` or `Ctrl-=` to zoom in, `Ctrl--` to zoom out and
 `Ctrl-0` to return to 100%. The numeric keypad works too. On macOS you can also
-use Command. In a browser, use its zoom controls.
+use Command. In a browser, use its zoom controls. When zooming makes the left panel
+an overlay, an active file filter stays open so you can keep typing. If you leave
+the pointer still over code, commands follow the line and side now under it.
 
 ### One viewer, with or without a diff
 

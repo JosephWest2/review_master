@@ -66,7 +66,21 @@ export function renderCode(
       (page.after ? "head" : "base"),
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
-  let pointer: { x: number; y: number } | undefined;
+  // The pointer stays in the same physical spot when the page zoom changes.
+  // Read its current CSS coordinates even if there was no new pointer event.
+  function pointerAt(e: PointerEvent) {
+    const x = e.clientX * devicePixelRatio;
+    const y = e.clientY * devicePixelRatio;
+    return {
+      get x() {
+        return x / devicePixelRatio;
+      },
+      get y() {
+        return y / devicePixelRatio;
+      },
+    };
+  }
+  let pointer: ReturnType<typeof pointerAt> | undefined;
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
@@ -627,7 +641,7 @@ export function renderCode(
       if (e.metaKey || e.ctrlKey) {
         pinned = false;
         e.preventDefault();
-        pointer = { x: e.clientX, y: e.clientY };
+        pointer = pointerAt(e);
         point(e.clientX, e.clientY);
         if (at(e.clientX, e.clientY)) options.follow();
         return;
@@ -644,7 +658,7 @@ export function renderCode(
       active = p.row;
       side = p.side;
       column = p.column;
-      pointer = { x: e.clientX, y: e.clientY };
+      pointer = pointerAt(e);
       if (e.detail >= 2) {
         selection =
           e.detail === 2
@@ -677,7 +691,7 @@ export function renderCode(
   host.addEventListener(
     "pointermove",
     (e) => {
-      pointer = { x: e.clientX, y: e.clientY };
+      pointer = pointerAt(e);
       if (
         pinned &&
         origin &&

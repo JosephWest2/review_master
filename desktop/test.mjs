@@ -450,6 +450,59 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
   await followNames(page);
   phase("installed reference");
   await bundledReferences(page, code, window);
+  phase("zoom with a filter or a source target");
+  const oldSize = await window.evaluate((w) => w.getContentSize());
+  await window.evaluate((w) => w.setContentSize(960, 720));
+  await page.goto(code.review.items[4].url);
+  const pane = page.locator('.code[aria-label="scroll.ts"]');
+  await pane.locator(".row").first().waitFor();
+  await page.keyboard.press("Shift+e");
+  const include = page.getByLabel("Include", { exact: true });
+  await include.fill("t");
+  await zoom("+", 1.1);
+  await page.waitForFunction(() => matchMedia("(max-width: 57rem)").matches);
+  await page.keyboard.type("x");
+  assert.equal(await include.inputValue(), "tx", "the filter should keep its focus across zoom");
+  await include.fill("");
+  await zoom("0", 1);
+  await window.evaluate((w) => w.setContentSize(1280, 760));
+  await page.waitForFunction(() => innerWidth >= 1200);
+  await pane.focus();
+  if (!(await pane.evaluate((el) => el.classList.contains("split"))))
+    await page.keyboard.press("s");
+  await page.locator(".code.split .row").first().waitFor();
+  const [x, y] = await pane.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return [Math.ceil(box.left + el.clientWidth / 2) + 6, Math.floor(box.top + box.height / 2)];
+  });
+  await page.mouse.move(x, y);
+  await pane.locator('.active[data-active="head"]').waitFor();
+  await zoom("=", 1.1);
+  const expected = await page.evaluate(
+    async ([x, y, initial]) => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const at = document.elementFromPoint(
+        (x * initial) / devicePixelRatio,
+        (y * initial) / devicePixelRatio,
+      );
+      const cell = at.closest("[data-side]");
+      return { side: cell.dataset.side, line: cell.querySelector(".number").textContent };
+    },
+    [x, y, ratio],
+  );
+  assert.equal(expected.side, "base");
+  await page.keyboard.press("c");
+  const draft = page.locator(".blurb");
+  await draft.locator("textarea").waitFor();
+  assert.match(
+    await draft.locator(".blurbTitle b").textContent(),
+    new RegExp(`base line ${expected.line}\\b`),
+    "wrong comment target after zoom",
+  );
+  await page.keyboard.press("Escape");
+  await zoom("0", 1);
+  await window.evaluate((w, size) => w.setContentSize(...size), oldSize);
+  phase("desktop actions");
   const submission = fixture(root, env, rvw);
   cli("open");
   await page.waitForURL(`${origin}/`);
