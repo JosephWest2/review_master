@@ -2920,3 +2920,155 @@ fn annotation_names_keep_their_type_binding_and_elements_keep_their_list() {
     }
     list(&idx, source, "value =");
 }
+
+#[test]
+fn expression_qualifiers_keep_inherited_and_static_values() {
+    for (header, base) in [
+        ("import zzz . pkg.View;", " extends lib.Base"),
+        ("import zzz . pkg.View;", " extends lib.Child"),
+        ("import zzz . pkg.View; import static lib.Child.*;", ""),
+        ("import zzz . pkg.View; import static lib . Base.View;", ""),
+        ("import zzz. /* gap */ pkg.*;", " extends lib.Base"),
+        ("import zzz . pkg.View; import static lib.Base.*;", ""),
+        ("import zzz . pkg.View; import static lib.Base.View;", ""),
+        ("import zzz.pkg.*; import static lib.Base.View;", ""),
+        ("import zzz.pkg.*; import static lib.Base.*;", ""),
+    ] {
+        let source = format!(
+            "package app; {header} class Use{base} {{
+                void run() {{ View /* call */.draw(); Object a = View /* field */.x;
+                    Runnable r = View /* ref */::draw; }}
+            }}"
+        );
+        for count in [0, 63] {
+            let others = (0..count)
+                .map(|i| format!("class C{i} {{ Object View; }}\n"))
+                .collect::<String>();
+            let mut idx = index(
+                &source,
+                &[
+                    ("aaa/Other.java", &others),
+                    (
+                        "lib/Child.java",
+                        "package lib; public class Child extends Base {}",
+                    ),
+                    (
+                        "lib/Base.java",
+                        "package lib; public class Base {
+                            public static Real View = new Real();
+                            public static class Real { public Object x; public void draw() {} }
+                        }",
+                    ),
+                    ("zzz/pkg/View.java", "package zzz.pkg; public class View {}"),
+                ],
+            );
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                for site in ["View /* call", "View /* field", "View /* ref"] {
+                    let [link, lookup] = answers(&idx, &source, site);
+                    assert!(
+                        matches!(link, Answer::NameOnly),
+                        "{header} {site}: {link:?}"
+                    );
+                    let Answer::Matches {
+                        badge: Badge::BestMatches,
+                        targets,
+                        truncated,
+                    } = lookup
+                    else {
+                        panic!("{lookup:?}")
+                    };
+                    assert_eq!(truncated, count == 63);
+                    assert_eq!(targets.len(), (count + 2).min(64));
+                    for (i, target) in targets[..count].iter().enumerate() {
+                        assert_eq!(
+                            (target.path, target.span.line),
+                            ("aaa/Other.java", i as u32 + 1)
+                        );
+                    }
+                    assert_eq!(
+                        (targets[count].path, targets[count].kind),
+                        ("lib/Base.java", Some(Kind::Field)),
+                        "{header} {site}"
+                    );
+                    if count == 0 {
+                        assert_eq!(targets[1].path, "zzz/pkg/View.java");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_possible_field_does_not_override_a_parameter_or_a_type_context() {
+    let source = "package app; import zzz . pkg.View;
+        class Use extends lib.Base {
+            void run(View item, Object View) {
+                View /* parameter */.toString();
+                java.util.function.Supplier<?> s = View::new;
+            }
+        }";
+    let mut idx = index(
+        source,
+        &[
+            (
+                "lib/Base.java",
+                "package lib; public class Base { public static Object View; }",
+            ),
+            ("zzz/pkg/View.java", "package zzz.pkg; public class View {}"),
+        ],
+    );
+    for site in ["View item", "View::new"] {
+        for answer in answers(&idx, source, site) {
+            assert!(matches!(answer, Answer::Jump { target, .. }
+                if target.path == "zzz/pkg/View.java" && target.kind == Some(Kind::Type)));
+        }
+    }
+    for partial in [false, true] {
+        idx.incomplete = partial;
+        for answer in answers(&idx, source, "View /* parameter") {
+            assert!(
+                matches!(answer, Answer::Jump { badge: Badge::Scoped, target }
+                if target.path == CALLER && target.kind == Some(Kind::Parameter))
+            );
+        }
+    }
+}
+
+#[test]
+fn unrelated_fields_do_not_displace_a_type_qualifier() {
+    let others = (0..64)
+        .map(|i| format!("class C{i} {{ Object View; }}\n"))
+        .collect::<String>();
+    for (imports, base) in [
+        ("", " extends Base"),
+        ("import static app.Base.*;", ""),
+        ("import static app.Base.other;", ""),
+    ] {
+        let source = format!(
+            "package app; import zzz.View; {imports}
+            class Use{base} {{ void run() {{ View /* type */.draw(); }} }}"
+        );
+        let idx = index(
+            &source,
+            &[
+                ("aaa/Other.java", &others),
+                (
+                    "app/Base.java",
+                    "package app; public class Base { public static int other; }",
+                ),
+                (
+                    "zzz/View.java",
+                    "package zzz; public class View { public static void draw() {} }",
+                ),
+            ],
+        );
+        for answer in answers(&idx, &source, "View /* type") {
+            assert!(
+                matches!(answer, Answer::Jump { target, .. } if target.path == "zzz/View.java"),
+                "{imports} {base}"
+            );
+        }
+    }
+}

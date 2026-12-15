@@ -286,6 +286,13 @@ struct Bases {
     outer: Option<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TypeUse {
+    Ordinary,
+    Base,
+    StaticImport,
+}
+
 enum Type<'a> {
     Source(&'a File, &'a Owner),
     NoMemberTypes,
@@ -1103,7 +1110,7 @@ impl Index {
         def: &Definition,
     ) -> bool {
         def.kind == Kind::Type
-            && matches!(self.java_type(from, site.byte, &site.name, false),
+            && matches!(self.java_type(from, site.byte, &site.name, TypeUse::Ordinary),
                 Some(Type::Source(source, owner)) if std::ptr::eq(source, file)
                     && owner.byte == file.symbols.names[def.pos as usize].byte)
     }
@@ -1124,7 +1131,8 @@ impl Index {
         }) {
             return false;
         }
-        self.check_java_bases(from, site.byte, &mut 16).is_none()
+        self.check_java_bases(from, site.byte, &mut 16, None)
+            .is_none()
     }
 
     fn java_type_shadowed(&self, facts: &Facts, byte: u32, first: &str) -> bool {
@@ -1170,13 +1178,14 @@ impl Index {
         from: &'a File,
         byte: u32,
         text: &str,
-        base: bool,
+        usage: TypeUse,
     ) -> Option<Type<'a>> {
         let s = &from.symbols;
         let facts = s.java.as_ref()?;
         let (qualified, name) = text
             .rsplit_once('.')
             .map_or((None, text), |(p, n)| (Some(p), n));
+        let base = usage == TypeUse::Base;
         let nested = || from.java_nested(name, byte);
         let mut imports = facts.imports(&s.imports, name);
         let siblings = self.java_types.package(from)?;
@@ -1207,7 +1216,9 @@ impl Index {
                 .then_some(Type::NoMemberTypes)
         };
         if let Some(pkg) = qualified {
-            if self.java_possible_type(from, facts, byte, pkg.split('.').next()?)
+            // Static imports use canonical names outside the class scope.
+            if usage != TypeUse::StaticImport
+                && self.java_possible_type(from, facts, byte, pkg.split('.').next()?)
                 || self
                     .java_types
                     .named
@@ -1260,10 +1271,53 @@ impl Index {
         }
     }
 
+    // Only a base or a matching static import can supply an unbound field.
+    // If we know those owners, unrelated fields must not displace a type.
+    pub(super) fn java_field_may_be_visible(&self, from: &File, site: &Occurrence) -> bool {
+        let Some(facts) = &from.symbols.java else {
+            return false;
+        };
+        let mut remaining = 16;
+        let name = &site.name;
+        let imports = &from.symbols.imports;
+        facts
+            .imports(imports, name)
+            .chain(facts.imports(imports, "*"))
+            .any(|(import, is_static)| {
+                if !is_static {
+                    return false;
+                }
+                let Some(Type::Source(file, owner)) =
+                    self.java_type(from, import.byte, &import.module, TypeUse::StaticImport)
+                else {
+                    return true;
+                };
+                self.check_java_bases(file, owner.body, &mut remaining, Some(name))
+                    .is_none()
+            })
+            || facts.base_at(site.byte).is_some()
+                && self
+                    .check_java_bases(from, site.byte, &mut remaining, Some(name))
+                    .is_none()
+    }
+
     // Absence from the member set is evidence only when all the bases
     // are accounted for. Bound the whole walk, including cycles and diamonds.
-    fn check_java_bases(&self, from: &File, byte: u32, remaining: &mut usize) -> Option<()> {
+    fn check_java_bases(
+        &self,
+        from: &File,
+        byte: u32,
+        remaining: &mut usize,
+        field: Option<&str>,
+    ) -> Option<()> {
         let facts = from.symbols.java.as_ref()?;
+        if let Some(name) = field
+            && from
+                .scoped(name, byte)
+                .any(|d| matches!(d.kind, Kind::Field | Kind::Constant) && d.scope.contains(&byte))
+        {
+            return None;
+        }
         let mut next = facts.base_at(byte);
         while let Some(i) = next {
             let bases = &facts.bases[i];
@@ -1274,10 +1328,13 @@ impl Index {
                     from,
                     bases.scope.start.checked_sub(1)?,
                     name.as_deref()?,
-                    true,
+                    TypeUse::Base,
                 )?;
                 if let Type::Source(file, owner) = ty {
-                    self.check_java_bases(file, owner.body, remaining)?;
+                    self.check_java_bases(file, owner.body, remaining, field)?;
+                } else if field.is_some() {
+                    // Knowledge about platform member types says nothing about fields.
+                    return None;
                 }
             }
             next = bases.outer;
@@ -1300,7 +1357,8 @@ impl Index {
         }
         let call = facts.call(site.byte)?;
         let binding = from.java_binding(site, receiver, call)?;
-        let Type::Source(file, owner) = self.java_type(from, binding.byte, &binding.ty, false)?
+        let Type::Source(file, owner) =
+            self.java_type(from, binding.byte, &binding.ty, TypeUse::Ordinary)?
         else {
             return None;
         };
@@ -1327,7 +1385,7 @@ impl Index {
         {
             return None;
         }
-        self.check_java_bases(from, binding.byte, &mut 16)?;
+        self.check_java_bases(from, binding.byte, &mut 16, None)?;
         Some((file, def))
     }
 }

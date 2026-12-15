@@ -352,6 +352,17 @@ impl Index {
         self.ranked(f, n, known, expand, hint)
     }
 
+    // In View.draw(), View.x or View::draw, a field can hide a type.
+    // Keep the ordinary candidate order as well as the full set of
+    // candidates: promoting the type can evict the field at the limit.
+    fn java_value_qualifier(&self, f: &File, n: &Occurrence) -> bool {
+        n.role == Role::Qualifier
+            && self.java_field_may_be_visible(f, n)
+            && self
+                .candidates(f, &n.name)
+                .any(|(_, d)| matches!(d.kind, Kind::Field | Kind::Constant))
+    }
+
     fn lexical<'a>(&'a self, f: &'a File, n: &'a Occurrence, known: bool) -> Option<Answer<'a>> {
         use Grammar::*;
         let g = f.symbols.grammar;
@@ -500,6 +511,9 @@ impl Index {
                     imports.filter(|i| i.scope == inner.scope || fallback && i.scope.start == 0);
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
             }
+        }
+        if known && scoped.is_empty() && self.java_value_qualifier(f, n) {
+            return None;
         }
         // A newly exposed type import may still be hidden by an
         // inherited member. A qualifier may also denote a value.
@@ -671,6 +685,7 @@ impl Index {
         if let Some(java) = &f.symbols.java
             && n.receiver.is_none()
             && matches!(n.role, Role::Type | Role::Qualifier)
+            && !self.java_value_qualifier(f, n)
             && !f
                 .named(name)
                 .any(|d| d.kind == Kind::Type && !d.local && d.owner.is_none())

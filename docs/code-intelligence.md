@@ -669,7 +669,12 @@ the matching top-level declaration ahead of unrelated namesakes before
 limiting the list to 64. Single-type imports take precedence over siblings,
 then package wildcards. This ranking uses package paths as written, so
 normalizing whitespace or comments for type lookup doesn’t displace a
-previous candidate. In `case View`, a visible type called `View` can’t
+previous candidate. In `View.draw()`, `View.x` or `View::draw`, an
+inherited or statically imported field can hide the type. When the
+qualifier has no local binding and such a value is a candidate, the
+viewer keeps the general list in its usual order, even on a partial index.
+
+In `case View`, a visible type called `View` can’t
 settle the value. Likewise in `@Note(value = 1)`, `Note` names a type
 and `value` names an element. Unbound values keep the general list,
 including while the index is incomplete.
