@@ -318,7 +318,7 @@ export function feedback(
     if (mark) mark.open(t.row);
     else fail("No comment on this line.");
   }
-  const commands = (): Command[] => [
+  const commands = (target: boolean): Command[] => [
     { name: "Feedback", run: () => setMenu(true) },
     {
       name: "Keep draft and close",
@@ -338,7 +338,7 @@ export function feedback(
     {
       name: "Comment on target",
       key: "c",
-      enabled: active() && !!viewer(),
+      enabled: target && active() && !!viewer(),
       run: comment,
     },
     { name: "Comment on file", enabled: active() && !!source(), run: file },
@@ -349,7 +349,7 @@ export function feedback(
     },
     {
       name: "Open thread or draft at target",
-      enabled: !!marks().length,
+      enabled: target && !!marks().length,
       run: atTarget,
     },
     { name: "Next thread", enabled: !!threads().length, run: next },
@@ -378,9 +378,13 @@ export function feedback(
       run: () => changeState(false),
     },
   ];
-  const Controls = () => (
+  const Controls = (props: { target: boolean }) => (
     <>
-      <button type="button" disabled={!active() || !viewer()} onClick={comment}>
+      <button
+        type="button"
+        disabled={!props.target || !active() || !viewer()}
+        onClick={comment}
+      >
         <kbd>c</kbd> Comment
       </button>
       <button

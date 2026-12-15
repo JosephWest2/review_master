@@ -27,6 +27,7 @@ export interface CodeTarget extends Point {
 export interface Viewer {
   rows: Rows;
   rect(row: number, columns?: Interval): DOMRect;
+  pin(): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;
   matches(hits: Hit[], selected?: Hit): void;
@@ -202,9 +203,13 @@ export async function selectedText(
       throw Error("Cannot locate the end of the selection.");
     end = final;
   }
-  await rows.ensure(start, end + 1);
   let text = "";
   for (let i = start; i <= end; i++) {
+    // Copy pages in order so Peek can discard distant rows as it goes.
+    if (!rows.data.has(i)) {
+      rows.trim();
+      await rows.ensure(i, i + 1);
+    }
     const cell = rows.data.get(i)?.[side];
     if (!cell) continue;
     const from = columns && i === start ? units(cell.text, columns[0]) : 0;
@@ -215,5 +220,6 @@ export async function selectedText(
     text += cell.text.slice(from, to);
     if (i !== end || range.ending) text += cell.ending;
   }
+  rows.trim();
   return text;
 }

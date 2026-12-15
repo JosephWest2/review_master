@@ -1,8 +1,15 @@
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
 import type { Location, LocationList, Locations } from "./locations";
-import type { Place } from "./navigation";
+import type { Place, Position } from "./navigation";
 import { openReference, reference } from "./reference";
 import {
   type Badge,
@@ -10,8 +17,8 @@ import {
   type Destination,
   type Lookup,
 } from "./viewer/links";
-import { highlight } from "./viewer/paint";
-import type { Cell, Page } from "./viewer/rows";
+import { renderCode } from "./viewer/render";
+import { type Page, Rows } from "./viewer/rows";
 import { units, type Viewer } from "./viewer/target";
 import "./follow.css";
 
@@ -43,7 +50,61 @@ interface Peek {
   location: Location;
   origin: () => Place | undefined;
   side: Side;
-  cells: Cell[];
+  at: Comparison;
+  code?: Viewer;
+  position?: Position;
+  focus: boolean;
+  rows: Rows;
+  page: Page;
+  controller: AbortController;
+}
+
+// The file tree, split layout and zoom all affect the available code width.
+// Only narrow a wrapped reader if the target can keep its screen position
+// even before the new heights have been measured.
+function placePeek(
+  pane: HTMLElement,
+  main: Viewer,
+  wrap: boolean,
+  line: number,
+) {
+  const area = pane.parentElement;
+  const page = main.rows.page;
+  if (!area || !page) return;
+  const split = page.comparison && main.rows.input.layout === "split";
+  let docked = false;
+  let width: number, height: number;
+  const place = () => {
+    width = area.clientWidth;
+    height = area.clientHeight;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const wide = width / 2 >= (split ? 52 : 34) * rem;
+    if (wide === docked) return;
+    if (wide && wrap) {
+      const at = main.position()?.active;
+      if (!at) return;
+      const row = main.rows.loaded(at.side, at.line);
+      const y = -at.offset;
+      if (
+        row === undefined ||
+        y < 0 ||
+        row * line < y - 1 ||
+        (page.total - row) * line < height - y - 1
+      )
+        return;
+    }
+    main.pin();
+    docked = wide;
+    pane.classList.toggle("docked", docked);
+  };
+  place();
+  const observer = new ResizeObserver(place);
+  observer.observe(area);
+  onCleanup(() => {
+    observer.disconnect();
+    if (docked) main.pin();
+  });
+  return () => area.clientWidth !== width || area.clientHeight !== height;
 }
 type Action = "definition" | "peek" | "references";
 
@@ -56,6 +117,7 @@ export function followCode(
   fail: (error: unknown) => void,
 ) {
   const [peek, setPeek] = createSignal<Peek>();
+  const [reading, setReading] = createSignal<Viewer>();
   const [message, setMessage] = createSignal("");
   let task: AbortController | undefined;
   const [delay, setDelay] = createSignal<number>();
@@ -85,9 +147,22 @@ export function followCode(
   }
   function close() {
     moved();
+    peek()?.controller.abort();
     setPeek();
   }
-  createEffect(on(viewer, close));
+  function dismiss() {
+    close();
+    viewer()?.focus();
+  }
+  // Layouts rebuild the main reader. Reuse the same source pages and
+  // restore the independent viewport when it is ready again.
+  function preserve() {
+    const item = peek();
+    if (!item?.code) return;
+    item.position = item.code.position();
+    item.focus = !!reading();
+  }
+  createEffect(on(viewer, moved));
   onCleanup(close);
 
   async function follow(action: Action = "definition") {
@@ -152,14 +227,31 @@ export function followCode(
           visit(at, found, origin());
           return;
         }
-        const page = await request<Page>(
-          "file_rows",
-          { ...at, ...found.target, layout: "unified", limit: 18 },
+        const rows = new Rows(
+          {
+            ...at,
+            ...found.target,
+            source_side: side,
+            layout: "unified",
+            changes_only: false,
+          },
           signal,
         );
+        const page = await rows.ready;
         if (signal.aborted) return;
-        const cells = page.rows.flatMap((row) => row[side] ?? []);
-        setPeek({ location: found, origin, side, cells });
+        // From here the pane owns page loads. Leaving the pointing name
+        // must no longer cancel them.
+        task = undefined;
+        setPeek({
+          location: found,
+          origin,
+          side,
+          at,
+          focus: true,
+          rows,
+          page,
+          controller,
+        });
       } else if (answer.kind === "matches") {
         const rows = answer.targets.map((t) =>
           location(t, side, answer.badge, name),
@@ -256,29 +348,129 @@ export function followCode(
     {
       name: "Go to definition",
       key: "g",
-      enabled: !!viewer(),
+      enabled: !!viewer() && !reading(),
       run: () => follow(),
     },
     {
       name: "Peek definition",
       key: "v",
-      enabled: !!viewer(),
+      enabled: !!viewer() && !reading(),
       run: () => follow("peek"),
     },
     {
       name: "Where used",
       key: "w",
-      enabled: !!viewer(),
+      enabled: !!viewer() && !reading(),
       run: () => follow("references"),
     },
     {
       name: "Close definition",
       key: "Escape",
       enabled: !!peek() || !!message() || !!task,
-      run: close,
+      run: dismiss,
     },
   ];
-  const Panel = () => (
+  function Definition(props: { peek: Peek; main: Viewer; wrap: boolean }) {
+    const { location, origin, side, at, position, rows, page, controller } =
+      props.peek;
+    let pane!: HTMLElement, host!: HTMLDivElement, marks!: HTMLDivElement;
+    onMount(() => {
+      const line = parseFloat(getComputedStyle(host).lineHeight);
+      const resizing = placePeek(pane, props.main, props.wrap, line);
+      const context = Math.min(2, Math.floor(host.clientHeight / (4 * line)));
+      const code = renderCode(host, marks, rows, page, {
+        wrap: props.wrap,
+        position,
+        // Only the chosen side is present, so each row is one source line.
+        start: position
+          ? position.line - 1
+          : Math.max(0, page.offset - context),
+        active: position
+          ? (position.active?.line ?? position.line) - 1
+          : page.offset,
+        column: location.column,
+        lastColumn: location.lastColumn,
+        fail: (error) => {
+          if (!controller.signal.aborted) fail(error);
+        },
+      });
+      createEffect(() => code.signatureDelay(delay()));
+      // Keyboard movement and selection belong to the last reader used.
+      // Pointing here must never run a command on the name behind it.
+      const area = pane.parentElement;
+      function activate(event: Event) {
+        if (!(event.target instanceof Element)) return;
+        // Expanding a window under a stationary mouse can send a move
+        // before resize. Neither reader has its new row geometry yet.
+        if (
+          event instanceof PointerEvent &&
+          event.type === "pointermove" &&
+          !event.buttons &&
+          !event.movementX &&
+          !event.movementY &&
+          resizing?.()
+        ) {
+          event.stopPropagation();
+          return;
+        }
+        if (pane.contains(event.target)) setReading(code);
+        else if (event.target.closest(".code")) setReading();
+      }
+      const events = ["focusin", "pointermove", "pointerdown"];
+      for (const event of events) area?.addEventListener(event, activate, true);
+      props.peek.code = code;
+      if (props.peek.focus) {
+        code.focus();
+        setReading(code);
+      }
+      onCleanup(() => {
+        for (const event of events)
+          area?.removeEventListener(event, activate, true);
+        props.peek.code = undefined;
+        code.destroy();
+        setReading();
+      });
+    });
+    return (
+      <section class="peek" aria-label="Peek definition" ref={pane}>
+        <div class="locationHeader">
+          <span class="provenance">{location.badge}</span>
+          <div class="peekTarget">
+            <strong class="cut" title={location.target.path}>
+              {location.target.path}
+            </strong>
+            <small>
+              {side} · line {page.offset + 1}
+            </small>
+          </div>
+          <button
+            type="button"
+            class="link"
+            onClick={() => {
+              close();
+              visit(at, location, origin());
+            }}
+          >
+            Open definition
+          </button>
+          <button type="button" onClick={dismiss}>
+            <kbd>Esc</kbd> Close
+          </button>
+        </div>
+        <div class="canvas">
+          <div
+            class="code"
+            role="listbox"
+            aria-label="Definition source"
+            tabindex="0"
+            ref={host}
+          />
+          <div class="marks" ref={marks} aria-hidden="true" />
+        </div>
+      </section>
+    );
+  }
+  const Panel = (props: { wrap: boolean }) => (
     <>
       <Show when={message()}>
         <div role="status" class="followMessage">
@@ -286,59 +478,21 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ location, origin, side, cells }) => (
-          <section class="peek" aria-label="Peek definition">
-            <div class="locationHeader">
-              <span class="provenance">{location.badge}</span>
-              <strong class="cut" title={location.target.path}>
-                {location.target.path}
-              </strong>
-              <small>
-                {side} · line {cells[0]?.line}
-              </small>
-              <div class="spacer" />
-              <button
-                type="button"
-                class="link"
-                onClick={() => {
-                  close();
-                  visit(snapshot(), location, origin());
-                }}
-              >
-                Open definition
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  close();
-                  viewer()?.focus();
-                }}
-              >
-                <kbd>Esc</kbd> Close
-              </button>
-            </div>
-            <div class="excerpt">
-              <For each={cells}>
-                {(cell) => (
-                  <div>
-                    <span>{cell.line}</span>
-                    <code
-                      ref={(node) => highlight(node, cell.text, cell.tokens)}
-                    />
-                  </div>
-                )}
-              </For>
-            </div>
-          </section>
+        {(item) => (
+          <Show when={viewer()} keyed>
+            {(main) => <Definition peek={item} main={main} wrap={props.wrap} />}
+          </Show>
         )}
       </Show>
     </>
   );
   return {
     commands,
+    reading,
     Panel,
     follow,
     moved,
+    preserve,
     close,
     settings,
     setting,

@@ -578,6 +578,7 @@ main {
   color: var(--muted);
 }
 .canvas {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -710,7 +711,8 @@ main {
 .base .word {
   background: #612d36;
 }
-::highlight(selection) {
+::highlight(selection),
+::highlight(peek-selection) {
   background: #3e5688;
   color: white;
 }

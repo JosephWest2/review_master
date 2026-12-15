@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Which {
     Base,
@@ -120,8 +120,9 @@ impl Api {
                     tree::page(view, &revision, decode(input)?).map(reply)
                 })
             } else {
-                let (mut bytes, head, base) =
-                    viewer.cache.page(&reader, &revision, decode(input)?)?;
+                let req: rows::Request = decode(input)?;
+                let side = req.source_side;
+                let (mut bytes, head, base) = viewer.cache.page(&reader, revision, req)?;
                 if !stream_rows {
                     return Ok(reply(bytes));
                 }
@@ -132,7 +133,8 @@ impl Api {
                 let tail = stream::once(async move {
                     tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        job.both(&head, &base).map_err(std::io::Error::other)
+                        job.file_links(&head, &base, side)
+                            .map_err(std::io::Error::other)
                     })
                     .await
                     .map_err(std::io::Error::other)?

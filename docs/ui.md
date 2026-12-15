@@ -542,9 +542,29 @@ or with any comparison.
   version. For Python’s `sum`, `len`, `statistics.mean` and `statistics.median`,
   `v` and `g` open a read-only excerpt or file over the viewer. Press Escape,
   Alt+Left or **Back** to return. The source stays separate from the snapshot.
-- **Peek** with `v` opens an excerpt on the same side below the code. Open the
-  definition from there or press `Escape` to close it. An ambiguous name offers
-  the same list as `g`.
+- **Peek** with `v` opens the definition in a second reading pane in the same
+  window. The line stays marked in the source and on the overview strip.
+  Scroll either way through the full file on the chosen side of the saved
+  snapshot, even from *Changes only*. An ambiguous name offers the same list
+  as `g`.
+  - With room for both readers, Peek takes the right half of the code area.
+    Wrapped lines reflow around the active line so it stays at the same
+    height. On narrow screens or where a short file or the end of a wrapped
+    file leaves too little room to keep that position, Peek floats over the
+    bottom of the code. The underlying viewport keeps its size and scroll
+    position.
+  - Peek scrolls to the name, even when it is far along a long or wrapped
+    line. Resizing keeps that name in view until you scroll or move elsewhere.
+    Peek takes keyboard focus. Use the same arrows, page keys, selection,
+    copy and documentation gestures as in the main reader. The documentation
+    delay and bundled references apply here too. Point in either pane to
+    direct movement there. There is only one Peek. While pointing inside it,
+    name and comment commands leave the original target alone.
+  - Press `Escape` to close Peek and focus the main reader. **Open definition**
+    goes to the marked definition even after scrolling away from it. Back
+    returns to the name that opened Peek. Changing layout keeps the target
+    side and scroll position. Changing files or snapshots closes Peek and
+    cancels pending reads.
 - **Where used** with `w` opens **Syntactic uses** in the location list. Changed
   files come first. Uses show the name and column, and may include other symbols
   with the same name. *More uses* fetches the next page. Use `F8` and `Shift-F8`
@@ -936,10 +956,11 @@ jump history cover what the motions were wanted for.
 ## How it stays fast
 
 - The daemon sends rows and tokens. The client does no diffing and no parsing.
-- The viewer draws only the rows on screen. Code rows share one height, so positions are computed,
-  not measured. The exceptions (wrapped lines and peek panels)
-  are measured, kept in an index of offsets, and measured again when the width, the font or their
-  content changes.
+- Both readers draw the visible rows and a small margin. Plain lines share
+  a height, so the viewer computes their positions. It measures wrapped lines
+  and keeps an index of offsets, updating it as the width or font changes.
+  Peek keeps a separate row cache. When it reaches eight pages, it keeps the
+  mounted rows and up to three pages on either side for reading in either direction.
 - While scrolling, the viewer looks up to 384 display rows beyond the mounted window in
   the direction of travel. After more than two screens in the same direction it
   looks 768 rows ahead. Reversing direction, pausing for over 100 ms between row

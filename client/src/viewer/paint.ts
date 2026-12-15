@@ -53,9 +53,15 @@ export function highlight(
     if (word && word[1] < column) w++;
   }
 }
-export function paintRow(row: Row, index: number, page: Page, split: boolean) {
+export function paintRow(
+  row: Row,
+  index: number,
+  page: Page,
+  split: boolean,
+  id: string,
+) {
   const line = element("div", "row");
-  line.id = `row-${index}`;
+  line.id = id;
   line.role = "option";
   line.ariaPosInSet = String(index + 1);
   line.ariaSetSize = String(page.total);

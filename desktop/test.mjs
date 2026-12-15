@@ -30,6 +30,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteReview } from "./notes.mjs";
+import { scrollPeek } from "./peek.mjs";
 import { browserSelections } from "./selections.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
@@ -553,6 +554,8 @@ async function installed(t, phase) {
   await followNames(page);
   phase("desktop destinations");
   await visibleDestinations(page, code.review, window);
+  phase("installed peek");
+  await scrollPeek(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
   phase("desktop opening context");
@@ -762,6 +765,8 @@ async function installed(t, phase) {
   await followNames(tab);
   phase("browser exploration navigation");
   await followExploration(tab, code);
+  phase("browser peek");
+  await scrollPeek(tab, code.review);
   phase("browser reference");
   await bundledReferences(tab, code);
   phase("browser startup documentation");

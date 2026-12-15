@@ -3,6 +3,7 @@ use rvw_git::{Budgets, Entry, FileRows, Notice, Row, SplitRow, Status};
 use rvw_intelligence::{Grammar, Limit, QUERY_VERSION, Styles, Token};
 use std::{
     collections::{HashMap, VecDeque},
+    mem::swap,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -26,6 +27,7 @@ pub(super) struct Document {
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     path: String,
+    pub(super) source_side: Option<Which>,
     #[serde(default)]
     layout: Layout,
     #[serde(default)]
@@ -253,14 +255,27 @@ impl Cache {
     pub(super) fn page(
         &self,
         reader: &Reader,
-        revision: &Revision,
-        req: Request,
+        mut revision: Revision,
+        mut req: Request,
     ) -> Result<(Vec<u8>, String, String)> {
         let limit = req.limit.unwrap_or(128);
         if !(1..=512).contains(&limit) || req.lines.len() + req.base_lines.len() > 256 {
             return Err(invalid("Use 1 to 512 rows and at most 256 ranges"));
         }
-        let file = self.file(reader, revision, &req.path)?;
+        // Read a single saved manifest through the ordinary plain-file cache.
+        // A large or binary file on the opposite side must not hide the source.
+        // The navigation job still owns the original comparison and side.
+        if let Some(side) = req.source_side {
+            let base = revision.payload["base"].take();
+            if side == Which::Base {
+                if base.is_null() {
+                    return Err(invalid("No base snapshot"));
+                }
+                revision.payload["head"] = base;
+                swap(&mut req.lines, &mut req.base_lines);
+            }
+        }
+        let file = self.file(reader, &revision, &req.path)?;
         let data = &file.data;
         let (base, head) = (&file.base, &file.head);
         let before = selection(base.lines, req.base_lines)?;
@@ -356,7 +371,7 @@ impl Cache {
                 Layout::Unified => mark_words(&mut rows, &data.split()),
             }
         }
-        let bytes = json(Page {
+        let mut page = Page {
             path: &file.path,
             previous: file.previous.as_deref(),
             status: file.status,
@@ -371,9 +386,21 @@ impl Cache {
             next: (next < total).then_some(next),
             rows,
             marks,
-        })?;
+        };
+        if req.source_side == Some(Which::Base) {
+            // Plain rows are stored as head. Expose their actual coordinates
+            // to the reader, including selection, links and the overview strip.
+            swap(&mut page.base, &mut page.head);
+            swap(&mut page.before, &mut page.after);
+            if let Some(marks) = &mut page.marks {
+                swap(&mut marks.base, &mut marks.head);
+            }
+            for row in &mut page.rows {
+                row.base = row.head.take();
+            }
+        }
         Ok((
-            bytes,
+            json(page)?,
             file.path.clone(),
             file.previous.clone().unwrap_or_else(|| file.path.clone()),
         ))
