@@ -176,7 +176,11 @@ export async function diagrams(page, root, { agent, path: plain }) {
     await doc.locator("pre span").filter({ hasText: "answer" }).first().waitFor();
     assert.equal(await doc.locator("svg,iframe,a,img,script").count(), 0);
     await page.getByRole("button", { name: "Summary", exact: true }).click();
-    await page.locator(".summary .md-diagram canvas").nth(1).waitFor();
+    // Summary also renders the response option. Closing it mid-draw
+    // cancels the renderer before the dialog can reuse it.
+    const summary = page.locator(".summary");
+    await summary.locator(".option").first().scrollIntoViewIfNeeded();
+    await summary.locator(".md-diagram canvas").nth(2).waitFor();
     await page.keyboard.press("Escape");
     await page.keyboard.press("r");
     const answer = page.locator("dialog .option").filter({ hasText: "Continue" });
