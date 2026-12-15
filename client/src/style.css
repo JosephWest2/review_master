@@ -219,9 +219,24 @@ header {
 .top {
   overflow: auto;
 }
+.top .link {
+  flex: none;
+}
 .panelButton {
   padding: 0.12rem;
   flex: none;
+}
+.settingsButton {
+  color: var(--muted);
+  flex: none;
+  width: 2.35rem;
+  height: 2.35rem;
+}
+.settingsButton.warning {
+  color: var(--amber);
+}
+.settingsButton:hover {
+  color: #fff;
 }
 .panelButton svg {
   width: 1.7rem;
@@ -252,7 +267,9 @@ header {
 .answers {
   max-width: 57%;
   overflow: auto;
-  flex: none;
+  /* Keep the revision and repository links inside their click targets. */
+  min-width: 8rem;
+  flex: 0 1 auto;
 }
 .answer {
   max-width: 24rem;
@@ -868,6 +885,10 @@ dialog {
   padding: 0;
   max-height: 90vh;
 }
+.reviewSettings[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
 dialog::backdrop {
   background: #0007;
 }
@@ -1044,14 +1065,25 @@ textarea {
   .compact {
     display: block;
   }
+  .app {
+    grid-template-rows: minmax(3.7rem, auto) minmax(0, 1fr) 2rem;
+  }
   .top h1 {
-    flex: 1;
+    flex: 1 0 5rem;
   }
   .top .spacer {
     display: none;
   }
   .top {
     padding: 0 0.5rem;
+  }
+  /* The desktop header stays in one draggable row beside the native controls. */
+  :root:not(.window-controls) .top {
+    flex-wrap: wrap;
+    padding-block: 0.35rem;
+  }
+  .top .hold {
+    min-width: 0;
   }
   .top .btn {
     padding: 0 0.6rem;
