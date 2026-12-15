@@ -279,6 +279,7 @@ struct Owner {
     byte: u32,
     body: u32,
     public: bool,
+    private: bool,
     kind: OwnerKind,
 }
 
@@ -866,7 +867,13 @@ impl Facts {
                 self.types.push(Owner {
                     byte,
                     body: parent.child_by_field_name("body")?.start_byte() as u32,
-                    public: modifier(parent, "public"),
+                    // Every segment of an import can be a member of an
+                    // interface, including an intermediate class.
+                    public: modifier(parent, "public")
+                        || parent.parent().is_some_and(|body| {
+                            matches!(body.kind(), "interface_body" | "annotation_type_body")
+                        }),
+                    private: modifier(parent, "private"),
                     kind: match parent.kind() {
                         "interface_declaration" => OwnerKind::Interface,
                         "enum_declaration" => OwnerKind::Enum,
@@ -1586,11 +1593,8 @@ impl Index {
         {
             return Some(false);
         }
-        Some(
-            member.public
-                || matches!(owner.kind, OwnerKind::Interface)
-                || file.symbols.package == from.symbols.package,
-        )
+        // An import is outside the declaring class, even in its own package.
+        Some(member.public || !member.private && file.symbols.package == from.symbols.package)
     }
 
     // A type at the start of Outer.Child rules out a package named

@@ -3887,6 +3887,83 @@ fn static_imports_cannot_supply_an_inner_class_as_a_base() {
 }
 
 #[test]
+fn implicit_interface_members_can_qualify_static_imports() {
+    for member in ["*", "Child"] {
+        for owner in ["Box", "Container.Box"] {
+            let declaration = if owner == "Box" {
+                "class Box { public static void Child() {} public class Child { public Object View; } }"
+            } else {
+                "interface Container { class Box { public static void Child() {} public class Child { public Object View; } } }"
+            };
+            check_inherited_cutoff(
+                &format!(
+                    "import pkg.*; import static zzz.Holder.{owner}.{member}; class Use extends Child"
+                ),
+                "",
+                (
+                    "pkg/Child.java",
+                    "package pkg; public class Child implements lib.Base {}",
+                ),
+                (
+                    "zzz/Holder.java",
+                    &format!("package zzz; public interface Holder {{ {declaration} }}"),
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn same_package_imports_cannot_supply_a_private_member_type() {
+    let noise = (0..63)
+        .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+        .collect::<String>();
+    for import in ["static app.Box.Child", "static app.Box.*", "app.Box.*"] {
+        let source = format!(
+            "package app; import pkg.*; import {import}; class Use extends Child {{
+                void run() {{ View /* call */.draw(); int x = View /* read */.x; Runnable r = View::draw; }}
+            }}"
+        );
+        let mut idx = index(
+            &source,
+            &[
+                ("app/A.java", &format!("package app; {noise}")),
+                (
+                    "app/Base.java",
+                    "package app; public interface Base { Real View = new Real(); class Real { public int x; public void draw() {} } }",
+                ),
+                (
+                    "pkg/Child.java",
+                    "package pkg; public class Child implements app.Base {}",
+                ),
+                (
+                    "app/Box.java",
+                    "package app; public class Box { public static void Child() {} private static class Child { public Object View; } }",
+                ),
+            ],
+        );
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            for site in ["View /* call", "View /* read", "View::draw"] {
+                let [link, lookup] = answers(&idx, &source, site);
+                assert!(matches!(link, Answer::NameOnly));
+                let Answer::Matches {
+                    targets, truncated, ..
+                } = lookup
+                else {
+                    panic!("{lookup:?}");
+                };
+                assert!(truncated);
+                assert_eq!(
+                    targets[63].path, "app/Base.java",
+                    "{import} {partial} {site}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn importable_member_bases_keep_their_fields_at_the_cutoff() {
     for member in ["*", "Child"] {
         for (prefix, outer, child, constructor) in [

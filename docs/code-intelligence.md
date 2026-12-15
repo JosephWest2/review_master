@@ -714,8 +714,10 @@ single import or a same-package class takes precedence over wildcards.
 A wildcard can’t supply a package-private class from another package.
 An ordinary import can supply an inner class. A static import can only
 supply a static member type, even when a static method shares the inner
-class’s name. Member interfaces, enums, records and classes declared in
-interfaces are implicitly static.
+class’s name. Member interfaces, enums and records are implicitly static.
+Types declared in an interface are public and static, including those
+used to qualify a longer import. A private member type cannot be imported
+even from the same package.
 In `Outer.Child`, a visible type `Outer` hides a package of that name.
 
 Inherited fields take precedence over single static imports, which take
