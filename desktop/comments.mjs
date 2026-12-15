@@ -395,15 +395,17 @@ export async function zoomComments(page, { agent, review, path }, zoom) {
   await page.mouse.click(x, y);
   await page.locator(`.code[aria-label="${file}"] .row`).first().waitFor();
   const line = await uncover(x, y, "head", file, "Sidebar");
-  await page.evaluate(() => {
-    Object.defineProperty(navigator, "clipboard", {
-      value: {
-        async write([item]) {
-          window.copied = await (await item.getType("text/plain")).text();
+  const captureCopy = () =>
+    page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          async write([item]) {
+            window.copied = await (await item.getType("text/plain")).text();
+          },
         },
-      },
+      });
     });
-  });
+  await captureCopy();
   await press("Shift+ArrowDown");
   await zoom("-", 1.25);
   await zoom("=", 1.5);
@@ -419,4 +421,32 @@ export async function zoomComments(page, { agent, review, path }, zoom) {
   await page.locator(".blurb textarea").waitFor();
   assert.match(await page.locator(".blurbTitle b").textContent(), /head line 15\b/);
   await press("Escape");
+  // At 125% this destination fits above the bottom edge. At 150% it
+  // would drop out of view and expose a different line under the mouse.
+  await zoom("-", 1.25);
+  await open();
+  await page.mouse.move(240, 336);
+  await press("Control+g");
+  await page.getByLabel("Line number", { exact: true }).fill("23");
+  await press("Enter");
+  const destination = labels.locator(".active").filter({ hasText: "label 19" });
+  await destination.waitFor();
+  await zoom("=", 1.5);
+  await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".cell"));
+  await zoom("-", 1.25);
+  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await press("c");
+  const editor = page.locator(".blurb textarea");
+  await editor.fill("Keyboard destination after zoom");
+  await editor.press("Control+Enter");
+  await editor.waitFor({ state: "detached" });
+  const { threads } = agent("status", { review_id: review.review_id });
+  const saved = threads.find((t) => t.comments[0].body === "Keyboard destination after zoom");
+  assert.deepEqual(saved.original.data, { path, side: "head", lines: [23, 23], columns: null });
+  assert.equal(saved.original.quote, "label 19");
+  await captureCopy();
+  await press("Shift+ArrowDown");
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  await page.waitForFunction(() => window.copied);
+  assert.equal(await page.evaluate(() => window.copied), "label 19\nlabel 20\n");
 }

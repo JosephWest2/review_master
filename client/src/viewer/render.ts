@@ -448,10 +448,23 @@ export function renderCode(
       return;
     }
   }
+  let height = host.clientHeight;
   function draw() {
     // A zoom can redraw the source before the sidebar takes its new
     // position. Keep the last target until we can hit-test that layout.
     if (scale !== devicePixelRatio && !drag) pointer = undefined;
+    const viewport = host.clientHeight;
+    if (height !== viewport) {
+      hint.clear();
+      // Zoom can shrink the pane before the resize observer runs. Keep
+      // an explicit destination visible without fighting ordinary scrolling.
+      if (viewport && viewport < height && pinned && !followsMouse()) {
+        const bottom = heights.top(active) + heights.line;
+        if (bottom > host.scrollTop + viewport)
+          host.scrollTop = Math.ceil(bottom - viewport);
+      }
+      if (viewport) height = viewport;
+    }
     const atEnd = rail.atEnd();
     const y = host.scrollTop;
     const top = heights.row(y);
@@ -521,7 +534,7 @@ export function renderCode(
       hint.layoutChanged();
     }
     rail.move();
-    if (pinned && !visible(active)) pinned = false;
+    if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) afterJump = undefined;
     if (pointer && !pinned) point(pointer.x, pointer.y);
     else announce();
@@ -1094,13 +1107,8 @@ export function renderCode(
     { signal },
   );
   let width = host.clientWidth;
-  let height = host.clientHeight;
   const observer = new ResizeObserver(() => {
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
-    if (height !== host.clientHeight) {
-      height = host.clientHeight;
-      hint.clear();
-    }
     const line = parseFloat(getComputedStyle(host).lineHeight);
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
