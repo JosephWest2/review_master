@@ -324,6 +324,40 @@ export async function browserComments(page, { agent, review, path, common, remov
   assert.deepEqual(errors, []);
 }
 
+async function zoomBeforeNextFrame(page, zoom) {
+  // A second zoom can reach the renderer before the first one's
+  // animation frame. Let both resizes run before that frame catches up.
+  const initial = await page.evaluate(() => {
+    const original = window.requestAnimationFrame;
+    const scale = devicePixelRatio;
+    const frames = [];
+    const observer = new ResizeObserver(() => {
+      if (devicePixelRatio !== scale) window.resizedAt = devicePixelRatio;
+    });
+    observer.observe(document.querySelector(".code"));
+    window.requestAnimationFrame = (callback) => {
+      if (devicePixelRatio === scale) return original.call(window, callback);
+      frames.push(callback);
+      return -frames.length;
+    };
+    window.resumeFrames = () => {
+      observer.disconnect();
+      window.requestAnimationFrame = original;
+      for (const frame of frames) original.call(window, frame);
+      delete window.resumeFrames;
+      delete window.resizedAt;
+    };
+    return scale;
+  });
+  try {
+    await zoom("=", 1.1);
+    await page.waitForFunction((scale) => window.resizedAt > scale, initial, { polling: 5 });
+    await zoom("-", 1);
+  } finally {
+    await page.evaluate(() => window.resumeFrames());
+  }
+}
+
 // Each case replaces the renderer before zoom uncovers a stationary mouse.
 // Compare the author's stored anchor with the painted cell, not the active row.
 export async function zoomComments(page, { agent, review, path }, zoom) {
@@ -469,8 +503,7 @@ export async function zoomComments(page, { agent, review, path }, zoom) {
   await press("Home");
   await press("ArrowDown");
   await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
-  await zoom("=", 1.1);
-  await zoom("-", 1);
+  await zoomBeforeNextFrame(page, zoom);
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
   const hovered = await postUnderPointer([690, 420], "head", path, "Scrolled after zoom");

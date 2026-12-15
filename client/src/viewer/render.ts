@@ -97,7 +97,7 @@ export function renderCode(
     column = restored?.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: ReturnType<typeof pointerAt> | undefined;
-  let scale = options.openingScale;
+  let scale: number | undefined = options.openingScale;
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
@@ -455,7 +455,12 @@ export function renderCode(
   function draw(pinnedOffset = 0) {
     // A zoom can redraw the source before the sidebar takes its new
     // position. Keep the last target until we can hit-test that layout.
-    if (scale !== devicePixelRatio && !drag) pointer = undefined;
+    if (scale !== devicePixelRatio && !drag) {
+      pointer = undefined;
+      // A second zoom can restore the original scale before the queued
+      // frame runs. The pointer still needs a hit test in that frame.
+      scale = undefined;
+    }
     const viewport = host.clientHeight;
     if (height !== viewport) {
       hint.clear();
