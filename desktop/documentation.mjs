@@ -52,7 +52,7 @@ export const examples = [
   {
     path: "fees.ts",
     name: "fee",
-    form: "export function fee<T>(x: T,  n = 1) {",
+    form: "export function fee<T>(x: T,  n = 1): number {",
     source: [
       "/** Estimate *shipping* for `x`.",
       " *",
@@ -61,7 +61,7 @@ export const examples = [
       " * @param {number} [n=1] - pieces",
       " * @returns {number} total",
       " */",
-      "export function fee<T>(x: T,  n = 1) {",
+      "export function fee<T>(x: T,  n = 1): number {",
       "  return n * 5;",
       "}",
       "fee('A');",
@@ -134,7 +134,7 @@ export const examples = [
     call: "reset(p)",
   },
   {
-    path: "cost.php",
+    path: "cost-of-delivery-and-international-handling.php",
     name: "cost",
     form: "function cost($n) {",
     source: [
@@ -245,6 +245,33 @@ export async function formattedExamples(page, review, resize, point) {
           );
         }),
       );
+      if (width === 1440 && ["fee", "cost", "reset"].includes(name)) {
+        // The declaration and path each need more than the compact width
+        // in different examples. A short card should not fill the pane.
+        const metrics = await card.evaluate((el) => {
+          const declaration = el.querySelector(".declaration");
+          const pane = CSS.highlights
+            .get("follow")
+            .values()
+            .next()
+            .value.startContainer.parentElement.closest(".cell");
+          const box = el.getBoundingClientRect();
+          return {
+            beside: !el.classList.contains("aboveSource"),
+            width: box.width,
+            inside: box.right <= pane.getBoundingClientRect().right,
+            singleLine:
+              declaration.getBoundingClientRect().height <=
+              parseFloat(getComputedStyle(declaration).lineHeight) + 1,
+            fullPath: [...el.querySelectorAll(".definitionPath .cut")].every(
+              (part) => part.scrollWidth <= part.clientWidth,
+            ),
+          };
+        });
+        assert.ok(metrics.beside && metrics.inside, JSON.stringify(metrics));
+        assert.ok(metrics.singleLine && metrics.fullPath, JSON.stringify(metrics));
+        if (name === "reset") assert.ok(metrics.width <= 320);
+      }
       if (width === 560)
         assert.ok(await card.evaluate((el) => el.classList.contains("aboveSource")));
       if (name === "discount") {

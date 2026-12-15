@@ -547,7 +547,10 @@ or with any comparison.
   JSDoc and Javadoc tags, including optional parameters with array defaults.
   PHPDoc and unrecognized tags stay literal.
 
-  Long signatures wrap. In a short window the card keeps the location in
+  Beside the source, the card expands to fit the declaration and full location
+  when there is room. A short declaration and location keep a compact card
+  even with a long comment. Longer signatures wrap at the edge of the pane.
+  In a short window the card keeps the location in
   view and brings the recognized function name into the visible part of
   the declaration. Longer comments show their first few lines. Follow the
   name to read the full comment in the source.

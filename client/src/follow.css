@@ -19,7 +19,8 @@
 }
 .signature {
   position: fixed;
-  width: min(320px, 100vw - 16px);
+  width: max-content;
+  min-width: min(320px, 100vw - 16px);
   max-width: none;
   user-select: none;
 }
@@ -57,6 +58,8 @@
   overflow: hidden;
 }
 .signature .documentation {
+  /* Size the card to the declaration and location. Prose wraps inside it. */
+  contain: inline-size;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 9;
@@ -122,6 +125,9 @@
   color: var(--strong);
   font-weight: 550;
   max-width: 45%;
+}
+.signature:not(.aboveSource) .definitionPath strong {
+  max-width: none;
 }
 /* Reserve the last row for provenance even when the viewport limits the card. */
 .signature.aboveSource {
