@@ -176,9 +176,9 @@ async function run() {
     titleBarOverlay:
       process.platform === "darwin"
         ? { height: 48 }
-        : { height: 48, color: "#00000000", symbolColor: "#c3cbda" },
+        : { height: 48, color: "#00000000", symbolColor: "#858b96" },
     ...(process.platform === "darwin" && { trafficLightPosition: { x: 14, y: 17 } }),
-    backgroundColor: "#14171e",
+    backgroundColor: "#282c34",
     show: false,
     icon: join(__dirname, "review-master.png"),
     webPreferences: {

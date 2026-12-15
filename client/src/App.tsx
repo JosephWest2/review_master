@@ -11,7 +11,8 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { AnswerButtons, Hold, Respond, Settings, Summary } from "./Answers";
+import { AnswerButtons, Hold, Respond, ReviewPolicy, Summary } from "./Answers";
+import { appearance } from "./Appearance";
 import { agents } from "./agents";
 import {
   type Choice,
@@ -47,9 +48,17 @@ import { AddItem, Note, Reading } from "./Reading";
 import { type FileInfo, query } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
-type Panel = "finder" | "settings" | "add" | "respond" | "commands" | "line";
+type Panel =
+  | "finder"
+  | "settings"
+  | "policy"
+  | "add"
+  | "respond"
+  | "commands"
+  | "line";
 interface Message {
   text: string;
+  appearance?: string[];
   action?: string;
   run?: () => void;
 }
@@ -195,6 +204,7 @@ export function App() {
   }
   const fail = (e: unknown) =>
     notify(e instanceof Error ? e.message : String(e));
+  const look = appearance();
   const comments = feedback(
     view,
     snapshot,
@@ -206,6 +216,7 @@ export function App() {
     fail,
   );
   function setting(event: Notice) {
+    if (event.changes?.some((c) => look.includes(c.key))) void look.load();
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
     if (event.name === "settings.warning") {
@@ -214,7 +225,32 @@ export function App() {
       );
       return;
     }
-    const text = event.changes
+    const changes = event.changes;
+    if (
+      changes?.length &&
+      changes.every((c) => look.includes(c.key)) &&
+      event.by.startsWith("browser:")
+    ) {
+      // Trying several fonts in succession replaces the previous choice.
+      // Its Undo would conflict with the new value, so keep the current one.
+      const keys = changes.map((c) => c.key);
+      const text = changes
+        .map((c) => `${look.label(c.key)} · ${c.after}`)
+        .join(", ");
+      setMessages((messages) => [
+        ...messages.filter(
+          (m) => !m.appearance?.some((key) => keys.includes(key)),
+        ),
+        {
+          text: `Reader ${event.by.slice(8)} · ${text}`,
+          appearance: keys,
+          action: "Undo",
+          run: () => act("undo_settings", { id: event.id }),
+        },
+      ]);
+      return;
+    }
+    const text = changes
       ?.map(
         (c) =>
           `${c.key} → ${JSON.stringify(c.after)}${c.scope ? ` · ${c.scope}` : ""}`,
@@ -925,13 +961,12 @@ export function App() {
       {
         name: "Settings",
         key: "Ctrl-,",
-        enabled: !!review(),
         run: () => modal("settings"),
       },
       {
         name: "Rubric and policy",
         enabled: !!review(),
-        run: () => modal("settings"),
+        run: () => modal("policy"),
       },
       { name: "Respond", key: "r", run: () => answer(), enabled: canAnswer() },
       { name: "Add item", run: () => modal("add"), enabled: editable() },
@@ -1050,6 +1085,17 @@ export function App() {
       modal("commands");
       return;
     }
+    if (
+      launcher() &&
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key === ","
+    ) {
+      e.preventDefault();
+      modal("settings");
+      return;
+    }
     // Escape belongs to the focused Peek, even with a file search open.
     const inPeek = e.target instanceof Element && e.target.closest(".peek");
     if (!launcher() && !comments.visible() && !inPeek && search.key(e)) return;
@@ -1075,6 +1121,7 @@ export function App() {
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
     narrow.addEventListener("change", resize);
+    void look.load();
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
     follow.settings().catch(fail);
@@ -1156,21 +1203,21 @@ export function App() {
                 </button>
               </Show>
               <div class="spacer" />
+              <button
+                type="button"
+                class="settingsButton"
+                classList={{ warning: !!policyWarning() }}
+                aria-label="Settings"
+                aria-haspopup="dialog"
+                aria-description={policyWarning()}
+                title="Settings"
+                onClick={() => modal("settings")}
+              >
+                <Icon name="settings" />
+              </button>
               <Show when={reviewing()}>
                 {(reviewData) => (
                   <>
-                    <button
-                      type="button"
-                      class="settingsButton"
-                      classList={{ warning: !!policyWarning() }}
-                      aria-label="Settings"
-                      aria-haspopup="dialog"
-                      aria-description={policyWarning()}
-                      title="Settings · Rubric and policy"
-                      onClick={() => modal("settings")}
-                    >
-                      <Icon name="settings" />
-                    </button>
                     <button
                       type="button"
                       class="summaryToggle"
@@ -1282,7 +1329,7 @@ export function App() {
                   <button
                     type="button"
                     class="policy warning"
-                    onClick={() => modal("settings")}
+                    onClick={() => modal("policy")}
                   >
                     {policyWarning()} <Icon name="right" />
                   </button>
@@ -1532,14 +1579,6 @@ export function App() {
             <comments.Popup />
             <session.Popup />
             <Switch>
-              <Match when={panel() === "settings" && reviewing()}>
-                {(reviewData) => (
-                  <Settings
-                    revision={reviewData().revision}
-                    close={closePanel}
-                  />
-                )}
-              </Match>
               <Match when={panel() === "respond"}>
                 <Respond
                   view={data() as View}
@@ -1633,6 +1672,7 @@ export function App() {
       </Show>
       <Show when={launcher()}>
         <Launcher
+          settings={() => modal("settings")}
           inbox={inbox()}
           active={review()?.id ?? shot()?.repo}
           explore={explore}
@@ -1641,6 +1681,19 @@ export function App() {
           resolve={(review_id) => act("close_review", { review_id })}
           undo={undo}
         />
+      </Show>
+      <Show when={panel() === "settings" || panel() === "policy"}>
+        <Overlay title="Settings" class="reviewSettings" close={closePanel}>
+          <look.Controls first={panel() !== "policy"} />
+          <Show when={!launcher() && reviewing()}>
+            {(data) => (
+              <ReviewPolicy
+                revision={data().revision}
+                first={panel() === "policy"}
+              />
+            )}
+          </Show>
+        </Overlay>
       </Show>
       <section class="messages" aria-live="polite">
         <Show when={offline()}>
@@ -1651,7 +1704,7 @@ export function App() {
             const dismiss = () =>
               setMessages((items) => items.filter((m) => m !== message));
             return (
-              <div>
+              <div classList={{ appearanceNotice: !!message.appearance }}>
                 <span>{message.text}</span>
                 <Show when={message.action}>
                   <button

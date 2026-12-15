@@ -3,7 +3,7 @@
   position: absolute;
   padding: 0;
   z-index: 1;
-  color: #181b24;
+  color: var(--paper);
   background: var(--amber);
   font:
     700 0.78rem / 1 system-ui,
@@ -45,19 +45,19 @@
   color: var(--amber);
 }
 .marker.resolved {
-  --amber: #838da2;
+  --amber: var(--muted);
 }
 .marker.unread {
-  box-shadow: 0 0 0 2px #88b9ff;
+  box-shadow: 0 0 0 2px var(--blue);
 }
 .markPreview,
 .blurb,
 .feedbackMenu {
   position: fixed;
   z-index: 4;
-  color: #d5d9e2;
-  background: #181d29;
-  border: 1px solid #45516a;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--edge);
   box-shadow:
     0 12px 32px #0008,
     0 2px 5px #0005;
@@ -119,7 +119,7 @@
   font-size: 1.04rem;
 }
 .blurb textarea:focus {
-  outline: 1px solid #86a9ed;
+  outline: 1px solid var(--blue);
 }
 .threadState {
   flex-wrap: wrap;
@@ -130,8 +130,8 @@
   text-transform: capitalize;
 }
 .threadState button {
-  color: #e7efff;
-  background: #29354b;
+  color: var(--strong);
+  background: var(--highlight);
 }
 .threadLog {
   overflow: auto;

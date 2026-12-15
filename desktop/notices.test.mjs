@@ -80,6 +80,17 @@ test("the installed command uses the app's binary and notices", (t) => {
   for (const text of required) assert.ok(notices.includes(text), `Missing notice: ${text}`);
   assert.ok(/tree-sitter-typescript\/tree\/[a-f0-9]{40}\nqueries\/highlights\.scm/.test(notices));
   assert.ok(notices.includes(read("client/node_modules/solid-js/LICENSE").trim()));
+  for (const font of [
+    "commit-mono",
+    "jetbrains-mono",
+    "fira-code",
+    "source-code-pro",
+    "ibm-plex-mono",
+  ]) {
+    const name = `@fontsource/${font}`;
+    assert.ok(notices.includes(`=== ${name} `), `Missing font notice for ${name}`);
+    assert.ok(notices.includes(read(`client/node_modules/${name}/LICENSE`).trim()));
+  }
 
   const runtime = "desktop/node_modules/electron/dist";
   const license = read(join(bundle, mac ? "electron-LICENSE" : "LICENSE"));

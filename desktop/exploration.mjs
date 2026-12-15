@@ -146,6 +146,10 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await source("new value").waitFor();
   assert.equal(await button("Summary").count(), 0);
   assert.equal(await button("Respond").count(), 0);
+  await button("Settings").click();
+  await page.getByRole("combobox", { name: "Code font", exact: true }).waitFor();
+  assert.equal(await page.locator(".reviewPolicy").count(), 0);
+  await press("Escape");
   await branchMenus(page, repo, env);
   await button("Compare with").click();
   const picker = page.getByLabel("Search branches, tags or commits");

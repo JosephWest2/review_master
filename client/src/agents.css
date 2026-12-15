@@ -1,5 +1,5 @@
 .marker.annotation {
-  --amber: #c5a2ff;
+  --amber: var(--annotation);
 }
 .code .marker.annotation {
   border-radius: 50%;
@@ -23,7 +23,7 @@
   border-top: 1px solid var(--edge);
 }
 .annotationBox b {
-  color: #c5a2ff;
+  color: var(--annotation);
 }
 .agentBanner,
 .narration {
