@@ -279,7 +279,14 @@ struct Owner {
     byte: u32,
     body: u32,
     public: bool,
-    interface: bool,
+    kind: OwnerKind,
+}
+
+enum OwnerKind {
+    Class,
+    Interface,
+    Enum,
+    Record(Box<[Name]>),
 }
 
 // A nested body also sees member types inherited by its enclosing class.
@@ -307,6 +314,15 @@ pub(super) enum Access {
 }
 
 impl Access {
+    pub(super) fn visible(self, same_package: bool, protected: bool) -> bool {
+        match self {
+            Self::Public => true,
+            Self::Private => false,
+            Self::Protected => protected,
+            Self::Package => same_package,
+        }
+    }
+
     pub(super) fn field(parent: Option<Node<'_>>) -> Self {
         match parent {
             Some(node) if node.kind() == "field_declaration" => {
@@ -330,7 +346,7 @@ impl Access {
 pub(super) enum FieldVisibility<'a> {
     Absent,
     Found(&'a Definition),
-    UnknownStatic,
+    UnknownStatic { single: bool },
     UnknownBase,
 }
 
@@ -518,6 +534,17 @@ fn body<'t>(mut parents: impl Iterator<Item = Node<'t>>) -> Option<u32> {
         .map(|n| n.start_byte() as u32)
 }
 
+fn component_name(param: Node<'_>) -> Option<Node<'_>> {
+    let component = if param.kind() == "spread_parameter" {
+        param
+            .named_children(&mut param.walk())
+            .find(|p| p.kind() == "variable_declarator")?
+    } else {
+        param
+    };
+    component.child_by_field_name("name")
+}
+
 fn has_component(record: Node<'_>, name: &str, src: &str) -> bool {
     let Some(params) = record.child_by_field_name("parameters") else {
         return true;
@@ -525,18 +552,7 @@ fn has_component(record: Node<'_>, name: &str, src: &str) -> bool {
     params
         .named_children(&mut params.walk())
         .filter(|p| !p.is_extra())
-        .any(|param| {
-            let component = if param.kind() == "spread_parameter" {
-                param
-                    .named_children(&mut param.walk())
-                    .find(|p| p.kind() == "variable_declarator")
-            } else {
-                Some(param)
-            };
-            component
-                .and_then(|p| p.child_by_field_name("name"))
-                .is_none_or(|n| &src[n.byte_range()] == name)
-        })
+        .any(|param| component_name(param).is_none_or(|n| &src[n.byte_range()] == name))
 }
 
 pub(super) fn modifier(node: Node<'_>, kind: &str) -> bool {
@@ -585,6 +601,10 @@ impl Facts {
             }
             // Include space in the per-snapshot package table.
             + self.types.capacity() * size_of::<Owner>() + self.types.len() * 128
+            + self.types.iter().map(|t| match &t.kind {
+                OwnerKind::Record(components) => size_of_val(&**components),
+                _ => 0,
+            }).sum::<usize>()
             + self.bases.capacity() * size_of::<Bases>()
             + self.bases.iter().map(|b| size_of_val(&*b.names)).sum::<usize>()
             + self.methods.capacity() * size_of::<Method>()
@@ -634,6 +654,7 @@ impl Facts {
         &'a self,
         file: &'a File,
         site: &'a Occurrence,
+        visibility: FieldVisibility<'_>,
     ) -> Option<HashSet<(&'a str, &'a str)>> {
         let imports = &file.symbols.imports;
         let mut owners = HashSet::new();
@@ -648,6 +669,17 @@ impl Facts {
             }
             Some(())
         };
+        // A written owner is useful only at the unresolved priority.
+        // A wildcard owner cannot explain an explicit import's field.
+        if let FieldVisibility::UnknownStatic { single } = visibility {
+            let alias = if single { &*site.name } else { "*" };
+            for (import, is_static) in self.imports(imports, alias) {
+                if is_static && let Some((path, owner)) = import.module.rsplit_once('.') {
+                    add(path, owner)?;
+                }
+            }
+            return Some(owners);
+        }
         let mut next = self.base_at(site.byte);
         while let Some(i) = next {
             for name in &self.bases[i].names {
@@ -665,14 +697,6 @@ impl Facts {
                 }
             }
             next = self.bases[i].outer;
-        }
-        for (import, is_static) in self
-            .imports(imports, &site.name)
-            .chain(self.imports(imports, "*"))
-        {
-            if is_static && let Some((path, owner)) = import.module.rsplit_once('.') {
-                add(path, owner)?;
-            }
         }
         Some(owners)
     }
@@ -820,12 +844,28 @@ impl Facts {
             return None;
         }
         match parent.kind() {
-            "class_declaration" | "interface_declaration" => {
+            "class_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration" => {
                 self.types.push(Owner {
                     byte,
                     body: parent.child_by_field_name("body")?.start_byte() as u32,
                     public: modifier(parent, "public"),
-                    interface: parent.kind() == "interface_declaration",
+                    kind: match parent.kind() {
+                        "interface_declaration" => OwnerKind::Interface,
+                        "enum_declaration" => OwnerKind::Enum,
+                        "record_declaration" => {
+                            let params = parent.child_by_field_name("parameters")?;
+                            let components = params
+                                .named_children(&mut params.walk())
+                                .filter(|p| !p.is_extra())
+                                .map(|p| Some(intern(&src[component_name(p)?.byte_range()])))
+                                .collect::<Option<Box<[_]>>>()?;
+                            OwnerKind::Record(components)
+                        }
+                        _ => OwnerKind::Class,
+                    },
                 });
             }
             "method_declaration" => {
@@ -1369,6 +1409,13 @@ impl Index {
             }
             let types = &owner.java.as_ref()?.types;
             let ty = &types[types.binary_search_by_key(&byte, |t| t.byte).ok()?];
+            // Enums and records can supply static fields through their
+            // interfaces. Their methods and implicit bases remain opaque.
+            if matches!(ty.kind, OwnerKind::Enum | OwnerKind::Record(_))
+                && usage != TypeUse::StaticImport
+            {
+                return None;
+            }
             (ty.public || owner.package == s.package).then_some(Type::Source(file, ty))
         };
         let top_level = |pkg: &str| {
@@ -1510,7 +1557,6 @@ impl Index {
         let mut remaining = 16;
         let name = &site.name;
         let imports = &from.symbols.imports;
-        let mut visibility = Absent;
         // Inherited members precede static imports.
         if facts.base_at(site.byte).is_some() {
             let field = FieldSearch {
@@ -1522,38 +1568,48 @@ impl Index {
             match self.check_java_bases(from, site.byte, &mut remaining, Some(field)) {
                 Some(found @ Found(_)) => return found,
                 Some(_) => {}
-                None => visibility = UnknownBase,
+                None => return UnknownBase,
             }
         }
-        for (import, is_static) in facts
-            .imports(imports, name)
-            .chain(facts.imports(imports, "*"))
-        {
-            if !is_static {
-                continue;
-            }
-            let Some((file, owner)) =
-                self.java_field_owner(from, import.byte, &import.module, TypeUse::StaticImport)
-            else {
-                if matches!(visibility, Absent) {
-                    visibility = UnknownStatic;
+        // An unresolved single import may inherit the field. Search
+        // its peers, but never let a wildcard settle that uncertainty.
+        for alias in [name.as_ref(), "*"] {
+            let mut unknown = false;
+            for (import, is_static) in facts.imports(imports, alias) {
+                if !is_static {
+                    continue;
                 }
-                continue;
-            };
-            let field = FieldSearch {
-                package: &from.symbols.package,
-                same_package: true,
-                name,
-                static_only: true,
-            };
-            match self.check_java_bases(file, owner.body, &mut remaining, Some(field)) {
-                Some(found @ Found(_)) => return found,
-                Some(_) => {}
-                None if matches!(visibility, Absent) => visibility = UnknownStatic,
-                None => {}
+                let field = FieldSearch {
+                    package: &from.symbols.package,
+                    same_package: true,
+                    name,
+                    static_only: true,
+                };
+                let result = self
+                    .java_field_owner(from, import.byte, &import.module, TypeUse::StaticImport)
+                    .and_then(|(file, owner)| {
+                        // A record component declares a private instance
+                        // field that hides the interface constant.
+                        if let OwnerKind::Record(components) = &owner.kind
+                            && components.contains(name)
+                        {
+                            return Some(Absent);
+                        }
+                        self.check_java_bases(file, owner.body, &mut remaining, Some(field))
+                    });
+                match result {
+                    Some(found @ Found(_)) => return found,
+                    Some(_) => {}
+                    None => unknown = true,
+                }
+            }
+            if unknown {
+                return UnknownStatic {
+                    single: alias != "*",
+                };
             }
         }
-        visibility
+        Absent
     }
 
     // Keep the actual declaration for ranking. Absent rules it out and
@@ -1585,14 +1641,10 @@ impl Index {
                     && facts.body_at(from.symbols.names[d.pos as usize].byte) == facts.body_at(byte)
             }) {
                 declared = true;
-                let accessible = match d.java_access {
-                    Access::Public => true,
-                    Access::Private => false,
-                    Access::Protected => {
-                        !field.static_only || field.package == from.symbols.package
-                    }
-                    Access::Package => field.same_package,
-                };
+                let accessible = d.java_access.visible(
+                    field.same_package,
+                    !field.static_only || field.package == from.symbols.package,
+                );
                 if accessible && (!field.static_only || !d.java_instance_field) {
                     return Some(Found(d));
                 }
@@ -1698,7 +1750,7 @@ impl Index {
             || !method.accepts(&site.name, call.arity, derived)
             || method.private && (!std::ptr::eq(from, file) || call.body != owner.body)
             || !method.public && file.symbols.package != from.symbols.package
-            || owner.interface && binding.kind != BindingKind::Declared
+            || matches!(owner.kind, OwnerKind::Interface) && binding.kind != BindingKind::Declared
         {
             return None;
         }

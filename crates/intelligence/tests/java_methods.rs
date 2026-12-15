@@ -3586,3 +3586,227 @@ fn an_unresolved_owner_does_not_cost_the_field_at_the_cutoff() {
         }
     }
 }
+
+#[test]
+fn lower_priority_imports_do_not_replace_possible_inherited_fields() {
+    for (header, base, child) in [
+        (
+            "import static zzz.More.*; import static lib.Child.View;",
+            "",
+            "enum Child implements Base { ONE }",
+        ),
+        (
+            "import static lib.Child.View; import static zzz.More.*;",
+            "",
+            "class Child implements Base {}",
+        ),
+        (
+            "import static lib.Child.View; import static zzz.More.*;",
+            "",
+            "class Child implements lib /* gap */ . Base {}",
+        ),
+        (
+            "import static zzz.More.View;",
+            " implements lib . Base",
+            "class Child {}",
+        ),
+        (
+            "import static zzz.More.View;",
+            " implements lib.Base",
+            "class Child {}",
+        ),
+        (
+            "import static zzz.More.*;",
+            " implements lib.Child",
+            "interface Child extends lib . Base {}",
+        ),
+        (
+            "import zzz . pkg.View; import static lib.Child.View;",
+            "",
+            "enum Child implements Base { ONE }",
+        ),
+        (
+            "import zzz . pkg.View; import static lib.Child.*;",
+            "",
+            "record Child() implements Base {}",
+        ),
+        (
+            "import zzz . pkg.View; import static lib.Child.View;",
+            "",
+            "class Child implements Base {}",
+        ),
+        (
+            "import zzz . pkg.View; import static lib.Child.View;",
+            "",
+            "class Child implements lib . Base {}",
+        ),
+    ] {
+        let source = format!(
+            "package app; {header}
+            class Use{base} {{ void run() {{
+                View /* call */.draw();
+                int x = View /* read */.x;
+                Runnable r = View /* reference */::draw;
+            }} }}"
+        );
+        let (other, declaration) = if header.contains("pkg") {
+            ("zzz/pkg/View.java", "package zzz.pkg; public class View {}")
+        } else {
+            (
+                "zzz/More.java",
+                "package zzz; public class More { public static Object View; }",
+            )
+        };
+        for count in [1, 62, 63] {
+            let noise = (0..count)
+                .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+                .collect::<String>();
+            let mut idx = index(
+                &source,
+                &[
+                    ("aaa/Other.java", &noise),
+                    (
+                        "lib/Base.java",
+                        "package lib; public interface Base { Real View = new Real(); class Real { public int x; public void draw() {} } }",
+                    ),
+                    ("lib/Child.java", &format!("package lib; public {child}")),
+                    (other, declaration),
+                ],
+            );
+            let mut expected = (1..=count)
+                .map(|line| ("aaa/Other.java", line))
+                .collect::<Vec<_>>();
+            expected.push(("lib/Base.java", 1));
+            if count < 63 {
+                expected.push((other, 1));
+            }
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                for site in ["View /* call", "View /* read", "View /* reference"] {
+                    let [link, lookup] = answers(&idx, &source, site);
+                    assert!(matches!(link, Answer::NameOnly));
+                    let Answer::Matches {
+                        badge: Badge::BestMatches,
+                        targets,
+                        truncated,
+                    } = lookup
+                    else {
+                        panic!("{lookup:?}")
+                    };
+                    assert_eq!(truncated, count == 63);
+                    assert_eq!(
+                        targets
+                            .iter()
+                            .map(|t| (t.path, t.span.line))
+                            .collect::<Vec<_>>(),
+                        expected,
+                        "{header} {base} {child} {partial} {site}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_static_method_import_does_not_hide_the_type_or_a_wildcard_field() {
+    let noise = (0..64)
+        .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+        .collect::<String>();
+    for owner in ["class Child {", "enum Child { ONE;", "record Child() {"] {
+        for (header, path, declaration) in [
+            (
+                "import zzz . pkg.View;",
+                "zzz/pkg/View.java",
+                "package zzz.pkg; public class View { public static void draw() {} }",
+            ),
+            (
+                "import static zzz.More.*;",
+                "zzz/More.java",
+                "package zzz; public class More { public static Real View; public static class Real { public void draw() {} } }",
+            ),
+        ] {
+            let source = format!(
+                "package app; {header} import static lib.Child.View;
+                class Use {{ void run() {{ View /* call */.draw(); }} }}"
+            );
+            let mut idx = index(
+                &source,
+                &[
+                    ("aaa/Other.java", &noise),
+                    (
+                        "lib/Child.java",
+                        &format!("package lib; public {owner} public static void View() {{}} }}"),
+                    ),
+                    (path, declaration),
+                ],
+            );
+            for partial in [false, true] {
+                idx.incomplete = partial;
+                let [link, lookup] = answers(&idx, &source, "View /* call");
+                if header.contains("static") {
+                    assert!(matches!(link, Answer::NameOnly));
+                    assert!(
+                        matches!(lookup, Answer::Matches { targets, truncated: true, .. }
+                        if targets.len() == 64 && targets[63].path == path
+                        && targets[..63].iter().enumerate().all(|(i,t)| t.path == "aaa/Other.java" && t.span.line == i as u32 + 1))
+                    );
+                } else {
+                    for answer in [link, lookup] {
+                        assert!(
+                            matches!(&answer, Answer::Matches { targets, truncated: false, .. }
+                            if targets.len() == 1 && targets[0].path == path),
+                            "{owner} {partial}: {answer:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_record_component_hides_an_interface_field_from_static_imports() {
+    let source = "package app; import zzz . pkg.View; import static lib.Child.*;
+        class Use { void run() { View /* call */.draw(); } }";
+    let noise = (0..63)
+        .map(|i| format!("class C{i} {{ public static Object View; }}\n"))
+        .collect::<String>();
+    for component in ["String View", "String... View"] {
+        let mut idx = index(
+            source,
+            &[
+                ("aaa/Other.java", &noise),
+                (
+                    "lib/Base.java",
+                    "package lib; public interface Base { Object View = null; }",
+                ),
+                (
+                    "lib/Child.java",
+                    &format!("package lib; public record Child({component}) implements Base {{}}"),
+                ),
+                (
+                    "zzz/pkg/View.java",
+                    "package zzz.pkg; public class View { public static void draw() {} }",
+                ),
+            ],
+        );
+        for partial in [false, true] {
+            idx.incomplete = partial;
+            for answer in answers(&idx, source, "View /* call") {
+                assert!(
+                    match &answer {
+                        Answer::Jump { target, .. } => target.path == "zzz/pkg/View.java",
+                        Answer::Matches {
+                            targets,
+                            truncated: false,
+                            ..
+                        } => targets.len() == 1 && targets[0].path == "zzz/pkg/View.java",
+                        _ => false,
+                    },
+                    "{component} {partial}: {answer:?}"
+                );
+            }
+        }
+    }
+}

@@ -368,7 +368,7 @@ impl Index {
         if !matches!(visibility, Absent)
             && self.candidates(f, &n.name).any(|(_, d)| {
                 matches!(d.kind, Kind::Field | Kind::Constant)
-                    && (!matches!(visibility, UnknownStatic) || !d.java_instance_field)
+                    && (!matches!(visibility, UnknownStatic { .. }) || !d.java_instance_field)
             })
         {
             visibility
@@ -718,7 +718,7 @@ impl Index {
             // when the written owner is missing or its bases are opaque.
             // Preserve the ordinary ranking ahead of wildcard types.
             if preferred.is_empty()
-                && !(matches!(visibility, UnknownStatic | UnknownBase)
+                && !(matches!(visibility, UnknownStatic { .. } | UnknownBase)
                     && java
                         .imports(&f.symbols.imports, name)
                         .any(|(_, is_static)| is_static))
@@ -785,7 +785,7 @@ impl Index {
         {
             let mut keep = match visibility {
                 Found(field) => [hits.iter().position(|(_, d)| std::ptr::eq(*d, field)), None],
-                UnknownStatic | UnknownBase => {
+                UnknownStatic { .. } | UnknownBase => {
                     // The syntactic type matches already rank first. A
                     // normalized explicit import can still be a candidate.
                     let explicit = facts
@@ -798,12 +798,16 @@ impl Index {
                             && d.owner.is_none()
                             && explicit.contains(other.symbols.package.as_str())
                     });
-                    let Some(owners) = facts.candidate_owners(f, n) else {
+                    let Some(owners) = facts.candidate_owners(f, n, visibility) else {
                         return answer(hits, Badge::BestMatches);
                     };
-                    let mut fields = hits.iter().enumerate().filter(|(_, (_, d))| {
+                    let static_only = matches!(visibility, UnknownStatic { .. });
+                    let mut fields = hits.iter().enumerate().filter(|(_, (other, d))| {
+                        let same_package = other.symbols.package == f.symbols.package;
                         matches!(d.kind, Kind::Field | Kind::Constant)
-                            && (!matches!(visibility, UnknownStatic) || !d.java_instance_field)
+                            && (!static_only || !d.java_instance_field)
+                            && d.java_access
+                                .visible(same_package, !static_only || same_package)
                     });
                     // Never displace an owner match with a newly
                     // normalized import. Spelling only affects the list.
@@ -814,10 +818,13 @@ impl Index {
                     }) {
                         [Some(i), None]
                     } else {
-                        let field = fields
-                            .next()
-                            .map(|(i, _)| i)
-                            .filter(|_| fields.next().is_none());
+                        // With several possible declarations the inherited
+                        // one may already be last. Keep the ranked prefix
+                        // intact instead of reserving a slot for the type.
+                        let field = fields.next().map(|(i, _)| i);
+                        if fields.next().is_some() {
+                            return answer(hits, Badge::BestMatches);
+                        }
                         [class, field]
                     }
                 }

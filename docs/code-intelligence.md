@@ -677,11 +677,20 @@ A static import can bring in a static field or interface constant, but
 only inheritance can bring in an instance field this way. An inaccessible
 field can hide a field in a base class without hiding the imported type.
 When the list is full, the viewer keeps the field from the matching owner,
-including a nested class. If the owner is unresolved, the viewer keeps
-the usual type preferences, including wildcard imports. A field matching
-the written owner stays ahead of an import that only matches after
-normalization. Without an owner match, the list retains a lone possible
-field. These candidates don’t establish a jump.
+including a nested class. A static import through an enum or record can
+also name a field declared by one of its interfaces. A record component
+hides a field with the same name and can’t be statically imported.
+
+Inherited fields take precedence over single static imports, which take
+precedence over static wildcards. If the viewer can’t check a base or an
+imported owner, a lower-priority field can’t claim the last slot, even
+when its owner matches the written import. A single static import can
+also hide a wildcard type. Otherwise the usual type preferences apply.
+At the unresolved level, a field matching the written owner takes priority
+over a type import that matches only after normalization. Without an
+owner match, the list keeps a lone possible field alongside the type.
+With several possible fields it keeps the existing order through the
+cutoff. These candidates don’t establish a jump.
 
 In `case View`, a visible type called `View` can’t
 settle the value. Likewise in `@Note(value = 1)`, `Note` names a type
