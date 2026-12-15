@@ -321,12 +321,14 @@ function Advice(props: { title: string; rubric?: Rubric | null }) {
   );
 }
 
-export function Settings(props: { revision: Revision; close: () => void }) {
+export function ReviewPolicy(props: { revision: Revision; first: boolean }) {
   const rev = () => props.revision;
   const rules = () => rev().rules ?? {};
   return (
-    <Overlay title="Settings" class="reviewSettings" close={props.close}>
-      <h2>Rubric and policy</h2>
+    <section class="reviewPolicy">
+      <h2 tabindex="-1" data-first={props.first ? "" : undefined}>
+        Rubric and policy
+      </h2>
       <p>Revision {rev().revision} · Read-only</p>
       <Show when={!rev().rules}>
         <p>No rules were saved with this revision.</p>
@@ -372,6 +374,6 @@ export function Settings(props: { revision: Revision; close: () => void }) {
         <h3>Untracked files</h3>
         <pre>{JSON.stringify(rev().payload.head.untracked, null, 2)}</pre>
       </Show>
-    </Overlay>
+    </section>
   );
 }

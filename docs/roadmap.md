@@ -221,7 +221,8 @@ tool.
   by default. See [D35](decisions.md#d35-documentation-beside-the-code).
 - The keymap, with every action a named, rebindable command, and its defaults tested in each
   browser and on each platform.
-- Settings notices and undo. The complete settings page remains future work.
+- Settings includes code fonts, ligatures, color schemes, change notices and undo.
+  The complete settings page remains future work.
 
 **Done when** the owner leaves comments on a non-blocking review and an agent picks them up and
 replies without the owner pasting anything into chat. And when the owner, talking to an agent in

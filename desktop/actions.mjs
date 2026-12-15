@@ -1646,7 +1646,8 @@ async function amber(page) {
     const pixels = canvas.getContext("2d").getImageData(x, 0, 1, canvas.height).data;
     for (let y = canvas.height - 1; y >= 0; y--) {
       const [r, g, b] = pixels.subarray(y * 4, y * 4 + 3);
-      if (r === 239 && g === 188 && b === 104) return { x, y: y - 1 };
+      // One Dark requested-range marker (#e5c07b).
+      if (r === 229 && g === 192 && b === 123) return { x, y: y - 1 };
     }
   });
   assert.ok(point);

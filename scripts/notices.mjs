@@ -151,6 +151,10 @@ console.log("\nProduction client packages and the Vite/Rolldown modulepreload po
 const { packages } = JSON.parse(read("client/package-lock.json"));
 for (const [path, pkg] of Object.entries(packages)) {
   if (path && (!pkg.dev || path === "node_modules/vite" || path === "node_modules/rolldown")) {
+    if (path === "node_modules/@fontsource/commit-mono") {
+      // The font carries this copyright in its name table, separate from LICENSE.
+      console.log("Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)");
+    }
     notice(
       join("client", path),
       path.split("node_modules/").at(-1),

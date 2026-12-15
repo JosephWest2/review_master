@@ -4,6 +4,85 @@ import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { latePage, stableWrap } from "./scroll.mjs";
 
+// Exercise the same packaged font files and preferences in both readers.
+async function appearance(page, dialog) {
+  const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
+  const scheme = dialog.getByRole("combobox", { name: "Color scheme", exact: true });
+  const ligatures = dialog.getByLabel("Ligatures and arrows");
+  const reset = dialog.getByRole("button", { name: "Reset appearance" });
+  const applied = (family, paper, joins) =>
+    page.waitForFunction(
+      ([family, paper, joins]) => {
+        const code = document.querySelector(".code code.source");
+        if (!code) return false;
+        const style = getComputedStyle(code);
+        return (
+          style.fontFamily.startsWith(`"${family}"`) &&
+          [...document.fonts].some(
+            (f) => f.family.replaceAll('"', "") === family && f.status === "loaded",
+          ) &&
+          getComputedStyle(document.documentElement).backgroundColor === paper &&
+          (joins
+            ? style.fontFeatureSettings.includes("ss01") &&
+              style.fontFeatureSettings.includes("ss02")
+            : style.fontVariantLigatures === "none")
+        );
+      },
+      [family, paper, joins],
+    );
+  const defaults = () => applied("Commit Mono", "rgb(40, 44, 52)", true);
+  const custom = () => applied("JetBrains Mono", "rgb(255, 255, 255)", false);
+  const gear = page.locator(".top .settingsButton");
+  await gear.click();
+  await defaults();
+  assert.equal(await font.inputValue(), "Commit Mono");
+  assert.ok(await ligatures.isChecked());
+  assert.equal(await scheme.inputValue(), "One Dark");
+  assert.deepEqual(await font.locator("option").allTextContents(), [
+    "Commit Mono",
+    "JetBrains Mono",
+    "Fira Code",
+    "Source Code Pro",
+    "IBM Plex Mono",
+    "System monospace",
+  ]);
+  assert.deepEqual(await scheme.locator("option").allTextContents(), [
+    "One Dark",
+    "GitHub Dark",
+    "Dracula",
+    "Nord",
+    "GitHub Light",
+    "Solarized Light",
+  ]);
+  // Verify the bundled glyphs actually change, with all source columns intact.
+  const operators = dialog.locator(".appearancePreview .t-operator");
+  assert.deepEqual(await operators.allTextContents(), ["=>", "==="]);
+  const glyphs = () => Promise.all([0, 1].map((i) => operators.nth(i).screenshot()));
+  const widths = () =>
+    operators.evaluateAll((nodes) => nodes.map((el) => el.getBoundingClientRect().width));
+  const joined = await glyphs();
+  const columns = await widths();
+  await ligatures.uncheck();
+  await applied("Commit Mono", "rgb(40, 44, 52)", false);
+  const separate = await glyphs();
+  for (const i of [0, 1]) assert.ok(!joined[i].equals(separate[i]), "operator did not change");
+  assert.deepEqual(await widths(), columns);
+  await font.selectOption({ label: "JetBrains Mono" });
+  await scheme.selectOption({ label: "GitHub Light" });
+  await custom();
+  await reset.click();
+  await defaults();
+  await page.keyboard.press("Escape");
+  const notice = page.locator(".messages > div").filter({ hasText: "Color scheme · One Dark" });
+  await notice.getByRole("button", { name: "Undo" }).click();
+  await custom();
+  await gear.click();
+  await reset.click();
+  await defaults();
+  await page.keyboard.press("Escape");
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+}
+
 // Exercise the same review commands in the browser and installed desktop.
 export async function reviewSettings(page) {
   const gear = page.locator(".top").getByRole("button", { name: "Settings", exact: true });
@@ -18,7 +97,7 @@ export async function reviewSettings(page) {
   const check = async () => {
     await dialog.getByRole("heading", { name: "Rubric and policy", exact: true }).waitFor();
     await dialog.getByText("Revision 1 · Read-only", { exact: true }).waitFor();
-    assert.equal(await dialog.locator("input,select,textarea").count(), 0);
+    assert.equal(await dialog.locator(".reviewPolicy").locator("input,select,textarea").count(), 0);
     assert.match(await dialog.textContent(), /require_read/);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
@@ -38,6 +117,7 @@ export async function reviewSettings(page) {
     await search.press("Enter");
     await check();
   }
+  await appearance(page, dialog);
 }
 
 // A real paired Chromium page, the packaged binary and an isolated repository.

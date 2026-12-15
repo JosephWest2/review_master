@@ -411,7 +411,7 @@ export function renderCode(
       return;
     }
   }
-  function draw() {
+  function draw(readingRow?: number) {
     const atEnd = rail.atEnd();
     const y = host.scrollTop;
     const top = heights.row(y);
@@ -459,11 +459,12 @@ export function renderCode(
     }
     if (wrap && dirty) {
       const anchor =
-        pinned && visible(active)
+        readingRow ??
+        (pinned && visible(active)
           ? active
           : pointer
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
-            : top;
+            : top);
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
@@ -1033,29 +1034,61 @@ export function renderCode(
   );
   let width = host.clientWidth;
   let height = host.clientHeight;
-  const observer = new ResizeObserver(() => {
+  function layout(fontChanged = false) {
+    let readingRow: number | undefined;
     if (height !== host.clientHeight) {
       height = host.clientHeight;
       hint.clear();
     }
     const line = parseFloat(getComputedStyle(host).lineHeight);
-    if (width !== host.clientWidth || line !== heights.line) {
+    if (
+      width !== host.clientWidth ||
+      line !== heights.line ||
+      (fontChanged && wrap)
+    ) {
       width = host.clientWidth;
-      const anchor = pointer?.y ?? host.getBoundingClientRect().top;
-      const delta = anchor - host.getBoundingClientRect().top;
-      const index = heights.row(host.scrollTop + delta);
-      const offset = host.scrollTop + delta - heights.top(index);
+      // Ignore the sliver of the previous row left by fractional scroll
+      // rounding. Reuse the same row when measuring the new wrapped heights.
+      const delta = pointer
+        ? pointer.y - host.getBoundingClientRect().top
+        : fontChanged
+          ? heights.line / 2
+          : 0;
+      const index =
+        fontChanged && pinned && visible(active)
+          ? active
+          : heights.row(host.scrollTop + delta);
+      if (fontChanged) readingRow = index;
+      const offset = host.scrollTop - heights.top(index);
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
       hits.clear();
       size();
-      host.scrollTop = heights.top(index) + offset - delta;
+      host.scrollTop = heights.top(index) + offset;
+    } else if (fontChanged) {
+      // The scroll container may have the same dimensions even when
+      // glyph advances change. Rebuild hit geometry without moving rows.
+      for (const [i, node] of lines) {
+        const row = rows.data.get(i);
+        if (row) hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
+      }
+      hint.layoutChanged();
     }
     rail.draw();
-    draw();
-  });
+    draw(readingRow);
+  }
+  const observer = new ResizeObserver(() => layout());
   observer.observe(host);
+  document.addEventListener("rvw-font", () => layout(true), { signal });
+  document.addEventListener(
+    "rvw-theme",
+    () => {
+      rail.draw();
+      find.recolor();
+    },
+    { signal },
+  );
   return {
     rows,
     rect,

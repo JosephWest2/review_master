@@ -19,7 +19,7 @@
 .toolbar .selector {
   flex: none;
   max-width: clamp(6rem, 16vw, 14rem);
-  color: #d5d9e2;
+  color: var(--ink);
   padding: 0.15rem 0.55rem;
   min-height: 1.9rem;
   background: var(--panel);
@@ -39,7 +39,7 @@
   border: 1px solid var(--edge);
   border-radius: 0.7rem;
   box-shadow: 0 10px 30px #0007;
-  color: #d5d9e2;
+  color: var(--ink);
   padding-bottom: 0.45rem;
 }
 .picker .cap,
@@ -225,11 +225,11 @@
   width: 4px;
 }
 ::highlight(found) {
-  background-color: #c798345e;
+  background-color: color-mix(in srgb, var(--amber) 30%, transparent);
 }
 ::highlight(current-match) {
   background-color: var(--amber);
-  color: #14171e;
+  color: var(--paper);
 }
 @media (max-width: 700px) {
   .results button {
