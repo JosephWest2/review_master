@@ -151,7 +151,7 @@ export function Respond(props: {
         </Show>
         <Show when={props.view.entry.held}>
           <div class="warning">
-            Sending replaces your held answer to revision{" "}
+            Recording this response replaces your held answer to revision{" "}
             {props.view.entry.held?.response.revision}.
           </div>
         </Show>
@@ -177,13 +177,20 @@ export function Respond(props: {
           Note (optional)
           <textarea data-first={props.option ? true : undefined} ref={note} />
         </label>
+        <Show when={props.view.held_comments > 0}>
+          <small>
+            Agents can read your {props.view.held_comments} held{" "}
+            {props.view.held_comments === 1 ? "comment" : "comments"} once this
+            response is recorded.
+          </small>
+        </Show>
         <div role="alert">{error()}</div>
         <button
           type="submit"
           class="btn primary"
           disabled={busy() || !selected() || !!required(props.view)}
         >
-          Send response
+          Record response
         </button>
       </form>
     </Overlay>
