@@ -888,7 +888,10 @@ may be unrelated to the call. Copying a possible accessor such as
 `obj[key]` into an object or array and using `call`, `apply` or `bind`
 in the same file can also rule out jumps. Installing the function on an
 instance or its prototype with a write helper such as `Object.assign`
-lets it act on the instance directly. Navigation checks literal sources
+lets it act on the instance directly. Destructuring and iteration can do
+the same when a member receives the function, as in
+`[item.install] = [obj[key]]` or `for (item.install of [obj[key]]) {}`.
+Navigation checks literal sources
 and descriptors, including spreads with comments before the operand.
 A descriptor can inherit its fields through `__proto__`. An inline call
 such as `Object.assign({}, { value: obj[key] })` can also supply them.
@@ -1030,7 +1033,11 @@ A write through a call that returns its target counts against that target.
 For example, `Object.assign(api, {version: 2}).read = fn` changes both
 `version` and `read`. This works through nested calls, including the Object
 descriptor methods, `Object(obj)`, `new Object(obj)`, `seal`, `freeze`, `preventExtensions` and
-`setPrototypeOf`. Saving a helper keeps that behavior. For example, after
+`setPrototypeOf`. The returned value can itself be the Object constructor,
+as in `new (new Object(Object))(item)`. A computed call such as
+`Object[key](null, item)` can select `call`, `apply` or `bind`, so navigation
+also checks the target supplied through those invocation methods.
+Saving a helper keeps that behavior. For example, after
 `const { seal } = Object`, a write to `seal(Device.prototype).start` can
 replace the existing method. The Reflect methods that return booleans end the chain.
 A dynamic method name on Object or Reflect can mean a write to any public

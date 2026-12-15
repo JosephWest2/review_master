@@ -1348,14 +1348,12 @@ impl<'t> Invocation<'t> {
             function.child_by_field_name("object").is_some()
                 && javascript_member_name(function, source).is_none_or(|name| name == "Object")
         };
-        if construct && !possible_object && function.kind() != "call_expression" {
+        let returned_function = matches!(function.kind(), "call_expression" | "new_expression");
+        if construct && !possible_object && !returned_function {
             return None;
         }
         // Avoid expanding arguments on ordinary calls.
-        if !matches!(function.kind(), "call_expression" | "new_expression")
-            && !possible_object
-            && saved.get(function, source).is_none()
-        {
+        if !returned_function && !possible_object && saved.get(function, source).is_none() {
             let object = javascript_value(function.child_by_field_name("object")?);
             if javascript_object_fields(object).is_empty()
                 && function.kind() != "subscript_expression"
@@ -1474,7 +1472,8 @@ impl<'t> Invocation<'t> {
                 {
                     let alternatives: &[_] = if builtin == Some("Reflect") {
                         &[None, Some("apply")]
-                    } else if saved.get(object, source).is_some()
+                    } else if builtin == Some("Object")
+                        || saved.get(object, source).is_some()
                         || saved.possible_accessor(object, source)
                         || javascript_member_name(object, source).is_some_and(javascript_helper)
                     {

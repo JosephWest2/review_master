@@ -349,6 +349,49 @@ impl<'s> SavedWriters<'s> {
         !pending.is_empty()
     }
 
+    // A pattern or loop can install a function on its receiver without
+    // an explicit call/apply/bind. Only visit assignment targets, never
+    // property keys or default expressions. The latter are separate stores.
+    pub(super) fn pattern_installs_accessor(&self, store: Node<'_>, source: &str) -> bool {
+        let Some(left) = store.child_by_field_name("left") else {
+            return false;
+        };
+        let left = javascript_ungroup(left);
+        if store.kind() == "for_in_statement" {
+            if store.child_by_field_name("kind").is_some()
+                || field_text(store, "operator", source) != Some("of")
+            {
+                return false;
+            }
+        } else if !matches!(left.kind(), "array_pattern" | "object_pattern") {
+            return false;
+        }
+        let mut pending = vec![left];
+        for _ in 0..JAVASCRIPT_CALL_BUDGET {
+            let Some(target) = pending.pop() else {
+                return false;
+            };
+            let target = javascript_ungroup(target);
+            match target.kind() {
+                "member_expression" | "subscript_expression" => {
+                    return store
+                        .child_by_field_name("right")
+                        .is_some_and(|value| self.contains_accessor(value, source));
+                }
+                "pair_pattern" => pending.extend(target.child_by_field_name("value")),
+                "assignment_pattern" => pending.extend(target.child_by_field_name("left")),
+                "array_pattern" | "object_pattern" | "rest_pattern" => {
+                    if pending.len() + target.named_child_count() > JAVASCRIPT_CALL_BUDGET {
+                        return true;
+                    }
+                    pending.extend(target.named_children(&mut target.walk()));
+                }
+                _ => {}
+            }
+        }
+        !pending.is_empty()
+    }
+
     // A writer can install a method directly on its target. Inspect
     // literal sources and descriptors, including shorthand properties.
     pub(super) fn installs_accessor(&self, call: &JavascriptCall<'_>, source: &str) -> bool {

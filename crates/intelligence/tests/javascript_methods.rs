@@ -521,16 +521,19 @@ item.§choose();"
 fn replacement(path: &str, source: &str, expected: &[u32]) {
     let mut index = Index::default();
     add(&mut index, path, source);
-    let link = index.links(path).last().unwrap();
-    let full = index.lookup(path, link.span.line, link.span.columns[0]);
-    assert!(
-        matches!(link.answer, Answer::NameOnly)
-            && matches!(&full, Answer::Matches { badge: Badge::BestMatches, targets, truncated: false }
+    for incomplete in [false, true] {
+        index.incomplete = incomplete;
+        let link = index.links(path).last().unwrap();
+        let full = index.lookup(path, link.span.line, link.span.columns[0]);
+        assert!(
+            matches!(link.answer, Answer::NameOnly)
+                && matches!(&full, Answer::Matches { badge: Badge::BestMatches, targets, truncated: false }
                 if targets.iter().all(|t| t.path == path)
                     && targets.iter().map(|t| t.span.line).eq(expected.iter().copied())),
-        "{path} {source}: {:?} {full:?}",
-        link.answer
-    );
+            "{path} {source}: {:?} {full:?}",
+            link.answer
+        );
+    }
 }
 
 #[test]
@@ -2604,6 +2607,85 @@ const d = new Device();
 new d[key]('start', getter);
 d.§start(); new Device().§start();",
             &[2, 2],
+        );
+    }
+}
+
+#[test]
+fn computed_invocation_of_object_forwards_the_write() {
+    for path in PATHS {
+        for target in [
+            "const k = 'call'; Object[k](null, d)",
+            "const k = 'bind'; globalThis.Object[k](null, Device.prototype)()",
+            r#"Object["ca\x6cl"](null, d)"#,
+            "const k = 'apply'; Object[k](null, [d])",
+            "Object(Object)[k](null, d)",
+            "Object[k](null)(d)",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{target}.start = () => 1;\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+    }
+}
+
+#[test]
+fn constructed_object_can_return_another_constructor() {
+    for path in PATHS {
+        for target in [
+            "new (new Object(Object))(d)",
+            "new (new Object(globalThis.Object))(Device.prototype)",
+            "new (new (new Object(Object))(Object))(d)",
+        ] {
+            replacement(
+                path,
+                &format!(
+                    "class Device {{ start() {{}} }}\nconst d = new Device();\n{target}.start = () => 1;\nd.start();"
+                ),
+                &[1, 3],
+            );
+        }
+    }
+}
+
+#[test]
+fn patterns_and_iteration_can_install_computed_accessors() {
+    for path in PATHS {
+        for write in [
+            "[d.install] = [({})[k]]",
+            "({value:d.install} = {value:({})[k]})",
+            "for (d.install of [({})[k]]) {}",
+            "[d.install] = [[({})[k]][0]]",
+            "for ({value:[d['install']]} of [{value:[({})[k]]}]) {}",
+            "[{value:Device.prototype.install}] = [{value:({})[k]}]",
+            "[d.install = ({})[k]] = []",
+            "[d.install] = Array.of(({})[k])",
+        ] {
+            possible_installation(path, write);
+        }
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+Object[k](null, other).start = fn;
+new (new Object(Object))(d).stop = fn;
+d.§start();",
+            &[1],
+        );
+        check(
+            path,
+            "class Device { start() {} }
+const d = new Device();
+[d.install] = [helpers.configure];
+for (d.install of [() => table[key]]) {}
+const [local] = [table[key]];
+for (const item of [table[key]]) {}
+d.§start();",
+            &[1],
         );
     }
 }

@@ -474,6 +474,9 @@ impl<'s> Collector<'s> {
                     self.exposed.insert(owner.byte);
                 }
             }
+            "assignment_expression" | "assignment_pattern" | "for_in_statement" => {
+                self.uncertain |= self.saved.pattern_installs_accessor(node, site.source);
+            }
             // Destructuring copies the selected property. A shorthand is
             // its own key, including in a pattern with a default value.
             "pair_pattern" | "shorthand_property_identifier_pattern" => {
