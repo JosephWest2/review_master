@@ -552,15 +552,42 @@ test("installed Review Master", { timeout: 300000 }, async (t) => {
     }),
     "answer labels must stay clear of the resize edge",
   );
+  // At 70% zoom the window buttons occupy more CSS pixels. Leave as
+  // much room for actions as when Back to repository is also present.
+  await window.evaluate((w) => {
+    w.setContentSize(640, 520);
+    w.webContents.setZoomFactor(0.7);
+  });
+  await page.waitForFunction(() => innerWidth > 912 && innerWidth < 916);
+  await top.locator(".answers").waitFor();
+  assert.ok(
+    await top.evaluate((el) => {
+      el.style.maxWidth = "42rem";
+      const answers = el.querySelector(".answers");
+      el.scrollTop = 120;
+      const label = answers.querySelector("bdi").getBoundingClientRect();
+      const clear =
+        el.scrollWidth > el.clientWidth &&
+        answers.scrollWidth > answers.clientWidth &&
+        el.scrollTop === 0 &&
+        label.top * 0.7 >= 5;
+      el.style.removeProperty("max-width");
+      return clear;
+    }),
+    "nested scrollbars must leave the answer text clear of the top edge",
+  );
   await window.evaluate((w) => w.setContentSize(600, 520));
   await window.evaluate((w) => w.webContents.setZoomFactor(2));
   await page.waitForFunction(() => innerWidth <= 310);
   // Only the content area is draggable, including when the action row scrolls.
   assert.ok(
     await top.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
       const style = getComputedStyle(el, "::before");
       return (
-        el.scrollWidth > el.clientWidth &&
+        el.scrollLeft > 0 &&
+        style.position === "fixed" &&
+        parseFloat(style.width) >= el.clientWidth - 1 &&
         getComputedStyle(el).getPropertyValue("app-region") !== "drag" &&
         style.getPropertyValue("app-region") === "drag" &&
         parseFloat(style.height) <= el.clientHeight + 1

@@ -16,9 +16,14 @@
 }
 /* Keep even a horizontally scrolling header inside the safe area. */
 .window-controls .top {
-  position: relative;
   min-width: 0;
   margin-inline: var(--controls-left) var(--controls-right);
+}
+/* Both scrollbars can be present when zoomed out with long answers.
+   Keep room for their labels below the window's top resize edge. */
+.window-controls .top,
+.window-controls .top .answers {
+  scrollbar-width: thin;
 }
 .window-controls .top > .link {
   flex: none;
@@ -44,12 +49,13 @@
 .window-controls .launcher input {
   min-width: 0;
 }
-/* The header's client area excludes its scrollbar. Dragging the thumb
-   must never drag the window. */
+/* Keep the drag region in the window as actions scroll horizontally.
+   Leave the bottom of the header free for the scrollbar. */
 .window-controls .top::before {
   content: "";
-  position: absolute;
-  inset: 0;
+  position: fixed;
+  inset: 0 var(--controls-right) auto var(--controls-left);
+  height: calc(var(--header-height) * 0.7);
   pointer-events: none;
 }
 .window-controls :is(.top, .launcher header) {
