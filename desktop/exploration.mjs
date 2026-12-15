@@ -128,7 +128,7 @@ async function branchMenus(page, repo, env) {
   }
 }
 
-export async function exploration(page, root, env, rvw, pair, { agent, path }) {
+export async function exploration(page, root, env, rvw, pair, { agent, path }, phase) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
   const errors = [];
@@ -189,6 +189,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await source("old column").waitFor({ state: "hidden" });
   await press("d");
   await source("old column").waitFor();
+  phase("exploration search");
   await press("Control+Shift+f");
   const search = page.getByLabel("Search in all files", { exact: true });
   await search.fill("new value");
@@ -289,6 +290,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
     await page.locator(".code").evaluate((node) => document.activeElement === node),
     true,
   );
+  phase("exploration scroll position");
   // In unified view the 1,000 removed lines precede their replacements.
   // A jump just into the replacements leaves a deletion at the top.
   await row("selection-changes.txt").click();
@@ -380,6 +382,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await button("Unified").click();
   await row(path).click();
   await source("new value").waitFor();
+  phase("exploration working tree");
   await page.locator(".startList").click();
   await page.locator('input[name="lines"]').fill("3");
   await page.locator("dialog").getByText("Add item", { exact: true }).click();
@@ -401,7 +404,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }) {
   await source("new value").waitFor({ state: "hidden" });
   await source("old column").waitFor();
   await confirmSelection(page, "At", "HEAD~1");
+  phase("exploration review comparison");
   await reviewComparison(page, repo, agent, path);
+  phase("exploration reference names");
   const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
   const base = git("rev-parse", "HEAD~1");
   git("branch", "shared");
