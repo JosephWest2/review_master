@@ -387,7 +387,8 @@ Count all three.`,
     .or(find(".summary strong").filter({ hasText: "Check" }))
     .first()
     .waitFor();
-  assert.equal(await find(".summary img,.summary a").count(), 0);
+  assert.equal(await find(".summary img").count(), 0);
+  assert.equal(await find(".summary a").getAttribute("href"), "https://example.invalid/");
   assert.match(await find(".summary").textContent(), /example.invalid/);
   const table = find(".summary table");
   const bounds = await table.locator("tr").evaluateAll((rows) =>

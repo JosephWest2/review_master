@@ -21,6 +21,7 @@ import { browserComments, desktopComment, fixture, zoomComments } from "./commen
 import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
+import { markdownLinks } from "./markdown.mjs";
 import {
   bundledReferences,
   codeFixture,
@@ -909,6 +910,8 @@ async function installed(t, phase) {
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");
   await desktopOverlap(page, root, env, rvw, submission);
+  phase("installed Markdown links");
+  await markdownLinks(page, root, submission, app);
   phase("installed file notes");
   const notes = noteReview(submission, code.repo);
   await fileNotes(page, notes, window);
@@ -1136,6 +1139,8 @@ async function installed(t, phase) {
   await lateAnswers(tab, code.review);
   phase("browser reading-list placement");
   await readingContext(tab, code.repo, submission.agent);
+  phase("browser Markdown links");
+  await markdownLinks(tab, root, submission);
   phase("browser file notes");
   await fileNotes(tab, notes);
   submission.agent("withdraw", { review_id: notes.review_id });

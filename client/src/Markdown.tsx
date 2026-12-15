@@ -42,6 +42,22 @@ const tags: Record<string, string> = {
   h6: "h6",
 };
 
+function webLink(destination?: string) {
+  // URL.parse also accepts shorthand such as https:host and https:///host.
+  if (!destination || !/^https?:\/\/[^/\\]/i.test(destination)) return;
+  const url = URL.parse(destination);
+  if (!url || url.username || url.password || url.origin === location.origin)
+    return;
+  const link = document.createElement("a");
+  link.className = "md-link";
+  link.href = url.href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  // Following a link inside a note, answer or location must leave it alone.
+  link.addEventListener("click", (event) => event.stopPropagation());
+  return link;
+}
+
 function build(events: MarkdownEvent[], signal: AbortSignal) {
   const root = element("article", "markdown");
   let node = root;
@@ -51,7 +67,8 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
       case "start": {
         const tag = event.start !== undefined ? "ol" : tags[event.tag];
         // Virtual code rows, cells and reading-list items have their own layout.
-        const child = element(tag, `md-${event.tag}`);
+        const link = event.tag === "link" ? webLink(event.destination) : null;
+        const child = link ?? element(tag, `md-${event.tag}`);
         child.dataset.lines = event.lines.join("-");
         if (child instanceof HTMLOListElement && event.start !== undefined)
           child.start = event.start;
@@ -62,7 +79,8 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
       }
       case "end": {
         const start = stack.pop();
-        if (start?.destination) node.append(` (${start.destination})`);
+        if (start?.destination && node.textContent !== start.destination)
+          node.append(` (${start.destination})`);
         if (start?.language === "mermaid") {
           const pre = node;
           // The fence is already readable, including if the optional renderer fails.

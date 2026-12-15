@@ -10,7 +10,7 @@ export function noteReview({ agent }, repo) {
       {
         id: "long",
         path: "counts.ts",
-        note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}`,
+        note: `Check **counts** and [units](units.md).\n\n${"- Compare totals.\n".repeat(24)}`,
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
       { id: "inline", path: "more.ts", note: "- Check `foo`" },

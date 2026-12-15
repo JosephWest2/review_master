@@ -298,11 +298,11 @@ and task lists. The client draws the same events in files and review text.
 - **Code blocks are highlighted** by the same grammars as code files. Fence names
   are case insensitive. Both `C` and `c` mean C. The uppercase `.C` and `.H`
   convention for C++ applies only to filenames.
-- **Links go somewhere useful.** A relative link to a file in the repository opens it in the
-  viewer, at the same snapshot. A link to a heading scrolls to it. A link out of the repository
-  shows where it goes and opens in the browser.
-- **Images in the repository are shown**, read from the snapshot like any other file. Remote
-  images are not loaded. They appear as links.
+- **Web links** show where they go and open in the browser. A relative path or heading
+  reference stays as text. Opening files at the same snapshot and jumping to headings
+  from those links are planned.
+- **Images** show their descriptions. Links around images and inside their descriptions
+  stay as text. Showing local images from the snapshot is planned.
 - **The headings are the file's symbols**, so the symbols list is its table of contents.
 - **Diagrams.** A fence named `mermaid` draws a diagram. The client loads the
   bundled Mermaid library when a diagram approaches the visible area. One
@@ -316,13 +316,11 @@ and task lists. The client draws the same events in files and review text.
   UTF-16 code units, 256 graph edges, 8,192 pixels on either axis or eight million
   pixels at natural size. The reader allows up to five seconds to load the
   local library, then up to five seconds to draw each block.
-- **Embedded HTML is not run.** A file in a repository is untrusted. A few harmless tags that
-  READMEs commonly use are kept (line breaks, `details`, keyboard keys, images from the
-  repository). Everything else is shown as text. Scripts, styles and frames never reach the page.
+- **Embedded HTML** is omitted. A file in a repository is untrusted.
 
-The [restricted renderer](viewer-api.md#markdown) for saved files and agent text uses pulldown-cmark.
-It discards HTML, uses only image descriptions and provides link destinations as
-inert text. Richer repository links and embedded images are later work.
+The [restricted renderer](viewer-api.md#markdown) for saved files and agent text
+only activates absolute HTTP and HTTPS links outside the reader's origin and
+without credentials. Rendering a document makes no requests to those destinations.
 
 How it looks in the viewer is in [ui.md](ui.md#markdown).
 

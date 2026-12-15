@@ -44,6 +44,16 @@ pub(super) fn check_size(bytes: u64) -> Result<()> {
     Ok(())
 }
 
+fn display_destination(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return !url.contains(':') && !url.starts_with("//");
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        && !authority.is_empty()
+        && !authority.contains(['@', '\\'])
+}
+
 pub(super) fn events(text: &str) -> Result<Vec<Value>> {
     check_size(text.len() as u64)?;
     // Give the parser and the line map the same CommonMark line endings.
@@ -59,6 +69,8 @@ pub(super) fn events(text: &str) -> Result<Vec<Value>> {
     let line = |i| 1 + breaks.partition_point(|&b| b < i);
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut events = Vec::<Value>::new();
+    let mut link = None;
+    let mut images = 0;
     let mut fence = None;
     let mut code = String::new();
     let mut highlight_bytes = 64 * 1024;
@@ -66,6 +78,17 @@ pub(super) fn events(text: &str) -> Result<Vec<Value>> {
     let mut remaining = 2 << 20;
     for (event, span) in Parser::new_ext(text, opts).into_offset_iter() {
         let mut data = match event {
+            // An image contributes its description only. Neither a link
+            // around the image nor a link in its description is active.
+            Event::Start(Tag::Image { .. }) => {
+                images += 1;
+                link = None;
+                continue;
+            }
+            Event::End(TagEnd::Image) => {
+                images -= 1;
+                continue;
+            }
             Event::Start(tag) => {
                 let Some(name) = name(tag.to_end()) else {
                     continue;
@@ -90,11 +113,8 @@ pub(super) fn events(text: &str) -> Result<Vec<Value>> {
                             return Err(invalid("Markdown links are too large"));
                         }
                         remaining -= dest_url.len();
-                        if dest_url.starts_with("https://")
-                            || dest_url.starts_with("http://")
-                            || (!dest_url.contains(':') && !dest_url.starts_with("//"))
-                        {
-                            data["destination"] = json!(dest_url.as_ref());
+                        if images == 0 && display_destination(&dest_url) {
+                            link = Some((events.len(), dest_url));
                         }
                     }
                     _ => {}
@@ -102,6 +122,11 @@ pub(super) fn events(text: &str) -> Result<Vec<Value>> {
                 data
             }
             Event::End(tag) => {
+                if tag == TagEnd::Link
+                    && let Some((i, destination)) = link.take()
+                {
+                    events[i]["destination"] = json!(destination.as_ref());
+                }
                 if tag == TagEnd::CodeBlock
                     && let Some((i, g)) = fence.take()
                 {
@@ -264,5 +289,31 @@ mod tests {
             doc["events"][0],
             json!({"kind":"start","tag":"h1","lines":[1,1]})
         );
+    }
+
+    #[test]
+    fn links_preserve_labels_without_exposing_image_or_credential_destinations() {
+        let doc = events(
+            "[**Read**][guide] [relative](guide.md) [section](#guide)\n\n\
+             [user](https://user@host) [password](http://:secret@host) [other](//host)\n\n\
+             [![badge](image)](https://badge.test) ![[inner](https://inner.test)](image)\n\n\
+             <HTTP://example.test/>\n\n[guide]: Https://example.test/a@b?q=x#top",
+        );
+        let destinations: Vec<_> = doc
+            .iter()
+            .filter_map(|e| e["destination"].as_str())
+            .collect();
+        assert_eq!(
+            destinations,
+            [
+                "Https://example.test/a@b?q=x#top",
+                "guide.md",
+                "#guide",
+                "HTTP://example.test/"
+            ]
+        );
+        for label in ["Read", "user", "password", "other", "badge", "inner"] {
+            assert!(doc.iter().any(|e| e["text"] == label));
+        }
     }
 }

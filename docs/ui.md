@@ -432,6 +432,11 @@ A Markdown file can be shown two ways, and `m` switches between them:
 - **Source**, as text with highlighting. This is the default when the file has changes to compare,
   because a diff is about exact lines.
 
+In rendered files, summaries, notes and comments, web links show their destinations.
+Click a link or focus it and press Enter. The desktop app opens your default browser.
+In a browser the link opens in a new tab. Your reading position and the size of
+the note bar stay the same. Relative paths and heading references stay as text.
+
 Rendered Markdown draws fenced `mermaid` blocks locally, including flowcharts,
 sequences, state diagrams, entity relationships and user journeys. Journey
 boxes widen to fit longer task and section names. Open **Diagram source** to
