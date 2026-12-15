@@ -263,6 +263,40 @@ export async function scrollPeek(page, review, window) {
     };
     page.on("request", record);
     try {
+      // A split change can still be remounting Peek when Find takes focus.
+      await point(page, "cost =", "subtotal", "head", main);
+      await press("v");
+      await marked.waitFor();
+      const split = await main.evaluate((el) => el.classList.contains("split"));
+      await press("s");
+      await press("Control+f");
+      await page.keyboard.type("a");
+      await page.waitForFunction((wasSplit) => {
+        const el = document.querySelector(".readingSurface > .canvas > .code");
+        return el && el.classList.contains("split") !== wasSplit;
+      }, split);
+      await marked.waitFor();
+      await page.keyboard.type("x");
+      assert.equal(await query.inputValue(), "ax");
+      assert.equal(checks.length, 0);
+      await press("Escape");
+
+      // Escape in Find returns commands to the reader under the mouse.
+      await point(page, "return rate", "rate", "head", source);
+      await press("Control+f");
+      await query.waitFor();
+      await press("Escape");
+      await query.waitFor({ state: "hidden" });
+      assert.ok(await source.evaluate((el) => el === document.activeElement));
+      await press("c");
+      await press("g");
+      assert.equal(await page.locator(".locations, .blurb, dialog[open]").count(), 0);
+      assert.equal(await pane.count(), 1);
+      await press("Escape");
+      await pane.waitFor({ state: "detached" });
+      await press("s");
+      await main.locator(".source").filter({ hasText: "cost =" }).first().waitFor();
+
       for (const changes of [false, true]) {
         if (changes) {
           await main.focus();

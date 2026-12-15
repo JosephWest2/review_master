@@ -781,10 +781,11 @@ export function App() {
       // Opening Find on ordinary source needs no new viewer. When Find
       // does need the whole file, restore Peek without taking input focus.
       if (viewer() && !changes()) return;
-      follow.preserve(false);
+      follow.preserve();
       setRendered(false);
       setChanges(false);
     },
+    () => (follow.reading() ?? viewer())?.focus(),
     fail,
   );
   const session = agents(

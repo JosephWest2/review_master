@@ -53,7 +53,7 @@ interface Peek {
   at: Comparison;
   code?: Viewer;
   position?: Position;
-  focus: boolean;
+  active: boolean;
   rows: Rows;
   page: Page;
   controller: AbortController;
@@ -156,11 +156,11 @@ export function followCode(
   }
   // Layouts rebuild the main reader. Reuse the same source pages and
   // restore the independent viewport when it is ready again.
-  function preserve(refocus = true) {
+  function preserve() {
     const item = peek();
     if (!item?.code) return;
     item.position = item.code.position();
-    item.focus = refocus && !!reading();
+    item.active = !!reading();
   }
   createEffect(on(viewer, moved));
   onCleanup(close);
@@ -247,7 +247,7 @@ export function followCode(
           origin,
           side,
           at,
-          focus: true,
+          active: true,
           rows,
           page,
           controller,
@@ -444,8 +444,9 @@ export function followCode(
         document.addEventListener(event, activate, true);
       pane.addEventListener("pointerenter", activate);
       props.peek.code = code;
-      if (props.peek.focus) {
-        code.focus();
+      if (props.peek.active) {
+        // Find owns input even if its reader is still being rebuilt.
+        if (!document.activeElement?.closest(".findBar")) code.focus();
         setReading(code);
       }
       onCleanup(() => {

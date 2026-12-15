@@ -560,7 +560,8 @@ or with any comparison.
     delay and bundled references apply here too. Point in either pane to
     direct movement there. There is only one Peek. While pointing inside it,
     name and comment commands leave the original target alone, even if
-    resizing moved Peek under the pointer.
+    resizing moved Peek under the pointer. Find keeps keyboard focus through
+    layout changes. Dismissing Find returns focus to the last reader used.
   - Press `Escape` to close Peek and focus the main reader. **Open definition**
     goes to the marked definition even after scrolling away from it. Back
     returns to the name that opened Peek. Changing layout keeps the target
