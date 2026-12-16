@@ -98,7 +98,10 @@ function place(
     hint.style.top = `${Math.max(6, Math.min(view.top, box.top) - 8 - height)}px`;
     return;
   }
-  const under = innerHeight - below;
+  // Peek occupies the area below this viewer. A fresh hover can still
+  // use the code pane, without obscuring the excerpt or its controls.
+  const under =
+    (document.querySelector(".peek") ? view.bottom : innerHeight) - below;
   hint.style.top = under >= above ? `${below}px` : "6px";
   const space = Math.max(under, above) - 6;
   if (height <= space) return;
@@ -145,7 +148,11 @@ function sameHover(a: Link, b: Link) {
     a.columns[1] !== b.columns[1]
   )
     return false;
-  if (a.provisional !== b.provisional || a.documentation !== b.documentation)
+  if (
+    a.unavailable !== b.unavailable ||
+    a.provisional !== b.provisional ||
+    a.documentation !== b.documentation
+  )
     return false;
   if (a.answer === b.answer) return true;
   if (a.answer.kind !== "jump" || b.answer.kind !== "jump")
@@ -195,9 +202,7 @@ function alternatives(
     element(
       "span",
       "provenance",
-      answer.badge === "scip"
-        ? "SCIP · Multiple definitions"
-        : "Possible definitions",
+      answer.badge === "scip" ? "Multiple definitions" : "Possible definitions",
     ),
   );
   const choices = element("div", "candidateRows");
@@ -228,6 +233,13 @@ function alternatives(
 }
 
 function preview(link: Link, name: string, path: string, language?: string) {
+  if (link.unavailable)
+    return signatureCard({
+      form: name,
+      tag: "Unavailable",
+      origin: "Couldn’t load definitions for this file",
+      language,
+    });
   const a = link.answer;
   switch (a.kind) {
     case "matches":
@@ -246,7 +258,7 @@ function preview(link: Link, name: string, path: string, language?: string) {
     case "external":
       return signatureCard({
         form: a.signature || name,
-        tag: "SCIP · External",
+        tag: "External",
         origin: a.origin || "No definition in this snapshot",
         help: link.documentation,
         language,
@@ -330,10 +342,15 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       : rows.links.at(side, cell.line, column);
     if (!link) return clear();
     const [first, end] = link.columns;
-    if (
+    const sameName =
       last?.node === node &&
       last.side === side &&
       last.rest === rest &&
+      last.link.columns[0] === first &&
+      last.link.columns[1] === end;
+    if (
+      sameName &&
+      last &&
       (last.link === link || sameHover(last.link, link))
     ) {
       last.link = link;
@@ -349,23 +366,29 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       }
       return;
     }
+    // A new page can turn a token into a provisional choice, then into a
+    // final answer. Count the delay once, from pointing at the occurrence.
+    const since = sameName && pending ? pending.since : performance.now();
+    const replace = sameName && !!visible;
     clear();
     const range = sourceRange(node, side, cell.text, first, end + 1);
     if (!range) return;
     // A syntax token can give a pending card a position, but only an
     // actual navigation answer gets an underline.
-    if (link.answer.kind !== "name_only" && link.answer.kind !== "none")
+    if (
+      !link.unavailable &&
+      link.answer.kind !== "name_only" &&
+      link.answer.kind !== "none"
+    )
       CSS.highlights.set("follow", new Highlight(range));
     last = { node, side, link, rest };
     if (!rest) return;
     const display = () => {
       pending = undefined;
-      if (
-        !node.isConnected ||
-        !document.hasFocus() ||
-        document.querySelector("dialog[open], .blurb, .peek")
-      )
-        return;
+      // Mouse movement can reach a visible window before it has keyboard
+      // focus. A blocked preview must not leave a mark or a cached hit.
+      if (!node.isConnected || document.querySelector("dialog[open], .blurb"))
+        return clear();
 
       const hint = preview(
         link,
@@ -379,8 +402,8 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       visible = { hint, range, dirty: false };
       place(hint, visible.range, lines);
     };
-    if (delay === 0) return display();
-    pending = { since: performance.now(), display };
+    if (delay === 0 || replace) return display();
+    pending = { since, display };
     setDelay(delay);
   }
   return {

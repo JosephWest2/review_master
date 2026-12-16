@@ -4,6 +4,7 @@ import {
   request,
   response,
   type Side,
+  transient,
 } from "../api";
 import type { Page, Query } from "./rows";
 import { type CodeTarget, ordered, units } from "./target";
@@ -21,12 +22,12 @@ export interface Destination extends Span {
   container?: string;
 }
 export const badges = {
-  scip: "SCIP",
-  scip_uses: "SCIP uses",
+  scip: "Definition",
+  scip_uses: "Where used",
   scoped: "Scoped",
   resolved: "Resolved",
   best_matches: "Best matches",
-  syntactic: "Syntactic uses",
+  syntactic: "Possible uses",
 };
 export type Badge = keyof typeof badges;
 export type Answer =
@@ -57,6 +58,7 @@ export interface Link extends Span {
   documentation?: string;
   answer: Answer;
   provisional?: boolean;
+  unavailable?: boolean;
 }
 type EncodedLink = Omit<Link, "answer"> & {
   answer: Answer | { kind: "candidates"; id: number };
@@ -129,6 +131,8 @@ export class FileLinks {
   private answers?: Answers;
   private updated?: () => void;
   private active?: AbortController;
+  private tail?: AbortController;
+  private failed = new Map<Side, unknown>();
   private version = 0;
   private waiting = new Set<() => void>();
   private priority: Partial<Record<Side, () => void>> = {};
@@ -152,17 +156,18 @@ export class FileLinks {
 
   async open(input: Query): Promise<Page> {
     const version = this.version;
-    const result = await response("file_rows", {
-      ...input,
-      limit: 96,
-      marks: true,
-      navigation: true,
-    });
+    const tail = new AbortController();
+    const result = await response(
+      "file_rows",
+      { ...input, limit: 96, marks: true, navigation: true },
+      tail.signal,
+    );
     if (!result.body) throw Error("Missing file rows");
     const stream = records(result.body);
     const first = await stream.next();
     if (first.done) throw Error("Missing file rows");
     const page: Page = first.value;
+    this.tail = tail;
     // Even a buffered, multi-megabyte answer must yield a paint to the page.
     requestAnimationFrame(() =>
       setTimeout(async () => {
@@ -176,8 +181,10 @@ export class FileLinks {
         } catch {
           // A broken tail can be recovered independently of the row cache.
         } finally {
+          this.tail = undefined;
           await stream.return();
         }
+        if (this.version !== version) return;
         this.answers ??= { head: null, base: null };
         this.updated?.();
       }, 0),
@@ -202,13 +209,31 @@ export class FileLinks {
       this.active = controller;
       const running = controller.signal;
       this.priority = {};
-      if (!this.answers) return;
+      this.failed.clear();
+      if (!this.answers) {
+        // Rows may already be usable while the second record is stuck.
+        // Give it a head start, then recover both sides once, as for a
+        // broken stream. An ordinary move never sends a point request.
+        this.priority.head = () => {
+          delete this.priority.head;
+          setTimeout(() => {
+            if (running.aborted || this.answers) return;
+            this.tail?.abort();
+            this.invalidate();
+          }, 500);
+        };
+        return;
+      }
       for (const side of ["head", "base"] as const) {
         if (!page[side].lines) continue;
         const path = side === "head" ? page.path : (page.previous ?? page.path);
         this.finish(subject(input), path, side, paint, running).catch((e) => {
           if (!running.aborted) {
-            controller.abort();
+            // A failed continuation doesn't invalidate the finished
+            // prefix or any answer from the other side of a comparison.
+            this.failed.set(side, e);
+            delete this.priority[side];
+            paint();
             this.notify();
             fail(e);
           }
@@ -243,6 +268,7 @@ export class FileLinks {
     if (!answers) return;
     let batch = answers[side];
     let delay = 100;
+    let failures = 0;
     // The first hover promotes the already running file lookup, even if it
     // has backed off. Subsequent pointer movement never starts more requests.
     let urgent = false;
@@ -269,11 +295,20 @@ export class FileLinks {
       }
       if (signal.aborted) return;
       const offset = batch && !batch.pending ? batch.next : 0;
-      const more = await request<Encoded>(
-        "navigation",
-        { ...at, action: "links", path, side, offset },
-        signal,
-      );
+      let more: Encoded;
+      try {
+        more = await request<Encoded>(
+          "navigation",
+          { ...at, action: "links", path, side, offset },
+          signal,
+        );
+        failures = 0;
+      } catch (e) {
+        if (signal.aborted) return;
+        if (!transient(e) || ++failures > 2) throw e;
+        await new Promise((resolve) => setTimeout(resolve, failures * 150));
+        continue;
+      }
       if (signal.aborted) return;
       // The server may evict an idle index between chunks. Restart at
       // zero instead of appending provisional results to a finished prefix.
@@ -312,6 +347,7 @@ export class FileLinks {
           incomplete: !!batch?.incomplete && !semantic(link.answer),
         };
       if (batch && !batch.pending && batch.next === null) return;
+      if (this.failed.has(side)) throw this.failed.get(side);
       this.prioritize();
       await new Promise<void>((resolve) => {
         const resume = () => {
@@ -326,12 +362,18 @@ export class FileLinks {
   }
 
   hover(target: CodeTarget): Link | undefined {
+    const link = this.occurrence(target);
+    if (!link) return;
+    this.prioritize();
+    return link.provisional && this.failed.has(target.side)
+      ? { ...link, unavailable: true }
+      : link;
+  }
+
+  occurrence(target: CodeTarget): Link | undefined {
     const { side, cell, column } = target;
     const link = this.at(side, cell.line, column);
-    if (link) {
-      this.prioritize();
-      return link;
-    }
+    if (link) return link;
     const batch = this.answers?.[side];
     if (batch && !batch.pending && batch.next === null) return;
     // The row can paint before the index has reached the file. Only use
@@ -340,12 +382,11 @@ export class FileLinks {
       ([a, b, kind]) =>
         a <= column &&
         column <= b &&
-        /^(function|variable|method|property|type|constant|constructor|field|module|namespace)(\.|$)/.test(
+        /^(function|variable|parameter|method|property|type|constant|constructor|field|module|namespace)(\.|$)/.test(
           kind,
         ),
     );
     if (!token) return;
-    this.prioritize();
     return {
       line: cell.line,
       columns: [token[0], token[1]],

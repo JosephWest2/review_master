@@ -502,7 +502,8 @@ export async function followNames(page) {
     await page.locator(".item.current").filter({ hasText: "main.ts" }).waitFor();
     await press("b");
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
-    await point(page, "math.compute", "local");
+    await moveToName(page, "math.compute", "local", "head");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await press("g");
     await active("lib.ts", "head", 3);
     await page.goBack();
@@ -579,16 +580,22 @@ export async function followNames(page) {
     }
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
     assert.equal(await card.count(), 0, "selecting a word hides its card");
-    await point(page, "math.compute", "local");
+    await moveToName(page, "math.compute", "local", "head");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     assert.equal(await card.count(), 0);
     const selection = await readingPosition(page);
     assert.deepEqual(selection.selected, ["compute"]);
     await press("w");
-    await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
+    await page.locator(".locations .provenance").filter({ hasText: "Possible uses" }).waitFor();
     await checkOverlay(selection);
-    const hits = await page.locator(".results button").allTextContents();
-    assert.match(hits[0], /Changed/);
-    assert.match(hits[1], /uses\.ts/);
+    const hits = page.locator(".results button");
+    assert.match(await hits.first().textContent(), /Changed/);
+    assert.match(await hits.first().locator("code").textContent(), /math\.compute\(local \+ \d+\)/);
+    assert.match(await hits.nth(1).getAttribute("title"), /uses\.ts/);
+    assert.deepEqual(await page.locator(".results .usageFile").allTextContents(), [
+      "main.ts",
+      "uses.ts",
+    ]);
     const more = page.getByRole("button", { name: "More uses" });
     await more.click();
     await page.locator(".locationHeader").getByText("69", { exact: true }).waitFor();
@@ -605,10 +612,10 @@ export async function followNames(page) {
     await active("uses.ts", "head", 67);
     await page.goBack();
     await active("uses.ts", "head", 68);
-    assert.match(await banner.textContent(), /Syntactic uses · head · line 68/);
+    assert.match(await banner.textContent(), /Possible uses · head · line 68/);
     await page.goForward();
     await active("uses.ts", "head", 67);
-    assert.match(await banner.textContent(), /Syntactic uses · head · line 67/);
+    assert.match(await banner.textContent(), /Possible uses · head · line 67/);
     await closeList.click();
     await point(page, "compute(1)", "compute", "head", page.locator(".code .row.active"));
     const end = await readingPosition(page);
@@ -637,7 +644,12 @@ export async function followNames(page) {
         await page.locator(".locations").evaluate((panel) => {
           const box = panel.getBoundingClientRect();
           const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
-          return name.bottom <= box.top || name.top >= box.bottom;
+          return (
+            name.bottom <= box.top ||
+            name.top >= box.bottom ||
+            name.right <= box.left ||
+            name.left >= box.right
+          );
         }),
         "the results cover the highlighted destination",
       );
@@ -1067,25 +1079,28 @@ export async function visibleDestinations(page, review, window) {
       .locator(".chosen small")
       .filter({ hasText: new RegExp(`^${line}$`) })
       .waitFor();
-    assert.ok(
-      await results.evaluate(async (list, word) => {
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-        const name = CSS.highlights.get("follow")?.values().next().value;
-        if (name?.toString() !== word) return false;
-        const ink = name.getBoundingClientRect();
-        const row = list.querySelector(".chosen").getBoundingClientRect();
-        const viewport = list.getBoundingClientRect();
-        return (
-          document
+    const check = await results.evaluate(async (list) => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const name = CSS.highlights.get("follow")?.values().next().value;
+      const ink = name?.getBoundingClientRect();
+      const row = list.querySelector(".chosen").getBoundingClientRect();
+      const viewport = list.getBoundingClientRect();
+      return {
+        marked: name?.toString(),
+        source:
+          !!ink &&
+          !!document
             .elementFromPoint(ink.left + ink.width / 2, ink.top + ink.height / 2)
-            ?.closest(".code") &&
+            ?.closest(".code"),
+        result:
           row.top >= viewport.top - 1 &&
           row.bottom <= viewport.bottom + 1 &&
-          !!document.elementFromPoint(row.left + row.width / 2, row.bottom - 2)?.closest(".chosen")
-        );
-      }, word),
-      `hidden source or result at line ${line}`,
-    );
+          [row.top + 2, row.bottom - 2].every((y) =>
+            document.elementFromPoint(row.left + row.width / 2, y)?.closest(".chosen"),
+          ),
+      };
+    });
+    assert.deepEqual(check, { marked: word, source: true, result: true }, `line ${line}`);
   }
   const painted = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -1124,6 +1139,79 @@ export async function visibleDestinations(page, review, window) {
     await uses();
   }
   try {
+    // Start with ample room beside the code. The panel should open at the
+    // name, then stay put as the reader goes from one end of the file to
+    // the other and into another file. The selection moves inside the list.
+    await openFile(1440, 900, false, "uses.ts");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await point(page, "compute(1)", "compute", "head", file.locator('[data-row="9"]'));
+    await press("w");
+    const panel = page.locator(".locations");
+    const more = panel.getByRole("button", { name: "More uses" });
+    await more.waitFor();
+    await painted();
+    const position = () =>
+      panel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const close = el.querySelector('[aria-label="Close locations"]').getBoundingClientRect();
+        return [box.x, box.y, box.width, box.height, close.x, close.y];
+      });
+    const start = await position();
+    const anchor = await panel.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+      const range = document.createRange();
+      const ends = Array.from(document.querySelectorAll(".code .source"), (source) => {
+        range.selectNodeContents(source);
+        return range.getBoundingClientRect().right;
+      });
+      const tip = getComputedStyle(el, "::before");
+      const y = box.top + el.clientTop + parseFloat(tip.top) + parseFloat(tip.height) / 2;
+      return {
+        gap: box.left - Math.max(...ends),
+        arrow:
+          tip.content !== "none" &&
+          tip.display !== "none" &&
+          parseFloat(tip.left) < 0 &&
+          parseFloat(tip.width) > 0 &&
+          y >= name.top &&
+          y <= name.bottom,
+      };
+    });
+    assert.ok(anchor.arrow && anchor.gap > 0 && anchor.gap <= 32, JSON.stringify(anchor));
+    await more.click();
+    await panel.getByText("69", { exact: true }).waitFor();
+    assert.deepEqual(await position(), start);
+    await press("Shift+F8");
+    await visible(68, "compute");
+    assert.deepEqual(await position(), start);
+    await press("F8");
+    await page
+      .locator('.code[aria-label="main.ts"] .row.active')
+      .filter({ hasText: "math.compute" })
+      .waitFor();
+    await painted();
+    assert.deepEqual(await position(), start);
+    await results.locator("button").nth(1).click();
+    await visible(1, "compute");
+    assert.deepEqual(await position(), start);
+    await press("Escape");
+    await panel.waitFor({ state: "hidden" });
+
+    // A distant use on an unwrapped line can be off the right edge.
+    // Keep the compact panel still while revealing the exact occurrence.
+    await open(520, 385, false);
+    await painted();
+    const compact = await position();
+    for (let i = 0; i < 16; i++) await press("F8");
+    await visible(17);
+    assert.deepEqual(await position(), compact);
+    await press("Shift+F8");
+    await visible(16);
+    assert.deepEqual(await position(), compact);
+    await press("Escape");
+
     // The hover can fit only part of the list here. Keep each declaration
     // and its path together, and leave the pointed name unobstructed.
     await resize(500, 380);
@@ -1174,9 +1262,27 @@ export async function visibleDestinations(page, review, window) {
     }
     await press("Escape");
 
-    // A draft in the head gutter sits directly beneath the first result.
+    // Put a draft directly beneath the first hit, accounting for the file
+    // heading and the Earlier lists control on each subsequent opening.
     await openFile(520, 385, false, "counts.ts");
-    await file.locator('[data-row="7"] [data-side=head] .source').hover();
+    await uses();
+    await press("Escape");
+    await uses();
+    await painted();
+    const beneath = await results
+      .locator("button")
+      .first()
+      .evaluate((hit) => {
+        const rect = hit.getBoundingClientRect();
+        const y = rect.top + rect.height / 2;
+        return Array.from(document.querySelectorAll(".code .row")).find((row) => {
+          const box = row.getBoundingClientRect();
+          return box.top <= y && y < box.bottom;
+        })?.dataset.row;
+      });
+    assert.ok(beneath, "first result is outside the code");
+    await press("Escape");
+    await file.locator(`[data-row="${beneath}"] [data-side=head] .source`).hover();
     await press("c");
     await page.locator(".blurb textarea").fill("Keep this draft");
     await press("Escape");
@@ -1362,7 +1468,8 @@ export async function visibleDestinations(page, review, window) {
     await open(1280, 840, true);
     await press("Escape");
     await page.mouse.dblclick(...(await point(page, "tally(16)", "tally")));
-    await point(page, "tally(16)", "args");
+    await moveToName(page, "tally(16)", "args", "head");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await press("w");
     await page.locator(".locationHeader").filter({ hasText: "Where used · tally" }).waitFor();
     assert.ok(
@@ -1592,7 +1699,8 @@ export async function lateAnswers(page, review) {
         return [rect.x + rect.width / 2, rect.y + rect.height / 2];
       })),
     );
-    await point(page, "math.compute", "local");
+    await moveToName(page, "math.compute", "local", "head");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await page.keyboard.press("g");
     await page.locator('.code[aria-label="lib.ts"] .row.active[data-active=head]').waitFor();
     await delayedDocumentation(page);
@@ -1734,7 +1842,7 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.match(requests[1], /\/assets\/statistics/);
     await point(page, "total =", "sum");
     await press("w");
-    await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
+    await page.locator(".locations .provenance").filter({ hasText: "Possible uses" }).waitFor();
     assert.equal(await dialog.count(), 0);
     await page.getByRole("button", { name: "Close locations" }).click();
     await point(page, "return sum", "sum");

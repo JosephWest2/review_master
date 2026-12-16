@@ -53,6 +53,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     assert.equal(result.tool, "example");
   };
   const card = page.locator(".signature");
+  const attached = page.locator("footer").filter({ hasText: /\bSCIP\b/ });
   const press = (key) => page.keyboard.press(key);
   const requests = [];
   const watch = (req) => {
@@ -73,39 +74,69 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
     assert.match(await card.textContent(), /find\(\): Item/);
     assert.equal(await card.locator("strong").filter({ hasText: "current" }).count(), 1);
-    assert.equal(await card.locator(".provenance").textContent(), "SCIP");
+    await attached.waitFor();
+    assert.equal(await card.locator(".provenance").textContent(), "Definition");
+    assert.doesNotMatch(await card.textContent(), /\bSCIP\b/);
     assert.equal(await top(), before);
     await point(page, "obj.find", "find", "base");
     await card.locator(".candidateRow").first().waitFor();
+    await attached.waitFor({ state: "hidden" });
     assert.equal(await card.locator(".candidateRow").count(), 2);
     attach("earlier", "extra.ts");
     await card.filter({ hasText: "extra.ts · 1" }).waitFor();
+    await attached.waitFor();
     await press("v");
     await page
       .locator(".peek")
       .filter({ hasText: "base · line 1" })
       .filter({ hasText: "extra.ts" })
       .waitFor();
+    assert.doesNotMatch(await page.locator(".peek").textContent(), /\bSCIP\b/);
     await press("Escape");
     await page.locator(".peek").waitFor({ state: "hidden" });
     await point(page, "remote()", "remote");
     await card.filter({ hasText: "Sends work to another process." }).waitFor();
-    assert.match(await card.textContent(), /SCIP · External/);
+    assert.equal(await card.locator(".provenance").textContent(), "External");
+    assert.doesNotMatch(await card.textContent(), /\bSCIP\b/);
     await point(page, "obj.only", "only");
     await card.locator(".candidateRow").waitFor();
     await point(page, "obj.find", "find");
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
     await press("w");
-    await page.locator(".locations .provenance").filter({ hasText: "SCIP uses" }).waitFor();
-    const uses = await page.locator(".results button").allTextContents();
+    const panel = page.locator(".usagePanel").filter({ hasText: /Where used.*find/ });
+    const results = panel.locator(".results");
+    await results.locator("button").first().waitFor();
+    assert.equal(await panel.locator(".provenance").count(), 0);
+    assert.doesNotMatch(await panel.textContent(), /\bSCIP\b/);
+    await attached.waitFor();
+    const uses = await results.locator("button").allTextContents();
     assert.equal(uses.length, 2);
     assert.match(uses[0], /Definition/);
     assert.match(uses[0], /export function find\(\)/);
     assert.match(uses[1], /obj\.find\(\)/);
+    assert.deepEqual(await results.locator(".usageFile").allTextContents(), ["more.ts", "main.ts"]);
+    // A filename heads its group. Only a line number precedes the excerpt.
+    const gutters = await results.locator("button").evaluateAll((rows) =>
+      rows.map((row) => {
+        const box = row.getBoundingClientRect();
+        const code = row.querySelector("code").getBoundingClientRect();
+        return code.left - box.left;
+      }),
+    );
+    assert.ok(
+      gutters.every((gap) => gap > 0 && gap <= 64),
+      JSON.stringify(gutters),
+    );
+    await press("F8");
+    await page.locator('.code[aria-label="more.ts"] .row.active').waitFor();
+    assert.match(await page.locator(".banner").textContent(), /^Where used · head · line 1\b/);
+    await page.goBack();
+    await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
     await page.getByRole("button", { name: "Close locations" }).click();
     await point(page, "obj.find", "find");
     await press("g");
     await page.locator('.code[aria-label="more.ts"] .row.active').waitFor();
+    assert.match(await page.locator(".banner").textContent(), /^Definition · head · line 1\b/);
     assert.ok(!requests.includes("definition"), requests.join(","));
     await page.goBack();
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
@@ -113,9 +144,11 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
     run("detach", "HEAD");
     await card.locator(".candidateRow").first().waitFor();
+    await attached.waitFor({ state: "hidden" });
     assert.equal(await card.locator(".candidateRow").count(), 2);
     await point(page, "obj.find", "find", "base");
     await card.filter({ hasText: "extra.ts · 1" }).waitFor();
+    await attached.waitFor();
   } finally {
     page.off("request", watch);
     run("detach", "HEAD");

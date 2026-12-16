@@ -336,7 +336,7 @@ See [what is computed when](#what-is-computed-when).
 ```mermaid
 flowchart TB
     click1["Open a file"] --> q1{"Attached index covers this name?"}
-    q1 -->|"yes"| p1["Show its definition, alternatives or library information<br/>marked SCIP"]
+    q1 -->|"yes"| p1["Show its definition, alternatives or library information"]
     q1 -->|"no"| m1{"Used as a member, like x.name,<br/>with a receiver of unknown type?"}
     m1 -->|"yes"| s5
     m1 -->|"no"| s1{"Bound in an enclosing scope<br/>in this file?"}
@@ -366,7 +366,9 @@ The reader prepares answers before you ask to follow a name.
 | **When you press `g` or `v`** | Follow the same definition or show the full ranked list. While a provisional answer settles, wait for the file’s links, cancelling if you move away. | No second definition lookup. Opening a destination can fetch rows. |
 
 **Where used** is a separate, paged lookup. Attached occurrences use the
-indexer's symbol identity. The parser searches syntactically for other names.
+indexer's symbol identity. The parser searches syntactically for other names
+and labels the results **Possible uses**. The status line shows **SCIP** on a
+side with an attached index, even when the parser fills gaps in that file.
 
 ### Tier 0: the parser
 

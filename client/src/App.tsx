@@ -808,7 +808,7 @@ export function App() {
   createEffect(
     on(snapshot, (at) => {
       const list = locations.list();
-      if (list?.badge && JSON.stringify(list.snapshot) !== JSON.stringify(at))
+      if (list?.origin && JSON.stringify(list.snapshot) !== JSON.stringify(at))
         locations.show();
     }),
   );
@@ -1113,7 +1113,7 @@ export function App() {
       const affected = !repo || repo === scope();
       if (affected) {
         follow.close();
-        if (locations.list()?.badge) locations.show();
+        if (locations.list()?.origin) locations.show();
       }
       refreshIndexes(viewer(), affected);
     });

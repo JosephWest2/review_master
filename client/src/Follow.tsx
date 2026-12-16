@@ -11,15 +11,29 @@ import {
   type Lookup,
 } from "./viewer/links";
 import { highlight } from "./viewer/paint";
-import type { Cell, Page } from "./viewer/rows";
+import type { Cell, Page, Rows } from "./viewer/rows";
 import { units, type Viewer } from "./viewer/target";
 import "./follow.css";
+
+// Parser references carry a position. Reuse text already in this viewer
+// without fetching source pages for a list or retaining them in its history.
+function cachedUse(rows: Rows | undefined, side: Side, target: Destination) {
+  const page = rows?.page;
+  if (!rows || !page) return;
+  const path = side === "base" ? (page.previous ?? page.path) : page.path;
+  if (path !== target.path) return;
+  const offset = rows.loaded(side, target.line);
+  if (offset === undefined) return;
+  const text = rows.data.get(offset)?.[side]?.text;
+  if (text && text.length <= 1024) return text.trim();
+}
 
 function location(
   target: Destination,
   side: Side,
   badge: Badge,
   name: string,
+  rows?: Rows,
 ): Location {
   const lines: Interval[] = [[target.line, target.line]];
   return {
@@ -30,6 +44,7 @@ function location(
     preview:
       target.excerpt ??
       target.signature ??
+      (badge === "syntactic" ? cachedUse(rows, side, target) : undefined) ??
       [name, `column ${target.columns[0]}`].filter(Boolean).join(" · "),
     reason: [
       badge === "scip_uses" && target.kind === "declaration" && "Definition",
@@ -174,17 +189,21 @@ export function followCode(
         setPeek({ location: found, origin, side, cells });
       } else if (answer.kind === "matches") {
         const rows = answer.targets.map((t) =>
-          location(t, side, answer.badge, name),
+          location(t, side, answer.badge, name, v.rows),
         );
         const limited = result.incomplete ? "Index incomplete" : "";
         let list: LocationList = {
           snapshot: at,
           origin,
+          usage: uses ? name : undefined,
           source: columns && { path, side, line: cell.line, columns },
           title: [uses ? "Where used" : "Definitions", name, side]
             .filter(Boolean)
             .join(" · "),
-          badge: badges[answer.badge],
+          badge:
+            answer.badge === "scip_uses" || answer.badge === "scip"
+              ? undefined
+              : badges[answer.badge],
           locations: rows,
           status: [
             limited,
@@ -211,11 +230,18 @@ export function followCode(
               };
             } else {
               const next = result.answer;
+              // An earlier list can be reopened in another revision.
+              const cached =
+                JSON.stringify(snapshot()) === JSON.stringify(at)
+                  ? viewer()?.rows
+                  : undefined;
               list = {
                 ...list,
                 status: limited,
                 locations: list.locations.concat(
-                  next.targets.map((t) => location(t, side, next.badge, name)),
+                  next.targets.map((t) =>
+                    location(t, side, next.badge, name, cached),
+                  ),
                 ),
                 more: next.truncated ? more : undefined,
               };

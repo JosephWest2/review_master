@@ -216,6 +216,38 @@
   color: var(--muted);
   font-size: 0.9rem;
 }
+.locations.usagePanel {
+  overflow: visible;
+  max-height: min(
+    32rem,
+    max(var(--height, 46%), 9.5rem),
+    min(100%, var(--room, 100%)) -
+    1.4rem
+  );
+  border-radius: 0.45rem;
+  box-shadow: 0 5px 17px #0006;
+}
+.locations.usagePanel.anchored {
+  right: auto;
+  bottom: auto;
+}
+.usagePanel .locationHeader {
+  border-radius: 0.45rem 0.45rem 0 0;
+  font-size: 0.97rem;
+  padding-block: 0.4rem;
+}
+.usagePanel .locationHeader::after {
+  display: none;
+}
+.usagePanel .locationHeader .spacer {
+  display: none;
+}
+.usagePanel .locationHeader:has(.provenance, small, select, .link)::after {
+  display: block;
+}
+.usagePanel .usageResults {
+  border-radius: 0 0 0.45rem 0.45rem;
+}
 .findMarks {
   pointer-events: none;
   position: absolute;

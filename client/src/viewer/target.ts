@@ -27,6 +27,8 @@ export interface CodeTarget extends Point {
 export interface Viewer {
   rows: Rows;
   rect(row: number, columns?: Interval): DOMRect;
+  destinationRect(columns?: Interval): DOMRect | undefined;
+  revealBetween(top: number, bottom: number): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;
   matches(hits: Hit[], selected?: Hit): void;

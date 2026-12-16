@@ -121,7 +121,7 @@ export function renderCode(
   let nameTarget = false;
   let afterJump: (() => void) | undefined;
   let origin: typeof pointer;
-  let dismissed = false;
+  let dismissed: false | "card" | "all" = false;
   let hintScroller = host;
   let hintTop = 0,
     hintLeft = 0;
@@ -356,18 +356,31 @@ export function renderCode(
       };
   }
   function markName() {
-    if (
-      !previous ||
-      previous.row !== active ||
-      previous.side !== side ||
-      previous.column !== column
-    ) {
+    const current =
+      !drag && (pinned || pointer) && visible(active) ? target() : undefined;
+    const sameLine = previous?.row === active && previous.side === side;
+    if (!sameLine || previous?.column !== column) {
+      // A slight move over the same name should not cancel an in-flight
+      // Go or Peek. Compare both columns against the current occurrence,
+      // even if its navigation page hasn't arrived yet.
+      const span =
+        sameLine && current && rows.links.occurrence(current)?.columns;
+      if (
+        !span ||
+        !previous ||
+        previous.column < span[0] ||
+        previous.column > span[1]
+      )
+        options.moved();
       previous = { row: active, side, column };
-      options.moved();
     }
+    // A selection owns its lines. Don't advertise a different name under
+    // the pointer, or a new hover on a redraw after scrolling or blur.
     hint.show(
-      !drag && (pinned || pointer) && visible(active) ? target() : undefined,
-      !dismissed && (!pinned || nameTarget) && !selected(),
+      current && !current.selection && (pinned || dismissed !== "all")
+        ? current
+        : undefined,
+      !dismissed && (!pinned || nameTarget),
     );
   }
   function inferSide() {
@@ -725,6 +738,16 @@ export function renderCode(
       }
     }
   }
+  // A stationary result panel can cover the destination of an explicit
+  // jump. Bring the name into the unobstructed strip of the reader.
+  function revealBetween(top: number, bottom: number) {
+    const box = destinationBounds();
+    if (!box || (box.top >= top && box.bottom <= bottom)) return;
+    const offset = Math.max(0, (bottom - top - box.height) / 3);
+    openingScroll = undefined;
+    host.scrollTop += box.top - top - offset;
+    draw();
+  }
   function change(direction: number) {
     const places = page.marks?.changes.map((r) => r[0]);
     if (!places?.length) return;
@@ -768,16 +791,17 @@ export function renderCode(
     hintLeft = left;
   }
   function dismiss(keepMark = false) {
-    dismissed = true;
+    dismissed = keepMark ? "card" : "all";
     if (keepMark) hint.hide();
     else hint.clear();
   }
   // A redraw or a late link must not reopen a dismissed card.
   document.addEventListener(
     "keydown",
-    () => {
-      dismissed = true;
-      hint.hide();
+    (e) => {
+      // In particular, holding Ctrl or Cmd to follow a name should leave
+      // the preview on screen while deciding whether to click it.
+      if (!["Control", "Meta", "Alt", "Shift"].includes(e.key)) dismiss(true);
       // A command can arrive before the first frame at the new zoom or
       // before the browser dispatches a dismissed dialog’s close event.
       refreshPointer();
@@ -790,8 +814,10 @@ export function renderCode(
     (event) => {
       // An event can arrive after the pointer has already moved to the
       // new position or to a different line with its own scroll offset.
+      // A split cell can scroll to reveal a pinned destination without a
+      // host redraw. In that case keep the mark on the followed name.
       if (host.scrollTop !== hintTop || hintScroller.scrollLeft !== hintLeft)
-        dismiss();
+        dismiss(event.target !== host && !!pinned);
       // The host redraw handles its own scroll. Horizontal scrolling in a
       // split cell also changes which name is under a stationary pointer.
       if (event.target !== host && pointer && !pinned)
@@ -849,7 +875,10 @@ export function renderCode(
         e.preventDefault();
         pointer = pointerAt(e);
         point(e.clientX, e.clientY);
-        if (at(e.clientX, e.clientY)) options.follow();
+        if (at(e.clientX, e.clientY)) {
+          dismiss(true);
+          options.follow();
+        }
         return;
       }
       if (e.shiftKey && selection?.pendingSide) return;
@@ -1155,6 +1184,19 @@ export function renderCode(
     },
     { signal },
   );
+  window.addEventListener(
+    "focus",
+    () => {
+      if (
+        pointer &&
+        !pinned &&
+        !drag &&
+        host.contains(document.elementFromPoint(pointer.x, pointer.y))
+      )
+        point(pointer.x, pointer.y, true);
+    },
+    { signal },
+  );
   document.addEventListener(
     "focusin",
     (e) => {
@@ -1269,6 +1311,8 @@ export function renderCode(
   return {
     rows,
     rect,
+    destinationRect: destinationBounds,
+    revealBetween,
     commands,
     signatureDelay: hint.setDelay,
     markers: markers.update,

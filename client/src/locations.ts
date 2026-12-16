@@ -23,6 +23,7 @@ export interface LocationList {
   status?: string;
   badge?: string;
   origin?: () => Place | undefined;
+  usage?: string;
   source?: { path: string; side: Side; line: number; columns: Interval };
   more?: () => void;
   by?: string;

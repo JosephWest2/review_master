@@ -1,0 +1,195 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
+import type { Location, Locations } from "./locations";
+import "./usage-results.css";
+
+const height = 28;
+const overscan = 8;
+
+interface FileGroup {
+  path: string;
+  top: number;
+  hits: { hit: Location; index: number; line: number }[];
+}
+
+// Keep the server's ordering, including definitions before references in
+// the same file. Headers occupy a row but never count as a keyboard stop.
+function layout(hits: Location[]) {
+  const slots: FileGroup[] = [];
+  const offsets: number[] = [];
+  let digits = 2;
+  for (const [index, hit] of hits.entries()) {
+    const { path, lines, base_lines } = hit.target;
+    const line = (lines ?? base_lines)?.[0]?.[0] ?? 0;
+    digits = Math.max(digits, String(line).length);
+    let file = slots.at(-1);
+    if (file?.path !== path) {
+      file = { path, top: slots.length, hits: [] };
+      slots.push(file);
+    }
+    offsets.push(slots.length);
+    slots.push(file);
+    file.hits.push({ hit, index, line });
+  }
+  return { slots, offsets, digits };
+}
+
+// SCIP excerpts omit indentation, so the original column isn't necessarily
+// the offset in the preview. Only emphasize a single unambiguous spelling.
+function preview(text: string, name: string) {
+  const start = text.indexOf(name);
+  if (!name || start < 0 || text.lastIndexOf(name) !== start) return text;
+  const before = text.slice(0, start);
+  const after = text.slice(start + name.length);
+  if (/[\p{ID_Continue}$]$/u.test(before) || /^[\p{ID_Continue}$]/u.test(after))
+    return text;
+  return (
+    <>
+      <bdi class="usagePrefix cut" dir="rtl">
+        <bdi dir="ltr">
+          {before}
+          <mark>{name}</mark>
+        </bdi>
+      </bdi>
+      <bdi class="cut" dir="ltr">
+        {after}
+      </bdi>
+    </>
+  );
+}
+
+export function UsageResults(props: { locations: Locations }) {
+  const { locations } = props;
+  let scroller!: HTMLDivElement;
+  const origin = createMemo(() => locations.list()?.origin);
+  const hits = createMemo(() => locations.list()?.locations);
+  const rows = createMemo(() => layout(hits() ?? []));
+  const [first, setFirst] = createSignal(0);
+  const [room, setRoom] = createSignal(0);
+  const sticky = () => room() >= 2 * height;
+  const end = () => first() + Math.ceil(room() / height) + 2 * overscan;
+  // A file can start thousands of results above this window. Include its
+  // sticky label without walking through every earlier page on scroll.
+  const visible = createMemo(() =>
+    Array.from(new Set(rows().slots.slice(first(), end()))),
+  );
+  function scroll() {
+    setFirst(Math.max(0, Math.floor(scroller.scrollTop / height) - overscan));
+  }
+  function reveal() {
+    const index = locations.index();
+    if (!room()) return;
+    if (index < 0) {
+      // In the shortest panes, leave a full first hit available to click.
+      if (scroller.scrollTop <= height)
+        scroller.scrollTop = Math.max(0, 2 * height - room());
+      return;
+    }
+    const top = rows().offsets[index] * height;
+    const header = sticky() ? height : 0;
+    if (
+      top < scroller.scrollTop + header ||
+      top + height > scroller.scrollTop + room()
+    ) {
+      scroller.scrollTop = top - (room() + header - height) / 2;
+      scroll();
+    }
+  }
+  createEffect(
+    on(origin, () => {
+      scroller.scrollTop = 0;
+      scroll();
+      reveal();
+    }),
+  );
+  createEffect(on(locations.index, reveal));
+  onMount(() => {
+    const observer = new ResizeObserver(() => {
+      setRoom(scroller.clientHeight);
+      reveal();
+    });
+    observer.observe(scroller);
+    onCleanup(() => observer.disconnect());
+  });
+  return (
+    <div
+      class="results usageResults"
+      ref={scroller}
+      classList={{ stickyPaths: sticky() }}
+      style={{
+        "--usage-line": `${rows().digits}ch`,
+        "--usage-height": `${height}px`,
+      }}
+      onScroll={scroll}
+    >
+      <div style={{ height: `${rows().slots.length * height}px` }}>
+        <For each={visible()}>
+          {(file) => (
+            <div
+              class="usageGroup"
+              style={{
+                top: `${file.top * height}px`,
+                height: `${(file.hits.length + 1) * height}px`,
+              }}
+            >
+              <h3 class="usageFile cut" title={file.path}>
+                <bdi dir="ltr">{file.path}</bdi>
+              </h3>
+              <For
+                each={file.hits.slice(
+                  Math.max(0, first() - file.top - 1),
+                  end() - file.top - 1,
+                )}
+              >
+                {({ hit, line, index }) => {
+                  const label = [
+                    file.path,
+                    `line ${line}`,
+                    hit.preview,
+                    hit.reason,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <button
+                      type="button"
+                      aria-label={label}
+                      title={label}
+                      aria-current={
+                        index === locations.index() ? "true" : undefined
+                      }
+                      classList={{ chosen: index === locations.index() }}
+                      style={{
+                        top: `${(rows().offsets[index] - file.top) * height}px`,
+                      }}
+                      onClick={() => locations.select(index)}
+                    >
+                      <small>{line}</small>
+                      <code class="cut">
+                        {preview(
+                          hit.preview ?? "",
+                          locations.list()?.usage ?? "",
+                        )}
+                      </code>
+                      <Show when={hit.reason}>
+                        <span class="cut">{hit.reason}</span>
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}

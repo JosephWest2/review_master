@@ -24,7 +24,8 @@
   max-width: none;
   user-select: none;
 }
-.signature:not(.aboveSource)::before {
+.signature:not(.aboveSource)::before,
+.usagePanel.anchored.pointing::before {
   content: "";
   position: absolute;
   left: -6px;
