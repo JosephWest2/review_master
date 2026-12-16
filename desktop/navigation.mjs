@@ -1413,6 +1413,16 @@ export async function visibleDestinations(page, review, window) {
         await usable("obj.pick", "pick");
       }
       const beforeClick = await position();
+      // A wider UI font can leave too little room for "7 matches".
+      // Only the count may shrink when the footer runs out of space.
+      const count = panel.locator(".locationCount");
+      await count.evaluate((el) => {
+        el.style.letterSpacing = "0.25rem";
+      });
+      assert.deepEqual(await position(), beforeClick);
+      await count.evaluate((el) => {
+        el.style.letterSpacing = "";
+      });
       await choices.first().click();
       await file.locator(".row.active").filter({ hasText: "function pick" }).waitFor();
       await usable("function pick", "pick");

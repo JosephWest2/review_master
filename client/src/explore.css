@@ -253,7 +253,7 @@
   display: none;
 }
 .definitionPanel .candidateFoot .locationCount {
-  margin-right: auto;
+  flex: 1;
 }
 .definitionPanel .candidateFoot :is(select, small) {
   order: 0;
