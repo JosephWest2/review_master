@@ -146,7 +146,12 @@ export async function markdownLinks(page, root, { agent }, app) {
       title: reason,
       locations: [
         { path, lines: [1, 1], quote: "Read me", reason },
-        { path, lines: [3, 3], quote: "Contributing", reason: `[Read](${destination})` },
+        {
+          path,
+          lines: [3, 3],
+          quote: "Contributing",
+          reason: `[Read](${destination}) before continuing with this example.`,
+        },
       ],
     });
     const panel = page.locator(".locations");
@@ -172,6 +177,16 @@ export async function markdownLinks(page, root, { agent }, app) {
       app ? await app.evaluate(() => globalThis.links) : requests,
       app ? opened : [],
     );
+    // An ellipsis for the trailing prose can paint over the last letters
+    // even though the whole link's box fits. Compare the actual ink.
+    const ink = await shorter.screenshot();
+    await shorter.evaluate((link) => {
+      link.parentElement.style.width = `${Math.ceil(link.getBoundingClientRect().width) + 1}px`;
+    });
+    assert.ok(ink.equals(await shorter.screenshot()), "truncation covered the URL");
+    await shorter.evaluate((link) => {
+      link.parentElement.style.width = "";
+    });
     await follow(shorter, destination, true);
     await constrain("400px");
     assert.equal(await shorter.getAttribute("href"), null);

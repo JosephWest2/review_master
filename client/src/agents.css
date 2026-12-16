@@ -60,6 +60,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* An ellipsis for later words can cover the end of a fully visible URL. */
+.locations :is(.locationHeader, .results) .markdown > :has(a[href]) {
+  text-overflow: clip;
+}
 .results button.agentPlace {
   grid-template-columns: minmax(0, 1fr) 5rem minmax(0, 2fr) 9rem;
 }
