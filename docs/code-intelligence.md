@@ -955,10 +955,12 @@ the right revision. Supply the exact tree and build configuration used by the in
 
 **What is displayed.** A single definition can be followed or peeked. Multiple
 definitions of one symbol stay a list with each declaration's source line.
-An export can include calls and omit the file that defines the function.
-When the index has no definition for a name, the reader keeps the parser's
-scoped or resolved jump or list of declarations for the same source span.
-The answer refreshes when parsing finishes.
+An export can include a call but omit the file that defines the function.
+The reader can then use a scoped or resolved parser answer for the same
+source span if the declaration agrees with the indexed symbol. For example,
+an import from a skipped module can still lead to that module. A library
+property called `checked` stays external even if the snapshot defines a
+function called `checked`. The answer refreshes when parsing finishes.
 
 External symbols can carry a qualified name, signature and documentation
 without a source destination. These take precedence over guesses based on
