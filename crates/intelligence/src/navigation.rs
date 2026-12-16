@@ -694,6 +694,12 @@ impl Index {
     pub fn name_span(&self, path: &str, line: u32, column: u32) -> Option<Span> {
         self.at(path, line, column).map(|(_, name)| name.span)
     }
+    /// The declaration can have a different spelling from an import alias.
+    pub fn target_name(&self, target: &Location<'_>) -> Option<&str> {
+        let span = target.span;
+        self.at(target.path, span.line, span.columns[0])
+            .map(|(_, name)| name.name.as_ref())
+    }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)
             .map_or(Answer::None, |(file, n)| {

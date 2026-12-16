@@ -3,7 +3,7 @@
 use super::*;
 use crate::navigation::Blobs;
 use crate::scip;
-use rvw_intelligence::navigation::{Answer, Badge, Candidates, Identifier, Index, Link};
+use rvw_intelligence::navigation::{Answer, Badge, Candidates, Identifier, Index, Link, Span};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -274,7 +274,7 @@ impl Subject {
                     .is_some_and(|s| s.columns == span.columns)
             {
                 let local = index.lookup(&req.path, line, column);
-                if prefer_parser(&local, &answer) {
+                if prefer_parser(&local, &answer, semantic.as_ref(), &index, span) {
                     return parser_response(Some(span.columns), local);
                 }
             }
@@ -314,15 +314,23 @@ impl Subject {
     }
 }
 
-// A partial export can include calls without the file they resolve to.
-// Scoped and resolved targets have evidence beyond the name's spelling.
-fn prefer_parser(local: &Answer<'_>, external: &Answer<'_>) -> bool {
+// A partial export can omit a declaration. Even scoped and resolved
+// parser targets can be namesakes, so check each against this same index.
+fn prefer_parser(
+    local: &Answer<'_>,
+    external: &Answer<'_>,
+    file: Option<&scip::File<'_>>,
+    index: &Index,
+    span: Span,
+) -> bool {
+    let missing = |target| file.is_some_and(|f| f.can_define(span, index, target));
     match local {
-        Answer::Jump { .. }
-        | Answer::Matches {
+        Answer::Jump { target, .. } => missing(target),
+        Answer::Matches {
             badge: Badge::Scoped | Badge::Resolved,
+            targets,
             ..
-        } => true,
+        } => targets.iter().all(missing),
         Answer::Outside {
             reference: Some(_), ..
         } => matches!(
@@ -340,6 +348,7 @@ fn prefer_parser(local: &Answer<'_>, external: &Answer<'_>) -> bool {
 enum Entry<'a> {
     Syntax(Identifier<'a>),
     Ready(Link<'a>),
+    External(Identifier<'a>, Link<'a>),
 }
 
 // Merge before resolving syntax. Only an external answer on the same
@@ -365,12 +374,8 @@ fn merged<'a>(
             return s.next().map(Entry::Ready);
         }
         if span.columns == b.span.columns && matches!(b.answer, Answer::External { .. }) {
-            let basic = a.basic();
-            if prefer_parser(&basic.answer, &b.answer) {
-                s.next();
-                p.next();
-                return Some(Entry::Ready(basic));
-            }
+            p.next();
+            return s.next().map(|link| Entry::External(a, link));
         }
         let end = (b.span.line, b.span.columns[1]);
         while p
@@ -412,6 +417,20 @@ fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) ->
         let mut link = match entry {
             Entry::Ready(link) => link,
             Entry::Syntax(id) => id.preload(&mut lists),
+            Entry::External(id, link) => {
+                let basic = id.basic();
+                if prefer_parser(
+                    &basic.answer,
+                    &link.answer,
+                    semantic.as_ref(),
+                    &index,
+                    link.span,
+                ) {
+                    basic
+                } else {
+                    link
+                }
+            }
         };
         if let Some(new) = lists.answers().get(count) {
             if count != 0 {

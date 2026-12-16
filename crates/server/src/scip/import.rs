@@ -6,7 +6,7 @@ use prost::{Message, bytes::Bytes};
 use rusqlite::{Connection, params};
 use rvw_git::{Reader, Snapshot};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::Read,
     os::unix::fs::OpenOptionsExt,
@@ -97,6 +97,8 @@ struct Symbol {
     display: display::Name,
     declaration: String,
     conflicting: bool,
+    external: bool,
+    described: bool,
 }
 
 #[derive(Default)]
@@ -107,7 +109,7 @@ struct Import {
     symbols: Vec<Symbol>,
 }
 
-fn spelling(word: &str) -> &str {
+pub(super) fn spelling(word: &str) -> &str {
     word.strip_prefix("r#")
         .or_else(|| word.strip_prefix('$'))
         .unwrap_or(word)
@@ -140,12 +142,14 @@ impl Import {
         Ok(id)
     }
 
-    fn describe(&mut self, mut info: wire::Symbol) -> Result<()> {
+    fn describe(&mut self, mut info: wire::Symbol, external: bool) -> Result<()> {
         if self.typescript {
             display::typescript_signature(&mut info);
         }
         let id = self.intern(info.symbol)?;
         let sym = &mut self.symbols[id];
+        sym.external |= external;
+        sym.described |= !external;
         if !info.display_name.is_empty() {
             let name = spelling(&info.display_name);
             sym.conflicting |= !sym.name.is_empty() && sym.name != name;
@@ -181,7 +185,7 @@ impl Import {
         );
         let mut source = Source::new(text, doc.position_encoding)?;
         for sym in doc.symbols {
-            self.describe(sym)?;
+            self.describe(sym, false)?;
         }
         conn.execute(
             "INSERT INTO files VALUES(?1,?2)",
@@ -336,7 +340,7 @@ pub(super) fn compile(
     conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;
         CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
         CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE);
-        CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT);
+        CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
             PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;")?;
@@ -346,7 +350,7 @@ pub(super) fn compile(
         ..Default::default()
     };
     for external in index.external {
-        import.describe(wire::Symbol::decode(external)?)?;
+        import.describe(wire::Symbol::decode(external)?, true)?;
     }
     let documents = input.len();
     let mut entries = input.into_iter().peekable();
@@ -378,7 +382,30 @@ pub(super) fn compile(
         }
     }
     {
-        let mut write = transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6)")?;
+        // A size-limited export can retain uses but omit the declaring
+        // document. Distinguish packages represented in the export from
+        // dependencies mentioned only by reference.
+        let mut packages = HashMap::<_, HashSet<_>>::new();
+        for (key, &id) in &import.globals {
+            let symbol = &import.symbols[id];
+            if (symbol.described || !symbol.declaration.is_empty())
+                && let Some((scheme, package)) = display::package(key)
+            {
+                packages.entry(scheme).or_default().insert(package);
+            }
+        }
+        for (key, &id) in &import.globals {
+            let symbol = &mut import.symbols[id];
+            // A references-only export can still name the missing file.
+            // Otherwise a matching declaration spelling alone is insufficient.
+            symbol.external |= match display::package(key) {
+                Some((scheme, package)) if packages.contains_key(scheme) => {
+                    !packages[scheme].contains(package)
+                }
+                _ => symbol.display.file.is_empty(),
+            };
+        }
+        let mut write = transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
         for (id, mut sym) in import.symbols.into_iter().enumerate() {
             // A producer can reuse one symbol for multiple targets, such as
             // a library and a test crate. Never present the last one as fact.
@@ -404,7 +431,8 @@ pub(super) fn compile(
                 sym.help,
                 sym.display.origin,
                 name,
-                sym.display.owner
+                sym.display.owner,
+                (!sym.external).then_some(sym.display.file)
             ])?;
         }
     }

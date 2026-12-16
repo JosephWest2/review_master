@@ -32,7 +32,7 @@ impl Fixture {
         self.export(docs, None)
     }
     fn export(&self, docs: &[Document], tool: Option<&str>) -> Result<Value> {
-        let file = self.write_index(docs, tool)?;
+        let file = self.write_index(docs, tool, &[])?;
         change(
             self.dir.path(),
             "project",
@@ -41,7 +41,12 @@ impl Fixture {
             Some(&file),
         )
     }
-    fn write_index(&self, docs: &[Document], tool: Option<&str>) -> Result<PathBuf> {
+    fn write_index(
+        &self,
+        docs: &[Document],
+        tool: Option<&str>,
+        external: &[&str],
+    ) -> Result<PathBuf> {
         let mut input = vec![];
         if let Some(name) = tool {
             let metadata = wire::Metadata {
@@ -51,6 +56,13 @@ impl Fixture {
         }
         for doc in docs {
             prost::encoding::message::encode(2, doc, &mut input);
+        }
+        for &key in external {
+            let symbol = wire::Symbol {
+                symbol: key.into(),
+                ..Default::default()
+            };
+            prost::encoding::message::encode(3, &symbol, &mut input);
         }
         let file = self.dir.path().join("prebuilt.scip");
         fs::write(&file, input)?;
@@ -453,12 +465,23 @@ fn bare_library_symbols_verify_the_name_in_the_saved_source() {
 struct Navigation {
     api: crate::Api,
     exploration: Value,
+    path: String,
 }
 
 impl Navigation {
-    async fn attach(f: &Fixture, docs: &[Document], base: Option<&str>) -> Result<Self> {
+    async fn attach(
+        f: &Fixture,
+        docs: &[Document],
+        base: Option<&str>,
+        external: &[&str],
+    ) -> Result<Self> {
         let repo = f.dir.path().canonicalize()?.join("source");
-        let index = f.write_index(docs, Some("scip-typescript"))?;
+        let tool = if docs[0].relative_path.ends_with(".rs") {
+            "rust-analyzer"
+        } else {
+            "scip-typescript"
+        };
+        let index = f.write_index(docs, Some(tool), external)?;
         let api = crate::Api::open(f.dir.path(), 0, "a".repeat(64)).await?;
         for at in ["WORKTREE"].into_iter().chain(base) {
             api.change_index(
@@ -472,12 +495,13 @@ impl Navigation {
         Ok(Self {
             api,
             exploration: shot["exploration_id"].clone(),
+            path: docs[0].relative_path.clone(),
         })
     }
 
     async fn read(&self, name: &str, mut input: Value) -> Result<Value> {
         input["exploration_id"] = self.exploration.clone();
-        input["path"] = json!("main.ts");
+        input["path"] = json!(self.path);
         let response = self.api.viewer_request(name, input).await?;
         let body = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let tail = std::str::from_utf8(&body)?.lines().next_back().unwrap();
@@ -569,7 +593,7 @@ async fn partial_index_keeps_local_definitions_and_exact_references_on_each_side
             record(other, false, &[3, 6, 15]),
         ],
     );
-    let nav = Navigation::attach(&f, &[calls], Some("HEAD")).await?;
+    let nav = Navigation::attach(&f, &[calls], Some("HEAD"), &[]).await?;
     let open = || nav.read("file_rows", json!({"navigation":true}));
     // A point request can start the parser. A caller that stops refreshing
     // when pending clears must see the local definition.
@@ -630,6 +654,7 @@ declare function pick(n: number): string;
 declare function pick(s: string): string;
 pick(1);
 run();
+run();
 ";
     let f = Fixture::new(&[
         ("main.ts", source),
@@ -646,6 +671,7 @@ export function run(value?: string) { return value ?? 0; }
     let exact = "test npm lib 1 A#run().";
     let multiple = "test npm lib 1 B#run().";
     let number = "test npm lib 1 Number().";
+    let explicit = "test npm source 1 run(+1).";
     let mut main = doc(
         "main.ts",
         vec![
@@ -655,8 +681,10 @@ export function run(value?: string) { return value ?? 0; }
             record("test npm lib 1 String().", false, &[4, 0, 6]),
             record(number, false, &[5, 0, 6]),
             record("test npm source 1 pick().", false, &[8, 0, 4]),
-            // The final occurrence includes parentheses outside the name.
+            // This occurrence includes parentheses outside the name.
             record(local, false, &[9, 0, 5]),
+            // Listed explicitly as external, without any documentation.
+            record(explicit, false, &[10, 0, 3]),
         ],
     );
     main.text = source.into();
@@ -675,12 +703,12 @@ export function run(value?: string) { return value ?? 0; }
             record(exact, true, &[2, 16, 19]),
         ],
     );
-    let nav = Navigation::attach(&f, &[main, extra], None).await?;
+    let nav = Navigation::attach(&f, &[main, extra], None, &[explicit]).await?;
     let early = nav.point("head", "definition", 3, 2).await?;
     assert_eq!(early["pending"], false);
     let page = nav.refreshed("head").await?;
     let answer = |line| &link(&page, line, 1)["answer"];
-    for line in [2, 3, 4, 5, 6, 9, 10] {
+    for line in [2, 3, 4, 5, 6, 9, 10, 11] {
         let point = nav.point("head", "definition", line, 2).await?;
         assert_eq!(point["answer"], *answer(line), "{line}");
     }
@@ -700,6 +728,199 @@ export function run(value?: string) { return value ?? 0; }
     assert_eq!(answer(9)["targets"].as_array().unwrap().len(), 2);
     assert_eq!(answer(10)["kind"], "external");
     assert_eq!(link(&page, 10, 1)["columns"], json!([1, 5]));
+    assert_eq!(answer(11)["kind"], "external");
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_attributes_do_not_follow_unrelated_scoped_or_imported_names() -> Result<()> {
+    let f = Fixture::new(&[
+        ("api.ts", "export function marked() {}\n"),
+        (
+            "main.tsx",
+            "\
+import { marked } from './api';
+const dim = false;
+<input marked={marked()} dim={dim} />;
+<input marked />;
+",
+        ),
+    ]);
+    let attr = "scip-typescript npm ui 1 types/`jsx.d.ts`/Input#marked.";
+    let dim = "scip-typescript npm ui 1 types/`jsx.d.ts`/Element#dim.";
+    let imported = "scip-typescript npm app 1 `api.ts`/marked().";
+    let mut main = doc(
+        "main.tsx",
+        vec![
+            record("local 0", true, &[1, 6, 9]),
+            record(attr, false, &[2, 7, 13]),
+            record(imported, false, &[2, 15, 21]),
+            record(dim, false, &[2, 25, 28]),
+            record(attr, false, &[3, 7, 13]),
+        ],
+    );
+    main.symbols.push(wire::Symbol {
+        symbol: dim.into(),
+        documentation: vec![
+            "```ts\n(property) dim: boolean\n```".into(),
+            "Attribute help.".into(),
+        ],
+        ..Default::default()
+    });
+    let api = doc("api.ts", vec![record(imported, true, &[0, 16, 22])]);
+    let nav = Navigation::attach(&f, &[main, api], None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    let stream = nav.read("file_rows", json!({"navigation":true})).await?;
+    for (column, origin) in [
+        (8, "ui::types::jsx.d.ts::Input::marked"),
+        (26, "ui::types::jsx.d.ts::Element::dim"),
+    ] {
+        let point = nav.point("head", "definition", 3, column).await?;
+        assert_eq!(point["answer"]["origin"], origin, "{point}");
+        for batch in [&page, &stream["head"]] {
+            assert_eq!(link(batch, 3, column)["answer"], point["answer"]);
+        }
+    }
+    let prop = link(&page, 3, 26);
+    assert_eq!(prop["answer"]["signature"], "(property) dim: boolean");
+    assert_eq!(
+        page["docs"][prop["doc"].as_u64().unwrap() as usize],
+        "Attribute help."
+    );
+    let uses = nav.point("head", "references", 3, 8).await?;
+    assert_eq!(uses["answer"]["badge"], "scip_uses");
+    assert_eq!(uses["answer"]["targets"].as_array().unwrap().len(), 2);
+    assert_eq!(link(&page, 3, 16)["answer"]["badge"], "scip");
+    assert_eq!(link(&page, 3, 31)["answer"]["badge"], "scoped");
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_rust_import_and_method_do_not_jump_to_local_namesakes() -> Result<()> {
+    let f = Fixture::new(&[(
+        "main.rs",
+        "\
+use std::fmt::{Display as _};
+struct Display;
+impl Wrapper {
+    fn push(&mut self) {
+        self.push(1);
+    }
+}
+",
+    )]);
+    let display = "rust-analyzer cargo core 1 fmt/Display#";
+    let push = "rust-analyzer cargo alloc 1 vec/impl#[`Vec<T, A>`]push().";
+    let wrapper = "rust-analyzer cargo app 1 impl#[Wrapper]push().";
+    for include_declarations in [false, true] {
+        let mut main = doc(
+            "main.rs",
+            vec![
+                record(display, false, &[0, 15, 22]),
+                record(push, false, &[4, 13, 17]),
+            ],
+        );
+        if include_declarations {
+            main.occurrences.extend([
+                record("rust-analyzer cargo app 1 Display#", true, &[1, 7, 14]),
+                record(wrapper, true, &[3, 7, 11]),
+            ]);
+        }
+        let nav = Navigation::attach(&f, &[main], None, &[]).await?;
+        let page = nav.refreshed("head").await?;
+        for (line, column, origin) in [
+            (1, 16, "core::fmt::Display"),
+            (5, 14, "alloc::vec::Vec<T, A>::push"),
+        ] {
+            let point = nav.point("head", "definition", line, column).await?;
+            assert_eq!(point["answer"]["origin"], origin, "{point}");
+            assert_eq!(link(&page, line, column)["answer"], point["answer"]);
+        }
+        nav.api.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_index_checks_the_declaration_behind_an_alias() -> Result<()> {
+    let source = "\
+import { build as make } from './lib';
+export const result = make();
+make();
+make();
+make();
+make();
+";
+    let f = Fixture::new(&[
+        ("main.ts", source),
+        ("lib.ts", "export function build() {}\n"),
+    ]);
+    // The export retained a verified alias, but omitted lib.ts entirely.
+    // Only the first call agrees on declaration, file, package and owner.
+    let result = "scip-typescript npm app 1 `main.ts`/result.";
+    let build = "scip-typescript npm app 1 `lib.ts`/build().";
+    let mut main = doc(
+        "main.ts",
+        vec![
+            record(result, true, &[1, 13, 19]),
+            record(build, false, &[1, 22, 26]),
+        ],
+    );
+    main.text = source.into();
+    for (i, key) in [
+        "scip-typescript npm app 1 `lib.ts`/different().",
+        "scip-typescript npm app 1 `other.ts`/build().",
+        "scip-typescript npm app 2 `lib.ts`/build().",
+        "scip-typescript npm app 1 `lib.ts`/Service#build().",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        main.occurrences
+            .push(record(key, false, &[i as i32 + 2, 0, 4]));
+    }
+    let nav = Navigation::attach(&f, &[main], None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    let call = nav.point("head", "definition", 2, 23).await?;
+    assert_eq!(call["answer"]["target"]["path"], "lib.ts", "{call}");
+    assert_eq!(call["answer"], link(&page, 2, 23)["answer"]);
+    for line in 3..=6 {
+        let point = nav.point("head", "definition", line, 1).await?;
+        assert_eq!(point["answer"]["kind"], "external", "{line}: {point}");
+        assert_eq!(point["answer"], link(&page, line, 1)["answer"]);
+    }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn parser_overloads_cannot_borrow_another_symbols_declaration() -> Result<()> {
+    let f = Fixture::new(&[(
+        "main.ts",
+        "\
+declare function run(s: string): string;
+declare function run(n: number): string;
+run(true);
+",
+    )]);
+    // Same package, name and file. Only one parser candidate has an
+    // indexed definition, and it has a different SCIP disambiguator.
+    let first = "test npm example 1 run(+1).";
+    let other = "test npm example 1 run(+2).";
+    let main = doc(
+        "main.ts",
+        vec![
+            record(first, true, &[1, 17, 20]),
+            record(other, false, &[2, 0, 3]),
+        ],
+    );
+    let nav = Navigation::attach(&f, &[main], None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    let point = nav.point("head", "definition", 3, 2).await?;
+    assert_eq!(point["answer"]["kind"], "external", "{point}");
+    assert_eq!(point["answer"], link(&page, 3, 1)["answer"]);
     nav.api.shutdown().await;
     Ok(())
 }

@@ -7,6 +7,7 @@ pub(super) struct Name {
     pub origin: String,
     pub owner: Option<String>,
     pub terminal: String,
+    pub file: String,
 }
 
 // Spaces in a package component are doubled. Descriptor names use backticks.
@@ -26,6 +27,18 @@ fn component<'a>(input: &mut &'a str) -> Option<&'a str> {
     let part = &input[..i];
     *input = &input[i + 1..];
     Some(part)
+}
+
+// Group packages by scheme and manager. The presentation in origin
+// cannot distinguish package versions or escaped components.
+pub(super) fn package(symbol: &str) -> Option<(&str, &str)> {
+    let mut rest = symbol;
+    component(&mut rest)?;
+    component(&mut rest)?;
+    let start = symbol.len() - rest.len();
+    component(&mut rest)?;
+    component(&mut rest)?;
+    Some((&symbol[..start], &symbol[start..symbol.len() - rest.len()]))
 }
 
 fn identifier(input: &mut &str) -> Option<String> {
@@ -68,6 +81,7 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
     let mut owner = None;
     let mut previous = None;
     let mut terminal = String::new();
+    let mut file = String::new();
     while !key.is_empty() {
         let prefix = key.as_bytes()[0];
         let parameter = matches!(prefix, b'[' | b'(');
@@ -102,6 +116,10 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
                 part = name.to_owned();
             }
         }
+        if typescript && suffix == b'/' {
+            file.push_str(&part);
+            file.push('/');
+        }
         if !origin.is_empty() {
             origin.push_str("::");
         }
@@ -120,6 +138,7 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
         origin,
         owner: owner.filter(|s| s.len() <= 128),
         terminal,
+        file,
     })
 }
 

@@ -8,7 +8,7 @@ mod wire;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use rvw_git::{Reader, Snapshot};
-use rvw_intelligence::navigation::{Answer, Badge, Kind, Link, Location, Span};
+use rvw_intelligence::navigation::{Answer, Badge, Index, Kind, Link, Location, Span};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -85,6 +85,7 @@ pub(crate) struct Database {
 // continuation arrives. Keep just its decoded records, never a whole index.
 struct ReaderState {
     conn: Connection,
+    check_target: String,
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -137,6 +138,9 @@ impl Database {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
+        // Attachments are replaced atomically, never edited in place. Keep
+        // one read transaction instead of reopening it for each target.
+        conn.execute_batch("BEGIN").ok()?;
         // A snapshot may still have its original pre-release attachment.
         // Its first replacement, like all new imports, gets a fresh ID.
         let id = if conn.table_exists(None, "attachment").ok()? {
@@ -157,9 +161,30 @@ impl Database {
             .ok()?
             .collect::<rusqlite::Result<Vec<_>>>()
             .ok()?;
+        // Older attachments have no package or file evidence. Still check
+        // the declaration name, owner and competing definitions in them.
+        let source = if conn.column_exists(None, "symbols", "fallback_path").ok()? {
+            "fallback_path"
+        } else {
+            "''"
+        };
+        // NULL marks a dependency. A file descriptor can be followed by
+        // namespace descriptors. Compare whole path components.
+        let check_target = format!(
+            "SELECT 1 FROM symbols WHERE id=?1 AND (name='' OR name=?2)
+             AND (owner IS NULL OR owner=?3)
+             AND ({source}='' OR instr({source},?4 || '/')=1)
+             AND NOT EXISTS (SELECT 1 FROM sites
+                WHERE file=(SELECT id FROM files WHERE path=?4)
+                AND line=?5 AND last>=?6 AND col<=?7 AND def=1)"
+        );
         Some(Self {
             id,
-            reader: Mutex::new(ReaderState { conn, last: None }),
+            reader: Mutex::new(ReaderState {
+                conn,
+                check_target,
+                last: None,
+            }),
             paths,
         })
     }
@@ -356,6 +381,41 @@ impl File<'_> {
         })
     }
 
+    fn site(&self, line: u32, column: u32) -> Option<&Site> {
+        let site = self.data.sites.get(
+            self.data
+                .sites
+                .partition_point(|s| (s.span.line, s.span.columns[1]) < (line, column)),
+        )?;
+        (site.span.line == line && site.span.columns[0] <= column).then_some(site)
+    }
+
+    // For a symbol without definitions, any indexed declaration at the
+    // proposed destination belongs to a different symbol. An omitted
+    // declaration must still agree with the available descriptor fields.
+    pub(crate) fn can_define(&self, span: Span, index: &Index, target: &Location<'_>) -> bool {
+        let Some(site) = self.site(span.line, span.columns[0]) else {
+            return false;
+        };
+        let name = index.target_name(target).map(import::spelling);
+        let reader = self.db.reader.lock().unwrap();
+        reader
+            .conn
+            .prepare_cached(&reader.check_target)
+            .and_then(|mut query| {
+                query.exists(params![
+                    site.sym,
+                    name,
+                    target.container,
+                    target.path,
+                    target.span.line,
+                    target.span.columns[0],
+                    target.span.columns[1]
+                ])
+            })
+            .unwrap_or(false)
+    }
+
     pub(crate) fn lookup(
         &self,
         line: u32,
@@ -363,14 +423,7 @@ impl File<'_> {
         uses: bool,
         offset: usize,
     ) -> Option<(Span, Answer<'_>)> {
-        let site = self.data.sites.get(
-            self.data
-                .sites
-                .partition_point(|s| (s.span.line, s.span.columns[1]) < (line, column)),
-        )?;
-        if site.span.line != line || site.span.columns[0] > column {
-            return None;
-        }
+        let site = self.site(line, column)?;
         if !uses {
             return Some((site.span, self.definition(site)?));
         }
