@@ -49,6 +49,7 @@ export type Answer =
   | { kind: "none" | "name_only" };
 export interface Lookup {
   answer: Answer;
+  attachment: string | null;
   columns?: Interval | null;
   pending: boolean;
   incomplete: boolean;
@@ -66,6 +67,7 @@ type EncodedLink = Omit<Link, "answer"> & {
 interface Batch {
   docs?: string[];
   scip?: boolean;
+  attachment: string | null;
   links: Link[];
   next: number | null;
   pending: boolean;
@@ -92,6 +94,7 @@ function attach(batch: Encoded): Batch {
   }
   return {
     links: batch.links as Link[],
+    attachment: batch.attachment,
     pending: batch.pending,
     incomplete: batch.incomplete,
     next: batch.next,
@@ -136,6 +139,12 @@ export class FileLinks {
   private version = 0;
   private waiting = new Set<() => void>();
   private priority: Partial<Record<Side, () => void>> = {};
+  private readonly published: Partial<Record<Side, string | null>> = {};
+  attachmentChanged?: (side: Side, id: string | null) => void;
+
+  attachment(side: Side) {
+    return this.published[side];
+  }
 
   invalidate() {
     this.version++;
@@ -144,6 +153,16 @@ export class FileLinks {
   }
 
   private notify() {
+    // Events can arrive after the file they describe. Only a different
+    // attachment on this side invalidates a pinned answer.
+    for (const side of ["head", "base"] as const) {
+      const batch = this.answers?.[side];
+      if (!batch) continue;
+      const previous = this.published[side];
+      this.published[side] = batch.attachment;
+      if (previous !== undefined && previous !== batch.attachment)
+        this.attachmentChanged?.(side, batch.attachment);
+    }
     for (const resume of this.waiting) resume();
   }
 
@@ -312,7 +331,8 @@ export class FileLinks {
       if (signal.aborted) return;
       // The server may evict an idle index between chunks. Restart at
       // zero instead of appending provisional results to a finished prefix.
-      if (offset && more.pending) batch = null;
+      if (offset && (more.pending || more.attachment !== batch?.attachment))
+        batch = null;
       else {
         const decoded = attach(more);
         if (offset && batch) {
@@ -342,6 +362,7 @@ export class FileLinks {
       if (link && !link.provisional)
         return {
           answer: link.answer,
+          attachment: batch?.attachment ?? null,
           columns: link.columns,
           pending: false,
           incomplete: !!batch?.incomplete && !semantic(link.answer),

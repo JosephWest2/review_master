@@ -63,6 +63,7 @@ function location(
 
 interface Peek {
   location: Location;
+  attachment: string | null;
   origin: () => Place | undefined;
   side: Side;
   cells: Cell[];
@@ -118,7 +119,27 @@ export function followCode(
     cancelLookup();
     if (pending && lists.list() === pending) lists.show();
   }
-  createEffect(on(viewer, close));
+  createEffect(
+    on(viewer, (v) => {
+      close();
+      if (!v) return;
+      const links = v.rows.links;
+      links.attachmentChanged = (side, id) => {
+        const list = lists.list();
+        if (
+          list?.source?.side === side &&
+          list.attachment !== undefined &&
+          list.attachment !== id
+        )
+          lists.show();
+        const current = peek();
+        if (current?.side === side && current.attachment !== id) setPeek();
+      };
+      onCleanup(() => {
+        links.attachmentChanged = undefined;
+      });
+    }),
+  );
   createEffect(() => {
     const list = lists.list();
     viewer()?.holdPreview(!!list?.origin);
@@ -186,8 +207,22 @@ export function followCode(
       column,
       action: uses ? "references" : "definition",
     };
-    const lookup = (offset = 0) =>
-      request<Lookup>("navigation", { ...input, offset }, signal);
+    const links = v.rows.links;
+    const lookup = async () => {
+      // A new attachment can reach the file before a previous request's
+      // first page arrives. Retry that page against the new index.
+      for (;;) {
+        const before = links.attachment(side);
+        const result = await request<Lookup>(
+          "navigation",
+          { ...input, offset: 0 },
+          signal,
+        );
+        const after = links.attachment(side);
+        if (signal.aborted || before === after || result.attachment === after)
+          return result;
+      }
+    };
     try {
       let result: Lookup;
       // Pin the card before awaiting the rest of the index. Any choices
@@ -212,12 +247,7 @@ export function followCode(
         lists.show(opening, preview);
       }
       if (!uses) {
-        const current = await v.rows.links.definition(
-          side,
-          cell.line,
-          column,
-          signal,
-        );
+        const current = await links.definition(side, cell.line, column, signal);
         if (signal.aborted) return;
         if (!current) {
           setMessage("Point at a name or use the arrow keys to select one.");
@@ -243,6 +273,7 @@ export function followCode(
         opening = undefined;
         lists.update({
           ...description,
+          attachment: result.attachment,
           locations: [],
           status: result.incomplete
             ? "Index incomplete · No uses found"
@@ -265,20 +296,29 @@ export function followCode(
           { ...at, ...found.target, layout: "unified", limit: 18 },
           signal,
         );
-        if (signal.aborted) return;
+        if (signal.aborted || links.attachment(side) !== result.attachment)
+          return;
         const cells = page.rows.flatMap((row) => row[side] ?? []);
-        setPeek({ location: found, origin, side, cells });
+        setPeek({
+          location: found,
+          origin,
+          side,
+          cells,
+          attachment: result.attachment,
+        });
       } else if (answer.kind === "matches") {
+        const { badge } = answer;
         const rows = answer.targets.map((t) =>
-          location(t, side, answer.badge, name, v.rows),
+          location(t, side, badge, name, v.rows),
         );
         const limited = result.incomplete ? "Index incomplete" : "";
         let list: LocationList = {
           ...description,
+          attachment: result.attachment,
           badge:
-            answer.badge === "scip_uses" || answer.badge === "scip"
+            badge === "scip_uses" || badge === "scip"
               ? undefined
-              : badges[answer.badge],
+              : badges[badge],
           locations: rows,
           status: [
             limited,
@@ -290,17 +330,21 @@ export function followCode(
         };
         async function more() {
           if (lists.list() !== list || !list.more) return;
-          list = { ...list, more: undefined, status: "Loading…" };
-          lists.update(list);
+          const loading = { ...list, more: undefined, status: "Loading…" };
+          lists.update(loading);
           try {
             const result = await request<Lookup>("navigation", {
               ...input,
               offset: list.locations.length,
             });
-            if (lists.list() !== list) return;
-            if (result.pending || result.answer.kind !== "matches") {
+            if (
+              result.pending ||
+              result.answer.kind !== "matches" ||
+              result.attachment !== list.attachment ||
+              result.answer.badge !== badge
+            ) {
               list = {
-                ...list,
+                ...loading,
                 status: "Index changed. Run Where used again.",
               };
             } else {
@@ -322,10 +366,9 @@ export function followCode(
               };
             }
           } catch (e) {
-            if (lists.list() !== list) return;
             list = { ...list, status: String(e), more };
           }
-          lists.update(list);
+          lists.replace(loading, list);
         }
         if (uses && answer.truncated) list.more = more;
         task = undefined;

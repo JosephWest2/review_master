@@ -74,6 +74,9 @@ pub(crate) fn change(
 }
 
 pub(crate) struct Database {
+    // The identity travels with the immutable file, so an idle cache eviction
+    // or a daemon restart cannot invalidate a continuation on its own.
+    pub(crate) id: String,
     reader: Mutex<ReaderState>,
     paths: Vec<(String, bool)>,
 }
@@ -134,6 +137,14 @@ impl Database {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
+        // A snapshot may still have its original pre-release attachment.
+        // Its first replacement, like all new imports, gets a fresh ID.
+        let id = if conn.table_exists(None, "attachment").ok()? {
+            conn.query_row("SELECT id FROM attachment", [], |row| row.get(0))
+                .ok()?
+        } else {
+            "legacy".to_owned()
+        };
         let paths = conn
             .prepare("SELECT path FROM files ORDER BY id")
             .ok()?
@@ -147,6 +158,7 @@ impl Database {
             .collect::<rusqlite::Result<Vec<_>>>()
             .ok()?;
         Some(Self {
+            id,
             reader: Mutex::new(ReaderState { conn, last: None }),
             paths,
         })

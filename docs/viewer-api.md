@@ -146,13 +146,18 @@ decoded stream on newlines, since a network chunk can end anywhere.
    offset, layout and filters. Base is null without a comparison. Use `path`
    from the first record for head, and `previous ?? path` for base.
 
-Each side is `{links,docs,candidates,scip,pending,incomplete,next}`. Links are sorted by source
-position. A link has `line`, `columns:[first,last]` and `answer`. Use the same
+Each side is `{links,docs,candidates,scip,attachment,pending,incomplete,next}`.
+Links are sorted by source position. A link has `line`, `columns:[first,last]`
+and `answer`. Use the same
 inclusive scalar coordinates as tokens. PHP variable names start after the dollar
 sign. Look up the pointed name locally, with no request on pointer movement.
 For a single jump, the target already includes the signature for hover.
-`scip` is true when the file has answers from an attached index. A
-`candidates` answer refers by zero-based `id` to a `matches` answer in the
+`scip` is true when the file has answers from an attached index.
+`attachment` is the opaque ID of this side's attached index, even for files
+it doesn't cover, or null when there is no attachment. Each successful import
+gets a new ID. Reopening the same index keeps its ID.
+
+A `candidates` answer refers by zero-based `id` to a `matches` answer in the
 page's `candidates` array. Expand it on receipt, before combining pages.
 The order is the same for hover, Go and Peek. A point query returns the
 expanded answer directly.
@@ -181,8 +186,8 @@ revision, comparison, side, path, source line and scroll position.
   An unparsed file can still have attached links.
 - `next` is null unless the reply reached 4 MiB or the 40 ms work slice for one
   side. Continue in the background with the links action and that identifier
-  offset. Restart at zero if the index was rebuilt. Do not wait for continuation
-  pages to paint the rows.
+  offset. Restart at zero if the index was rebuilt or `attachment` changes.
+  Do not wait for continuation pages to paint the rows.
 
 ## navigation
 
@@ -199,7 +204,7 @@ without a comparison is an error.
 
 - `action:"links"` returns the side object above. Omit line and column. Optional
   `offset` starts at zero.
-- `action:"definition"` returns `{pending,incomplete,columns,answer}` for a
+- `action:"definition"` returns `{pending,incomplete,attachment,columns,answer}` for a
   positive source line and column. The inclusive scalar `columns` cover the queried name, so a floating
   list can leave all its wrapped lines visible even before the file's links
   arrive. A position between names gives `none` and null `columns`.
@@ -208,6 +213,9 @@ without a comparison is an error.
   definitions first, with `excerpt` text and `kind:"declaration"` on definitions.
   When truncated, increase `offset` by the
   number received to page through uses. Reset paging when indexing finishes.
+  Append a page only when its attachment ID and answer badge still match
+  those of the first page. Otherwise keep the original results and tell the
+  reader to run Where used again.
 
 An answer's `kind` determines the action.
 
@@ -238,6 +246,8 @@ The viewer passes the last `indexes` counter to `events`. After a single change,
 `index_repo` identifies the affected repository. If the viewer missed several
 changes, it refreshes regardless of repository. Refreshing links invalidates
 cached navigation answers while keeping rows, reading position and comparison intact.
+Compare the refreshed side's attachment ID with the pinned answer before
+dismissing it. The event may describe an index the viewer has already loaded.
 
 ## markdown
 

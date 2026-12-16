@@ -1110,12 +1110,7 @@ export function App() {
     window.addEventListener("popstate", back);
     const controller = new AbortController();
     stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
-      const affected = !repo || repo === scope();
-      if (affected) {
-        follow.close();
-        if (locations.list()?.origin) locations.show();
-      }
-      refreshIndexes(viewer(), affected);
+      refreshIndexes(viewer(), !repo || repo === scope());
     });
     open(history.state ?? link(), "startup");
     onCleanup(() => {

@@ -41,6 +41,184 @@ function index(destination) {
   ]);
 }
 
+// Keep the same symbol and definition but vary the positions on the first
+// page. An offset from one attachment must never be used in the other.
+function computeIndex(skip) {
+  const id = "test npm example 1.0 compute().";
+  const start = "  /* 🍐 */ math.".length;
+  return Buffer.from([
+    ...field(1, field(2, field(1, "example"))),
+    ...file("main.ts", occurrence(4, start, start + 7, id)),
+    ...file("lib.ts", occurrence(2, 16, 23, id, true)),
+    ...file(
+      "uses.ts",
+      ...Array.from({ length: 67 - skip }, (_, i) => occurrence(1 + i + skip, 0, 7, id)),
+    ),
+  ]);
+}
+
+const paint = (page) =>
+  page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+// Hold the real reply from one request while another command runs.
+async function delayReply(page, action, match, start, during) {
+  const endpoint = `/owner/${action}`;
+  const pattern = `**${endpoint}`;
+  const matches = (req) => req.url().endsWith(endpoint) && match(req.postDataJSON());
+  const release = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  let held;
+  const hold = async (route) => {
+    if (held || !matches(route.request())) return route.continue();
+    held = route.request();
+    ready.resolve(route.fetch());
+    await release.promise;
+    await route.fulfill({ response: await ready.promise });
+  };
+  await page.route(pattern, hold);
+  try {
+    const requested = page.waitForRequest(matches);
+    await start();
+    await requested;
+    await ready.promise;
+    await during();
+    const arrived = page.waitForResponse((res) => res.request() === held);
+    release.resolve();
+    await (await arrived).finished();
+    await paint(page);
+  } finally {
+    release.resolve();
+    await page.unroute(pattern, hold);
+  }
+}
+
+async function changeDuringLookup(page, attach) {
+  // Deliver the old lookup only after the reader has received the new
+  // attachment. Where used should retry, and Peek must drop its old rows.
+  for (const [key, current, next] of [
+    ["w", "more.ts", "extra.ts"],
+    ["v", "extra.ts", "more.ts"],
+  ]) {
+    await point(page, "obj.find", "find");
+    await page
+      .locator(".signature")
+      .filter({ hasText: `${current} · 1` })
+      .waitFor();
+    await delayReply(
+      page,
+      key === "w" ? "navigation" : "file_rows",
+      (input) => (key === "w" ? input.action === "references" : input.limit === 18),
+      () => page.keyboard.press(key),
+      async () => {
+        const updated = page.waitForResponse(
+          async (res) =>
+            res.url().endsWith("/owner/navigation") &&
+            res.request().postDataJSON().side === "head" &&
+            (await res.json()).links?.some((l) => l.answer.target?.path === next),
+        );
+        attach("HEAD", next);
+        await updated;
+        await paint(page);
+      },
+    );
+    if (key === "w") {
+      await page.locator(".usageFile").filter({ hasText: next }).waitFor();
+      await page.keyboard.press("Escape");
+    } else assert.equal(await page.locator(".peek").count(), 0);
+  }
+}
+
+async function attachmentChanges(page, review, path, run) {
+  const publish = (skip) => {
+    writeFileSync(path, computeIndex(skip));
+    assert.equal(run("attach", "HEAD", path).occurrences, 69 - skip);
+  };
+  const choices = page.locator(".definitionPanel button.candidateRow");
+  const pin = async () => {
+    await point(page, "obj.pick", "pick");
+    await page.keyboard.press("g");
+    await choices.nth(6).waitFor();
+  };
+  // The first events response may arrive after the reader already loaded
+  // the current attachment and pinned a list for an uncovered name.
+  publish(0);
+  const events = "**/owner/events";
+  const release = Promise.withResolvers();
+  const first = async (route) => {
+    if (route.request().postDataJSON().version === undefined) await release.promise;
+    await route.continue();
+  };
+  await page.route(events, first);
+  try {
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await pin();
+    const resumed = page.waitForRequest(
+      (req) => req.url().endsWith("/owner/events") && req.postDataJSON().indexes > 0,
+    );
+    release.resolve();
+    await resumed;
+    assert.equal(await choices.count(), 7, "catching up on earlier changes dismissed Go");
+    await page.keyboard.press("Escape");
+  } finally {
+    release.resolve();
+    await page.unroute(events, first);
+  }
+  const panel = page.locator(".usagePanel");
+  const more = panel.getByRole("button", { name: "More uses" });
+  const count = panel.locator(".locationCount");
+  for (const change of ["none", "replace", "detach"]) {
+    await point(page, "math.compute", "compute");
+    await page.locator(".signature .provenance").getByText("Definition", { exact: true }).waitFor();
+    const showUses = async () => {
+      await page.keyboard.press("w");
+      await more.waitFor();
+      assert.equal(await count.textContent(), "64");
+    };
+    if (change === "none") {
+      // The new list can also arrive *before* the updated file links.
+      // Receiving the same attachment again must keep this list open.
+      await delayReply(
+        page,
+        "navigation",
+        (input) => input.action === "links" && input.side === "head",
+        () => publish(0),
+        showUses,
+      );
+      assert.equal(await more.count(), 1);
+      // Close while More is in flight. Its page belongs to the earlier
+      // list, even when another name is pinned in the meantime.
+      await delayReply(
+        page,
+        "navigation",
+        (input) => input.offset === 64,
+        () => more.click(),
+        async () => {
+          await page.keyboard.press("Escape");
+          await pin();
+        },
+      );
+      assert.equal(await choices.count(), 7);
+    } else {
+      await showUses();
+      if (change === "replace") publish(3);
+      else run("detach", "HEAD");
+      await panel.waitFor({ state: "hidden" });
+      await pin();
+    }
+    await page.getByRole("combobox", { name: "Earlier lists" }).selectOption("0");
+    if (change === "none") {
+      await panel.getByText("69", { exact: true }).waitFor();
+    } else {
+      await more.click();
+      await panel.getByText("Index changed. Run Where used again.").waitFor();
+      assert.equal(await count.textContent(), "64");
+      assert.equal(await more.count(), 0);
+    }
+    await page.keyboard.press("Escape");
+  }
+}
+
 export async function attachedNavigation(page, { repo, review }, cli, root) {
   const path = join(root, "navigation.scip");
   const run = (verb, ...args) => JSON.parse(cli("index", verb, ...args, "--repo", repo));
@@ -147,6 +325,10 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await point(page, "obj.find", "find");
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
+    await changeDuringLookup(page, attach);
+    await page.mouse.move(...unrelated);
+    await point(page, "obj.find", "find");
+    await card.filter({ hasText: "more.ts · 1" }).waitFor();
     run("detach", "HEAD");
     await card.locator(".candidateRow").first().waitFor();
     await attached.waitFor({ state: "hidden" });
@@ -154,6 +336,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await point(page, "obj.find", "find", "base");
     await card.filter({ hasText: "extra.ts · 1" }).waitFor();
     await attached.waitFor();
+    await attachmentChanges(page, review, path, run);
   } finally {
     page.off("request", watch);
     run("detach", "HEAD");

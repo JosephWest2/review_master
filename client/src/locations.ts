@@ -26,6 +26,7 @@ export interface LocationList {
   origin?: () => Place | undefined;
   usage?: string;
   definition?: string;
+  attachment?: string | null;
   source?: { path: string; side: Side; line: number; columns: Interval };
   more?: () => void;
   by?: string;
@@ -79,6 +80,15 @@ export function locationLists(
     setCursor(-1);
     setList(next);
   }
+  // More uses can finish after its list has moved into history. Update
+  // only that entry, even if another list is now open at the same name.
+  function replace(previous: LocationList, next: LocationList) {
+    if (list() === previous) setList(next);
+    else
+      setEarlier((saved) =>
+        saved.map((item) => (item === previous ? next : item)),
+      );
+  }
   function select(i: number) {
     const current = list();
     if (!current?.locations[i] || current.locations[i].status === "unverified")
@@ -99,6 +109,7 @@ export function locationLists(
     earlier,
     index,
     show,
+    replace,
     takePreview,
     update: setList,
     select,

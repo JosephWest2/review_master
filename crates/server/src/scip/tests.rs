@@ -144,6 +144,7 @@ fn reject_mismatched_source_offsets_and_paths_before_replacing_an_attachment() {
     let mut valid = doc("a.rs", vec![record("local 0", true, &[0, 5, 9])]);
     valid.position_encoding = 1;
     f.attach(std::slice::from_ref(&valid)).unwrap();
+    let before = f.open();
     for path in [
         "../a.rs",
         "/a.rs",
@@ -178,7 +179,12 @@ fn reject_mismatched_source_offsets_and_paths_before_replacing_an_attachment() {
         ..Default::default()
     });
     assert!(f.attach(&[stale]).is_err());
-    assert!(f.attach(&[valid.clone(), valid]).is_err());
+    assert!(f.attach(&[valid.clone(), valid.clone()]).is_err());
+    assert_eq!(before.id, f.open().id);
+    f.attach(&[valid]).unwrap();
+    let after = f.open();
+    assert_ne!(before.id, after.id);
+    assert_eq!(after.id, f.open().id);
     assert_eq!(f.open().file("a.rs", None).unwrap().links().count(), 1);
     assert!(Database::open(f.dir.path(), "other", &f.snapshot, None).is_none());
 }

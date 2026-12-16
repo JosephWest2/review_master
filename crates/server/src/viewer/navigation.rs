@@ -246,6 +246,7 @@ impl Subject {
         if matches!(req.action, Action::Links) {
             return links(side, db, &req.path, req.offset);
         }
+        let attachment = db.map(|db| &db.id);
         let (Some(line @ 1..), Some(column @ 1..)) = (req.line, req.column) else {
             return Err(invalid("Expected a positive line and column"));
         };
@@ -259,7 +260,8 @@ impl Subject {
             && (!is_bare_external(&answer) || !is_reference(&index.lookup(&req.path, line, column)))
         {
             return json(serde_json::json!({
-                "pending":false, "incomplete":false, "columns":span.columns, "answer":answer
+                "pending":false, "incomplete":false, "columns":span.columns, "answer":answer,
+                "attachment":attachment
             }));
         }
         let answer = match req.action {
@@ -271,6 +273,7 @@ impl Subject {
         let columns = index.name_span(&req.path, line, column).map(|s| s.columns);
         json(serde_json::json!({
             "pending": pending,
+            "attachment": attachment,
             "incomplete": pending || index.incomplete,
             "columns": columns,
             "answer": answer,
@@ -424,8 +427,9 @@ fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) ->
     bytes.extend_from_slice(&choices);
     bytes.extend(
         format!(
-            "],\"scip\":{},\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",
+            "],\"scip\":{},\"attachment\":{},\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",
             semantic.is_some(),
+            serde_json::json!(db.map(|db| &db.id)),
             pending || index.incomplete,
             serde_json::json!(next)
         )
