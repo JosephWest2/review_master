@@ -335,8 +335,8 @@ See [what is computed when](#what-is-computed-when).
 
 ```mermaid
 flowchart TB
-    click1["Open a file"] --> q1{"Attached index covers this name?"}
-    q1 -->|"yes"| p1["Show its definition, alternatives or library information"]
+    click1["Open a file"] --> q1{"Attached index gives a definition for this name?"}
+    q1 -->|"yes"| p1["Show its definition or alternatives"]
     q1 -->|"no"| m1{"Used as a member, like x.name,<br/>with a receiver of unknown type?"}
     m1 -->|"yes"| s5
     m1 -->|"no"| s1{"Bound in an enclosing scope<br/>in this file?"}
@@ -349,9 +349,11 @@ flowchart TB
     s3 -->|"yes"| r2["Jump to the definition"]
     s3 -->|"no"| s4{"Imported?<br/>Resolve the import to a file<br/>in the snapshot"}
     s4 -->|"resolved"| r2
-    s4 -->|"points outside the repository"| r5["Say it is defined outside<br/>show the import"]
-    s4 -->|"no import or unresolved"| s5["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
-    s5 --> r3["Show a ranked list<br/>never jump on a guess"]
+    s4 -->|"points outside the repository"| r5["Show library information or the import"]
+    s4 -->|"no import or unresolved"| s5{"Attached information for this name?"}
+    s5 -->|"yes"| r5
+    s5 -->|"no"| s6["Look the name up in the whole snapshot<br/>filter by language and kind, rank by proximity"]
+    s6 --> r3["Show a ranked list<br/>never jump on a guess"]
 ```
 
 ### What is computed when
@@ -953,10 +955,18 @@ the right revision. Supply the exact tree and build configuration used by the in
 
 **What is displayed.** A single definition can be followed or peeked. Multiple
 definitions of one symbol stay a list with each declaration's source line.
-External symbols can carry a qualified name,
-signature and documentation without a source destination. Available bundled help
-is kept when an external symbol carries only a name. Documentation can vary per use.
-`w` lists definitions first and then uses, with source excerpts, in pages of 64.
+An export can include calls and omit the file that defines the function.
+When the index has no definition for a name, the reader keeps the parser's
+scoped or resolved jump or list of declarations for the same source span.
+The answer refreshes when parsing finishes.
+
+External symbols can carry a qualified name, signature and documentation
+without a source destination. These take precedence over guesses based on
+the name alone. The reader keeps bundled help when an external symbol carries
+only a name. Documentation can vary per use.
+
+`w` uses the attached symbol identity even when the parser supplied the jump.
+It lists indexed definitions first and then uses, with source excerpts, in pages of 64.
 Local symbol numbers are scoped to a single document. Missing entries, conflicting
 overlapping ranges and unsupported spans fall back to parser navigation.
 

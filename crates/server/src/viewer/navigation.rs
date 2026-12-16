@@ -3,7 +3,7 @@
 use super::*;
 use crate::navigation::Blobs;
 use crate::scip;
-use rvw_intelligence::navigation::{Answer, Candidates, Identifier, Index, Link};
+use rvw_intelligence::navigation::{Answer, Badge, Candidates, Identifier, Index, Link};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -254,14 +254,39 @@ impl Subject {
         let uses = matches!(req.action, Action::References);
         let semantic = db.and_then(|db| db.file(&req.path, Some(line)).ok());
         let index = side.index.read().unwrap();
+        let parser_response = |columns, answer| {
+            json(serde_json::json!({
+                "pending": pending,
+                "attachment": attachment,
+                "incomplete": pending || index.incomplete,
+                "columns": columns,
+                "answer": answer,
+            }))
+        };
         if let Some((span, answer)) = semantic
             .as_ref()
             .and_then(|file| file.lookup(line, column, uses, req.offset))
-            && (!is_bare_external(&answer) || !is_reference(&index.lookup(&req.path, line, column)))
         {
+            let external = matches!(answer, Answer::External { .. });
+            if external
+                && index
+                    .name_span(&req.path, line, column)
+                    .is_some_and(|s| s.columns == span.columns)
+            {
+                let local = index.lookup(&req.path, line, column);
+                if prefer_parser(&local, &answer) {
+                    return parser_response(Some(span.columns), local);
+                }
+            }
+            // The parser may still find a local destination for this use.
+            // Attached definitions and exact use lists are already final.
+            let pending = pending && external;
             return json(serde_json::json!({
-                "pending":false, "incomplete":false, "columns":span.columns, "answer":answer,
-                "attachment":attachment
+                "pending": pending,
+                "attachment": attachment,
+                "incomplete": pending,
+                "columns": span.columns,
+                "answer": answer,
             }));
         }
         let answer = match req.action {
@@ -271,13 +296,7 @@ impl Subject {
         // A point lookup can reach the reader before the streamed links.
         // Return the same parser range for positioning the results then.
         let columns = index.name_span(&req.path, line, column).map(|s| s.columns);
-        json(serde_json::json!({
-            "pending": pending,
-            "attachment": attachment,
-            "incomplete": pending || index.incomplete,
-            "columns": columns,
-            "answer": answer,
-        }))
+        parser_response(columns, answer)
     }
 
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {
@@ -295,24 +314,27 @@ impl Subject {
     }
 }
 
-fn is_bare_external(answer: &Answer<'_>) -> bool {
-    matches!(
-        answer,
-        Answer::External {
-            signature: None,
-            documentation: None,
+// A partial export can include calls without the file they resolve to.
+// Scoped and resolved targets have evidence beyond the name's spelling.
+fn prefer_parser(local: &Answer<'_>, external: &Answer<'_>) -> bool {
+    match local {
+        Answer::Jump { .. }
+        | Answer::Matches {
+            badge: Badge::Scoped | Badge::Resolved,
             ..
-        }
-    )
-}
-fn is_reference(answer: &Answer<'_>) -> bool {
-    matches!(
-        answer,
+        } => true,
         Answer::Outside {
-            reference: Some(_),
-            ..
-        }
-    )
+            reference: Some(_), ..
+        } => matches!(
+            external,
+            Answer::External {
+                signature: None,
+                documentation: None,
+                ..
+            }
+        ),
+        _ => false,
+    }
 }
 
 enum Entry<'a> {
@@ -320,9 +342,8 @@ enum Entry<'a> {
     Ready(Link<'a>),
 }
 
-// Merge before resolving syntax. A verified occurrence supersedes the names
-// that it covers. Keep bundled help when an external symbol provides just a
-// package and a name.
+// Merge before resolving syntax. Only an external answer on the same
+// name needs a parser lookup. Attached definitions always take precedence.
 fn merged<'a>(
     syntax: impl Iterator<Item = Identifier<'a>>,
     semantic: impl Iterator<Item = Link<'a>>,
@@ -343,9 +364,9 @@ fn merged<'a>(
         if (b.span.line, b.span.columns[1]) < (span.line, span.columns[0]) {
             return s.next().map(Entry::Ready);
         }
-        if span.columns == b.span.columns && is_bare_external(&b.answer) {
+        if span.columns == b.span.columns && matches!(b.answer, Answer::External { .. }) {
             let basic = a.basic();
-            if is_reference(&basic.answer) {
+            if prefer_parser(&basic.answer, &b.answer) {
                 s.next();
                 p.next();
                 return Some(Entry::Ready(basic));

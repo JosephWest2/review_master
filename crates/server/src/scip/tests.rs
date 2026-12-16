@@ -32,6 +32,16 @@ impl Fixture {
         self.export(docs, None)
     }
     fn export(&self, docs: &[Document], tool: Option<&str>) -> Result<Value> {
+        let file = self.write_index(docs, tool)?;
+        change(
+            self.dir.path(),
+            "project",
+            &self.reader,
+            &self.snapshot,
+            Some(&file),
+        )
+    }
+    fn write_index(&self, docs: &[Document], tool: Option<&str>) -> Result<PathBuf> {
         let mut input = vec![];
         if let Some(name) = tool {
             let metadata = wire::Metadata {
@@ -44,13 +54,7 @@ impl Fixture {
         }
         let file = self.dir.path().join("prebuilt.scip");
         fs::write(&file, input)?;
-        change(
-            self.dir.path(),
-            "project",
-            &self.reader,
-            &self.snapshot,
-            Some(&file),
-        )
+        Ok(file)
     }
     fn open(&self) -> Database {
         Database::open(self.dir.path(), "project", &self.snapshot, None).unwrap()
@@ -444,4 +448,258 @@ fn bare_library_symbols_verify_the_name_in_the_saved_source() {
         ))
     ));
     assert!(file.lookup(2, 2, false, 0).is_none());
+}
+
+struct Navigation {
+    api: crate::Api,
+    exploration: Value,
+}
+
+impl Navigation {
+    async fn attach(f: &Fixture, docs: &[Document], base: Option<&str>) -> Result<Self> {
+        let repo = f.dir.path().canonicalize()?.join("source");
+        let index = f.write_index(docs, Some("scip-typescript"))?;
+        let api = crate::Api::open(f.dir.path(), 0, "a".repeat(64)).await?;
+        for at in ["WORKTREE"].into_iter().chain(base) {
+            api.change_index(
+                repo.to_str().unwrap().into(),
+                at.into(),
+                Some(index.clone()),
+            )
+            .await?;
+        }
+        let shot = api.explore(json!({"repo":repo,"compare":base})).await?;
+        Ok(Self {
+            api,
+            exploration: shot["exploration_id"].clone(),
+        })
+    }
+
+    async fn read(&self, name: &str, mut input: Value) -> Result<Value> {
+        input["exploration_id"] = self.exploration.clone();
+        input["path"] = json!("main.ts");
+        let response = self.api.viewer_request(name, input).await?;
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        let tail = std::str::from_utf8(&body)?.lines().next_back().unwrap();
+        Ok(serde_json::from_str(tail)?)
+    }
+
+    async fn point(&self, side: &str, action: &str, line: u32, column: u32) -> Result<Value> {
+        self.read(
+            "navigation",
+            json!({"action":action,"side":side,"line":line,"column":column}),
+        )
+        .await
+    }
+
+    async fn refreshed(&self, side: &str) -> Result<Value> {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        loop {
+            let page = self
+                .read("navigation", json!({"action":"links","side":side}))
+                .await?;
+            if page["pending"] == false {
+                return Ok(page);
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+fn link(page: &Value, line: u32, start: u32) -> &Value {
+    page["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["line"] == line && l["columns"][0] == start)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn partial_index_keeps_local_definitions_and_exact_references_on_each_side() -> Result<()> {
+    use std::process::Command;
+
+    // A size-limited export keeps the callers but skips core.ts. Its
+    // definition moved between snapshots, while the callers stayed put.
+    let f = Fixture::new(&[
+        (
+            "core.ts",
+            "/** Before. */\nexport function calculate() {}\n",
+        ),
+        (
+            "main.ts",
+            "import { calculate } from './core';\ncalculate();\ncalculate();\nother.calculate();\n",
+        ),
+    ]);
+    let repo = f.dir.path().canonicalize()?.join("source");
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &["commit", "-qm", "Base"],
+    ] {
+        let status = Command::new("git")
+            .current_dir(&repo)
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .status()?;
+        assert!(status.success(), "{args:?}");
+    }
+    fs::write(
+        repo.join("core.ts"),
+        "\n/** After. */\nexport function calculate() {}\n",
+    )?;
+    let id = "scip-typescript npm app 1 `core.ts`/calculate().";
+    let other = "scip-typescript npm library 1 Service#calculate().";
+    let calls = doc(
+        "main.ts",
+        vec![
+            record(id, false, &[0, 9, 18]),
+            record(id, false, &[1, 0, 9]),
+            record(id, false, &[2, 0, 9]),
+            record(other, false, &[3, 6, 15]),
+        ],
+    );
+    let nav = Navigation::attach(&f, &[calls], Some("HEAD")).await?;
+    let open = || nav.read("file_rows", json!({"navigation":true}));
+    // A point request can start the parser. A caller that stops refreshing
+    // when pending clears must see the local definition.
+    let cold = nav.point("base", "definition", 2, 4).await?;
+    assert!(
+        cold["pending"] == true || cold["answer"]["badge"] == "resolved",
+        "{cold}"
+    );
+    let first = open().await?;
+    assert_ne!(first["head"]["attachment"], first["base"]["attachment"]);
+    for (side, line, help) in [("head", 3, "After."), ("base", 2, "Before.")] {
+        let refreshed = nav.refreshed(side).await?;
+        let id = &refreshed["attachment"];
+        assert!(id.is_string());
+        let local = nav.point(side, "definition", 2, 4).await?;
+        assert_eq!(&local["attachment"], id);
+        assert_eq!(local["columns"], json!([1, 9]));
+        assert_eq!(local["answer"]["badge"], "resolved", "{side}: {local}");
+        assert_eq!(local["answer"]["target"]["path"], "core.ts");
+        assert_eq!(local["answer"]["target"]["line"], line);
+        let external = nav.point(side, "definition", 4, 7).await?;
+        assert_eq!(&external["attachment"], id);
+        assert_eq!(external["answer"]["origin"], "library::Service::calculate");
+        let stream = open().await?;
+        for batch in [&first[side], &refreshed, &stream[side]] {
+            assert_eq!(&batch["attachment"], id);
+            assert_eq!(batch["scip"], true);
+            assert_eq!(link(batch, 4, 7)["answer"], external["answer"]);
+            if batch["pending"] == false {
+                let call = link(batch, 2, 1);
+                assert_eq!(call["answer"], local["answer"]);
+                assert_eq!(batch["docs"][call["doc"].as_u64().unwrap() as usize], help);
+            }
+        }
+        let uses = nav.point(side, "references", 2, 4).await?;
+        assert_eq!(&uses["attachment"], id);
+        assert_eq!(uses["answer"]["badge"], "scip_uses");
+        let hits = uses["answer"]["targets"].as_array().unwrap();
+        assert_eq!(
+            hits.iter().map(|t| &t["line"]).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+    }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_index_respects_scopes_builtins_and_attached_choices() -> Result<()> {
+    let source = "\
+function run() {}
+run();
+run();
+run();
+String(1);
+Number(2);
+declare function pick(n: number): string;
+declare function pick(s: string): string;
+pick(1);
+run();
+";
+    let f = Fixture::new(&[
+        ("main.ts", source),
+        (
+            "extra.ts",
+            "\
+export function run(): number;
+export function run(value: string): string;
+export function run(value?: string) { return value ?? 0; }
+",
+        ),
+    ]);
+    let local = "test npm source 1 run().";
+    let exact = "test npm lib 1 A#run().";
+    let multiple = "test npm lib 1 B#run().";
+    let number = "test npm lib 1 Number().";
+    let mut main = doc(
+        "main.ts",
+        vec![
+            record(local, false, &[1, 0, 3]),
+            record(exact, false, &[2, 0, 3]),
+            record(multiple, false, &[3, 0, 3]),
+            record("test npm lib 1 String().", false, &[4, 0, 6]),
+            record(number, false, &[5, 0, 6]),
+            record("test npm source 1 pick().", false, &[8, 0, 4]),
+            // The final occurrence includes parentheses outside the name.
+            record(local, false, &[9, 0, 5]),
+        ],
+    );
+    main.text = source.into();
+    for id in [local, number] {
+        main.symbols.push(wire::Symbol {
+            symbol: id.into(),
+            documentation: vec!["Attached help.".into()],
+            ..Default::default()
+        });
+    }
+    let extra = doc(
+        "extra.ts",
+        vec![
+            record(multiple, true, &[0, 16, 19]),
+            record(multiple, true, &[1, 16, 19]),
+            record(exact, true, &[2, 16, 19]),
+        ],
+    );
+    let nav = Navigation::attach(&f, &[main, extra], None).await?;
+    let early = nav.point("head", "definition", 3, 2).await?;
+    assert_eq!(early["pending"], false);
+    let page = nav.refreshed("head").await?;
+    let answer = |line| &link(&page, line, 1)["answer"];
+    for line in [2, 3, 4, 5, 6, 9, 10] {
+        let point = nav.point("head", "definition", line, 2).await?;
+        assert_eq!(point["answer"], *answer(line), "{line}");
+    }
+    assert_eq!(answer(2)["badge"], "scoped");
+    assert_eq!(answer(2)["target"]["line"], 1);
+    assert_eq!(answer(3)["badge"], "scip");
+    assert_eq!(answer(3)["target"]["path"], "extra.ts");
+    assert_eq!(answer(4)["badge"], "scip");
+    assert_eq!(answer(4)["targets"].as_array().unwrap().len(), 2);
+    assert_eq!(answer(5)["reference"], "js.String");
+    assert_eq!(answer(6)["kind"], "external");
+    assert_eq!(
+        page["docs"][link(&page, 6, 1)["doc"].as_u64().unwrap() as usize],
+        "Attached help."
+    );
+    assert_eq!(answer(9)["badge"], "scoped");
+    assert_eq!(answer(9)["targets"].as_array().unwrap().len(), 2);
+    assert_eq!(answer(10)["kind"], "external");
+    assert_eq!(link(&page, 10, 1)["columns"], json!([1, 5]));
+    nav.api.shutdown().await;
+    Ok(())
 }
