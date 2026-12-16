@@ -220,8 +220,9 @@ An answer's `kind` determines the action.
 | `outside` | Show “Defined outside this repository” with the import's `statement`, `path` and `line`. Built-ins have a description and null path and line. Optional `reference` is a [bundled catalog](offline-reference.md) key such as `python.sum` or `statistics.mean`. Only use it on a settled, complete index. Unknown keys keep the outside message. Known keys provide a card and, where available, read-only source for Peek and Go to definition. |
 | `none` | No known target. Show Unresolved on a known name and leave it without an underline. |
 
-The reader displays `scoped` as Scoped, `resolved` as Resolved, `best_matches` as
-Best matches, `syntactic` as Possible uses, `scip` as Definition or Multiple
+The reader displays `scoped` as Scoped and `resolved` as Resolved.
+It labels `best_matches` as Possible definitions on the card and Best matches
+on arrival, `syntactic` as Possible uses, `scip` as Definition or Multiple
 definitions and `scip_uses` as Where used. The index format appears in the
 status line. A location has `path`, `line`,
 `columns` and `changed` (file in the comparison). Definitions can include `kind`,

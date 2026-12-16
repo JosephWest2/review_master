@@ -566,13 +566,49 @@ export async function followNames(page) {
       const paths = await card.locator(".candidatePath bdi").allTextContents();
       const before = await readingPosition(page);
       await press(key);
-      await page.locator(".locations .provenance").filter({ hasText: "Best matches" }).waitFor();
-      assert.equal(await page.locator(".results button").count(), n);
-      const choices = await page.locator(".results button").allTextContents();
-      for (const [i, path] of paths.entries()) assert.ok(choices[i].includes(path));
+      const definitions = page.locator(".locations.definitionPanel");
+      await definitions.filter({ hasText: "Possible definitions" }).waitFor();
+      const choices = definitions.locator(".results button.candidateRow");
+      assert.equal(await choices.count(), n);
+      const files = await choices.locator(".candidatePath bdi").allTextContents();
+      assert.deepEqual(files.slice(0, paths.length), paths);
       assert.ok(!requests.includes("definition"), "Go and Peek reuse the hover choices");
       assert.equal(await page.locator(".code").getAttribute("aria-label"), "main.ts");
       await checkOverlay(before);
+      if (name === "pick") {
+        const pinned = await definitions.elementHandle();
+        const uses = page.locator(".locations.usagePanel").filter({ hasText: "Where used · pick" });
+        // A new command can replace a slow Where used lookup. The same
+        // card must survive the switch, even before the first page arrives.
+        const url = "**/owner/navigation";
+        const hold = async (route) => {
+          // Leave just the uses request paused for Go to cancel.
+          if (route.request().postDataJSON().action !== "references") return route.continue();
+        };
+        await page.route(url, hold);
+        try {
+          await press("w");
+          await uses.getByText("Finding uses…").waitFor();
+          assert.ok(await uses.evaluate((el, previous) => el === previous, pinned));
+          await Promise.all([
+            page.waitForEvent(
+              "requestfailed",
+              (req) =>
+                req.url().endsWith("/owner/navigation") &&
+                req.postDataJSON().action === "references",
+            ),
+            press("g"),
+          ]);
+          await choices.first().waitFor();
+          assert.ok(await definitions.evaluate((el, previous) => el === previous, pinned));
+        } finally {
+          await page.unroute(url, hold);
+        }
+        await press("w");
+        await uses.locator(".results button").first().waitFor();
+        assert.ok(await uses.evaluate((el, previous) => el === previous, pinned));
+        assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+      }
       if (key === "v") await press("Escape");
       else await closeList.click();
       await closeList.waitFor({ state: "hidden" });
@@ -1047,7 +1083,9 @@ export async function visibleDestinations(page, review, window) {
       : page.setViewportSize({ width, height });
   const press = (key) => page.keyboard.press(key);
   const file = page.locator(".code");
-  const results = page.locator(".locations .results");
+  const panel = page.locator(".locations");
+  const results = panel.locator(".results");
+  const preview = page.locator(".signature.candidateCard");
   const openFile = async (width, height, wrap, path) => {
     await resize(width, height);
     await page.goto(review.items[0].url);
@@ -1138,26 +1176,30 @@ export async function visibleDestinations(page, review, window) {
     await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
     await uses();
   }
-  try {
-    // Start with ample room beside the code. The panel should open at the
-    // name, then stay put as the reader goes from one end of the file to
-    // the other and into another file. The selection moves inside the list.
-    await openFile(1440, 900, false, "uses.ts");
-    await press("s");
+  async function previewPick(width, height) {
+    await resize(width, height);
+    await page.goto(review.items[0].url);
+    const pick = page.locator("[data-side=head] .source").filter({ hasText: "obj.pick" }).first();
+    await pick.waitFor();
+    if (await page.locator(".code.split").count()) await press("s");
     await page.locator(".code:not(.split)").waitFor();
-    await point(page, "compute(1)", "compute", "head", file.locator('[data-row="9"]'));
-    await press("w");
-    const panel = page.locator(".locations");
-    const more = panel.getByRole("button", { name: "More uses" });
-    await more.waitFor();
+    await pick.evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" }));
     await painted();
-    const position = () =>
-      panel.evaluate((el) => {
-        const box = el.getBoundingClientRect();
-        const close = el.querySelector('[aria-label="Close locations"]').getBoundingClientRect();
-        return [box.x, box.y, box.width, box.height, close.x, close.y];
-      });
-    const start = await position();
+    await point(page, "obj.pick", "pick");
+    await preview.filter({ hasText: "of 7" }).waitFor();
+  }
+  // With ample room beside the code, the hover itself should become the
+  // interactive list without jumping to another part of the window.
+  async function pin(key) {
+    const hover = await page.locator(".signature").elementHandle();
+    const { x, y } = await hover.boundingBox();
+    await press(key);
+    await results.locator("button").first().waitFor();
+    await painted();
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+    assert.ok(await panel.evaluate((el, previous) => el === previous, hover));
+    const box = await panel.boundingBox();
+    assert.deepEqual([box.x, box.y], [x, y]);
     const anchor = await panel.evaluate((el) => {
       const box = el.getBoundingClientRect();
       const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
@@ -1180,6 +1222,73 @@ export async function visibleDestinations(page, review, window) {
       };
     });
     assert.ok(anchor.arrow && anchor.gap > 0 && anchor.gap <= 32, JSON.stringify(anchor));
+    return box;
+  }
+  try {
+    await previewPick(1440, 900);
+    const paths = await preview.locator(".candidatePath bdi").allTextContents();
+    assert.equal(paths.length, 5);
+    const rowPositions = (list) =>
+      list.locator(".candidateRow").evaluateAll((rows) =>
+        rows.slice(0, 5).map((el) => {
+          const { x, y, height } = el.getBoundingClientRect();
+          return [x, y, height];
+        }),
+      );
+    const shownRows = await rowPositions(preview);
+    const pinned = await pin("g");
+    assert.deepEqual(await rowPositions(panel), shownRows);
+    assert.ok(await results.evaluate((el) => el.scrollWidth === el.clientWidth));
+    // Cross a different name on the way to the third choice. It must
+    // neither bring up a second hover nor change the pinned candidates.
+    await moveToName(page, "twice(local)", "twice", "head");
+    await painted();
+    assert.equal(await page.locator(".signature:visible").count(), 0);
+    assert.deepEqual(await panel.boundingBox(), pinned);
+    const choices = results.locator("button.candidateRow");
+    assert.equal(await choices.count(), 7);
+    const files = await choices.locator(".candidatePath bdi").allTextContents();
+    assert.deepEqual(files.slice(0, paths.length), paths);
+    // The pointer is over the card now. The last name it crossed was
+    // twice, but both commands here still refer to pick.
+    const sameCard = await panel.elementHandle();
+    await choices.nth(2).hover();
+    await press("w");
+    await panel
+      .filter({ hasText: "Where used · pick" })
+      .locator(".usageResults button")
+      .first()
+      .waitFor();
+    await press("g");
+    await choices.first().waitFor();
+    assert.ok(await panel.evaluate((el, previous) => el === previous, sameCard));
+    assert.deepEqual(await choices.locator(".candidatePath bdi").allTextContents(), files);
+    await choices.nth(2).click();
+    await page
+      .locator(`.code[aria-label="${paths[2]}"] .row.active`)
+      .filter({ hasText: "function pick" })
+      .waitFor();
+    assert.equal(await results.locator(".chosen .candidatePath bdi").textContent(), paths[2]);
+    await press("Escape");
+    await panel.waitFor({ state: "hidden" });
+
+    // Keep the panel still as the reader goes from one end of the file to
+    // the other and into another file. The selection moves inside the list.
+    await openFile(1440, 900, false, "uses.ts");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await point(page, "compute(1)", "compute", "head", file.locator('[data-row="9"]'));
+    await page.locator(".signature .documentation").waitFor();
+    await pin("w");
+    const more = panel.getByRole("button", { name: "More uses" });
+    await more.waitFor();
+    const position = () =>
+      panel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const close = el.querySelector('[aria-label="Close locations"]').getBoundingClientRect();
+        return [box.x, box.y, box.width, box.height, close.x, close.y];
+      });
+    const start = await position();
     await more.click();
     await panel.getByText("69", { exact: true }).waitFor();
     assert.deepEqual(await position(), start);
@@ -1214,17 +1323,7 @@ export async function visibleDestinations(page, review, window) {
 
     // The hover can fit only part of the list here. Keep each declaration
     // and its path together, and leave the pointed name unobstructed.
-    await resize(500, 380);
-    await page.goto(review.items[0].url);
-    const pick = page.locator("[data-side=head] .source").filter({ hasText: "obj.pick" }).first();
-    await pick.waitFor();
-    if (await page.locator(".code.split").count()) await press("s");
-    await page.locator(".code:not(.split)").waitFor();
-    await pick.evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" }));
-    await painted();
-    await point(page, "obj.pick", "pick");
-    const preview = page.locator(".signature.candidateCard");
-    await preview.filter({ hasText: "of 7" }).waitFor();
+    await previewPick(500, 380);
     const shown = await preview.evaluate((el) => {
       const box = el.getBoundingClientRect();
       const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
@@ -1243,9 +1342,20 @@ export async function visibleDestinations(page, review, window) {
     });
     assert.ok(shown.count > 0 && shown.count < 5 && shown.fits, JSON.stringify(shown));
     assert.ok((await preview.textContent()).includes(`Showing ${shown.count} of 7`));
+    const compactCard = await preview.elementHandle();
+    const compactBox = await compactCard.boundingBox();
     await press("g");
-    await results.locator("button").first().waitFor();
-    assert.equal(await results.locator("button").count(), 7);
+    await choices.first().waitFor();
+    assert.equal(await choices.count(), 7);
+    assert.ok(await panel.evaluate((el, previous) => el === previous, compactCard));
+    assert.deepEqual(await panel.boundingBox(), compactBox);
+    assert.ok(
+      await results.evaluate(
+        (el) =>
+          el.firstElementChild.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom,
+      ),
+      "the first definition and its path fit together",
+    );
 
     await openFile(1280, 840, false, "contrast.ts");
     await press("Control+f");

@@ -1,5 +1,5 @@
 import type { LocationList } from "../locations";
-import type { Viewer } from "./target";
+import type { Preview, Viewer } from "./target";
 
 const gap = 16;
 const inset = 8;
@@ -34,10 +34,11 @@ function rightEdge(
 
 // A list owns its opening position. Paging and following a result can
 // change both the file and its banner without moving the controls.
-export function placeUses(
+export function placeNavigation(
   panel: HTMLElement,
   viewer: () => Viewer | undefined,
   source: LocationList["source"],
+  preview?: Pick<Preview, "box" | "beside">,
 ) {
   const surface = panel.parentElement;
   const canvas = surface?.querySelector<HTMLElement>(".canvas");
@@ -48,8 +49,10 @@ export function placeUses(
   let jumped = false;
   let closed = false;
   let arrowScroll = 0;
+  let arrowTarget: DOMRect | undefined;
 
   const tip = (ink?: DOMRect) => {
+    arrowTarget = ink;
     arrowScroll = code.scrollTop;
     const box = panel.getBoundingClientRect();
     const y = ink ? (ink.top + ink.bottom) / 2 - box.top : -1;
@@ -62,7 +65,7 @@ export function placeUses(
       );
   };
 
-  const place = () => {
+  const place = (pin?: Pick<Preview, "box" | "beside">) => {
     if (!panel.isConnected) return;
     const area = surface.getBoundingClientRect();
     width = area.width;
@@ -81,6 +84,39 @@ export function placeUses(
     const right =
       (code.clientWidth ? code.getBoundingClientRect().right : area.right) -
       inset;
+    const definition = panel.classList.contains("definitionPanel");
+    panel.classList.remove("above");
+    panel.removeAttribute("style");
+    // A passive signature can float over the toolbar. In that case
+    // position the uses list inside the reader, clear of the controls.
+    if (pin && ink && (definition || pin.box.top >= area.top)) {
+      const box = pin.box;
+      const above = !pin.beside && box.bottom <= ink.top;
+      const end = above
+        ? ink.top - inset
+        : Math.max(box.bottom, area.bottom - inset);
+      // Preserve the opening edge, the arrow and the row positions. Uses
+      // can extend to the right for their excerpts. Near the lower edge,
+      // grow upward only if the controls and a result wouldn't fit.
+      const y = definition
+        ? box.top
+        : Math.max(area.top, Math.min(box.top, end - 136));
+      const height = Math.min(
+        end - y,
+        definition ? box.height : Math.max(area.height * 0.56, 136),
+      );
+      const room = Math.max(right - box.left, box.width);
+      panel.classList.toggle("anchored", pin.beside);
+      panel.style.left = `${box.left - area.left}px`;
+      panel.style.top = `calc(100% - ${area.bottom - y}px)`;
+      panel.style.right = "auto";
+      panel.style.bottom = "auto";
+      panel.style.width =
+        definition || !pin.beside ? `${box.width}px` : `min(48rem, ${room}px)`;
+      panel.style.maxHeight = `${Math.max(0, height)}px`;
+      tip(pin.beside ? ink : undefined);
+      return;
+    }
     const minWidth = 320;
     const edge =
       ink && target
@@ -89,11 +125,13 @@ export function placeUses(
     const room = right - edge - gap;
     const anchored = room >= minWidth;
     panel.classList.toggle("anchored", anchored);
-    panel.classList.remove("above");
-    panel.removeAttribute("style");
+    // Measure the space a full page can occupy while the first request
+    // is in flight. Freezing the top of an empty list at the lower edge
+    // would put the results below the window as soon as they arrive.
+    if (!panel.querySelector(".results button")) panel.style.height = "100%";
     if (anchored && ink) {
       panel.style.left = `${edge + gap - area.left}px`;
-      panel.style.width = `min(48rem, ${room}px)`;
+      panel.style.width = `min(${definition ? 29 : 48}rem, ${room}px)`;
       panel.style.maxHeight = `min(33rem, ${area.height * 0.56}px)`;
       const y = (ink.top + ink.bottom) / 2;
       const top = Math.max(
@@ -115,6 +153,7 @@ export function placeUses(
       panel.style.bottom = "auto";
       tip();
     }
+    panel.style.height = "";
   };
 
   const reveal = () => {
@@ -187,14 +226,18 @@ export function placeUses(
       clearRoom();
       place();
       if (jumped) reveal();
-    }
+    } else if (arrowTarget) tip(arrowTarget);
   });
   const hideTip = (event: Event) => {
-    if (event.target !== code || code.scrollTop !== arrowScroll)
+    if (event.target !== code || code.scrollTop !== arrowScroll) {
+      arrowTarget = undefined;
       panel.classList.remove("pointing");
+    }
   };
-  place();
+  place(preview);
   observer.observe(surface);
+  // A reference request can fill the card after it has been pinned.
+  observer.observe(panel);
   code.addEventListener("scroll", hideTip, true);
   return {
     jump,

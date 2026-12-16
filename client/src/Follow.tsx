@@ -42,10 +42,12 @@ function location(
       ...(side === "base" ? { base_lines: lines } : { lines }),
     },
     preview:
-      target.excerpt ??
-      target.signature ??
-      (badge === "syntactic" ? cachedUse(rows, side, target) : undefined) ??
-      [name, `column ${target.columns[0]}`].filter(Boolean).join(" · "),
+      badge === "scip_uses" || badge === "syntactic"
+        ? (target.excerpt ??
+          target.signature ??
+          cachedUse(rows, side, target) ??
+          [name, `column ${target.columns[0]}`].filter(Boolean).join(" · "))
+        : target.signature || target.container || name,
     reason: [
       badge === "scip_uses" && target.kind === "declaration" && "Definition",
       target.container,
@@ -78,6 +80,7 @@ export function followCode(
   const [peek, setPeek] = createSignal<Peek>();
   const [message, setMessage] = createSignal("");
   let task: AbortController | undefined;
+  let opening: LocationList | undefined;
   const [delay, setDelay] = createSignal<number>();
   createEffect(() => viewer()?.signatureDelay(delay()));
   let generation = 0;
@@ -99,27 +102,79 @@ export function followCode(
     }
   }
   function moved() {
+    // Crossing the source on the way to an open card is not cancellation.
+    if (opening) return;
     task?.abort();
     task = undefined;
     setMessage("");
   }
-  function close() {
+  function cancelLookup() {
+    opening = undefined;
     moved();
     setPeek();
   }
+  function close() {
+    const pending = opening;
+    cancelLookup();
+    if (pending && lists.list() === pending) lists.show();
+  }
   createEffect(on(viewer, close));
+  createEffect(() => {
+    const list = lists.list();
+    viewer()?.holdPreview(!!list?.origin);
+    // An explicit click on a provisional choice wins over a later answer.
+    // Keep the list the reader chose from in its original order.
+    if (opening && (list !== opening || lists.index() >= 0)) cancelLookup();
+  });
   onCleanup(close);
 
   async function follow(action: Action = "definition") {
-    close();
-    const v = viewer(),
-      point = v?.target();
-    if (!v || !point) return;
+    const v = viewer();
+    // The pointer can cross other names on its way to the card. A command
+    // issued over the card still belongs to the name that opened it.
+    const list = lists.list();
+    if (
+      list?.source &&
+      lists.index() < 0 &&
+      document.querySelector(".navigationResults:hover")
+    ) {
+      const { side, line, columns } = list.source;
+      if (!list.origin?.() || !v?.restoreName(side, line, columns[0])) return;
+    }
+    const point = v?.target();
+    if (!v || !point) return close();
     const at = snapshot();
     const { cell, path, side } = point;
     const { link, column, complete } = v.rows.links.name(point);
-    const origin = originFor(column);
+    const preview = v.takePreview(column);
+    if (complete && !link) {
+      close();
+      setMessage("Point at a name or use the arrow keys to select one.");
+      return;
+    }
     const uses = action === "references";
+    // Switching between lists cancels the request but keeps its card.
+    if (uses || link?.answer.kind === "matches") cancelLookup();
+    else close();
+    const origin = originFor(column);
+    function describe(columns?: Interval) {
+      const name = columns
+        ? cell.text.slice(
+            units(cell.text, columns[0]),
+            units(cell.text, columns[1] + 1),
+          )
+        : "";
+      return {
+        snapshot: at,
+        origin,
+        usage: uses ? name : undefined,
+        definition: uses ? undefined : name,
+        source: columns && { path, side, line: cell.line, columns },
+        title: [uses ? "Where used" : "Definitions", name, side]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    }
     const controller = new AbortController();
     task = controller;
     const { signal } = controller;
@@ -135,9 +190,26 @@ export function followCode(
       request<Lookup>("navigation", { ...input, offset }, signal);
     try {
       let result: Lookup;
-      if (complete && !link) {
-        setMessage("Point at a name or use the arrow keys to select one.");
-        return;
+      // Pin the card before awaiting the rest of the index. Any choices
+      // already on screen stay available to click while it finishes.
+      const partial =
+        !uses && link?.provisional && link.answer.kind === "matches"
+          ? link.answer
+          : undefined;
+      if (uses || partial) {
+        const start = describe(
+          link?.columns ?? v.rows.links.occurrence(point)?.columns,
+        );
+        opening = {
+          ...start,
+          badge: partial && badges[partial.badge],
+          locations:
+            partial?.targets.map((target) =>
+              location(target, side, partial.badge, start.definition ?? ""),
+            ) ?? [],
+          status: uses ? "Finding uses…" : "Partial results",
+        };
+        lists.show(opening, preview);
       }
       if (!uses) {
         const current = await v.rows.links.definition(
@@ -156,7 +228,6 @@ export function followCode(
         result = await lookup();
         let retry = 125;
         while (result.pending && !signal.aborted) {
-          setMessage("Finding uses…");
           await new Promise((resolve) => setTimeout(resolve, retry));
           if (signal.aborted) return;
           retry = Math.min(1500, retry * 2);
@@ -165,14 +236,24 @@ export function followCode(
       }
       if (signal.aborted) return;
       setMessage("");
-      const columns = result.columns ?? link?.columns;
-      const name = columns
-        ? cell.text.slice(
-            units(cell.text, columns[0]),
-            units(cell.text, columns[1] + 1),
-          )
-        : "";
+      const description = describe(result.columns ?? link?.columns);
+      const name = description.usage ?? description.definition ?? "";
       const answer = result.answer;
+      if (uses && answer.kind !== "matches") {
+        opening = undefined;
+        lists.update({
+          ...description,
+          locations: [],
+          status: result.incomplete
+            ? "Index incomplete · No uses found"
+            : "No uses found",
+        });
+        return;
+      }
+      if (answer.kind !== "matches" && lists.list()?.origin) {
+        opening = undefined;
+        lists.show();
+      }
       if (answer.kind === "jump") {
         const found = location(answer.target, side, answer.badge, name);
         if (action !== "peek") {
@@ -193,13 +274,7 @@ export function followCode(
         );
         const limited = result.incomplete ? "Index incomplete" : "";
         let list: LocationList = {
-          snapshot: at,
-          origin,
-          usage: uses ? name : undefined,
-          source: columns && { path, side, line: cell.line, columns },
-          title: [uses ? "Where used" : "Definitions", name, side]
-            .filter(Boolean)
-            .join(" · "),
+          ...description,
           badge:
             answer.badge === "scip_uses" || answer.badge === "scip"
               ? undefined
@@ -254,7 +329,10 @@ export function followCode(
         }
         if (uses && answer.truncated) list.more = more;
         task = undefined;
-        lists.show(list);
+        if (opening) {
+          opening = undefined;
+          lists.update(list);
+        } else lists.show(list, preview);
       } else if (answer.kind === "external") {
         setMessage(
           [answer.origin || name, "No definition in the attached index"].join(
@@ -292,7 +370,10 @@ export function followCode(
         fail(e);
       }
     } finally {
-      if (task === controller) task = undefined;
+      if (task === controller) {
+        task = undefined;
+        if (opening) close();
+      }
     }
   }
 

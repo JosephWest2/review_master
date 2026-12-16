@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Comparison, Interval, Side, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
+import type { Preview } from "./viewer/target";
 
 export interface Location {
   target: Target;
@@ -24,6 +25,7 @@ export interface LocationList {
   badge?: string;
   origin?: () => Place | undefined;
   usage?: string;
+  definition?: string;
   source?: { path: string; side: Side; line: number; columns: Interval };
   more?: () => void;
   by?: string;
@@ -37,6 +39,12 @@ export function locationLists(
   visit: (snapshot: Comparison, location: Location, from?: Place) => void,
 ) {
   const [list, setList] = createSignal<LocationList>();
+  let preview: Preview | undefined;
+  function takePreview() {
+    const current = preview;
+    preview = undefined;
+    return current;
+  }
   const [earlier, setEarlier] = createSignal<LocationList[]>([]);
   const [cursor, setCursor] = createSignal(-1);
   // Invalidate older Find requests as soon as a jump starts. Wait until
@@ -62,7 +70,8 @@ export function locationLists(
   createEffect(() => {
     if (list()?.by && index() >= 0) setCursor(index());
   });
-  function show(next?: LocationList) {
+  function show(next?: LocationList, card?: Preview) {
+    preview = card;
     const old = list();
     if (old?.locations.length)
       setEarlier([old, ...earlier().filter((x) => x !== next)].slice(0, 8));
@@ -90,6 +99,7 @@ export function locationLists(
     earlier,
     index,
     show,
+    takePreview,
     update: setList,
     select,
     step,

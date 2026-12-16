@@ -226,7 +226,9 @@ async function pointerPreviews(page, review, point) {
   } finally {
     await page.keyboard.up(modifier);
   }
-  await page.locator(".locations .results button").first().waitFor();
+  const choices = page.locator(".locations.definitionPanel .results button.candidateRow");
+  await choices.first().waitFor();
+  assert.equal(await choices.count(), 7);
   assert.equal(await card.count(), 0, "the preview stayed over the full candidate list");
   await page.keyboard.press("Escape");
 }
@@ -266,14 +268,22 @@ async function interruptedPreview(page, review, point) {
     await card.filter({ hasText: "Searching snapshot" }).waitFor();
     const paths = await card.locator(".candidatePath bdi").allTextContents();
     assert.equal(paths.length, 5);
+    const original = await card.elementHandle();
     await page.keyboard.press("g");
     await page.mouse.move(x - 9, y);
+    const panel = page.locator(".locations.definitionPanel");
+    const pending = panel.getByText("Partial results", { exact: true });
+    await pending.waitFor();
+    assert.ok(await panel.evaluate((el, preview) => el === preview, original));
+    const results = panel.locator(".results button.candidateRow");
+    const shown = await results.locator(".candidatePath bdi").allTextContents();
+    assert.deepEqual(shown.slice(0, paths.length), paths);
     release.resolve();
-    const results = page.locator(".locations .results button");
-    await results.first().waitFor();
+    await pending.waitFor({ state: "hidden" });
     assert.equal(await results.count(), 7);
-    const choices = await results.allTextContents();
-    for (const [i, path] of paths.entries()) assert.ok(choices[i].includes(path));
+    assert.ok(await panel.evaluate((el, preview) => el === preview, original));
+    const choices = await results.locator(".candidatePath bdi").allTextContents();
+    assert.deepEqual(choices.slice(0, paths.length), paths);
     assert.deepEqual(requests, ["links", "links"]);
     await page.keyboard.press("Escape");
   } finally {
@@ -318,7 +328,7 @@ async function stalledPreview(page, review, point) {
     await point(page, "obj.pick", "pick");
     await page.locator(".candidateCard").filter({ hasText: "Showing 5 of 7" }).waitFor();
     await page.keyboard.press("g");
-    await page.locator(".locations .results button").first().waitFor();
+    await page.locator(".locations.definitionPanel .results button.candidateRow").first().waitFor();
     assert.deepEqual(actions, ["links"]);
     await page.keyboard.press("Escape");
   } finally {

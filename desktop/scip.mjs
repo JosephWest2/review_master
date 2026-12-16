@@ -98,7 +98,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await card.filter({ hasText: "Sends work to another process." }).waitFor();
     assert.equal(await card.locator(".provenance").textContent(), "External");
     assert.doesNotMatch(await card.textContent(), /\bSCIP\b/);
-    await point(page, "obj.only", "only");
+    const unrelated = await point(page, "obj.only", "only");
     await card.locator(".candidateRow").waitFor();
     await point(page, "obj.find", "find");
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
@@ -106,6 +106,11 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     const panel = page.locator(".usagePanel").filter({ hasText: /Where used.*find/ });
     const results = panel.locator(".results");
     await results.locator("button").first().waitFor();
+    await page.mouse.move(...unrelated);
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
     assert.equal(await panel.locator(".provenance").count(), 0);
     assert.doesNotMatch(await panel.textContent(), /\bSCIP\b/);
     await attached.waitFor();

@@ -122,6 +122,7 @@ export function renderCode(
   let afterJump: (() => void) | undefined;
   let origin: typeof pointer;
   let dismissed: false | "card" | "all" = false;
+  let cardOpen = false;
   let hintScroller = host;
   let hintTop = 0,
     hintLeft = 0;
@@ -380,7 +381,7 @@ export function renderCode(
       current && !current.selection && (pinned || dismissed !== "all")
         ? current
         : undefined,
-      !dismissed && (!pinned || nameTarget),
+      !cardOpen && !dismissed && (!pinned || nameTarget),
     );
   }
   function inferSide() {
@@ -801,7 +802,16 @@ export function renderCode(
     (e) => {
       // In particular, holding Ctrl or Cmd to follow a name should leave
       // the preview on screen while deciding whether to click it.
-      if (!["Control", "Meta", "Alt", "Shift"].includes(e.key)) dismiss(true);
+      // Follow commands take the actual card before dismissing the
+      // passive preview. Keep it through the command dispatch below.
+      const followKey =
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        ["g", "v", "w"].includes(e.key.toLowerCase());
+      if (!followKey && !["Control", "Meta", "Alt", "Shift"].includes(e.key))
+        dismiss(true);
       // A command can arrive before the first frame at the new zoom or
       // before the browser dispatches a dismissed dialog’s close event.
       refreshPointer();
@@ -875,10 +885,7 @@ export function renderCode(
         e.preventDefault();
         pointer = pointerAt(e);
         point(e.clientX, e.clientY);
-        if (at(e.clientX, e.clientY)) {
-          dismiss(true);
-          options.follow();
-        }
+        if (at(e.clientX, e.clientY)) options.follow();
         return;
       }
       if (e.shiftKey && selection?.pendingSide) return;
@@ -1310,6 +1317,27 @@ export function renderCode(
   );
   return {
     rows,
+    restoreName(which, line, first) {
+      const row = rows.loaded(which, line);
+      if (row === undefined || !visible(row) || !lines.has(row) || drag)
+        return false;
+      active = row;
+      side = which;
+      column = first;
+      blank = false;
+      announce();
+      hint.show(target(), false);
+      return true;
+    },
+    takePreview(column) {
+      const preview = hint.take(target(), column);
+      dismiss(true);
+      return preview;
+    },
+    holdPreview(active) {
+      cardOpen = active;
+      if (active) dismiss(true);
+    },
     rect,
     destinationRect: destinationBounds,
     revealBetween,

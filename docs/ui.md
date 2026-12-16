@@ -543,12 +543,15 @@ or with any comparison.
   the bundled version and origin.
 
   For an uncertain name, **Possible definitions** previews up to five ranked
-  choices with signatures and locations. Press `g` for the full list in the
+  choices with signatures and locations. Press `g` to pin that card, then
+  click a definition to open it. Scroll for any remaining choices in the
   same order. The preview shows fewer choices when the window is too short
   for five complete rows. A single possible match still needs a choice.
   While the index is warming up, pointing at a name advances the lookup.
   A resolving card or provisional choices update under the stationary
-  pointer. If the file's links fail to load after retries, the card says
+  pointer. Choices you pin are usable while the lookup finishes. If you
+  choose one, a late answer leaves your choice in place.
+  If the file's links fail to load after retries, the card says
   **Unavailable** and the name loses its underline. A known name
   without a target shows **Unresolved** without an underline. Plain text,
   whitespace and comments do not get a speculative destination.
@@ -575,7 +578,7 @@ or with any comparison.
   aligned with the line. In a wide pane, a long line well away from the card
   can extend farther right. If the card cannot fit, a shorter card floats above
   the code. At the top of a small window it can go below the name to keep it
-  visible. The card ignores clicks
+  visible. Until pinned, the card ignores clicks
   and leaves wrapping and selection alone. Selecting the name, moving it
   by scrolling, leaving the viewer or losing focus hides the card. Pointing
   at a name in a visible window shows its card even while another window
@@ -601,8 +604,8 @@ or with any comparison.
   Attaching or removing an index refreshes answers in place.
 - **Scoped** and **Resolved** identify answers found through local scope and
   cross-file resolution. A single such definition opens directly. Several answers
-  open in the location list with signatures and paths, in the order returned by
-  the [index](code-intelligence.md#go-to-definition-in-tiers). **Best matches**
+  appear with signatures and paths, in the order returned by
+  the [index](code-intelligence.md#go-to-definition-in-tiers). **Possible definitions**
   always lets you choose, even for one result. A name defined outside the
   repository shows the import or a description of the built-in.
 - **[Offline reference](offline-reference.md)** cards identify the bundled
@@ -612,8 +615,9 @@ or with any comparison.
 - **Peek** with `v` opens an excerpt on the same side below the code. Open the
   definition from there or press `Escape` to close it. An ambiguous name offers
   the same list as `g`.
-- **Where used** with `w` opens beside the code with an arrow pointing at the
-  name. Files have their own headings, with line numbers and previews below.
+- **Where used** with `w` pins the same card beside the name and shows uses
+  there. The arrow points back to the code. Files have their own headings,
+  with line numbers and previews below.
   For a symbol covered by an attached index, definitions come first, followed
   by uses of that symbol. Otherwise it shows **Possible uses**. Changed
   files come first. Possible uses can include other symbols with the same
@@ -687,11 +691,15 @@ entry opens it in the viewer with the range highlighted. Two keys step to the ne
 entry from anywhere (`F8` and `Shift-F8`), so you can walk a list while your attention stays on the
 code.
 
-**Where used** keeps its panel in place as you step through results, including
-across files. Each file's heading stays in view as its results scroll when
-there is room for both a heading and a result. If the panel won't fit beside
-the source, it opens above or below the name. The reader scrolls a covered
-destination into the free space.
+**Definitions** and **Where used** share the card beside the name. Once
+pinned, it stays open as you move across other names to click a row.
+Until you choose a result, pressing `g` or `w` with the pointer on the card
+still acts on the name that opened it. The card keeps its place as you
+step through results, including across files.
+If the card won't fit beside the source, it opens above or below the name
+with room for the controls. The reader scrolls a covered destination into
+the free space. In **Where used**, each file's heading stays in view when
+there is room for both a heading and a result.
 
 Other lists open over the code, towards the bottom right when you're reading near the top and
 towards the top right when you're near the bottom. On a narrow screen it can span most of
@@ -699,7 +707,7 @@ the width. The list takes clicks and scrolls independently, even where it covers
 a comment or annotation marker. Opening it, loading more results or closing it leaves
 the code at the same size and position, with the same selection. Use the close button or
 press `Escape` to dismiss definition or use results. When you follow a result, step through
-matches or use Go to Line, lists other than **Where used** move above or below the destination. On a wrapped
+matches or use Go to Line, search and agent lists move above or below the destination. On a wrapped
 line it leaves the matched text visible. Go to Line keeps the text on the chosen side
 clear of the list, including deleted lines on the base side. If the line, name or
 match takes more than half the view, it keeps the start of the text visible so

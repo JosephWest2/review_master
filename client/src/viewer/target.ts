@@ -24,8 +24,18 @@ export interface CodeTarget extends Point {
   path: string;
   selection?: Selection;
 }
+// Transfer a visible preview to the result list without keeping a Range
+// (and the old file's source nodes) in navigation history.
+export interface Preview {
+  element: HTMLElement;
+  box: DOMRect;
+  beside: boolean;
+}
 export interface Viewer {
   rows: Rows;
+  restoreName(side: Side, line: number, column: number): boolean;
+  takePreview(column: number): Preview | undefined;
+  holdPreview(active: boolean): void;
   rect(row: number, columns?: Interval): DOMRect;
   destinationRect(columns?: Interval): DOMRect | undefined;
   revealBetween(top: number, bottom: number): void;

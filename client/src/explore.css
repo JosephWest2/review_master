@@ -150,7 +150,7 @@
 .results > div {
   position: relative;
 }
-.results button {
+.results :where(button:not(.candidateRow)) {
   position: absolute;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 4.5rem minmax(0, 2fr) auto;
@@ -159,14 +159,14 @@
   width: 100%;
   height: 28px;
 }
-.results button span:first-child {
+.results :where(button:not(.candidateRow)) span:first-child {
   color: var(--blue);
 }
 .results button small {
   text-align: right;
   padding-right: 0.8rem;
 }
-.results code {
+.results :where(button:not(.candidateRow)) code {
   font: 0.93rem var(--mono);
 }
 .navigationResults {
@@ -203,20 +203,20 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.navigationResults .results button {
+.navigationResults .results :where(button:not(.candidateRow)) {
   grid-template-columns: minmax(0, 1fr) 3.8rem minmax(0, 1.65fr) fit-content(
       24%
     );
   padding-inline: 0.75rem;
 }
-.navigationResults .results button span:first-child {
+.navigationResults .results :where(button:not(.candidateRow)) span:first-child {
   direction: rtl;
 }
-.navigationResults .results button span:last-child {
+.navigationResults .results :where(button:not(.candidateRow)) span:last-child {
   color: var(--muted);
   font-size: 0.9rem;
 }
-.locations.usagePanel {
+.locations:is(.usagePanel, .definitionPanel) {
   overflow: visible;
   max-height: min(
     32rem,
@@ -227,9 +227,41 @@
   border-radius: 0.45rem;
   box-shadow: 0 5px 17px #0006;
 }
-.locations.usagePanel.anchored {
+.locations.anchored {
   right: auto;
   bottom: auto;
+}
+.locations.definitionPanel {
+  width: min(29rem, 94%);
+  color: var(--ink);
+  background: var(--raised);
+  gap: 0.45rem;
+  padding: 0.55rem 0.85rem;
+}
+.definitionPanel:not(.anchored) {
+  row-gap: 0.3rem;
+  padding-block: 0.45rem;
+}
+.definitionPanel .locationHeader.candidateFoot {
+  flex-wrap: nowrap;
+  justify-content: end;
+  padding: 0.4rem 0 0;
+  border-bottom: 0;
+  gap: 0.4rem;
+}
+.definitionPanel .candidateFoot::after {
+  display: none;
+}
+.definitionPanel .candidateFoot .locationCount {
+  margin-right: auto;
+}
+.definitionPanel .candidateFoot :is(select, small) {
+  order: 0;
+  min-width: 0;
+}
+.definitionPanel .candidateFoot :is(select, button) {
+  font-size: inherit;
+  padding: 0 0.2rem;
 }
 .usagePanel .locationHeader {
   border-radius: 0.45rem 0.45rem 0 0;

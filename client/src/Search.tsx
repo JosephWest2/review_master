@@ -1,6 +1,7 @@
 import {
   createEffect,
   createMemo,
+  createRenderEffect,
   createSignal,
   For,
   on,
@@ -8,14 +9,16 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
+import { DefinitionResults } from "./DefinitionResults";
 import type { LocationList, Locations } from "./locations";
 import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
 import type { Viewer } from "./viewer/target";
-import { placeUses } from "./viewer/usage";
+import { placeNavigation } from "./viewer/usage";
 
 interface PanelProps {
   locations: Locations;
@@ -61,6 +64,15 @@ function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
         )}
       </Show>
       <div class="spacer" />
+      <LocationControls {...props} />
+    </div>
+  );
+}
+
+function LocationControls(props: Pick<PanelProps, "locations" | "close">) {
+  const l = props.locations;
+  return (
+    <>
       <Show when={l.earlier().length}>
         <select
           aria-label="Earlier lists"
@@ -94,17 +106,87 @@ function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
       <button type="button" aria-label="Close locations" onClick={props.close}>
         ×
       </button>
-    </div>
+    </>
   );
 }
 
-function UsagePanel(props: PanelProps) {
-  let panel!: HTMLElement;
+function NavigationPanel(props: PanelProps) {
   const l = props.locations;
+  // A preview lives outside the virtualized source. Hand the same node
+  // to the result list so it survives jumping to another file.
+  let preview = l.takePreview();
+  const panel = preview?.element ?? document.createElement("div");
+  panel.replaceChildren();
+  panel.removeAttribute("style");
+  panel.className = "locations navigationResults";
+  panel.role = "region";
+  panel.setAttribute("aria-label", "Location list");
+  const uses = () => l.list()?.usage !== undefined;
+  createRenderEffect(() => {
+    panel.classList.toggle("usagePanel", uses());
+    panel.classList.toggle("definitionPanel", !uses());
+    panel.classList.toggle("candidateCard", !uses());
+  });
+  const controls = { locations: l, close: props.close };
+  insert(
+    panel,
+    <Show
+      when={uses()}
+      fallback={
+        <>
+          <div class="candidateHeading">
+            <code class="cut" title={l.list()?.title}>
+              {l.list()?.definition}
+            </code>
+            <span class="provenance">
+              {l.list()?.badge
+                ? "Possible definitions"
+                : "Multiple definitions"}
+            </span>
+          </div>
+          <DefinitionResults locations={l} />
+          <div class="candidateFoot locationHeader">
+            <span class="locationCount cut">
+              {l.index() >= 0 ? `${l.index() + 1} / ` : ""}
+              {l.list()?.locations.length}
+              {l.index() < 0 &&
+                (l.list()?.locations.length === 1 ? " match" : " matches")}
+            </span>
+            <Show when={l.list()?.status}>
+              <small>{l.list()?.status}</small>
+            </Show>
+            <LocationControls {...controls} />
+          </div>
+        </>
+      }
+    >
+      <LocationHeader {...controls} />
+      <UsageResults locations={l} />
+    </Show>,
+  );
   const origin = createMemo(() => l.list()?.origin);
+  let last: LocationList["source"];
   createEffect(
     on(origin, () => {
-      const position = placeUses(panel, props.viewer, l.list()?.source);
+      const source = l.list()?.source;
+      const same =
+        source &&
+        last &&
+        source.side === last.side &&
+        source.path === last.path &&
+        source.line === last.line &&
+        source.columns[0] === last.columns[0];
+      const pin =
+        preview ??
+        (same
+          ? {
+              box: panel.getBoundingClientRect(),
+              beside: panel.classList.contains("anchored"),
+            }
+          : undefined);
+      preview = undefined;
+      last = source;
+      const position = placeNavigation(panel, props.viewer, source, pin);
       if (!position) return;
       createEffect(
         on([props.viewer, l.landed], () => position.jump(), { defer: true }),
@@ -112,23 +194,14 @@ function UsagePanel(props: PanelProps) {
       onCleanup(position.destroy);
     }),
   );
-  return (
-    <section
-      ref={panel}
-      class="locations navigationResults usagePanel"
-      aria-label="Location list"
-    >
-      <LocationHeader locations={l} close={props.close} />
-      <UsageResults locations={l} />
-    </section>
-  );
+  return panel;
 }
 
 function LocationPanel(props: PanelProps) {
   const { locations: l } = props;
   let panel!: HTMLElement;
   let scroller!: HTMLDivElement;
-  const source = createMemo(() => l.list()?.origin ?? l.list()?.snapshot);
+  const source = createMemo(() => l.list()?.snapshot);
   // Pick the other half of the code area on opening and after a jump.
   // Paging or moving the pointer over the list must not move its controls.
   function place(opening: boolean) {
@@ -136,18 +209,7 @@ function LocationPanel(props: PanelProps) {
     const viewer = props.viewer();
     const target = viewer?.target();
     const area = panel.parentElement?.getBoundingClientRect();
-    // The point lookup can finish before the file's links. Use its full
-    // source range on opening, then the visited destination when stepping.
-    const from = opening && l.index() < 0 ? l.list()?.source : undefined;
-    const columns =
-      from &&
-      target &&
-      from.path === target.path &&
-      from.side === target.side &&
-      from.line === target.cell.line
-        ? from.columns
-        : undefined;
-    const line = viewer && target && viewer.rect(target.row, columns);
+    const line = viewer && target && viewer.rect(target.row);
     const above = line && area ? line.top - area.top : 0;
     const below = line && area ? area.bottom - line.bottom : 0;
     panel.classList.toggle("above", above > below);
@@ -192,12 +254,7 @@ function LocationPanel(props: PanelProps) {
   }
   createEffect(() => reveal(l.index()));
   return (
-    <section
-      ref={panel}
-      class="locations"
-      classList={{ navigationResults: !!l.list()?.origin }}
-      aria-label="Location list"
-    >
+    <section ref={panel} class="locations" aria-label="Location list">
       <LocationHeader locations={l} close={props.close} />
       <Show
         when={
@@ -637,7 +694,7 @@ export function searchTools(
   const Panel = () => (
     <Show when={locations.list()}>
       <Show
-        when={locations.list()?.usage !== undefined}
+        when={!!locations.list()?.origin}
         fallback={
           <LocationPanel
             locations={locations}
@@ -646,7 +703,11 @@ export function searchTools(
           />
         }
       >
-        <UsagePanel locations={locations} viewer={viewer} close={dismiss} />
+        <NavigationPanel
+          locations={locations}
+          viewer={viewer}
+          close={dismiss}
+        />
       </Show>
     </Show>
   );

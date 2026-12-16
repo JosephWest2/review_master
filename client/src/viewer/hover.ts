@@ -1,11 +1,12 @@
 import type { Side } from "../api";
 import { reference } from "../reference";
+import { candidateContent } from "./candidate";
 import { type Answer, badges, type Link } from "./links";
 import { element } from "./paint";
 import type { Rows } from "./rows";
 import { sourceRange } from "./selection";
-import { signatureCard, signatureCode } from "./signature";
-import type { CodeTarget } from "./target";
+import { signatureCard } from "./signature";
+import type { CodeTarget, Preview } from "./target";
 
 // Measure the ink, since the source elements fill their cells. Keep the
 // card within its own pane, including when the other pane has shorter lines.
@@ -94,8 +95,30 @@ function place(
   const height = hint.offsetHeight;
   const above = box.top - 8;
   const below = box.bottom + 8;
+  if (candidate) {
+    // Size the preview where the pinned list will open. Leave enough
+    // room for the path under each declaration, even in a short pane.
+    const choices = hint.querySelector<HTMLElement>(".candidateRows");
+    if (!choices) return;
+    const before = above - top;
+    const after = bottom - below;
+    const space = Math.max(before, after);
+    if (height > space) {
+      const end = choices.getBoundingClientRect().bottom + space - height;
+      const shown = Array.from(choices.children).filter(
+        (row) => row.getBoundingClientRect().bottom <= end,
+      ).length;
+      showChoices(hint, Math.max(1, shown));
+    }
+    const h = hint.getBoundingClientRect().height;
+    // On a very short screen the first row can borrow room from the
+    // reading note above the code. Never drop the last preview.
+    const up = before >= h || (after < h && above >= h + 6);
+    hint.style.top = `${up ? above - h : Math.min(below, innerHeight - h - 6)}px`;
+    return;
+  }
   if (above >= height + 6) {
-    hint.style.top = `${Math.max(6, Math.min(view.top, box.top) - 8 - height)}px`;
+    hint.style.top = `${above - height}px`;
     return;
   }
   // Peek occupies the area below this viewer. A fresh hover can still
@@ -105,19 +128,6 @@ function place(
   hint.style.top = under >= above ? `${below}px` : "6px";
   const space = Math.max(under, above) - 6;
   if (height <= space) return;
-  if (candidate) {
-    // Never show half a declaration without its location at the lower edge.
-    const choices = hint.querySelector<HTMLElement>(".candidateRows");
-    if (!choices) return;
-    const end = choices.getBoundingClientRect().bottom + space - height;
-    const shown = Array.from(choices.children).filter(
-      (row) => row.getBoundingClientRect().bottom <= end,
-    ).length;
-    showChoices(hint, shown);
-    if (under < above)
-      hint.style.top = `${Math.max(6, above - hint.offsetHeight)}px`;
-    return;
-  }
 
   hint.style.height = `${Math.max(0, space)}px`;
   // In a short viewport the declaration itself can run out of space.
@@ -208,16 +218,13 @@ function alternatives(
   const choices = element("div", "candidateRows");
   for (const target of answer.targets.slice(0, 5)) {
     const row = element("div", "candidateRow");
-    const code = signatureCode(
-      target.signature || target.container || name,
-      target.path.split(".").pop(),
+    row.append(
+      ...candidateContent(
+        target.path,
+        target.line,
+        target.signature || target.container || name,
+      ),
     );
-    const at = element("div", "candidatePath");
-    at.append(
-      element("bdi", "cut", target.path),
-      element("span", "", `:${target.line}`),
-    );
-    row.append(code, at);
     choices.append(row);
   }
   const footer = element("div", "candidateFoot");
@@ -226,7 +233,7 @@ function alternatives(
   else summary.dataset.total = `${count}${answer.truncated ? "+" : ""}`;
   footer.append(summary);
   const open = element("span", "candidateOpen");
-  open.append(element("kbd", "", "g"), " Show list");
+  open.append(element("kbd", "", "g"), " Pin list");
   footer.append(open);
   card.append(header, choices, footer);
   return card;
@@ -333,6 +340,27 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
     if (last) CSS.highlights.delete("follow");
     last = undefined;
   }
+  function take(
+    point: CodeTarget | undefined,
+    column: number,
+  ): Preview | undefined {
+    if (
+      !visible ||
+      !point ||
+      !last ||
+      last.node !== lines.get(point.row) ||
+      last.side !== point.side ||
+      column < last.link.columns[0] ||
+      column > last.link.columns[1]
+    )
+      return;
+    const element = visible.hint;
+    return {
+      element,
+      box: element.getBoundingClientRect(),
+      beside: !element.classList.contains("aboveSource"),
+    };
+  }
   function show(target: CodeTarget | undefined, rest: boolean) {
     const node = target && lines.get(target.row);
     if (!target || !node) return clear();
@@ -408,6 +436,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   }
   return {
     show,
+    take,
     clear,
     hide,
     setDelay,
