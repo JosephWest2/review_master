@@ -227,6 +227,24 @@ export async function fileNotes(page, review, window) {
     await fits();
     await resize(400);
     await folded();
+
+    // A newly loaded face can wrap the note without resizing the pane.
+    // Give packaged Inter a predictable width change on every platform.
+    await resize(width);
+    await fits();
+    await bar.locator("p").evaluate(async (p) => {
+      await document.fonts.ready;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const url = document.querySelector('link[rel="preload"][as="font"]').href;
+      const face = new FontFace("WideInter", `url("${url}")`, { sizeAdjust: "120%" });
+      document.fonts.add(face);
+      p.style.fontFamily = "WideInter, var(--sans)";
+      await face.load();
+      await document.fonts.ready;
+    });
+    assert.equal(await toggle.count(), 1, "a font that wraps the note should reveal Expand");
+    await toggle.click();
+    await expanded();
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }

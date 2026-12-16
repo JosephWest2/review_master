@@ -106,6 +106,8 @@ export function Note(props: {
     });
     if (bar.firstElementChild)
       content.observe(bar.firstElementChild, { childList: true });
+    // A late font can change line breaks without changing the available space.
+    document.fonts.addEventListener("loadingdone", measure);
     function click(event: MouseEvent) {
       if (
         !more() ||
@@ -127,6 +129,7 @@ export function Note(props: {
     onCleanup(() => {
       cancel();
       document.removeEventListener("pointerdown", cancel, true);
+      document.fonts.removeEventListener("loadingdone", measure);
       resize.disconnect();
       content.disconnect();
       bar.removeEventListener("click", click);

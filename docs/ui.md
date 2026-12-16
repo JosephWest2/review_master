@@ -68,8 +68,8 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   Space. A click on text waits briefly so you can double-click to select a word. Clicking empty
   space or the button works immediately. Selecting text and clicking links leave the bar alone.
   The first line stays in place and a long note scrolls separately from the code.
-  The bar checks the fit again when you resize, toggle a panel or zoom. Opening another item
-  starts with its note folded.
+  The bar checks the fit again when a font loads or you resize, toggle a panel or zoom.
+  Opening another item starts with its note folded.
 - **Left panel.** The reading list above the file explorer. Both are visible, so you see the file
   being revealed in the tree when you open it. Either can be collapsed.
 - **Centre.** The code viewer. Nothing is ever inserted between lines of code. A thread, a draft
