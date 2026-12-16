@@ -770,8 +770,10 @@ strip targets its line on the marked side, even when both sides share a row in u
 Closing the box leaves that target in place. There is no separate list of the threads or
 annotations in a file.
 
-An agent's location list opens over the code without moving the reader. `F8` and `Shift-F8`
-step through verified places. A tour adds the current stop's narration above the results.
+An agent's location list opens over the code without moving the reader. A web link in
+the title or a row is active only when its label and destination fit in the preview.
+`F8` and `Shift-F8` step through verified places. A tour adds the current stop's
+narration above the results.
 A single untitled place opens directly and goes into jump history. `Alt-Left` returns to
 the earlier position. While the tour is open, Back and Forward restore the stop and its
 narration. Changing either comparison picker, including hiding the comparison with `d`,

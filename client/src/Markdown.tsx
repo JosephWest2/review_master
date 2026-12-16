@@ -54,8 +54,36 @@ function webLink(destination?: string) {
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   // Following a link inside a note, answer or location must leave it alone.
-  link.addEventListener("click", (event) => event.stopPropagation());
+  link.addEventListener("click", (event) => {
+    if (link.hasAttribute("href")) event.stopPropagation();
+  });
   return link;
+}
+
+// Location titles and reasons are single-line previews. A clipped anchor
+// still accepts clicks and Tab, even if its entire destination is hidden.
+function previewLinks(host: HTMLElement, signal: AbortSignal) {
+  const preview = host.closest(".cut");
+  if (!preview) return;
+  const links = host.querySelectorAll<HTMLAnchorElement>("a[href]");
+  if (!links.length) return;
+  const urls = new Map<Element, string>();
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const { target, intersectionRatio } of entries) {
+        const url = urls.get(target);
+        if (url && intersectionRatio === 1) target.setAttribute("href", url);
+        else target.removeAttribute("href");
+      }
+    },
+    { root: preview.closest("button") ?? preview, threshold: 1 },
+  );
+  for (const link of links) {
+    urls.set(link, link.href);
+    link.removeAttribute("href");
+    observer.observe(link);
+  }
+  signal.addEventListener("abort", () => observer.disconnect());
 }
 
 function build(events: MarkdownEvent[], signal: AbortSignal) {
@@ -139,9 +167,14 @@ export function Markdown(props: {
     onCleanup(() => abort.abort());
     setError("");
     host.replaceChildren();
-    if (props.events) {
-      const doc = build(props.events, abort.signal);
+    function render(events: MarkdownEvent[]) {
+      const doc = build(events, abort.signal);
       host.replaceChildren(doc);
+      previewLinks(host, abort.signal);
+      return doc;
+    }
+    if (props.events) {
+      const doc = render(props.events);
       if (line) {
         const current = Array.from(doc.children).find(
           (node) =>
@@ -154,8 +187,7 @@ export function Markdown(props: {
     if (!text) return;
     request<{ events: MarkdownEvent[] }>("markdown", { text }, abort.signal)
       .then(({ events }) => {
-        if (!abort.signal.aborted)
-          host.replaceChildren(build(events, abort.signal));
+        if (!abort.signal.aborted) render(events);
       })
       .catch((err) => {
         if (!abort.signal.aborted) setError(String(err));

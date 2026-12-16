@@ -136,6 +136,57 @@ export async function markdownLinks(page, root, { agent }, app) {
       await expand.waitFor();
       assert.equal(await note.getByRole("link").count(), 0);
     }
+
+    // Location previews elide text instead of wrapping it. A visible
+    // label must not open a destination cut off by the end of the row.
+    const destination = "https://127.0.0.1/guide";
+    const reason = `Please read the [manual for the entire project](${destination}).`;
+    agent("show", {
+      review_id: review.review_id,
+      title: reason,
+      locations: [
+        { path, lines: [1, 1], quote: "Read me", reason },
+        { path, lines: [3, 3], quote: "Contributing", reason: `[Read](${destination})` },
+      ],
+    });
+    const panel = page.locator(".locations");
+    const title = panel.locator(".locationHeader .md-link");
+    const rows = panel.locator(".agentPlace");
+    const shorter = rows.nth(1).locator(".md-link");
+    const constrain = async (width) => {
+      await panel.evaluate((el, width) => {
+        el.style.width = width;
+      }, width);
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    };
+    await shorter.waitFor();
+    await constrain("600px");
+    assert.equal(await title.getAttribute("href"), null);
+    assert.equal(await rows.first().getByRole("link").count(), 0);
+    await rows.first().press("Tab");
+    assert.ok(await rows.nth(1).evaluate((row) => row === document.activeElement));
+    await title.click({ position: { x: 4, y: 6 } });
+    assert.deepEqual(
+      app ? await app.evaluate(() => globalThis.links) : requests,
+      app ? opened : [],
+    );
+    await follow(shorter, destination, true);
+    await constrain("400px");
+    assert.equal(await shorter.getAttribute("href"), null);
+    await constrain("600px");
+    await follow(shorter, destination);
+    assert.equal(await panel.locator(".chosen").count(), 0);
+    await rows
+      .first()
+      .locator(".md-link")
+      .click({ position: { x: 4, y: 6 } });
+    await panel.locator(".agentPlace.chosen").waitFor();
+    assert.deepEqual(
+      app ? await app.evaluate(() => globalThis.links) : requests,
+      app ? opened : [],
+    );
   } finally {
     if (!app) await context.unroute(external, intercept);
     agent("withdraw", { review_id: review.review_id });
