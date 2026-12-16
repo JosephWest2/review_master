@@ -1176,24 +1176,64 @@ export async function visibleDestinations(page, review, window) {
     await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
     await uses();
   }
-  async function previewPick(width, height) {
+  async function showPick(width, height, block = "center") {
     await resize(width, height);
     await page.goto(review.items[0].url);
     const pick = page.locator("[data-side=head] .source").filter({ hasText: "obj.pick" }).first();
     await pick.waitFor();
     if (await page.locator(".code.split").count()) await press("s");
     await page.locator(".code:not(.split)").waitFor();
-    await pick.evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" }));
+    await pick.evaluate((el, block) => el.scrollIntoView({ block, inline: "center" }), block);
     await painted();
+  }
+  async function previewPick(width, height, block) {
+    await showPick(width, height, block);
     await point(page, "obj.pick", "pick");
     await preview.filter({ hasText: "of 7" }).waitFor();
   }
+  // An overflowing header can leave the list with a nominal 28px viewport
+  // entirely outside the card. Check the actual hit targets before clicking.
+  async function usable(line, word) {
+    await painted();
+    const name = await nameBox(file, line, word, "head");
+    const layout = await panel.evaluate((el, name) => {
+      const box = el.getBoundingClientRect();
+      const list = el.querySelector(".results");
+      const view = list.getBoundingClientRect();
+      const row = list.querySelector(".chosen") ?? list.querySelector("button");
+      function fits(node, bounds) {
+        const r = node.getBoundingClientRect();
+        return (
+          r.left >= bounds.left - 1 &&
+          r.right <= bounds.right + 1 &&
+          r.top >= bounds.top - 1 &&
+          r.bottom <= bounds.bottom + 1 &&
+          [r.top + 1, r.bottom - 1].every((y) =>
+            node.contains(document.elementFromPoint(r.left + r.width / 2, y)),
+          )
+        );
+      }
+      return {
+        panel:
+          box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth,
+        source: [name.top + 1, name.bottom - 1].every((y) =>
+          document.elementFromPoint(name.x, y)?.closest(".code"),
+        ),
+        controls: [...el.querySelectorAll(".locationHeader :is(button, select)")].every((node) =>
+          fits(node, box),
+        ),
+        result: fits(row, view) && fits(row, box),
+      };
+    }, name);
+    assert.deepEqual(layout, { panel: true, source: true, controls: true, result: true });
+  }
   // With ample room beside the code, the hover itself should become the
   // interactive list without jumping to another part of the window.
-  async function pin(key) {
+  async function pin(key, release) {
     const hover = await page.locator(".signature").elementHandle();
     const { x, y } = await hover.boundingBox();
     await press(key);
+    release?.resolve();
     await results.locator("button").first().waitFor();
     await painted();
     assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
@@ -1283,11 +1323,11 @@ export async function visibleDestinations(page, review, window) {
     const more = panel.getByRole("button", { name: "More uses" });
     await more.waitFor();
     const position = () =>
-      panel.evaluate((el) => {
-        const box = el.getBoundingClientRect();
-        const close = el.querySelector('[aria-label="Close locations"]').getBoundingClientRect();
-        return [box.x, box.y, box.width, box.height, close.x, close.y];
-      });
+      panel.evaluate((el) =>
+        [el, ...el.querySelectorAll(".locationHeader button[aria-label]")].map((node) =>
+          node.getBoundingClientRect().toJSON(),
+        ),
+      );
     const start = await position();
     await more.click();
     await panel.getByText("69", { exact: true }).waitFor();
@@ -1356,6 +1396,66 @@ export async function visibleDestinations(page, review, window) {
       ),
       "the first definition and its path fit together",
     );
+
+    for (const [width, height, block] of [
+      [360, 300, "end"],
+      [420, 320, "center"],
+    ]) {
+      await previewPick(width, height, block);
+      const hover = await preview.elementHandle();
+      for (const key of ["g", "w", "g"]) {
+        await press(key);
+        await results
+          .locator(key === "g" ? ".candidateRow" : ".usageGroup button")
+          .first()
+          .waitFor();
+        assert.ok(await panel.evaluate((node, card) => node === card, hover));
+        await usable("obj.pick", "pick");
+      }
+      const beforeClick = await position();
+      await choices.first().click();
+      await file.locator(".row.active").filter({ hasText: "function pick" }).waitFor();
+      await usable("function pick", "pick");
+      assert.deepEqual(await position(), beforeClick);
+      await press("Escape");
+      await panel.waitFor({ state: "hidden" });
+
+      // The first jump adds a banner. Reopen with both More uses and
+      // Earlier lists present, with less room on either side of the name.
+      await showPick(width, height);
+      for (const selected of [false, true]) {
+        await file
+          .locator("[data-side=head] .source")
+          .filter({ hasText: "math.compute" })
+          .first()
+          .evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" }));
+        await painted();
+        const name = await point(page, "math.compute", "compute");
+        // A selection opens the list without a preview to inherit.
+        if (selected) {
+          await page.mouse.dblclick(...name);
+          await page.locator(".signature").waitFor({ state: "hidden" });
+        }
+        await press("w");
+        await more.waitFor();
+        await panel.getByText("64", { exact: true }).waitFor();
+        await usable("math.compute", "compute");
+        const opening = await position();
+        await press("F8");
+        await results.locator(".chosen").waitFor();
+        await page.locator(".banner").filter({ hasText: "Possible uses" }).waitFor();
+        await usable("math.compute", "compute");
+        assert.deepEqual(await position(), opening);
+        await press("Shift+F8");
+        await visible(63, "compute");
+        assert.deepEqual(await position(), opening);
+        await press("F8");
+        await file.locator(".row.active").filter({ hasText: "math.compute" }).waitFor();
+        await usable("math.compute", "compute");
+        assert.deepEqual(await position(), opening);
+        await panel.getByRole("button", { name: "Close locations" }).click();
+      }
+    }
 
     await openFile(1280, 840, false, "contrast.ts");
     await press("Control+f");
@@ -1623,8 +1723,8 @@ export async function visibleDestinations(page, review, window) {
       "the list covered the unresolved keyboard target",
     );
     // Either the source or the destination can be painted before its links.
-    let heldPath = "locations.ts";
-    const release = Promise.withResolvers();
+    let heldPath = "main.ts";
+    let release = Promise.withResolvers();
     const wait = async (route) => {
       const input = route.request().postDataJSON();
       if (input.path !== heldPath || input.side !== "head" || input.action !== "links")
@@ -1644,6 +1744,22 @@ export async function visibleDestinations(page, review, window) {
     await page.route("**/owner/file_rows", pending);
     await page.route("**/owner/navigation", wait);
     try {
+      // Pin a resolving signature, then let the real file lookup deliver
+      // seven definitions. The card can grow from its opening edge.
+      await showPick(1440, 900);
+      await moveToName(page, "obj.pick", "pick", "head");
+      await page.locator(".signature").filter({ hasText: "Resolving" }).waitFor();
+      await pin("g", release);
+      assert.equal(await choices.count(), 7);
+      await usable("obj.pick", "pick");
+      const opening = await position();
+      await press("Shift+F8");
+      await file.locator(".row.active").filter({ hasText: "function pick" }).waitFor();
+      await usable("function pick", "pick");
+      assert.deepEqual(await position(), opening);
+
+      heldPath = "locations.ts";
+      release = Promise.withResolvers();
       await openFile(520, 385, true, heldPath);
       const box = await nameBox(file, "tally(5)", "tally", "head");
       await page.mouse.move(box.x, box.bottom - 1);

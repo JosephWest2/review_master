@@ -271,6 +271,16 @@
 .usagePanel .locationHeader::after {
   display: none;
 }
+.usagePanel .locationHeader select {
+  flex: 1 1 4rem;
+}
+.usagePanel.shortList .locationHeader {
+  row-gap: 0;
+  padding-block: 0.15rem;
+}
+.usagePanel.shortList .locationHeader :is(select, button) {
+  padding-block: 0;
+}
 .usagePanel .locationHeader .spacer {
   display: none;
 }

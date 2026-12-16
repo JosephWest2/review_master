@@ -696,10 +696,12 @@ pinned, it stays open as you move across other names to click a row.
 Until you choose a result, pressing `g` or `w` with the pointer on the card
 still acts on the name that opened it. The card keeps its place as you
 step through results, including across files.
-If the card won't fit beside the source, it opens above or below the name
-with room for the controls. The reader scrolls a covered destination into
-the free space. In **Where used**, each file's heading stays in view when
-there is room for both a heading and a result.
+If you press `g` while a name is still resolving and there are choices,
+the card grows to show them. If it won't fit beside the source, it opens
+above or below the name. In a short window it can extend over the toolbar
+to keep the name, the controls and a complete result visible. The reader
+scrolls a covered destination into the free space. In **Where used**, each
+file's heading stays in view when there is room for both a heading and a result.
 
 Other lists open over the code, towards the bottom right when you're reading near the top and
 towards the top right when you're near the bottom. On a narrow screen it can span most of

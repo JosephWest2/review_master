@@ -3,6 +3,10 @@ import type { Preview, Viewer } from "./target";
 
 const gap = 16;
 const inset = 8;
+// Allow for both lines of controls before the uses response arrives.
+const useHeight = 100;
+const compactUseHeight = 76;
+const pageHeight = 136;
 
 // Anchor beside the source ink, not the cell (which fills its pane).
 // Prefer the whole visible block, then the line the reader pointed at.
@@ -87,44 +91,89 @@ export function placeNavigation(
     const definition = panel.classList.contains("definitionPanel");
     panel.classList.remove("above");
     panel.removeAttribute("style");
-    // A passive signature can float over the toolbar. In that case
-    // position the uses list inside the reader, clear of the controls.
-    if (pin && ink && (definition || pin.box.top >= area.top)) {
-      const box = pin.box;
-      const above = !pin.beside && box.bottom <= ink.top;
-      const end = above
-        ? ink.top - inset
-        : Math.max(box.bottom, area.bottom - inset);
-      // Preserve the opening edge, the arrow and the row positions. Uses
-      // can extend to the right for their excerpts. Near the lower edge,
-      // grow upward only if the controls and a result wouldn't fit.
-      const y = definition
-        ? box.top
-        : Math.max(area.top, Math.min(box.top, end - 136));
-      const height = Math.min(
-        end - y,
-        definition ? box.height : Math.max(area.height * 0.56, 136),
-      );
-      const room = Math.max(right - box.left, box.width);
-      panel.classList.toggle("anchored", pin.beside);
-      panel.style.left = `${box.left - area.left}px`;
-      panel.style.top = `calc(100% - ${area.bottom - y}px)`;
-      panel.style.right = "auto";
-      panel.style.bottom = "auto";
-      panel.style.width =
-        definition || !pin.beside ? `${box.width}px` : `min(48rem, ${room}px)`;
-      panel.style.maxHeight = `${Math.max(0, height)}px`;
-      tip(pin.beside ? ink : undefined);
-      return;
-    }
+    // Keep passive signatures that overlap the toolbar out of the way
+    // when there is space to open the list entirely inside the reader.
+    const above = ink ? ink.top - area.top : 0;
+    const below = ink ? area.bottom - ink.bottom : area.height;
+    const short =
+      area.height < 2 * useHeight || Math.max(above, below) < pageHeight;
+    const box =
+      ink && pin && (short || definition || pin.box.top >= area.top)
+        ? pin.box
+        : undefined;
     const minWidth = 320;
     const edge =
-      ink && target
+      !box && ink && target
         ? rightEdge(code, ink, right - minWidth - gap, target.side)
         : right;
     const room = right - edge - gap;
-    const anchored = room >= minWidth;
+    const anchored = box ? !!pin?.beside : room >= minWidth;
     panel.classList.toggle("anchored", anchored);
+    const compact = short && !anchored;
+    panel.classList.toggle("shortList", compact);
+    if (box) {
+      panel.style.left = `${box.left - area.left}px`;
+      panel.style.right = "auto";
+      panel.style.width =
+        definition || !anchored
+          ? `${box.width}px`
+          : `min(48rem, ${Math.max(right - box.left, box.width)}px)`;
+    }
+    if (ink && (box || compact)) {
+      // A resolving signature or previous list can be shorter than the
+      // controls and one complete choice. Measure the declaration with its
+      // path. For uses, reserve two lines of controls while results load.
+      let minimum = compact ? compactUseHeight : useHeight;
+      let limit = Math.max(area.height * 0.56, pageHeight);
+      const choices = panel.querySelector(".candidateRows");
+      const first = choices?.firstElementChild;
+      if (choices && first) {
+        panel.style.maxHeight = "none";
+        const controls =
+          panel.getBoundingClientRect().height -
+          choices.getBoundingClientRect().height;
+        const row = first.getBoundingClientRect().height;
+        minimum = controls + row;
+        limit = box && box.height >= minimum ? box.height : controls + 5 * row;
+      }
+      let start = area.top;
+      let end = area.bottom - inset;
+      if (!anchored) {
+        // In a short reader, borrow space over the toolbar and leave a
+        // line plus its scrollbar free even when a jump adds a banner.
+        const line = Math.ceil(parseFloat(getComputedStyle(code).lineHeight));
+        const before = Math.min(
+          ink.top - inset,
+          area.bottom - line - 2 * inset,
+        );
+        const after = ink.bottom + inset;
+        // Definition controls are below the choices. Use controls are at
+        // the top and need to clear the desktop window's title bar.
+        const ceiling = definition
+          ? 0
+          : (surface.closest("main")?.getBoundingClientRect().top ?? inset);
+        const fitsAbove = before - ceiling >= minimum;
+        if (
+          fitsAbove &&
+          (compact || (box && box.top < ink.top) || end - after < minimum)
+        ) {
+          start = ceiling;
+          end = before;
+          panel.classList.add("above");
+        } else if (compact) {
+          end = area.bottom - 4;
+          start = end - minimum;
+        } else start = after;
+      }
+      // With no preview, include the file heading above the first use.
+      const preferred = box?.top ?? end - minimum - (definition ? 0 : 28);
+      const y = Math.max(start, Math.min(preferred, end - minimum));
+      panel.style.top = `calc(100% - ${area.bottom - y}px)`;
+      panel.style.bottom = "auto";
+      panel.style.maxHeight = `${Math.max(0, Math.min(end - y, limit))}px`;
+      tip(anchored ? ink : undefined);
+      return;
+    }
     // Measure the space a full page can occupy while the first request
     // is in flight. Freezing the top of an empty list at the lower edge
     // would put the results below the window as soon as they arrive.
@@ -132,7 +181,7 @@ export function placeNavigation(
     if (anchored && ink) {
       panel.style.left = `${edge + gap - area.left}px`;
       panel.style.width = `min(${definition ? 29 : 48}rem, ${room}px)`;
-      panel.style.maxHeight = `min(33rem, ${area.height * 0.56}px)`;
+      panel.style.maxHeight = `min(33rem, ${Math.max(pageHeight, area.height * 0.56)}px)`;
       const y = (ink.top + ink.bottom) / 2;
       const top = Math.max(
         area.top + 2,
@@ -141,8 +190,6 @@ export function placeNavigation(
       panel.style.top = `calc(100% - ${area.bottom - top}px)`;
       tip(ink);
     } else {
-      const above = ink ? ink.top - area.top : 0;
-      const below = ink ? area.bottom - ink.bottom : area.height;
       panel.classList.toggle("above", above > below);
       panel.style.setProperty("--height", `${area.height * 0.46}px`);
       panel.style.setProperty("--room", `${Math.max(above, below)}px`);
