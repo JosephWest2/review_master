@@ -10,6 +10,7 @@ export async function markdownLinks(page, root, { agent }, app) {
   const origin = new URL(page.url()).origin;
   const guide = "https://127.0.0.1/guide?q=one&lang=en#contributing";
   const stream = "http://127.0.0.1/stream/rust-analyzer";
+  const long = `https://127.0.0.1/${"reference/".repeat(30)}`;
   writeFileSync(
     join(repo, path),
     [
@@ -31,7 +32,11 @@ export async function markdownLinks(page, root, { agent }, app) {
     mode: "non_blocking",
     head: "WORKTREE",
     title: "Markdown links",
-    items: [{ path, note: `[Notes](${guide})\n\nMore information.` }],
+    items: [
+      { id: "visible", path, note: `[Notes](${guide})\n\nMore information.` },
+      { id: "below", path, note: `Overview.\n\n[Manual](${stream})` },
+      { id: "wrapped", path, note: `[**Details**](${long})` },
+    ],
     options: [
       { id: "yes", label: "Continue", detail: `Read [more](${stream}).` },
       { id: "wait", label: "Wait" },
@@ -104,6 +109,33 @@ export async function markdownLinks(page, root, { agent }, app) {
     await follow(answer.getByRole("link"), stream);
     assert.equal(await answer.getAttribute("aria-pressed"), "false");
     await page.keyboard.press("Escape");
+
+    // A folded note must not offer a link whose label or destination is clipped.
+    const wrap = page.getByRole("button", { name: "Wrap lines" });
+    const expand = note.getByRole("button", { name: "Expand" });
+    for (const [item, url] of [
+      [1, stream],
+      [2, long],
+    ]) {
+      await page.goto(review.items[item].url);
+      await expand.waitFor();
+      await wrap.press("Tab");
+      assert.ok(await expand.evaluate((el) => el === document.activeElement));
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(await wrap.evaluate((el) => el === document.activeElement));
+      if (item === 2) {
+        await note.locator("strong").click();
+        assert.deepEqual(
+          app ? await app.evaluate(() => globalThis.links) : requests,
+          app ? opened : [],
+        );
+      }
+      await expand.click();
+      await follow(note.getByRole("link"), url, true);
+      await note.getByRole("button", { name: "Collapse" }).click();
+      await expand.waitFor();
+      assert.equal(await note.getByRole("link").count(), 0);
+    }
   } finally {
     if (!app) await context.unroute(external, intercept);
     agent("withdraw", { review_id: review.review_id });

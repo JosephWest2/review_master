@@ -67,6 +67,8 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   click anywhere on the bar to expand or collapse it, or focus the button and press Enter or
   Space. A click on text waits briefly so you can double-click to select a word. Clicking empty
   space or the button works immediately. Selecting text and clicking links leave the bar alone.
+  A folded note offers a link only if its label and destination fit on the visible line.
+  Expand the note to follow a link that wraps or appears further down.
   The first line stays in place and a long note scrolls separately from the code.
   The bar checks the fit again when you resize, toggle a panel or zoom. Opening another item
   starts with its note folded.

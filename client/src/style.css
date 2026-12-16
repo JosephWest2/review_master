@@ -911,7 +911,7 @@ pre {
 .markdown ol {
   padding-left: 1.5em;
 }
-.markdown a.md-link {
+.markdown a.md-link[href] {
   color: var(--blue);
 }
 .diagram-frame {
