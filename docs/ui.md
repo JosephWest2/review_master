@@ -599,6 +599,9 @@ or with any comparison.
 - **SCIP** in the status line indicates [attached navigation](code-intelligence.md#tier-1-a-precise-index)
   on this side of the file. Hover shows any supplied signature and documentation.
   **External** identifies a library symbol even when its source is absent.
+  If the export names a symbol but omits its definition, **Checking…** means
+  the reader is still looking in the snapshot. Press `g` once to follow the
+  definition as soon as the reader finds it.
   The status line names the index. Cards, destinations and lists describe
   the answer, such as **Definition** or **Multiple definitions**.
   Attaching or removing an index refreshes answers in place.
@@ -622,8 +625,10 @@ or with any comparison.
   by uses of that symbol. Otherwise it shows **Possible uses**. Changed
   files come first. Possible uses can include other symbols with the same
   name. They show a line preview when the reader already has the text, or
-  the name and column otherwise. *More uses* fetches the next page. Use
-  `F8` and `Shift-F8` to step through results. The panel stays in place as
+  the name and column otherwise. *More uses* fetches the next page. If
+  the attached index changes, you can still reopen the original results
+  from **Earlier lists**. Press `w` on the name again to get a fresh list.
+  Use `F8` and `Shift-F8` to step through results. The panel stays in place as
   the reader brings each occurrence into view. In a narrow window, it opens
   above or below the name and keeps that position as you move through the list.
 - A name on the base side stays in that snapshot, even on an unchanged line in
