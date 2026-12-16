@@ -265,6 +265,8 @@ async function earlyGo(page, attach) {
     release.resolve();
     await page.unroute(navigation, cold);
   }
+  await page.goBack();
+  await page.locator('.code[aria-label="main.ts"] .row.active[data-active=base]').waitFor();
 }
 
 export async function attachedNavigation(page, { repo, review }, cli, root) {
