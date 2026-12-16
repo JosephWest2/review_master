@@ -179,7 +179,10 @@ revision, comparison, side, path, source line and scroll position.
 - `pending` means the side is indexing. The first record is usable even if links
   are still empty. Refresh with the links action below, replacing provisional
   answers. A first hover can advance a pending refresh. A key press uses the
-  same links. Attached answers are already usable while the parser is busy.
+  same links. An attached definition is usable immediately. An external
+  answer may still resolve locally if the export omitted the defining file.
+  Show any supplied information and wait for the refreshed answer before
+  treating the symbol as external.
 - `incomplete` means the list may omit candidates. This is true while pending
   and can remain true if a reader or parser limit was hit or a source file
   contains NUL bytes or invalid UTF-8. Stop refreshing when pending clears.

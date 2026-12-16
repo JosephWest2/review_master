@@ -219,6 +219,54 @@ async function attachmentChanges(page, review, path, run) {
   }
 }
 
+// A partial export names compute but omits lib.ts. Replay the first cold
+// answer before the parser has reached that file, then deliver the real one.
+async function earlyGo(page, attach) {
+  const navigation = "**/owner/navigation";
+  const release = Promise.withResolvers();
+  let first = true;
+  const cold = async (route) => {
+    const { action, side, path } = route.request().postDataJSON();
+    if (action !== "links" || side !== "base" || path !== "main.ts") return route.continue();
+    if (!first) {
+      await release.promise;
+      return route.continue();
+    }
+    first = false;
+    const response = await route.fetch();
+    const batch = await response.json();
+    const link = batch.links.find((l) => l.line === 5 && l.answer.target?.path === "lib.ts");
+    link.answer = { kind: "external", origin: "partial export" };
+    delete link.doc;
+    await route.fulfill({ response, json: { ...batch, pending: true } });
+  };
+  await point(page, "math.compute", "compute", "base");
+  await page.locator(".signature").filter({ hasText: "Adds 1" }).waitFor();
+  await page.route(navigation, cold);
+  try {
+    attach("earlier", "extra.ts");
+    const card = page.locator(".signature").filter({ hasText: "partial export" });
+    await card.waitFor();
+    assert.equal(await card.locator(".provenance").textContent(), "Checking…");
+    // Exact targets in the same batch are already usable.
+    await point(page, "obj.find", "find", "base");
+    await page.keyboard.press("v");
+    await page.locator(".peek").filter({ hasText: "extra.ts" }).waitFor();
+    await page.keyboard.press("Escape");
+    await point(page, "math.compute", "compute", "base");
+    await card.waitFor();
+    await page.keyboard.press("g");
+    await paint(page);
+    assert.equal(await page.locator(".followMessage").count(), 0);
+    release.resolve();
+    await page.locator('.code[aria-label="lib.ts"] .row.active[data-active=base]').waitFor();
+    assert.match(await page.locator(".banner").textContent(), /base · line 2/);
+  } finally {
+    release.resolve();
+    await page.unroute(navigation, cold);
+  }
+}
+
 export async function attachedNavigation(page, { repo, review }, cli, root) {
   const path = join(root, "navigation.scip");
   const run = (verb, ...args) => JSON.parse(cli("index", verb, ...args, "--repo", repo));
@@ -337,6 +385,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await card.filter({ hasText: "extra.ts · 1" }).waitFor();
     await attached.waitFor();
     await attachmentChanges(page, review, path, run);
+    await earlyGo(page, attach);
   } finally {
     page.off("request", watch);
     run("detach", "HEAD");

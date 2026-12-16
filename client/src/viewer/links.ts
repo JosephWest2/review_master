@@ -78,16 +78,17 @@ type Encoded = Omit<Batch, "links"> & {
   links: EncodedLink[];
   candidates?: Answer[];
 };
-function semantic(answer: Answer) {
-  return (
-    answer.kind === "external" || ("badge" in answer && answer.badge === "scip")
-  );
+// An export may omit a local definition. Only an actual attached
+// destination is final before the parser has checked the saved tree.
+function attachedDefinition(answer: Answer) {
+  return "badge" in answer && answer.badge === "scip";
 }
 function attach(batch: Encoded): Batch {
   for (const link of batch.links) {
     if (link.answer.kind === "candidates")
       link.answer = batch.candidates?.[link.answer.id] ?? { kind: "none" };
-    if (batch.pending && !semantic(link.answer)) link.provisional = true;
+    if (batch.pending && !attachedDefinition(link.answer))
+      link.provisional = true;
     if ((batch.pending || batch.incomplete) && link.answer.kind === "outside")
       link.answer.reference = undefined;
     if (link.doc !== undefined) link.documentation = batch.docs?.[link.doc];
@@ -365,7 +366,7 @@ export class FileLinks {
           attachment: batch?.attachment ?? null,
           columns: link.columns,
           pending: false,
-          incomplete: !!batch?.incomplete && !semantic(link.answer),
+          incomplete: !!batch?.incomplete && !attachedDefinition(link.answer),
         };
       if (batch && !batch.pending && batch.next === null) return;
       if (this.failed.has(side)) throw this.failed.get(side);

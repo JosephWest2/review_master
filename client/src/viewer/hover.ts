@@ -265,8 +265,12 @@ function preview(link: Link, name: string, path: string, language?: string) {
     case "external":
       return signatureCard({
         form: a.signature || name,
-        tag: "External",
-        origin: a.origin || "No definition in this snapshot",
+        tag: link.provisional ? "Checking…" : "External",
+        origin:
+          a.origin ||
+          (link.provisional
+            ? "Looking for definitions in this snapshot"
+            : "No definition in this snapshot"),
         help: link.documentation,
         language,
       });
