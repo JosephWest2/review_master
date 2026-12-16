@@ -293,10 +293,9 @@ async function interruptedPreview(page, review, point) {
   }
 }
 
-// Let the source arrive, then hold the second record indefinitely. The
-// reader should recover the links on hover without waiting for a Go command.
-async function stalledPreview(page, review, point) {
-  const script = await page.addInitScript(() => {
+// Let the source arrive, then hold the second record indefinitely.
+export function stallFileLinks(page) {
+  return page.addInitScript(() => {
     const fetch = window.fetch;
     window.fetch = async (url, options) => {
       const response = await fetch(url, options);
@@ -314,6 +313,11 @@ async function stalledPreview(page, review, point) {
       );
     };
   });
+}
+
+// The reader should recover the links on hover without waiting for Go.
+async function stalledPreview(page, review, point) {
+  const script = await stallFileLinks(page);
   const actions = [];
   const record = (request) => {
     if (request.url().endsWith("/owner/navigation")) {

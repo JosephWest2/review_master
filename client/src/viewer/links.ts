@@ -153,15 +153,18 @@ export class FileLinks {
     this.updated?.();
   }
 
-  private notify() {
-    // Events can arrive after the file they describe. Only a different
-    // attachment on this side invalidates a pinned answer.
+  private notify(refreshed?: Side) {
+    // Where used can answer before the first file links arrive. Compare a
+    // refresh with the pinned answer even when there is no previous batch.
     for (const side of ["head", "base"] as const) {
       const batch = this.answers?.[side];
       if (!batch) continue;
       const previous = this.published[side];
       this.published[side] = batch.attachment;
-      if (previous !== undefined && previous !== batch.attachment)
+      if (
+        refreshed === side ||
+        (previous !== undefined && previous !== batch.attachment)
+      )
         this.attachmentChanged?.(side, batch.attachment);
     }
     for (const resume of this.waiting) resume();
@@ -314,6 +317,7 @@ export class FileLinks {
         delay = Math.min(1500, delay * 2);
       }
       if (signal.aborted) return;
+      const first = !batch;
       const offset = batch && !batch.pending ? batch.next : 0;
       let more: Encoded;
       try {
@@ -344,7 +348,7 @@ export class FileLinks {
       }
       answers[side] = batch;
       paint();
-      this.notify();
+      this.notify(first ? side : undefined);
     }
     if (!signal.aborted) delete this.priority[side];
   }

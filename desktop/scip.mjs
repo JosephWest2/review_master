@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { point } from "./navigation.mjs";
+import { stallFileLinks } from "./documentation.mjs";
+import { moveToName, point } from "./navigation.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -128,11 +129,42 @@ async function changeDuringLookup(page, attach) {
   }
 }
 
+// Where used can arrive before the viewer has received any file links.
+// Its first page already belongs to the attachment that answered it.
+async function earlyUses(page, review, run) {
+  const script = await stallFileLinks(page);
+  const release = Promise.withResolvers();
+  const pattern = "**/owner/navigation";
+  const hold = async (route) => {
+    const { action, side } = route.request().postDataJSON();
+    if (action === "links" && side === "head") await release.promise;
+    await route.continue();
+  };
+  await page.route(pattern, hold);
+  try {
+    await page.goto(review.items[0].url);
+    await moveToName(page, "math.compute", "compute", "head");
+    await page.keyboard.press("w");
+    const panel = page.locator(".usagePanel");
+    await panel.getByRole("button", { name: "More uses" }).waitFor();
+    assert.equal(await panel.locator(".locationCount").textContent(), "64");
+    run("detach", "HEAD");
+    release.resolve();
+    await panel.waitFor({ state: "hidden" });
+  } finally {
+    release.resolve();
+    await page.unroute(pattern, hold);
+    await script.dispose();
+  }
+}
+
 async function attachmentChanges(page, review, path, run) {
   const publish = (skip) => {
     writeFileSync(path, computeIndex(skip));
     assert.equal(run("attach", "HEAD", path).occurrences, 69 - skip);
   };
+  publish(0);
+  await earlyUses(page, review, run);
   const choices = page.locator(".definitionPanel button.candidateRow");
   const pin = async () => {
     await point(page, "obj.pick", "pick");

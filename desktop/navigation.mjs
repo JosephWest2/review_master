@@ -268,7 +268,7 @@ async function nameBox(scope, line, name, side) {
   }, name);
 }
 
-async function moveToName(page, line, name, side, scope = page.locator(".code")) {
+export async function moveToName(page, line, name, side, scope = page.locator(".code")) {
   const { x, top, bottom } = await nameBox(scope, line, name, side);
   const y = (top + bottom) / 2;
   await page.mouse.move(x, y);
