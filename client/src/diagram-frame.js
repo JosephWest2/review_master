@@ -1,7 +1,8 @@
 // Runs only inside the sandboxed drawing frame. The parent receives pixels,
 // never generated markup, active links or Mermaid event handlers.
 const renderer = globalThis.mermaid;
-renderer.initialize({
+renderer.startOnLoad = false;
+const options = {
   startOnLoad: false,
   securityLevel: "strict",
   secure: Object.keys(renderer.mermaidAPI.defaultConfig),
@@ -42,7 +43,7 @@ renderer.initialize({
   fontFamily: "system-ui, sans-serif",
   maxEdges: 256,
   maxTextSize: 16_384,
-});
+};
 
 // Journey's SVG labels use fixed boxes. Widen each task around its centre
 // (including its score), and give the section above it the same extra space.
@@ -117,6 +118,19 @@ function fitJourney(svg) {
 }
 
 async function draw(source) {
+  // Dagre starts quickly, but it can merge self-loops and lose edges
+  // to enclosing groups. Inspect the parsed endpoints, including chains
+  // and labelled nodes. Other diagrams keep their own layout.
+  renderer.initialize({ ...options });
+  if (/^\s*(?:flowchart|graph)\b/i.test(source)) {
+    const { db, type } = await renderer.mermaidAPI.getDiagramFromText(source);
+    if (
+      type === "flowchart-v2" &&
+      !db.getSubGraphs().length &&
+      !db.getEdges().some(({ start, end }) => start === end)
+    )
+      renderer.initialize({ ...options, layout: "dagre" });
+  }
   const { svg } = await renderer.render("chart", source);
   // Mermaid emits xlink references for some nodes without declaring that
   // prefix. Supply the namespace while parsing the self-contained image.

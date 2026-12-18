@@ -199,6 +199,56 @@ function traceDiagram() {
   };
 }
 
+// Inspect the paths inside the test frame before they become pixels. A
+// nonempty bitmap alone cannot tell us whether the last arrow disappeared.
+async function checkFlowchartEdges(page) {
+  const result = await page
+    .frameLocator(".diagram-frame")
+    .locator("body")
+    .evaluate(async () => {
+      const serialize = XMLSerializer.prototype.serializeToString;
+      let actual;
+      try {
+        XMLSerializer.prototype.serializeToString = function (node) {
+          if (node.tagName === "svg") {
+            const edges = node.querySelectorAll("path.flowchart-link");
+            actual = {
+              paths: Array.from(edges).filter((edge) => edge.getTotalLength() > 0).length,
+              labels: Array.from(node.querySelectorAll(".edgeLabel"), (label) => label.textContent)
+                .filter(Boolean)
+                .sort(),
+            };
+          }
+          return serialize.call(this, node);
+        };
+        async function drawEdges(source) {
+          actual = undefined;
+          const chart = await window.draw(source);
+          chart.bitmap.close();
+          return actual;
+        }
+        const group = await drawEdges(
+          "flowchart LR\nsubgraph P[Parent]\na --> b\nend\na -->|notify| P",
+        );
+        const loops = await drawEdges("flowchart LR\na -->|notify| a\na -->|again| a");
+        const flat = await window.draw("flowchart LR\na --> b");
+        flat.bitmap.close();
+        const layout = window.mermaid.mermaidAPI.getConfig().layout;
+        // Mind maps select their own layout when no override is supplied.
+        const tree = await window.draw("mindmap\n root\n  Name\n  Second");
+        tree.bitmap.close();
+        return { group, loops, layout };
+      } finally {
+        XMLSerializer.prototype.serializeToString = serialize;
+      }
+    });
+  assert.deepEqual(result, {
+    group: { paths: 2, labels: ["notify"] },
+    loops: { paths: 2, labels: ["again", "notify"] },
+    layout: "dagre",
+  });
+}
+
 export async function diagrams(page, root, { agent, path: plain }) {
   const repo = join(root, "thread-test");
   const path = "diagrams.md";
@@ -338,6 +388,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     await page.keyboard.press("1");
     assert.equal(await answer.getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Escape");
+    await checkFlowchartEdges(page);
     await page.keyboard.press("m");
     await page
       .locator(".code .source")

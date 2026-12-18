@@ -305,8 +305,11 @@ and task lists. The client draws the same events in files and review text.
   images are not loaded. They appear as links.
 - **The headings are the file's symbols**, so the symbols list is its table of contents.
 - **Diagrams.** A fence named `mermaid` draws a diagram. The client loads the
-  bundled Mermaid library when a diagram approaches the visible area. One
-  sandboxed frame processes them in turn and stops after 30 seconds of inactivity.
+  bundled Mermaid library when a diagram approaches the visible area. The
+  reader uses Dagre for simple flowcharts to keep the first drawing quick.
+  Flowcharts with subgraphs or self-loops use ELK so that arrows to a parent
+  group and repeated loops on the same node stay distinct. One sandboxed frame
+  processes the diagrams in turn and stops after 30 seconds of inactivity.
   The frame has no network access. Only pixels, dimensions and an accessible
   description pass back to the reader. Diagram links are inert.
   User journeys use SVG text for task and section labels. Actor names stay
