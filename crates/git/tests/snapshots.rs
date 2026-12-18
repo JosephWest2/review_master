@@ -2311,16 +2311,73 @@ esac
     assert!(r.path.join(".git/interleaved").exists());
 }
 
+// Real files are only needed for the paths a snapshot keeps. A wrapper
+// appends the rest of a listing larger than the 32 MiB output limit to
+// Git's own, so the reader must stream it as Git writes it.
 #[test]
 fn untracked_listing_can_exceed_git_output_buffer() {
-    let r = Repo::new();
-    for i in 0..140_000 {
-        r.file(&format!("{i:06}{}", "a".repeat(239)), []);
+    let name = |i: usize| format!("{i:06}{}", "a".repeat(239));
+    if let Ok(path) = std::env::var("TEST_UNTRACKED_LISTING") {
+        let path = Path::new(&path);
+        let reader = Reader::new(
+            path,
+            Arc::new(DirectoryStore::new(path.parent().unwrap().join("cache")).unwrap()),
+        )
+        .unwrap();
+        let shot = reader.snapshot("WORKTREE").unwrap();
+        assert_eq!(shot.files().len(), 1000);
+        assert_eq!(shot.omitted_count(), 139_000);
+        assert_eq!(shot.omitted().len(), 32);
+        assert_eq!(shot.omitted()[0], name(1000));
+        fs::write(path.parent().unwrap().join("checked"), "").unwrap();
+        return;
     }
-    let shot = r.shot("WORKTREE");
-    assert_eq!(shot.files().len(), 1000);
-    assert_eq!(shot.omitted_count(), 139_000);
-    assert_eq!(shot.omitted().len(), 32);
+    let r = Repo::new();
+    for i in 0..1000 {
+        r.file(&name(i), []);
+    }
+    let listing = r._tmp.path().join("listing");
+    let mut records = Vec::new();
+    for i in 1000..140_000 {
+        records.extend_from_slice(format!("? {}\0", name(i)).as_bytes());
+    }
+    assert!(records.len() > 32 << 20);
+    fs::write(&listing, records).unwrap();
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let bin = r._tmp.path().join("git");
+    fs::write(
+        &bin,
+        format!(
+            r#"#!/bin/sh
+case " $* " in
+    *" ls-files "*" --others "*)
+        '{0}' "$@" || exit 1
+        : > '{1}.served'
+        exec /bin/cat '{1}'
+        ;;
+    *) exec '{0}' "$@" ;;
+esac
+"#,
+            real.display(),
+            listing.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "untracked_listing_can_exceed_git_output_buffer"])
+            .env("TEST_UNTRACKED_LISTING", &r.path)
+            .env("PATH", r._tmp.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(r._tmp.path().join("listing.served").exists());
+    assert!(r._tmp.path().join("checked").exists());
 }
 
 fn objects(cache: &Path) -> usize {
