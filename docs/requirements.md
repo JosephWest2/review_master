@@ -2,13 +2,11 @@
 
 What a change must keep that the code and its tests do not already say, each with its reason
 where the reason is not obvious. The design rules in [AGENTS.md](../AGENTS.md#the-design) are
-requirements too and are not repeated here. Security rules are in [security.md](security.md),
-performance budgets in [budgets.md](budgets.md), and priorities and scope in
-[overview.md](overview.md).
+requirements too and are not repeated here.
 
 ## Out of the box
 
-Everything works with no configuration ([AGENTS.md](../AGENTS.md#the-design) states the rule).
+Everything works with no configuration.
 A feature that cannot work without setup is justified on this page, and its setup is one step.
 
 - A person never tells Review Master what language a repository uses, where its source roots
@@ -21,7 +19,7 @@ A feature that cannot work without setup is justified on this page, and its setu
 - A check-off carries the target the reader saw. If the list changed since, the check is refused
   and the reader decides again on the new list.
 - A snapshot that left anything out or holds raw filtered changes cannot satisfy a blocking gate,
-  because an approval must cover every byte that will ship. No test pins this yet.
+  because an approval must cover every byte that will ship. No test pins the omission case yet.
 - Reviews and comments saved by an earlier version stay readable after an upgrade. A person's
   record of past reviews must not be lost to a schema change.
 
@@ -54,29 +52,24 @@ These are acceptance items for the custom renderer, and for its fallback if it i
   frame on every kind of row.
 - A blurb opens under any line.
 - Selection and copy work across rows that are not rendered.
-- Search in the file works with wrapped lines and in unified and split view.
+- Search in the file, wrapped lines, unified and split view.
 - It is usable with the keyboard alone and with a screen reader
   ([D15](decisions/reading.md#d15-pointing-not-a-cursor)).
 
 ## Navigation
 
 - A jump happens only on what the code says. A match by name alone always shows a list, even of
-  one entry, and says it may be incomplete while indexing runs. A tool that sometimes jumps to
-  the wrong place without saying so would not be trusted
+  one entry, and says it may be incomplete while indexing runs
   ([D3](decisions/reading.md#d3-navigation-without-a-language-server)).
 - A member access such as `x.get()` never jumps on spelling alone. It lists, except through
   `self` or `this` inside the enclosing type, and a declared receiver type only orders the list.
-  A confident jump to an unrelated `get` on a library type costs that trust.
 - For a name from a library, the useful answer is "defined outside this repository", and a jump
   to a local namesake misleads. An import that points outside the repository is a correct answer
   and shows the import line.
 - The accuracy a language must reach to be called first class is the
   [navigation accuracy bar](budgets.md#navigation-accuracy-bar-proposed).
-- Kotlin, Swift, Ruby, Zig and Lua are navigation goals; the levels and goals are in
-  [planned.md](planned.md#precise-navigation).
 
 ## Settings
 
 - Agents and files refer to settings by key, so keys are stable. A renamed setting keeps working
-  under its old key, and `rvw config` says what it became. Not built yet: no setting has been
-  renamed, and the registry has no field for old keys.
+  under its old key, and `rvw config` says what it became. Not built yet.

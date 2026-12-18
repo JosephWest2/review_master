@@ -1,8 +1,8 @@
 # Security
 
-The daemon reads source code, takes input from agents and may hold a model key. Below: who can
-reach it, what is untrusted, where there is no boundary, and why. Every HTTP route sits behind the
-shared loopback checks, and a GET never changes state ([AGENTS.md](../AGENTS.md#development)).
+The daemon reads source code, takes input from agents and may hold a model key. Every HTTP route
+sits behind the shared loopback checks, and a GET never changes state
+([AGENTS.md](../AGENTS.md#development)).
 
 ## Web pages and other origins
 
@@ -13,7 +13,7 @@ shared loopback checks, and a GET never changes state ([AGENTS.md](../AGENTS.md#
 - The browser credential travels in a header, never a cookie: cookies reach every loopback port.
 - Agents and browsers have separate credentials. Agents use a bearer token from a private file.
   Each browser has its own paired session, which a person can list and revoke and which ends
-  after 30 idle days; the store keeps only a hash of it.
+  after `browser.idle_days` (30 by default); the store keeps only a hash of it.
 
 ## Other users on the machine
 
@@ -36,16 +36,11 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 ## Repository content is untrusted
 
 - The parser reads files and never executes them.
-- Every Git call is hardened, not only a fallback: no hooks, filters, external diff or text
-  conversion, pager, prompts, filesystem monitor, replacement objects, optional locks or
-  transports, with a clean environment and no system or global configuration that could name a
-  program, because Git runs programs a repository's configuration names. A missing object is
-  never fetched, even from a promisor remote; the daemon refuses with a message.
+- Every Git call is hardened (`crates/git/src/command.rs`) so that it runs no program, because
+  Git runs programs a repository's configuration names. A missing object is never fetched, even
+  from a promisor remote; the daemon refuses with a message.
 - The only writes to a repository are pin refs under `refs/review-master/`. A repository opened
   to look at is not yours to change.
-- Snapshot limits do not recognise a secret. A small untracked, unignored file such as a stray
-  credentials file goes into a working-tree submission, so the result lists the untracked files
-  that went in and the review shows them.
 - A repository's `.review-master/config.toml` cannot set anything that runs a tool, names a
   provider or an address, or touches keys. Where it sets policy, the stricter value wins. A
   repository you opened is untrusted, and so is its settings file.
@@ -65,28 +60,26 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - Text from agents (titles, notes, replies, answers, annotations) and rendered repository
   Markdown are restricted: no HTML, no remote images (an image shows its description), links
   show their destination as inert text, and opening a document requests nothing.
-- Mermaid diagrams are drawn in one sandboxed frame with no network access. Only pixels,
-  dimensions and an accessible description come back, and diagram links are inert.
+- Mermaid diagrams are drawn in one sandboxed frame with no network access, and diagram links
+  are inert.
 - The client runs under a content security policy that allows no remote resources.
 - Viewer paths are exact keys into saved snapshots, never paths read from disk. Symlinks are
   listed but never opened or followed, and a viewer read never captures a new snapshot.
 - The desktop window loads only the daemon's origin; other web links open in the system
   browser. It gives the page no more than a browser tab: no Node integration or desktop APIs,
-  and permission requests, clipboard reads, downloads and new windows are denied.
+  and permission requests other than the page's own clipboard writes, clipboard reads, downloads
+  and new windows are denied.
 
 ## Agents and settings
 
 - Any agent holding the agents' token can see what you have open and show things in your window.
   That is what the tools are for, and such an agent already runs as you. What it shows names its
-  source and is rendered as restricted text
-  ([D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent)).
+  source ([D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent)).
 - Any caller can change any setting without confirmation. The defence is visibility: a notice
   naming who changed it with an undo, the change log, and a review keeping the policy and rubric
   it was submitted under ([D12](decisions/principles.md#d12-settings)).
-- Provider keys are write-only. No path returns one: not the settings tools, `rvw config get`,
-  the change log or the web client. A key is bound to the address it was entered for and sent
-  nowhere else, and changing the address detaches it. Keys live in the system keyring, with no
-  plaintext fallback and no import from the environment.
+- Provider keys are write-only: nothing returns one. A key is bound to the address it was
+  entered for and sent nowhere else, and changing the address detaches it. Keys live in the
+  system keyring, with no plaintext fallback and no import from the environment.
 
-Rules for the unbuilt assistant and voice are in [planned.md](planned.md); the assistant is off
-until you set up a connection ([D12](decisions/principles.md#d12-settings)).
+Rules for the unbuilt assistant and voice are in [planned.md](planned.md).

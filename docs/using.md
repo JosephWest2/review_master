@@ -17,8 +17,8 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running.
 - If the browser does not open, open the printed pairing file by hand; a Snap or Flatpak browser
-  may not be able to read it. Pair again after revoking a session or 30 idle days. `rvw sessions`
-  lists and revokes sessions.
+  may not be able to read it. Pair again after revoking a session or after a long idle spell.
+  `rvw sessions` lists and revokes sessions.
 - `rvw stop` stops the daemon. Your data is in a private `review-master` directory under the XDG
   data home (Linux) or Application Support (macOS). To back it up or move it, stop the daemon and
   copy the directory, keeping any `reviews.sqlite-wal` and `-shm` files beside the database.
@@ -26,13 +26,13 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 
 ## The launcher, queue and history
 
+- A review appears when a coding agent submits one; ask the agent for a review of its work.
 - `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   filter by repository or blocking, and search; each entry shows who asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Reopen one as you left it, or close a review yourself.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
-  later agent replies only mark its history entry. Nothing moves because of Git, such as a merged
-  or deleted branch.
+  later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
   the browser already has permission.
 
@@ -149,7 +149,7 @@ among them shows a `Large` notice and no diff. These limits you cannot change:
 - Search takes a query up to 4,096 bytes, stops at 100,000 matches in a file or 10,000 matching
   lines across files, and has 30 seconds. The status says when a limit was reached.
 - Markdown over 1 MiB, or past another rendering limit, opens as source with the reason.
-- A commented selection quotes up to 64 KiB.
+- A comment on a selection over 64 KiB is refused.
 - Changed lines over 8 KiB or 512 tokens together lose their word marks.
 - A file over 1 MiB, or with a line over 16 KiB, shows as plain text with the reason.
 - A diagram that cannot be drawn, or is too large, stays as source.
