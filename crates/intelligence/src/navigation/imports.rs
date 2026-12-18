@@ -86,9 +86,24 @@ impl Symbols {
                 k,
                 "namespace_definition" | "package_clause" | "package_declaration"
             ) {
-                let package = field("name")
-                    .or_else(|| node.named_child(0).map(|n| &src[n.byte_range()]))
-                    .unwrap_or("");
+                let java_package;
+                let package = if self.grammar == Grammar::Java {
+                    java_package = java::package_name(node, src);
+                    let package = java_package.as_deref().unwrap_or("?");
+                    if let Some(java) = &mut self.java
+                        && let Some(first) = node.named_child(0)
+                        && let spelling = &src[first.byte_range()]
+                        && spelling != package
+                    {
+                        java.package_spelling =
+                            Some(if spelling.len() <= 512 { spelling } else { "" }.into());
+                    }
+                    package
+                } else {
+                    field("name")
+                        .or_else(|| node.named_child(0).map(|n| &src[n.byte_range()]))
+                        .unwrap_or("")
+                };
                 if package.len() <= 512 {
                     if self.package.is_empty() {
                         self.package = package.into()
@@ -176,6 +191,7 @@ impl Symbols {
                             !matches!(p.kind(), "function_definition" | "class_definition")
                         })
                 });
+            let slot = self.imports.len();
             let mut add = |module: &str, name: &str, alias: &str| {
                 if self.imports.len() < 1024
                     && module.len() <= 512
@@ -326,14 +342,26 @@ impl Symbols {
                     let mut walk = node.walk();
                     let mut parts = node.named_children(&mut walk).filter(|n| !n.is_extra());
                     let Some(path) = parts.next() else { continue };
-                    if parts.next().is_some_and(|n| n.kind() == "asterisk") {
-                        add(&src[path.byte_range()], "*", "*")
+                    let (package, name) = if parts.next().is_some_and(|n| n.kind() == "asterisk") {
+                        (path, "*")
                     } else if let (Some(package), Some(name)) = (
                         path.child_by_field_name("scope"),
                         path.child_by_field_name("name"),
                     ) {
-                        let name = &src[name.byte_range()];
-                        add(&src[package.byte_range()], name, name)
+                        (package, &src[name.byte_range()])
+                    } else {
+                        self.uncertain_bindings = true;
+                        continue;
+                    };
+                    if let Some(module) = java::package_path(package, src) {
+                        add(&module, name, name);
+                        if let Some(java) = &mut self.java
+                            && let Some(import) = self.imports.get(slot)
+                        {
+                            java.import(node, slot, import, &src[package.byte_range()]);
+                        }
+                    } else {
+                        self.uncertain_bindings = true;
                     }
                 }
                 CSharp => {

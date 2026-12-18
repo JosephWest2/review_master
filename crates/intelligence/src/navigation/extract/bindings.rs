@@ -519,6 +519,8 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut local = false;
         let mut inside_fn = false;
         let mut scoped = false;
+        let mut anonymous_body = None;
+        let mut broader_scope = None;
         let mut class = None;
         let js_member = write_key
             || js
@@ -580,7 +582,32 @@ impl<'t, 's> Site<'_, 't, 's> {
                 scope = range(e.node);
                 break;
             }
+            if g == Grammar::Java
+                && block == "class_body"
+                && depth > 0
+                && matches!(
+                    outer[depth - 1].node.kind(),
+                    "object_creation_expression" | "enum_constant"
+                )
+            {
+                if scoped {
+                    // A block initializer inside a local anonymous class.
+                    broader_scope = Some(range(e.node));
+                } else if kind == Type
+                    || matches!(kind, Variable | Function)
+                        && outer[depth - 1].node.kind() == "object_creation_expression"
+                {
+                    anonymous_body.get_or_insert_with(|| range(e.node));
+                }
+            }
             if ty(block) || block == "impl_item" {
+                if g == Grammar::Java && scoped {
+                    // Initializer locals can expose a namesake anywhere
+                    // in the enclosing type, including other initializers.
+                    broader_scope = Some(range(e.node));
+                    inside_fn = true;
+                    break;
+                }
                 scope = scope_range(g, e.node);
                 if g == Grammar::Python {
                     let suite = outer.iter().rev().find(|e| e.node.kind() == "block")?;
@@ -599,6 +626,8 @@ impl<'t, 's> Site<'_, 't, 's> {
                 break;
             }
             // Python suites do not create a scope, including at module level.
+            // A Java local type ends with its switch statement group. An
+            // ordinary variable can still be used under a later label.
             if g != Grammar::Python
                 && !scoped
                 && (matches!(
@@ -615,16 +644,37 @@ impl<'t, 's> Site<'_, 't, 's> {
                         | "namespace_definition"
                         | "switch_body"
                         | "switch_block"
-                ) || g == Grammar::Cpp
-                    && matches!(
-                        block,
-                        "switch_statement" | "while_statement" | "for_range_loop"
-                    ))
+                ) || g == Grammar::Java
+                    && kind == Type
+                    && block == "switch_block_statement_group"
+                    || g == Grammar::Cpp
+                        && matches!(
+                            block,
+                            "switch_statement" | "while_statement" | "for_range_loop"
+                        ))
             {
+                if g == Grammar::Java
+                    && block == "switch_block_statement_group"
+                    && let Some(switch) = outer[..depth].last()
+                {
+                    broader_scope = Some(range(switch.node));
+                }
                 scoped = true;
                 scope = range(e.node);
                 local = true;
             }
+        }
+        if let Some(body) = &anonymous_body {
+            // Remember the broader scope even when the walk stopped at
+            // a function. The scope index may omit this name altogether.
+            broader_scope.get_or_insert(scope);
+            scope = body.clone();
+            if kind == Type {
+                local = false;
+            }
+        }
+        if let (Some(java), Some(region)) = (&mut out.java, broader_scope) {
+            java.narrowed_names.push((n.name.clone(), region));
         }
         if k == "delete_statement" {
             out.record_deletion(n, class?, scope, p.end_byte() as u32);
@@ -743,14 +793,15 @@ impl<'t, 's> Site<'_, 't, 's> {
                 Some((region, 0..self.node.end_byte() as u32))
             }
             (Grammar::Java, "resource") => {
-                // Later resources and the try body see the name. Handlers do not.
+                // A resource is in scope from its own initializer through
+                // the try body, including subsequent resource declarations.
                 let [.., statement, _resources] = outer else {
                     return None;
                 };
                 let body = statement.node.child_by_field_name("body")?;
                 Some((
                     p.start_byte() as u32..body.end_byte() as u32,
-                    0..p.end_byte() as u32,
+                    0..self.node.end_byte() as u32,
                 ))
             }
             (Grammar::Python, "for_in_clause") => {
@@ -883,6 +934,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                 declarator.end_byte()
             };
             0..end as u32
+        } else if anonymous_body.as_ref() == Some(&scope) {
+            // A method can read an anonymous field declared later in the body.
+            0..0
+        } else if g == Grammar::Java && kind == Variable && k == "variable_declarator" {
+            // A local can be assigned and read in its own initializer. It
+            // already shadows a field, even in the initializer of a for loop.
+            0..self.node.end_byte() as u32
         } else if kind == Variable
             && matches!(
                 g,
@@ -932,6 +990,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         } else {
             owner.map(|s| intern(pool, s))
         };
+        if local
+            && anonymous_body.is_some()
+            && matches!(kind, Variable | Function)
+            && let Some(java) = &mut out.java
+        {
+            let slot = out.definitions.get(&n.name).map_or(0, Vec::len);
+            java.local_members.push((n.name.clone(), slot as u32));
+        }
         Some(Definition {
             kind,
             pos: 0,
@@ -948,6 +1014,17 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
+            java_access: if g == Grammar::Java && kind == Field {
+                java::Access::field(outer.last().map(|e| e.node))
+            } else {
+                java::Access::Public
+            },
+            // Interface constants and enum constants are implicitly static.
+            java_instance_field: g == Grammar::Java
+                && kind == Field
+                && outer.last().is_some_and(|e| {
+                    e.node.kind() == "field_declaration" && !java::modifier(e.node, "static")
+                }),
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
             } else {
@@ -968,11 +1045,16 @@ impl<'t, 's> Site<'_, 't, 's> {
 // A guard that exits on a failed match leaves the binding in scope for
 // the rest of its block. More complex control flow only supplies a candidate.
 fn java_after_guard(
-    node: Node<'_>,
+    mut node: Node<'_>,
     other: Node<'_>,
     scope: &mut std::ops::Range<u32>,
     uncertain_from: &mut u32,
 ) {
+    // A label can carry the match into the enclosing block. A break
+    // targeting any of the labels can also bypass it.
+    while let Some(label) = node.parent().filter(|p| p.kind() == "labeled_statement") {
+        node = label;
+    }
     let Some(block) = node.parent().filter(|p| {
         matches!(
             p.kind(),
@@ -981,7 +1063,7 @@ fn java_after_guard(
     }) else {
         return;
     };
-    // A break can bypass the loop condition on the way out.
+    // Loops and labeled statements both need a check for reachable breaks.
     if node.kind() != "if_statement" {
         *uncertain_from = range(node).end;
         scope.end = range(block).end;

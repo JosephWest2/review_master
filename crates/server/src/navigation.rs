@@ -3,7 +3,7 @@ mod rust_sources;
 use rvw_git::{Reader, Snapshot};
 use rvw_intelligence::{
     Grammar,
-    navigation::{Index, Symbols},
+    navigation::{Index, SkippedJava, Symbols},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -45,7 +45,7 @@ pub struct Stats {
     pub estimated_bytes: usize,
 }
 type Parsed = Option<Arc<Symbols>>;
-fn parse(path: &str, bytes: Option<&[u8]>, cached: &Cache, id: &str) -> Result<Parsed, ()> {
+fn parse(path: &str, bytes: Option<&[u8]>, cached: &Cache, id: &str) -> Result<Parsed, Grammar> {
     // A path or a readable first line can identify source even when the
     // reader omitted the blob or the rest of it isn't usable text.
     let first_line = bytes
@@ -55,8 +55,8 @@ fn parse(path: &str, bytes: Option<&[u8]>, cached: &Cache, id: &str) -> Result<P
     let Some(grammar) = Grammar::detect(path, first_line).filter(|g| g.navigable()) else {
         return Ok(None);
     };
-    let bytes = bytes.filter(|b| !b.contains(&0)).ok_or(())?;
-    let src = std::str::from_utf8(bytes).map_err(|_| ())?;
+    let bytes = bytes.filter(|b| !b.contains(&0)).ok_or(grammar)?;
+    let src = std::str::from_utf8(bytes).map_err(|_| grammar)?;
 
     let language = cache_language(path, grammar);
     if let Some(symbols) = cached.get(&(id.into(), language)).and_then(Weak::upgrade) {
@@ -68,7 +68,7 @@ fn parse(path: &str, bytes: Option<&[u8]>, cached: &Cache, id: &str) -> Result<P
         None => Grammar::header_symbols(src, deadline),
     }
     .map(|s| Some(Arc::new(s)))
-    .map_err(|_| ())
+    .map_err(|_| grammar)
 }
 
 fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
@@ -966,6 +966,7 @@ impl Blobs {
                 .set_go_module(module.trim_matches('"'));
         }
         let mut stats = Stats::default();
+        let mut skipped_java = SkippedJava::default();
         let mut cargo = CargoManifests {
             // Allow a full scan for members and default-members combined
             // without multiplying snapshot size by the number of patterns.
@@ -1006,7 +1007,10 @@ impl Blobs {
                     }
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
-                    if regular && Grammar::detect(path, "").is_some_and(Grammar::navigable) {
+                    if regular
+                        && let Some(grammar) = Grammar::detect(path, "").filter(|g| g.navigable())
+                    {
+                        skipped_java.record(grammar, None);
                         stats.skipped += 1;
                     }
                     entries.next();
@@ -1034,10 +1038,7 @@ impl Blobs {
             let cache = &self.parsed;
             let process = |i: usize| {
                 let (path, id) = batch[i];
-                if cancel() {
-                    return Ok(None);
-                }
-                parse(path, data[i].as_deref(), cache, id)
+                (!cancel()).then(|| parse(path, data[i].as_deref(), cache, id))
             };
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
@@ -1062,11 +1063,18 @@ impl Blobs {
             });
             parsed.sort_unstable_by_key(|x| x.0);
             for (i, result) in parsed {
+                // Cancellation can also happen during the very last batch.
+                // Do not publish complete coverage for unvisited sources.
+                let Some(result) = result else {
+                    stats.limited = true;
+                    return Ok(stats);
+                };
                 let (path, id) = batch[i];
                 let symbols = match result {
                     Ok(Some(s)) => s,
                     Ok(None) => continue,
-                    Err(()) => {
+                    Err(grammar) => {
+                        skipped_java.record(grammar, data[i].as_deref());
                         stats.skipped += 1;
                         continue;
                     }
@@ -1116,6 +1124,9 @@ impl Blobs {
             includes,
         );
         index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
+        if snapshot.omitted_count() == 0 && stats.skipped != 0 {
+            index.set_skipped_java(skipped_java);
+        }
         Ok(stats)
     }
 }

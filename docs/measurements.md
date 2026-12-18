@@ -632,6 +632,91 @@ Chrome and 2.5 ms in Electron. Presentation took 22.5 and 14.4 ms
 respectively. A 390 ms delay took 390.9 to 391.2 ms, including after
 moving from one method to the other.
 
+### Declared Java receiver types
+
+Before and after tightening the checks for switch groups, package paths
+and ambiguous source, the reader found the same 9,402 method links in
+Spring Framework `v3.0.0.RELEASE`. This excludes declarations linking to
+themselves. We checked the owners of all 43 in
+`DispatcherServlet` and 64 in `DispatcherPortlet` against the saved source.
+The ready snapshot responses stayed at 327,542 and 415,555 bytes respectively.
+
+Across 20 alternating pairs of fresh release processes on Linux with a
+warm filesystem cache, median index time went from 835 to 853 ms for
+5,173 files. The estimated index grew from 192.21 to 192.27 MiB. With
+100 resolutions per file per process, the median p95 went from 0.292 to
+0.293 ms for the servlet and 0.385 to 0.516 ms for the portlet. Across
+19 synthetic 5,000-line Java files, the largest median p95 in four runs
+was 4.36 ms, within the 20 ms budget. These times exclude encoding.
+
+In both Chrome and the packaged desktop app, all 538 hovers per reader
+showed the expected underline and 408 showed a signature by the next
+animation frame. None sent a request. The signatures were still available
+after the daemon released the index on a snapshot and a comparison.
+
+We repeated the Spring check after tightening owner lookup for unnamed
+packages, compact files, legacy `var` types and named modules. All 9,402
+links and both dispatcher response sizes stayed the same. In 20 more
+alternating pairs, median index time went from 936 to 935 ms and the
+estimate grew from 192.27 to 192.31 MiB. Median p95 resolution time
+went from 0.502 to 0.450 ms for the servlet and 0.609 to 0.488 ms for
+the portlet. Across 18 synthetic 5,000-line files, the largest median
+p95 in four runs was 2.95 ms.
+
+In each reader, 593 hovers showed the expected underline and 437
+showed a card by the next animation frame. None sent a file or
+navigation request, including after eviction. All 175 direct jumps and
+29 peeks used the loaded target. At the 156 uncertain calls, pressing
+`g` requested one candidate list each time.
+
+Separating Java method names from local values and checking wildcard
+imports and source roots changed 48 of 762,239 Spring links. Those calls
+previously jumped to 30 locals and 18 parameters. They now offer
+candidates. JDK 21 and 25 found 46 of the methods in the snapshot and
+two outside it. Of the 46, 45 ranked first and one ranked second. All
+9,402 direct method links and both dispatcher response sizes stayed the
+same.
+
+In 20 alternating pairs, median index time went from 1,050 to 1,054 ms
+and the estimate grew from 192.31 to 192.97 MiB. Median p95 resolution time
+went from 0.507 to 0.508 ms for the servlet and 0.600 to 0.605 ms for
+the portlet. Across 20 synthetic 5,000-line files, the largest median
+p95 in four runs was 3.27 ms.
+
+In each reader, 766 hovers showed the expected underline and 450 showed
+a signature by the next frame. None sent a request, including after
+index eviction. For 276 lists fetched on `g`, the p95 from keydown to
+the first result appearing in the document was 20.4 ms in Chrome and
+20.2 ms in the desktop app. One lookup during an index rebuild took
+387 and 915 ms respectively.
+
+After checking module roots, transitive dependencies and bare calls,
+all 9,402 Spring method links still matched, including their signatures
+and documentation. The two dispatcher payloads stayed at 327,542 and
+415,555 bytes. In 20 alternating pairs of release processes, the median
+index time went from 1,018 to 1,020 ms and the estimate stayed at
+192.97 MiB. Median p95 resolution time went from 0.494 to 0.444 ms for
+the servlet and 0.596 to 0.594 ms for the portlet.
+
+Across two runs of 18 synthetic 5,000-line files, including ordinary
+and transitive module dependencies, the largest p95 was 10.0 ms.
+A separate stress case with 512 nested classes declaring the same
+method name exceeded the 20 ms budget. The p95 was 98.7 ms before and
+96.9 ms after. All 4,996 calls reached the correct method.
+
+Across snapshots, comparisons and exploration, each reader marked 757
+calls and showed 428 signatures by the next animation frame. No hover
+sent a request. The 90 peeks and 164 direct jumps in each reader needed
+no definition lookup. After about 59 seconds idle, the daemon used
+22.8 to 27.4 MiB across the snapshot and comparison checks. The loaded
+signatures and documentation still appeared on both sides.
+
+In separate runs of 30 explicit Spring candidate lookups with the index
+loaded, the p95 from keydown to the first result appearing in the
+document was 42.2 ms in Chrome and 18.3 ms in the desktop app. With
+the index evicted, the same action waited for a rebuild and exceeded
+the 50 ms budget in both readers, before and after the change.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.
@@ -924,6 +1009,11 @@ column includes implicit parameters for which no jump was appropriate.
 | C++ attributes, templates and nested callbacks | 98 | 98 | 0 | 0 | 0 |
 | C++ braced initializers and lambdas inside callback declarations | 489 | 489 | 0 | 0 | 0 |
 | C++ callback typedefs inside lambdas in other declarations | 446 | 446 | 0 | 0 | 0 |
+| Java switch groups, type and package paths, ignorable characters and line endings | 42 | 19 | 0 | 23 | 0 |
+| Java unnamed packages, compact source files, legacy `var` types and module visibility | 47 | 27 | 0 | 20 | 0 |
+| Java method calls and local initializers | 17 | 12 | 0 | 5 | 0 |
+| Java wildcard imports and separate module source roots | 94 | 5 | 0 | 89 | 0 |
+| Java ancestor descriptors, readable member types and bare calls | 67 | 4 | 0 | 63 | 0 |
 
 For the first and third rows, 20 of 68 and 24 of 60 lists omitted the
 expected replacement. A computed key can hide which property changed.
@@ -1119,5 +1209,39 @@ In 446 checks, the earlier build had 98 wrong jumps and 176 missing results.
 Tracking the inner and outer declarations separately gave 446 correct jumps.
 I also checked peek, follow, Back and references with no comparison and on
 each side of unified and split comparisons. All 20 cases passed, up from ten.
+
+Of the 42 Java calls, 28 previously opened the wrong method. Nine now
+reach the type visible in a later switch group. The other 19 keep the
+same ranked candidates as before the viewer used declared receiver types.
+A list can still omit an overload hidden by the parser. Chrome and the
+packaged desktop app agreed on all 42 hovers and destinations.
+
+The next 47 calls came from 24 small programs. We checked the declaring
+types against the bytecode from JDK 21 and 25, including builds targeting
+Java 8 and 9. Of 31 wrong jumps, 14 now reach the declared method and
+17 keep candidates. All 20 lists preserve the previous candidate order.
+Fifteen include the declared method. The other five refer to methods
+outside the snapshot.
+
+Of the 17 calls involving initializers, 11 previously opened a local.
+Eight now reach the method and three keep candidates. In a separate
+complete index of the 13 Spring files with the same problem, 15 of 27
+calls reached the method, nine offered candidates and three had no
+target in those files. For four of the nine lists the earlier reader
+jumped to the first candidate. Those calls take arguments and the
+saved files leave open the possibility of an inherited overload.
+
+The 94 wildcard and source root calls came from 46 small projects.
+A file in a wildcard package led to 22 wrong jumps and separate descriptors
+led to 28. All 50 now offer candidates. The other 39 lists and five
+direct jumps stayed the same. One earlier control with a wildcard and
+a qualified name also moved from a jump to a list. Adding a dependency
+changed which method both JDKs selected without changing the saved code.
+
+In 24 more projects, 43 wrong jumps became lists. Of these, 19 came
+from an unrelated ancestor descriptor, 20 from a readable member type
+and four from a bare call. All 19 earlier lists kept their order and
+four calls still reached the declared method. One override also became
+a list because the viewer couldn’t rule out an inherited overload.
 
 These sets overlap and are regression checks.

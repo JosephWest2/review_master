@@ -37,6 +37,7 @@ impl Index {
         let g = f.symbols.grammar;
         let name = &*n.name;
         let mut outside = None;
+        let mut java_wildcard = false;
         // A competing local binding remains ambiguous even if the import
         // names a module for which there is no declaration to list.
         let mut unresolved = !hits.is_empty();
@@ -89,7 +90,7 @@ impl Index {
             }
             let mut found = false;
             for (other, d) in self.candidates(f, wanted) {
-                if !accepts(n.role, d.kind) {
+                if !self.accepts_binding(g, n, d) {
                     continue;
                 }
                 if g == Grammar::Go {
@@ -100,6 +101,7 @@ impl Index {
                 } else if !module_matches(f, other, d, i) {
                     continue;
                 }
+                java_wildcard |= g == Grammar::Java && wild;
                 found = true;
                 if !hits
                     .iter()
@@ -144,6 +146,14 @@ impl Index {
                     });
                 }
             }
+        }
+        if java_wildcard
+            && !self.incomplete
+            && !unresolved
+            && let [(file, def)] = hits.as_slice()
+            && !self.java_wildcard_target(f, n, file, def)
+        {
+            return None;
         }
         if hits.is_empty() {
             outside

@@ -447,12 +447,18 @@ fn java_single_type_import_precedes_siblings_and_wildcards() {
         if target.path == "prices/Bill.java"),
         "{result:?}"
     );
-    for name in ["Bill()", "Bill local"] {
-        assert!(
-            !matches!(lookup(&index, path, src, name), Answer::Jump { .. }),
-            "{name}"
-        );
-    }
+    // The import binds the parameter type. The call is to the instance
+    // method named Bill, never to the class or a constructor.
+    assert!(matches!(
+        lookup(&index, path, src, "Bill()"),
+        Answer::Jump { badge: Badge::Resolved, target }
+            if target.path == "prices/Bill.java"
+                && target.kind == Some(rvw_intelligence::navigation::Kind::Method)
+    ));
+    assert!(!matches!(
+        lookup(&index, path, src, "Bill local"),
+        Answer::Jump { .. }
+    ));
     assert!(matches!(
         lookup(&index, path, src, "abs("),
         Answer::Outside { .. }

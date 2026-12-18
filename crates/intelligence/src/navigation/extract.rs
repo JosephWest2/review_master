@@ -329,6 +329,8 @@ impl Grammar {
             grammar: self,
             package: String::new(),
             csharp: Default::default(),
+            java: (self == Grammar::Java)
+                .then(|| Box::new(java::Facts::new(tree.root_node(), source, deadline))),
             names: vec![],
             definitions: HashMap::new(),
             containers: vec![],
@@ -386,6 +388,27 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             let field = cursor.field_name().unwrap_or("");
+            if let Some(java) = &mut out.java
+                && matches!(
+                    kind,
+                    "class_body" | "interface_body" | "enum_body" | "annotation_type_body"
+                )
+                && let Some(Edge { node: parent, .. }) = stack.last()
+            {
+                java.record_bases(node, *parent, source, |s| intern(&mut pool, s));
+                // An initializing variable is already visible here, but an
+                // inherited field can take precedence inside the object.
+                if parent.kind() == "object_creation_expression" {
+                    for edge in stack.iter().rev() {
+                        if matches!(edge.node.kind(), "variable_declarator" | "resource")
+                            && let Some(name) = field_text(edge.node, "name", source)
+                        {
+                            java.narrowed_names
+                                .push((intern(&mut pool, name), range(node)));
+                        }
+                    }
+                }
+            }
             if self == Grammar::Rust {
                 if kind == "mod_item" {
                     if let Some(body) = node.child_by_field_name("body") {
@@ -532,6 +555,15 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    if let Some(java) = &mut out.java {
+                        java.record(
+                            node,
+                            field,
+                            source,
+                            stack.iter().rev().map(|edge| edge.node),
+                            |s| intern(&mut pool, s),
+                        );
+                    }
                     if let Some(methods) = &mut out.rust_methods {
                         if let Some(raw) = token.strip_prefix("r#") {
                             // The same binding can be spelled with or without r#.
@@ -602,6 +634,9 @@ impl Grammar {
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
+                    if let Some(java) = &mut out.java {
+                        java.finish(&out.definitions, &out.imports);
+                    }
                     if !js_receivers.is_empty() {
                         out.check_javascript_writes(writes, source, deadline)?;
                     }
@@ -1832,6 +1867,7 @@ fn ty(k: &str) -> bool {
             | "trait_item"
             | "trait_declaration"
             | "interface_declaration"
+            | "annotation_type_declaration"
             | "type_spec"
             | "struct_declaration"
             | "record_declaration"
@@ -2484,6 +2520,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             // The constructor is a value and may be a local or parameter.
             Role::Call
         } else if self.node.kind() == "type_identifier"
+            || self.grammar == Grammar::Java
+                && matches!(k, "annotation" | "marker_annotation")
+                && field == "name"
             || self.grammar == Grammar::Php
                 && (matches!(
                     k,

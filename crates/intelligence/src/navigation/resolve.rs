@@ -23,10 +23,23 @@ fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)
 }
 fn package(a: &File, b: &File) -> bool {
+    same_package(a, b, &a.symbols.package, &b.symbols.package)
+}
+
+// Normalizing a package for type lookup must not reorder the fallback
+// list for unrelated names or push a previous match past the cutoff.
+fn package_spelling(file: &File) -> &str {
+    file.symbols
+        .java
+        .as_ref()
+        .and_then(|j| j.package_spelling.as_deref())
+        .unwrap_or(&file.symbols.package)
+}
+
+fn same_package(a: &File, b: &File, namespace: &str, other: &str) -> bool {
     use Grammar::*;
-    let namespace = &a.symbols.package;
     namespace != "?"
-        && namespace == &b.symbols.package
+        && namespace == other
         && match a.symbols.grammar {
             Go => !namespace.is_empty() && directory(&a.path) == directory(&b.path),
             Java | Php => !namespace.is_empty() || directory(&a.path) == directory(&b.path),
@@ -56,6 +69,22 @@ impl File {
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
         self.symbols.definitions.get(name).into_iter().flatten()
     }
+    pub(super) fn scoped<'a>(
+        &'a self,
+        name: &str,
+        byte: u32,
+    ) -> impl Iterator<Item = &'a Definition> + use<'a> {
+        let defs = self
+            .symbols
+            .definitions
+            .get(name)
+            .map_or(&[][..], Vec::as_slice);
+        let (first, second) = match &self.symbols.java {
+            Some(java) => java.in_scope(defs, byte),
+            None => (defs, &[][..]),
+        };
+        first.iter().chain(second)
+    }
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
         if d.kind != Kind::Variable {
             return None;
@@ -68,8 +97,10 @@ impl File {
     }
 
     fn owner(&self, n: &Occurrence) -> Option<&str> {
-        self.symbols
-            .containers
+        // The symbol walk visits containing declarations in source order.
+        let containers = &self.symbols.containers;
+        let end = containers.partition_point(|(r, _)| r.start <= n.byte);
+        containers[..end]
             .iter()
             .rev()
             .find(|(r, _)| r.contains(&n.byte))
@@ -114,13 +145,37 @@ fn accepts(role: Role, kind: Kind) -> bool {
 }
 
 impl Index {
-    fn candidates<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
+    // In Java, `int count = count();` invokes a method even though the
+    // local already binds values. An incomplete index offers nonlocals
+    // only as candidates, so keep their usual order and membership.
+    fn accepts_binding(&self, g: Grammar, n: &Occurrence, d: &Definition) -> bool {
+        if g == Grammar::Java
+            && n.role == Role::Call
+            && n.receiver.is_none()
+            && (d.local || !self.incomplete)
+        {
+            // Anonymous class methods can be recorded as local functions.
+            matches!(d.kind, Kind::Method | Kind::Function)
+        } else {
+            accepts(n.role, d.kind)
+        }
+    }
+
+    fn defining_files<'a>(
+        &'a self,
+        file: &'a File,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a File> {
         self.definitions
             .get(&family(file.symbols.grammar))
             .and_then(|by_name| by_name.get(name))
             .into_iter()
             .flatten()
             .map(|&id| &self.files[id])
+    }
+
+    fn candidates<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
+        self.defining_files(file, name)
             .flat_map(move |f| f.named(name).filter(|d| !d.local).map(move |d| (f, d)))
             .filter(move |(other, d)| {
                 file.symbols.grammar != Grammar::CSharp || other.cs_visible_from(d, file)
@@ -142,6 +197,19 @@ impl Index {
             .is_some_and(|map| map.contains_key(name));
         let mut hint = None;
         if let Some(receiver) = n.receiver.as_deref() {
+            if g == Java
+                && n.role == Role::Call
+                && let Some((owner, method)) = self.java_method(f, n, receiver)
+            {
+                return Answer::Jump {
+                    badge: if std::ptr::eq(f, owner) {
+                        Badge::Scoped
+                    } else {
+                        Badge::Resolved
+                    },
+                    target: owner.location(method),
+                };
+            }
             if g == CSharp && (n.qualified || receiver == "this") {
                 return self
                     .csharp_definitions(f, n)
@@ -198,6 +266,17 @@ impl Index {
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
+                if g == Java
+                    && match hits.as_slice() {
+                        [] => false,
+                        [(_, d)] => !f.java_this_target(n, d),
+                        _ => f
+                            .java_local_members(&n.name)
+                            .any(|d| f.java_this_member(n, d)),
+                    }
+                {
+                    return self.ranked(f, n, known, expand, Some(owner));
+                }
                 if !hits.is_empty() {
                     return answer(hits, Badge::Scoped);
                 }
@@ -215,7 +294,7 @@ impl Index {
                 };
                 let class = f.class_lookup(n, binding);
                 let bound = f
-                    .named(binding)
+                    .scoped(binding, n.byte)
                     .filter(|d| {
                         d.visible_at(n)
                             && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
@@ -259,12 +338,47 @@ impl Index {
                     }
                 }
             }
-        } else {
-            if let Some(result) = self.lexical(f, n, known) {
-                return result;
+        } else if let Some(result) = self.lexical(f, n, known) {
+            // A type parameter or inherited member can hide a package
+            // sibling or import. Check the proposed target, since a type
+            // can also occur as a qualifier or an annotation name.
+            if g == Java
+                && n.kind == OccurrenceKind::Reference
+                && let Answer::Jump { target, .. } = &result
+                && target.kind == Some(Kind::Type)
+                && (target.path != f.path || target.container.is_none())
+                && self.java_type_may_be_hidden(f, n)
+            {
+                return self.ranked(f, n, known, expand, None);
             }
+            return result;
         }
         self.ranked(f, n, known, expand, hint)
+    }
+
+    // In View.draw(), View.x or View::draw, a field can hide a type.
+    // Keep the ordinary candidate order as well as the full set of
+    // candidates: promoting the type can evict the field at the limit.
+    fn java_value_qualifier<'a>(
+        &'a self,
+        f: &'a File,
+        n: &Occurrence,
+    ) -> java::FieldVisibility<'a> {
+        use java::FieldVisibility::*;
+        if n.role != Role::Qualifier {
+            return Absent;
+        }
+        let visibility = self.java_field_visibility(f, n);
+        if !matches!(visibility, Absent)
+            && self.candidates(f, &n.name).any(|(_, d)| {
+                matches!(d.kind, Kind::Field | Kind::Constant)
+                    && (!matches!(visibility, UnknownStatic { .. }) || !d.java_instance_field)
+            })
+        {
+            visibility
+        } else {
+            Absent
+        }
     }
 
     fn lexical<'a>(&'a self, f: &'a File, n: &'a Occurrence, known: bool) -> Option<Answer<'a>> {
@@ -274,8 +388,17 @@ impl Index {
         let class = f.class_lookup(n, name);
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
+        // The scope index can omit a narrowed declaration entirely.
+        // Check the remaining target even if we never see its namesake.
+        let narrowed = n.kind == OccurrenceKind::Reference
+            && f.symbols
+                .java
+                .as_ref()
+                .is_some_and(|java| java.has_narrowed_name(n));
+        let mut check_java_binding =
+            narrowed && matches!(n.role, Role::Call | Role::Read | Role::Qualifier);
         let mut depth = usize::MAX;
-        for d in f.named(name) {
+        for d in f.scoped(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
             if d.js_member {
@@ -300,8 +423,11 @@ impl Index {
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
                 || !class.allows(d.class, &d.scope, byte)
-                || !accepts(n.role, d.kind)
             {
+                continue;
+            }
+            if !self.accepts_binding(g, n, d) {
+                check_java_binding |= g == Java && n.role == Role::Call && accepts(n.role, d.kind);
                 continue;
             }
             if !d.local
@@ -404,20 +530,22 @@ impl Index {
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
             }
         }
-        if !scoped.is_empty()
-            && (!shared
-                || scoped
-                    .iter()
-                    .any(|(_, d)| d.local || n.role == Role::Qualifier && d.kind == Kind::Field))
+        if known
+            && scoped.is_empty()
+            && !matches!(
+                self.java_value_qualifier(f, n),
+                java::FieldVisibility::Absent
+            )
         {
-            return Some(answer(
-                scoped,
-                if conditional {
-                    Badge::BestMatches
-                } else {
-                    Badge::Scoped
-                },
-            ));
+            return None;
+        }
+        // A newly exposed type import may still be hidden by an
+        // inherited member. A qualifier may also denote a value.
+        if narrowed
+            && (n.role == Role::Qualifier && scoped.is_empty()
+                || n.role == Role::Type && self.java_type_may_be_hidden(f, n))
+        {
+            return None;
         }
         // A single-type import binds the simple name even if its target is
         // missing. Neither a sibling nor a wildcard can fill in for it.
@@ -439,34 +567,64 @@ impl Index {
                 return self.resolve_imports(f, n, None, explicit, scoped);
             }
         }
-        if shared && known {
-            for (other, d) in self.candidates(f, name) {
-                if !std::ptr::eq(other, f)
-                    && package(f, other)
-                    && accepts(n.role, d.kind)
-                    && d.owner.is_none()
-                {
-                    scoped.push((other, d));
-                    if scoped.len() > LIMIT {
-                        break;
-                    }
+        let local = !shared
+            || scoped
+                .iter()
+                .any(|(_, d)| d.local || n.role == Role::Qualifier && d.kind == Kind::Field);
+        // A package or type import cannot bind a bare value such as an
+        // enum case or an annotation element. Preserve lexical bindings
+        // and let lookup rank all namesakes when the value is unknown.
+        let value = g == Java && n.role == Role::Read && n.kind == OccurrenceKind::Reference;
+        if value && known && scoped.is_empty() {
+            return None;
+        }
+        if !local && known && !value {
+            // Exclude this file before enumerating its definitions. It may
+            // have thousands of identically named fields in different types.
+            for (other, d) in self
+                .defining_files(f, name)
+                .filter(|other| !std::ptr::eq(*other, f) && package(f, other))
+                .flat_map(|other| other.named(name).map(move |d| (other, d)))
+            {
+                if d.local || d.owner.is_some() || !accepts(n.role, d.kind) {
+                    continue;
+                }
+                // Java has no package functions. A method outside an
+                // explicit class belongs to that file's implicit class.
+                if g == Java && n.role == Role::Call && !self.incomplete {
+                    check_java_binding = true;
+                    continue;
+                }
+
+                scoped.push((other, d));
+                if scoped.len() > LIMIT {
+                    break;
                 }
             }
-            if !scoped.is_empty() {
-                let badge = if scoped.iter().all(|(file, _)| std::ptr::eq(*file, f)) {
-                    Badge::Scoped
-                } else {
-                    Badge::Resolved
-                };
-                return Some(answer(
-                    scoped,
-                    if self.incomplete {
-                        Badge::BestMatches
-                    } else {
-                        badge
-                    },
-                ));
+        }
+        // Use the same eligibility as the badge below. Even in a partial
+        // index a field qualifier can get a scoped jump like a local.
+        if check_java_binding {
+            if scoped.is_empty() {
+                return None;
             }
+            if let [(file, d)] = scoped.as_slice()
+                && (local || !self.incomplete)
+                && (!std::ptr::eq(*file, f) || f.check_java_binding(n, d).is_none())
+            {
+                // Local anonymous members have no global index entry.
+                return (!known).then(|| answer(scoped, Badge::BestMatches));
+            }
+        }
+        if !scoped.is_empty() && (local || known) {
+            let badge = if conditional || !local && self.incomplete {
+                Badge::BestMatches
+            } else if local || scoped.iter().all(|(file, _)| std::ptr::eq(*file, f)) {
+                Badge::Scoped
+            } else {
+                Badge::Resolved
+            };
+            return Some(answer(scoped, badge));
         }
         // Python imports already competed with local bindings above. Retrying
         // without those visibility checks would resurrect deleted names.
@@ -487,8 +645,20 @@ impl Index {
     ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
-        // Local method replacements aren't in the snapshot name index.
-        // Offer them alongside the module's exports only in their scope.
+        // A local Java member can be reached through the object even
+        // outside its body. Bare calls and this still require that scope.
+        let java = g == Grammar::Java
+            && (n.role == Role::Call || n.role == Role::Read && n.receiver.is_some());
+        let anonymous = java.then(|| f.java_anonymous_receiver(n)).flatten();
+        let members = java
+            .then(|| f.java_local_members(&n.name))
+            .into_iter()
+            .flatten()
+            .filter(|d| match n.receiver.as_deref() {
+                None => d.kind == Kind::Function && d.scope.contains(&n.byte),
+                Some("this") => f.java_this_member(n, d),
+                Some(_) => anonymous == Some(d.scope.start),
+            });
         let mut replacements = (family(g) == Grammar::Typescript && n.receiver.is_some())
             .then(|| f.named(name))
             .into_iter()
@@ -499,6 +669,7 @@ impl Index {
                     && d.scope.contains(&n.byte)
                     && f.symbols.names[d.pos as usize].receiver == n.receiver
             })
+            .chain(members)
             .peekable();
         if !known && replacements.peek().is_none() {
             if g == Grammar::Rust
@@ -541,8 +712,51 @@ impl Index {
         }
         let js_member = family(g) == Grammar::Typescript
             && n.receiver.as_deref().is_some_and(|r| !r.is_empty());
+        // Visibility checks can rule out a jump without ruling out the
+        // declaration. Preserve the original syntactic match before the
+        // cutoff, in single-import, sibling, then wildcard order. Newly
+        // normalized names alone should not displace an existing candidate.
+        use java::FieldVisibility::*;
+        let visibility = self.java_value_qualifier(f, n);
+        let mut preferred = HashSet::new();
+        let mut siblings = false;
+        if let Some(java) = &f.symbols.java
+            && n.receiver.is_none()
+            && matches!(n.role, Role::Type | Role::Qualifier)
+            && !matches!(visibility, Found(_))
+            && !f
+                .named(name)
+                .any(|d| d.kind == Kind::Type && !d.local && d.owner.is_none())
+        {
+            preferred.extend(java.candidate_imports(&f.symbols.imports, name));
+            // A single static import can name an inherited field even
+            // when the written owner is missing or its bases are opaque.
+            // Preserve the ordinary ranking ahead of wildcard types.
+            if preferred.is_empty()
+                && !(matches!(visibility, UnknownStatic { .. } | UnknownBase(_))
+                    && java
+                        .imports(&f.symbols.imports, name)
+                        .any(|(_, is_static)| is_static))
+            {
+                siblings = true;
+                preferred.extend(java.candidate_imports(&f.symbols.imports, "*"));
+            }
+        }
         hits.sort_by_cached_key(|(other, d)| {
+            // The only local Java hits here are anonymous members. Their
+            // lexical kind must not demote them below other files at the cap.
+            let kind = match (java && d.local, d.kind) {
+                (true, Kind::Function) => Kind::Method,
+                (true, Kind::Variable) => Kind::Field,
+                _ => d.kind,
+            };
             let same_dir = directory(&other.path) == directory(&f.path);
+            let same_namespace = if g == Grammar::CSharp {
+                f.symbols.csharp.scope(n.byte).namespace == other.cs_scope(d).namespace
+            } else {
+                same_package(f, other, package_spelling(f), package_spelling(other))
+            };
+            let top_level = d.kind == Kind::Type && d.owner.is_none();
             let common = other
                 .path
                 .split('/')
@@ -553,6 +767,8 @@ impl Index {
                 // Keep a visible replacement and possible module sources
                 // ahead of unrelated methods when the list is capped.
                 Reverse((
+                    top_level && siblings && same_namespace,
+                    top_level && preferred.contains(package_spelling(other)),
                     js_member && other.path == f.path,
                     js_member && n.receiver.as_deref() != Some("this") && d.exported,
                 )),
@@ -560,26 +776,87 @@ impl Index {
                 Reverse(
                     n.receiver.is_some()
                         && !n.qualified
-                        && matches!(d.kind, Kind::Method | Kind::Field),
+                        && matches!(kind, Kind::Method | Kind::Field),
                 ),
-                Reverse(n.qualified && d.kind == Kind::Function),
+                Reverse(n.qualified && kind == Kind::Function),
                 Reverse(matches!(
-                    (n.role, d.kind),
+                    (n.role, kind),
                     (Role::Call, Kind::Function | Kind::Method) | (Role::Type, Kind::Type)
                 )),
                 Reverse(other.path == f.path),
                 Reverse(same_dir),
-                Reverse(if g == Grammar::CSharp {
-                    f.symbols.csharp.scope(n.byte).namespace == other.cs_scope(d).namespace
-                } else {
-                    package(f, other)
-                }),
+                Reverse(same_namespace),
                 Reverse(common),
                 Reverse(other.changed),
                 &other.path,
                 d.pos,
             )
         });
+        // A declaration found through an owner is stronger evidence
+        // than any other field of the same kind. Preserve the relative
+        // order of the retained candidates on both sides of the cutoff.
+        if hits.len() > LIMIT
+            && let Some(facts) = &f.symbols.java
+        {
+            let mut keep = match visibility {
+                Found(field) => [hits.iter().position(|(_, d)| std::ptr::eq(*d, field)), None],
+                UnknownStatic { .. } | UnknownBase(_) => {
+                    // The syntactic type matches already rank first. A
+                    // normalized explicit import can still be a candidate.
+                    let explicit = facts
+                        .imports(&f.symbols.imports, name)
+                        .filter(|(_, is_static)| !is_static)
+                        .map(|(i, _)| i.module.as_str())
+                        .collect::<HashSet<_>>();
+                    let class = hits.iter().position(|(other, d)| {
+                        d.kind == Kind::Type
+                            && d.owner.is_none()
+                            && explicit.contains(other.symbols.package.as_str())
+                    });
+                    let Some(owners) = facts.candidate_owners(self, f, n, visibility) else {
+                        return answer(hits, Badge::BestMatches);
+                    };
+                    let static_only = matches!(visibility, UnknownStatic { .. });
+                    let mut fields = hits.iter().enumerate().filter(|(_, (other, d))| {
+                        let same_package = other.symbols.package == f.symbols.package;
+                        matches!(d.kind, Kind::Field | Kind::Constant)
+                            && (!static_only || !d.java_instance_field)
+                            && d.java_access
+                                .visible(same_package, !static_only || same_package)
+                    });
+                    // Never displace an owner match with a newly
+                    // normalized import. Spelling only affects the list.
+                    if let Some((i, _)) = fields.clone().find(|(_, (other, d))| {
+                        d.owner.as_deref().is_some_and(|owner| {
+                            other
+                                .java_owner_prefix(d)
+                                .is_some_and(|prefix| owners.contains(&(prefix.as_ref(), owner)))
+                        })
+                    }) {
+                        [Some(i), None]
+                    } else {
+                        // With several possible declarations the inherited
+                        // one may already be last. Keep the ranked prefix
+                        // intact instead of reserving a slot for the type.
+                        let field = fields.next().map(|(i, _)| i);
+                        if fields.next().is_some() {
+                            return answer(hits, Badge::BestMatches);
+                        }
+                        [class, field]
+                    }
+                }
+                Absent => [None, None],
+            };
+            keep.sort_unstable();
+            // Copy both before moving either. The first may already
+            // occupy the last slot needed by the second.
+            let retained = keep.map(|index| index.map(|i| (i, hits[i])));
+            for ((index, hit), slot) in retained.into_iter().rev().flatten().zip((0..LIMIT).rev()) {
+                if index > slot {
+                    hits[slot] = hit;
+                }
+            }
+        }
         answer(hits, Badge::BestMatches)
     }
 

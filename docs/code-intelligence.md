@@ -578,15 +578,269 @@ across files (C#'s partial types), a definition that exists under more than one 
 
 In Java and C++, a catch parameter belongs to its own handler. A Java resource
 declared in a `try` header is visible to later resources and the try body. Its
-scope ends before any `catch` or `finally` clause. Java locals declared directly
-under a switch label end with the switch block. A case pattern instead binds
-in its guard and its own arm. A Java lambda parameter belongs to that lambda,
-with or without parentheses.
+scope ends before any `catch` or `finally` clause. A Java variable declared
+directly under a switch label stays in scope through the rest of the switch
+block. A local class or interface ends with its own statement group, even
+when control falls through. A variable used under a later label keeps the
+type it had at its declaration. A case pattern binds in its guard and its
+own arm. A Java lambda parameter belongs to that lambda,
+with or without parentheses. A local declared in a Java instance or static
+initializer belongs to that block. An anonymous object’s fields, methods
+and member types belong to its own body, whether it appears in a method,
+a constructor, a field declaration or an initializer block. A method there
+can read a field declared later in the same body. For `task.read()`,
+`task.read` or `task::read`, the candidate list includes local anonymous
+members of the object that initializes the visible `task` declaration.
+This also works directly on `new Object() { … }`. Other anonymous objects
+in the file don’t compete for the first 64 results.
+
+When one declaration remains after applying those scopes, a value read
+such as `return count;` needs a value declared in the same class body.
+A method named `count` or a type named `count` cannot supply that value.
+An anonymous class can inherit a field that hides an enclosing variable,
+even the variable being initialized. The viewer keeps candidates when it
+can’t establish which body owns the value or when an inherited member
+type could hide the remaining type. This includes a base outside the
+snapshot, such as `Map` with its member type `Entry`. A local type already
+declared in the current initializer still takes precedence.
+
+In an anonymous object, `this.count` and `this.count()` refer to that
+object, even when the enclosing class declares the same name. A lambda
+keeps the surrounding `this`. The same ownership check applies to a
+field used as a qualifier, such as `count.intValue()`, even while the
+index is incomplete.
 
 For Java `instanceof`, navigation follows the match through parentheses, `!`,
 short-circuit conditions and the matching branch. For example, in
 `if (!(x instanceof String text)) return;` the rest of the block sees `text`.
 When a more complex exit might bypass the match, navigation offers candidates.
+This includes a guard wrapped in one or more labels. A `break` to a label
+can leave the statement without a match.
+
+**Methods on Java variables.** In `void show(View view) { view.render(); }`,
+the viewer can preload the signature and documentation of `View.render`.
+It looks up `view` at the call and `View` where the variable was declared.
+The target is the method declared on that class or interface. Assigning an
+implementation to `view` leaves that declaration unchanged. The viewer
+doesn’t try to predict which override runs. The signature and comment
+travel with the file’s links, so hover can show them even after the
+daemon evicts the index.
+
+The same lookup works for a typed local, a parameter, a field in the
+current class (including `this.view`), a loop variable, a resource and a
+single catch type. A local shadows a field from the start of its own
+initializer, including in a basic `for` loop or a `try` resource. In
+`B v = combine(v = new B(), v.render());`, the call uses the local’s
+declared type `B`. Writing `this.v` still selects the field.
+
+Java looks up method names separately from values. In `int count = count();`,
+the call looks for a method even though the local is already in scope.
+When setting aside a value or a type leaves one method, the viewer
+checks that it belongs to the calling class and accepts that many
+arguments. This check also applies when the other declaration belongs
+to another initializer, an anonymous object, a different switch group
+or another file in the same package.
+If an inherited overload could win, the viewer keeps candidates.
+This includes calls in an enum constant’s own class body, which
+inherits methods from the enum. A record component such as `label`
+provides `label()`, so a call with no arguments can’t be attributed
+to a declaration such as `label(int... indices)` on its own.
+A method in another file’s implicit class can appear in the ranked
+list, but it can’t supply a package function for a call like `count()`.
+
+A direct constructor can supply the type in
+`var view = new Page();` and `new Page().render()`. A factory call alone
+doesn’t establish it. Type arguments on a simple class name leave the
+declaring class unchanged. An array of that class has a different type.
+
+Older Java code can declare a type named `var`. If that name could be
+in scope and `Page` could extend or implement it, the viewer keeps
+candidates for a local or resource declared with bare `var`. A class
+with no explicit base or interfaces can’t have that other type as a
+supertype. In `var<String> view = new Page();` the type arguments
+make the declaration explicit, so the viewer looks for the method on
+`var` itself.
+
+Navigation checks lexical types and type parameters, single-type imports,
+the same package and, with a complete index, a single package wildcard.
+Spaces, line breaks and comments around the dots in a package or import
+leave its identity unchanged. A type parameter or an inherited member type
+can still hide the imported or same-package type. In that case, pointing
+at the type name itself also gives candidates. If the package name is unreadable, a
+possible sibling keeps the call on the list.
+
+Without a package declaration, a sibling in the same directory can
+supply a method. A type in another directory can still share the
+unnamed package. For example, a class in the main sources can hide a
+wildcard import or a package prefix in the tests. In that case the
+viewer keeps candidates.
+
+In a compact source file, a method outside any explicit class means
+the file’s classes and interfaces belong to an implicit class. They
+don’t supply package siblings to other files. The viewer keeps
+candidates for calls inside the compact file. If `Helper.java` was
+compiled separately, the implicit class can itself be visible as
+`Helper`. The viewer also keeps candidates when that could change
+the meaning of a name such as `Helper.View`.
+
+A package wildcard can only supply an accessible top-level type. For example,
+a package-private `String` in another package stays a candidate when pointing
+at `String`, even if it is the only saved match.
+
+When the viewer can’t prove a jump for a type name or qualifier, it keeps
+the matching top-level declaration ahead of unrelated namesakes before
+limiting the list to 64. Single-type imports take precedence over siblings,
+then package wildcards. This ranking uses package paths as written, so
+normalizing whitespace or comments for type lookup doesn’t displace a
+previous candidate. In `View.draw()`, `View.x` or `View::draw`, an
+inherited or statically imported field can hide the type. When the
+qualifier has no local binding and such a value is a candidate, the
+viewer keeps the general list in its usual order, even on a partial index.
+A static import can bring in a static field or interface constant, but
+only inheritance can bring in an instance field this way. An inaccessible
+field can hide a field in a base class without hiding the imported type.
+When the list is full, the viewer keeps the field from the matching owner,
+including a nested class. A static import through an enum or record can
+also name a field declared by one of its interfaces. A record component
+hides a field with the same name and can’t be statically imported.
+
+An inner class’s inherited fields take precedence over fields inherited by
+its enclosing classes. If an inner base is unresolved, an enclosing base
+can’t reserve a slot by spelling alone or through a resolved field.
+Owner names include every enclosing class, so a static import from
+`lib.Child` doesn’t favor a field declared in `lib.Z.Child`.
+
+If the viewer identifies `Child` in `extends Child` but can’t follow its
+ancestors, it doesn’t give another `Child` a slot in the list. When only
+the name is available, a member class can hide a single import, and a
+single import or a same-package class takes precedence over wildcards.
+A wildcard can’t supply a package-private class from another package.
+An ordinary import can supply an inner class. A static import can only
+supply a static member type, even when a static method shares the inner
+class’s name. Member interfaces, enums and records are implicitly static.
+Types declared in an interface are public and static, including those
+used to qualify a longer import. A private member type cannot be imported
+even from the same package.
+In `Outer.Child`, a visible type `Outer` hides a package of that name.
+
+Inherited fields take precedence over single static imports, which take
+precedence over static wildcards. If the viewer can’t check a base or an
+imported owner, a lower-priority field can’t claim the last slot, even
+when its owner matches the written import. A single static import can
+also hide a wildcard type. Otherwise the usual type preferences apply.
+At the unresolved level, a field matching the written owner takes priority
+over a type import that matches only after normalization. Without an
+owner match, the list keeps a lone possible field alongside the type.
+With several possible fields it keeps the existing order through the
+cutoff. These candidates don’t establish a jump.
+
+In `case View`, a visible type called `View` can’t
+settle the value. Likewise in `@Note(value = 1)`, `Note` names a type
+and `value` names an element. Unbound values keep the general list,
+including while the index is incomplete.
+
+A wildcard competes with the implicit `java.lang.*` import. For example,
+`import model.*` alone can’t settle a reference to `Module`. An explicit
+`import model.Module` or a same-package declaration takes precedence.
+The viewer checks saved declarations and the public top-level names of
+`java.lang` through Java SE 27, including earlier and preview APIs, since
+the project’s source level is unknown. Only saved code supplies a target.
+
+In `api.View`, the viewer uses package `api` only if the first name can’t
+denote a type. With `import library.*`, a dependency can supply a class
+called `library.api` with a member type `View`. Seeing `package-info.java`
+or another class in `library` leaves that possibility open. The viewer
+keeps candidates for qualified names with a wildcard import, including
+constructors and base classes. The exception is `java.lang.*`, whose
+names the viewer already checks. An explicit `import api.View` can
+still settle the simple name `View`.
+
+The viewer checks each part of a package path in a qualified name or
+import. One module might declare a class `lib.Widgets` with a member
+`View` while another declares a package `lib.Widgets` with a top-level
+`View`. Both `import lib.Widgets.View` and a fully qualified use keep
+candidates when the saved code leaves that distinction open. A skipped
+source in `lib` can also leave the owner uncertain.
+
+When a snapshot contains module descriptors, a cross-file jump based on
+the declared type needs a unique `module-info.java` at each file’s source
+root. The viewer matches the declared package against the directories
+above the file. For `src/main/java/app/Use.java` in package `app`, it
+looks in `src/main/java`. A descriptor in `src/main/java9` or at the
+project root leaves ownership uncertain. Two files can share an
+ancestor directory and still belong to separate modules.
+
+Across module boundaries, the caller must directly require the
+owner’s module and that module must export the package to the caller.
+For a dotted package the viewer keeps candidates if the caller has
+another dependency or the owner passes one on through
+`requires transitive`, including `requires static transitive`. Either can make
+`java.desktop` readable, for example. The caller can then see the nested
+`javax.swing.RowFilter.Entry` even when a different module exports a
+package named `javax.swing.RowFilter`.
+
+Every module can read `java.base`. A package path below `java.*`,
+`javax.crypto`, `javax.net` or `javax.security` might already name a
+platform type, such as `javax.security.auth.login.AppConfigurationEntry`.
+The viewer keeps candidates when the rest of the path could name a
+member of that type.
+
+Java translates Unicode escapes before reading comments and identifiers.
+An escape can hide a type or an overload even in a comment. Java also
+ignores certain control and format characters when comparing identifiers.
+For example, a zero-width joiner in a parameter name can hide a field
+with the same visible spelling. Where the raw syntax can miss a declaration,
+the viewer keeps candidates for calls in that file and for lookups that
+need its package to be complete. If the package itself is uncertain, any
+package may be affected. Ordinary escapes inside string and character
+literals that leave their boundaries intact still allow navigation.
+
+A carriage return alone ends a Java `//` comment. If the parser reads
+past it, the viewer keeps the original candidates. A second parse with
+normalized line endings can rule out a conflict with other types in the
+package when the file declares a single top-level type. Only the original
+source supplies locations. Ordinary CRLF line endings work as usual.
+
+A member type declared in an anonymous class or an enum constant’s body
+stays inside that body. A method must belong to the exact declaration,
+even when another class has the same short name.
+
+An inherited type can hide even an explicit import. For example, a class
+that implements `java.util.Map` can use `Entry` for `Map.Entry`. The viewer
+checks the enclosing classes and interfaces, including anonymous classes,
+enums and records. This includes annotation types and the `EnumDesc`
+type an enum inherits implicitly. If a member type might hide the name,
+or a base is unknown or ambiguous, the viewer keeps candidates.
+The check follows up to 16 base references, including indirect ones.
+Longer chains and cycles keep candidates.
+
+Some common external APIs, including `java.io.Serializable`,
+`java.util.EventListener`, `javax.servlet.http.HttpServlet`,
+`javax.portlet.GenericPortlet` and `junit.framework.TestCase`, expose no
+inheritable member types. An exact package and name can settle that
+part of the check. A declaration in the snapshot takes precedence, and
+only saved source can supply a method card.
+
+Duplicate types, unresolved imports, static methods and overloads also
+keep the usual candidates. The argument count can rule out a method but
+never select one overload. For a type with an explicit base class or
+interfaces, only a direct zero-argument method with fixed arity can
+settle the call. Navigation doesn’t search base classes for methods.
+
+While indexing runs, cross-file method links wait for the whole side.
+Afterwards, a skipped file from another language or a different Java
+package needn’t prevent a jump. The loader looks for a complete package
+declaration in the first 8 KiB of a skipped Java source. If it can’t read
+the package, or the table of 1,024 skipped packages fills up, navigation
+keeps cross-file calls as candidates. A missing file that could belong
+to the owner’s package also keeps the list. The side still reports incomplete
+coverage.
+
+A skipped file can also make an indexed base ambiguous. In one case
+the viewer can rule out a duplicate. The package has just one skipped
+file, at most 16 KiB, with one different top-level type. Its syntax
+must be intact and the bad bytes confined to a comment or a string.
+This check never supplies a missing base or a method declaration.
 
 In C++, a name declared in an `if`, `switch`, `while` or `for` condition
 is visible through the end of the statement, including an `else` branch or
