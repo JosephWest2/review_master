@@ -1,0 +1,63 @@
+name: macOS
+
+# macOS checks run once a day against main, on request for any ref, and on a pull request
+# labelled ready-to-merge (again on each later push to it). The merging agent adds the
+# label once review has found no blockers. See "How a pull request gets merged" in AGENTS.md.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to check. Empty checks the branch the run is started from.
+        required: false
+        type: string
+        default: ""
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+
+permissions:
+  contents: read
+
+# Runs for the same marked pull request replace each other. Every other event, including a
+# pull request event that will not run macOS (an unmarked push, another label), gets a group
+# of its own so that it cannot cancel a macOS run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ready-to-merge') && (github.event.action != 'labeled' || github.event.label.name == 'ready-to-merge') && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'ready-to-merge') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ready-to-merge'))
+    uses: ./.github/workflows/checks.yml
+    with:
+      runner: macos-latest
+      ref: ${{ inputs.ref || '' }}
+      save-rust-cache: ${{ github.event_name == 'schedule' }}
+
+  # A failing daily run opens an issue assigned to the owner, or comments on the one
+  # already open, so that it is seen without anyone looking for it.
+  report:
+    needs: macos
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: Daily macOS CI run failed
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          body="The daily macOS run on main failed at ${GITHUB_SHA::12}: $RUN_URL"
+          number=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            --jq "map(select(.title == env.TITLE))[0].number // empty")
+          if [[ -n $number ]]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --assignee "$GITHUB_REPOSITORY_OWNER" --body "$body"
+          fi

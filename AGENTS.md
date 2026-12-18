@@ -62,8 +62,12 @@ own client, is in real use. So nothing from this project may touch the real envi
   request. Bundling small improvements into a fix round has repeatedly produced new regressions,
   and each round's new mechanism is what the next review should look at hardest.
 - A pull request merges, squashed, when a review finds no blockers, `make build test lint` passes
-  on the head, and CI is green on Linux and macOS. macOS is only exercised in CI, so read its
-  result.
+  on the head, and both the Linux check (workflow `CI`) and the macOS check (workflow `macOS`)
+  succeeded on the head commit. A skipped macOS check is not a pass.
+- Linux runs on every push. macOS does not: once review has found no blockers, the agent that
+  will merge adds the `ready-to-merge` label, which starts the macOS run. Each later push to a
+  labelled pull request runs macOS again on the new head. The label does not touch the Linux run.
+  macOS is only exercised in CI, so read its result.
 - Changes to the documents alone go straight to `main`.
 
 ## Development
@@ -88,7 +92,11 @@ Run `make client` before using Cargo or rust-analyzer directly, including after 
 | `make desktop-test` | Tests packaging, browser and desktop workflows in temporary profiles. |
 | `make acceptance` | Builds a temporary installation, exercises the issue #1 workflow from a fresh home and checks the measurement report. |
 
-CI runs build, test, lint, notices, desktop tests and acceptance on Linux and macOS.
+CI runs build, test, lint, notices, desktop tests and acceptance on Linux for every pull
+request push and every push to `main`. A newer push to a pull request cancels its run in
+progress. The same checks run on macOS once a day against `main`, on a pull request labelled
+`ready-to-merge`, and on request (`gh workflow run macos.yml -f ref=<branch>`). A failing daily
+run opens or comments on an issue assigned to the owner.
 Keep the Cargo, client and desktop lockfiles in version control. The desktop tests use
 Chrome and Electron. Linux needs Xvfb, xauth, xprop and working Chromium sandbox support.
 The acceptance script runs `make desktop-install` itself and limits the application's
