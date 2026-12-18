@@ -1,10 +1,13 @@
 # Review Master
 
 Review Master is a local application for code review and exploration. Start with
-`docs/overview.md`. The documents under `docs/` are the source of truth for behaviour.
-`docs/roadmap.md` distinguishes current features from future work. The MVP acceptance
-flow is in `desktop/acceptance.mjs` and results are in `docs/measurements.md`.
-Standalone questions, decisions, plans and other review types are out of scope for now (D34).
+`docs/overview.md`. For what is built, the code and its tests are the source of truth. The
+documents under `docs/` hold what the code cannot say: what a person can do in each area, in
+brief; requirements a change must keep and the reasons that matter; decisions; measurements
+against the budgets; and what is decided about work not yet built. `docs/roadmap.md`
+distinguishes current features from future work. The MVP acceptance flow is in
+`desktop/acceptance.mjs` and results are in `docs/measurements.md`. Standalone questions,
+decisions, plans and other review types are out of scope for now (D34).
 
 ## Building it
 
@@ -16,8 +19,9 @@ Standalone questions, decisions, plans and other review types are out of scope f
   prefix. The pull request says `Closes #N`, what was built, how it was tested, and anything the
   design left open that had to be decided.
 - Where code and a document disagree, fix one of them in the same pull request and say which.
-  Where the design leaves a case open, choose the simplest behaviour and write it into the
-  document.
+  Usually that means correcting or deleting the document's sentence. Where the design leaves a
+  case open, choose the simplest behaviour and cover it with a test. Write it into a document
+  only if it is a requirement or a choice someone would otherwise undo.
 - Behaviour comes with tests, and the checks named in the issue pass before a pull request is
   opened. Measurements that an issue asks for go in the pull request as numbers.
 - The installed app uses Git 2.36 or newer for repositories. Keep compilers, language
@@ -58,6 +62,15 @@ own client, is in real use. So nothing from this project may touch the real envi
 - A finding is a **blocker** when it lets the wrong party act or read, exposes a key, loses or
   corrupts data or configuration, gives a wrong answer silently, fails a "Done when" item of the
   issue, or fails in ordinary use on Linux or macOS. Everything else is a follow-up.
+- A finding that asks for a new parser or navigation case is a follow-up. It stays a blocker when
+  the pull request itself makes an answer wrong that was right, or a list, before, in a form the
+  pull request set out to handle or already handled. A case it did not touch that was already
+  wrong, or a form nobody has shown evidence for, is the follow-up. A new case is taken on with
+  evidence: an example from real code, or a navigation fixture in `crates/server/tests/navigation/`
+  showing the wrong answer. Review findings about forms that searches of real code never showed
+  once produced about 2,300 lines of navigation code.
+- A known wrong answer gets fixed. Where its fix, or any other piece of work, would add a lot of
+  scope, stop and bring the owner what it would cost and why before building it.
 - A fix round fixes blockers and nothing else. Follow-ups go into an issue named for the pull
   request. Bundling small improvements into a fix round has repeatedly produced new regressions,
   and each round's new mechanism is what the next review should look at hardest.
@@ -121,6 +134,29 @@ client starts at `client/src/index.tsx`. The code renderer is in `client/src/vie
 `desktop/` holds the Electron shell and end-to-end tests. For client-only work, `npm --prefix client run dev`
 starts Vite after the first build.
 
+## Writing the documents
+
+The documents grew to nearly 10,000 lines that people could not read, mostly through six habits.
+Avoid them:
+
+- a paragraph added for each fix round;
+- an edge case from review recorded as prose instead of as a test or navigation fixture;
+- mechanism, constants and algorithm steps restated from the code;
+- one language's behaviour written into a general page (it belongs on that language's support
+  page, as a row);
+- the same fact stated in several documents;
+- history and superseded text left in place. Git keeps it.
+
+Before adding a sentence, ask whether a reader could get it from the code or a test. If so, leave
+it out. When unsure whether something is needed, leave it out. Most pull requests should change
+no document at all. A pull request changes a document when it adds or changes something a person
+can do, a requirement, a decision, a budget or its latest measurement.
+
+A decision records what was decided, its status, the reason, what would change it, and the
+alternatives considered, each with a short reason where there is one. A measurement records the
+budget, the latest number, its date and commit. A page stays under about 250 lines and a paragraph
+under 6. A page that outgrows that is usually holding something the code already says.
+
 ## The design
 
 - Technology choices are proposals until `docs/decisions.md` marks them accepted. A measurement is
@@ -130,8 +166,8 @@ starts Vite after the first build.
 - Diagrams are Mermaid blocks inside the markdown. Use only `flowchart`, `sequenceDiagram`,
   `stateDiagram-v2` and `erDiagram`, and check every block renders before committing:
   `scripts/check-diagrams`.
-- Keep the documents consistent with each other. A change to the review model usually touches
-  `docs/review-model.md`, `docs/mcp-api.md` and `docs/ui.md`.
+- State each fact in one document and link to it from others. When a change alters a requirement
+  or a decision, update the document that states it.
 - The unit is a snapshot of the code, and a comparison is optional. Nothing in the viewer, the
   index or the assistant may assume a diff exists. See D13 in `docs/decisions.md`.
 - The answers a review offers are set by its submission. Do not build anything around a fixed
