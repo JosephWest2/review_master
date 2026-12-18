@@ -71,6 +71,23 @@ async function appearance(page, dialog) {
   await font.selectOption({ label: "JetBrains Mono" });
   await scheme.selectOption({ label: "GitHub Light" });
   await custom();
+  // The explorer and controls keep the bundled UI face when the code font changes.
+  const file = page.locator(".file .cut").first();
+  for (const label of [file, font]) {
+    assert.match(
+      await label.evaluate((el) => getComputedStyle(el).fontFamily),
+      /^"Inter Variable",/,
+    );
+  }
+  assert.ok(
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      return [...document.fonts].some(
+        (face) => face.family.replaceAll('"', "") === "Inter Variable" && face.status === "loaded",
+      );
+    }),
+    "the reader used a fallback instead of loading Inter",
+  );
   await reset.click();
   await defaults();
   await page.keyboard.press("Escape");

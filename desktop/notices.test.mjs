@@ -68,6 +68,8 @@ test("the installed command uses the app's binary and notices", (t) => {
     "=== mermaid ",
     read("client/node_modules/mermaid/LICENSE").trim(),
     read("client/node_modules/mermaid/THIRD_PARTY_NOTICES").trim(),
+    "=== @fontsource-variable/inter ",
+    read("client/node_modules/@fontsource-variable/inter/LICENSE").trim(),
   ];
   if (!mac) {
     required.push(
