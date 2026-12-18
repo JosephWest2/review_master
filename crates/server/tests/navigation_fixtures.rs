@@ -4,7 +4,10 @@
 //! up with `Index::lookup`.
 
 use rvw_git::{DirectoryStore, Reader};
-use rvw_intelligence::navigation::{Answer, Index, Location};
+use rvw_intelligence::{
+    Grammar,
+    navigation::{Answer, Index, Location},
+};
 use rvw_server::navigation::Blobs;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -200,8 +203,11 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
         let mut checks = vec![];
         for (i, line) in text.lines().enumerate() {
             let number = i as u32 + 1;
-            let at = format!("{name}/{file}:{number}");
-            let at = at.trim_start_matches(&format!("{file}/"));
+            let at = if name.ends_with(file.as_str()) {
+                format!("{name}:{number}")
+            } else {
+                format!("{name}/{file}:{number}")
+            };
             let Some(text) = comment(line) else {
                 target = Some((number, line));
                 continue;
@@ -225,6 +231,18 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
                 fixture.errors.push(format!(
                     "{at}: use spaces, not tabs, before a marker's column"
                 ));
+                continue;
+            }
+            // Every marker, `plain text` included, points at a character of
+            // a name, so a caret moved onto a space or a symbol is an error.
+            if !code
+                .get(caret..)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                fixture
+                    .errors
+                    .push(format!("{at}: the caret is not on a character of a name"));
                 continue;
             }
             let column = caret as u32 + 1;
@@ -251,6 +269,9 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
                 None => (instruction, None),
             };
             match (want_of(want), gets.map(want_of).transpose()) {
+                (Ok(want), _) if want.contains(&Want::List(vec![])) => fixture.errors.push(
+                    format!("{at}: name the candidates a right answer's list must hold"),
+                ),
                 (Ok(want), Ok(gets)) => checks.push(Check {
                     file: file.clone(),
                     line: line_number,
@@ -261,6 +282,19 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
                 }),
                 (Err(e), _) | (_, Err(e)) => fixture.errors.push(format!("{at}: {e}")),
             }
+        }
+        let first_line = text.lines().next().unwrap_or("");
+        let marked = !checks.is_empty() || fixture.defs.values().any(|(f, ..)| f == file);
+        if marked && !Grammar::detect(file, first_line).is_some_and(|g| g.navigable()) {
+            let shown = if name.ends_with(file.as_str()) {
+                name.to_owned()
+            } else {
+                format!("{name}/{file}")
+            };
+            fixture.errors.push(format!(
+                "{shown}: the index does not read this file's language, so its markers \
+                 cannot be checked"
+            ));
         }
         if !checks.is_empty() && entry.is_none() {
             fixture.errors.push(format!(
@@ -399,8 +433,8 @@ fn run(report: &mut Report, fixture: Fixture) {
             check.column,
             check.entry
         );
-        // Only a marker that expects plain text may sit off a name, so a
-        // misplaced caret cannot satisfy a known failure.
+        // Every caret is on a character of a name (checked when parsing).
+        // Only a marker that expects plain text may find no name there.
         let span = index.name_span(&check.file, check.line, check.column);
         let plain = check
             .want
@@ -575,11 +609,52 @@ fn check_the_harness() -> Result<(), String> {
         &["expected nothing (known failure recorded as list), got jump first"],
     )?;
     only(
-        &fixture("//         ^ jump first"),
+        &fixture("fn idle() { loop {} }\n//           ^ jump first"),
         0,
         &["the marker is not under a name"],
     )?;
-    only(&fixture("//         ^ plain text"), 0, &[])?;
+    only(
+        &fixture("fn idle() { loop {} }\n//           ^ plain text"),
+        0,
+        &[],
+    )?;
+    for marker in [
+        "^ plain text",
+        "^ jump first; known failure: gets plain text",
+    ] {
+        only(
+            &fixture(&format!("//         {marker}")),
+            0,
+            &[
+                "the caret is not on a character of a name",
+                "no marked uses",
+            ],
+        )?;
+    }
+    only(
+        &fixture("//           ^ jump second or list"),
+        0,
+        &[
+            "name the candidates a right answer's list must hold",
+            "no marked uses",
+        ],
+    )?;
+    let mut report = Report::default();
+    run(
+        &mut report,
+        parse(
+            "text/notes.txt",
+            vec![(
+                "notes.txt".to_owned(),
+                "# entry: test.harness\nsome words\n# ^ plain text\n".to_owned(),
+            )],
+        ),
+    );
+    only(
+        &report,
+        0,
+        &["the index does not read this file's language"],
+    )?;
     only(
         &fixture("//           ^ plain text"),
         0,

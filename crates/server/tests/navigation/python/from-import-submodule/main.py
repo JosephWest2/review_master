@@ -4,11 +4,11 @@
 # snapshot. The reader should get that module, or a list, not an answer
 # that says it is outside this repository.
 from pkg import sub
-#               ^ jump pkg/sub.py or list; known failure: gets outside
+#               ^ jump pkg/sub.py or list pkg/sub.py; known failure: gets outside
 import pkg.sub
 
 print(sub.f())
-#     ^ jump pkg/sub.py or list; known failure: gets outside
+#     ^ jump pkg/sub.py or list pkg/sub.py; known failure: gets outside
 #         ^ list sub-f
 
 # Control: the same module imported by its full name.

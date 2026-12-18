@@ -3,11 +3,11 @@
 //
 // In PHP a variable always has a `$`. `count(...)` is the built-in function,
 // even on a line that assigns to `$count`. The index has no card for PHP
-// built-ins, so the right answer is nothing.
+// built-ins, so nothing is right too.
 function total($xs) {
     $count = count($xs);
     //^ def variable
-    //       ^ nothing; known failure: gets jump variable
+    //       ^ outside or nothing; known failure: gets jump variable
     return $count;
     //      ^ jump variable
 }
@@ -15,6 +15,6 @@ function total($xs) {
 // Control: the same call with no variable named count.
 function size($xs) {
     $n = count($xs);
-    //   ^ nothing
+    //   ^ outside or nothing
     return $n;
 }

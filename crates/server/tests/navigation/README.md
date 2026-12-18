@@ -40,6 +40,9 @@ int run(int (*cb)(int count)) {
 
 - `entry: <id>` names the support-list entry the file tests. Every file with
   a marked use has one.
+- Every caret sits on a letter, digit or `_` of a word. A caret on a space
+  or a symbol is an error, and so is a marker in a file whose language the
+  index does not read.
 - `^ def <label>` gives a name to the declaration at the caret. Labels are
   shared by all files of a fixture.
 
@@ -50,10 +53,10 @@ A marked use says what the reader should get:
 | `^ jump <label>` | a jump to that declaration |
 | `^ jump <file>` | a jump to somewhere in that file of the fixture |
 | `^ list <label>, <label>` | a list that contains at least these candidates |
-| `^ list` | any list |
+| `^ list` | any list (only after `gets`: a right answer names its candidates) |
 | `^ outside` | an answer that the definition is outside this repository, or a language built-in |
 | `^ nothing` | no answer: the name is a link, but leads nowhere |
-| `^ plain text` | not a link at all |
+| `^ plain text` | not a link at all, although the caret is on a word |
 
 Join answers with `or` when more than one is right, as in
 `^ jump prop or nothing`.
