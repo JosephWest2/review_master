@@ -1,0 +1,12 @@
+start	end	heading	first_words	kind	category	action	destination	mover	evidence	note
+1	9	Voice (intro)	# Voice	product	a	keep	assistant/voice.md	G2	only statement; Not built (roadmap.md:32-33 open work; zero-setup.md:261 'planned')	Why voice and first-version scope
+10	20	Where you can speak	## Where you can speak	product	a	keep	assistant/voice.md#where-you-can-speak	G2	ui.md:852-856 says the same in brief; Not built (roadmap.md:32-33 open work; zero-setup.md:261 'planned')	Canonical; cut the ui.md copy
+21	23	Where you can speak (example)	Voice and the assistant together mean exploring without	product	a	keep	assistant/voice.md#where-you-can-speak	G2	ui.md:855-856 same example	
+24	42	How it behaves	## How it behaves	product	a	keep	assistant/voice.md#how-it-behaves	G2	only statement; decisions.md:579 (hold voice key asks about target); Not built (roadmap.md:32-33 open work; zero-setup.md:261 'planned')	Release-to-send and never-post-a-comment rules are requirements; could sit under Requirements
+43	48	Providers (interface)	## Providers	design	a	keep	assistant/voice.md#providers	G2	decisions.md D11:410-412	
+49	55	Providers (table)	| Provider | Where it applies | Notes	design	d	terse	assistant/voice.md#providers	G2	decisions.md D11:403-408 (same four options with For/Against)	Keep one table; decision keeps For/Against
+56	60	Providers (default)	**Default.** The daemon picks the best provider that	design	d	terse	assistant/voice.md#providers	G2	decisions.md D11:410-412 recommendation	Default is a proposal until D11 measured
+61	64	Providers (configurable)	**Configurable.** The provider, the model, the microphone, the	requirement	a	question	assistant/voice.md#settings	G2	only statement; no voice.* keys in configuration.md settings registry	List of settings not yet declared in the registry; owner decides whether to keep the list before voice exists
+65	86	How audio flows (diagram)	## How audio flows	design	a	keep	assistant/voice.md#how-audio-flows	G2	only statement	sequenceDiagram
+87	91	How audio flows (text)	The UI captures the microphone and streams audio	design	a	keep	assistant/voice.md#how-audio-flows	G2	only statement; secure-origin fact relevant to security.md	
+92	103	Privacy	## Privacy	requirement	a	keep	assistant/voice.md#requirements	G2	only statement	Requirement list; style per CLAUDE.md avoids promise lists, may need rewording as behaviour
