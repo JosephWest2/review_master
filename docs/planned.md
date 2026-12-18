@@ -1,8 +1,7 @@
 # Planned work
 
-Nothing here is built: this is what is decided and what the work must satisfy. A built part
-leaves for the code and [using.md](using.md), a lasting requirement for
-[requirements.md](requirements.md). Order and open questions: [roadmap](roadmap.md).
+Nothing here is built: this is what is decided and what the work must satisfy. Order and open
+questions are in the [roadmap](roadmap.md).
 
 ## The built-in assistant
 
@@ -10,7 +9,8 @@ It is required ([D16](decisions/assistant.md#d16-who-answers-a-question)) and co
 way [D10](decisions/assistant.md#d10-assistant-runtime) decides. Only its settings exist today.
 
 - A chat inside Review Master for quick questions without leaving the window. It uses the viewer
-  tools every agent has, plus one of its own: drafting a comment.
+  tools every agent has, plus one of its own: drafting a comment, marked as the assistant's, for
+  you to post or discard.
 - The index finds and the model judges: navigation answers "where is this used", and the model
   picks what matters and says why. So answers are fast, cheap and as current as the viewer.
 - It works on a repository nobody prepared, and can read while the index fills. Each message
@@ -21,10 +21,6 @@ way [D10](decisions/assistant.md#d10-assistant-runtime) decides. Only its settin
   references, related files and threads. They change nothing. They are on for the assistant and
   off by default for outside agents, which pay in context for every tool and usually have their
   own checkout; a setting turns them on. Once built they join the table in [agents.md](agents.md).
-- Read tools return handles that `show` and `annotate` accept. A handle names one state of the
-  snapshot and is carried forward by its text when a working tree changes. A location with
-  neither a handle nor a quote is unverified (the quote check is built; see [agents.md](agents.md)).
-- **Drafting a comment** leaves a draft marked as the assistant's, for you to post or discard.
 
 ### What it may do
 
@@ -43,18 +39,13 @@ somewhere new are the open point in [D12](decisions/principles.md#d12-settings).
 
 ### Questions and the chat panel
 
-[D27](decisions/assistant.md#d27-questions-are-answered-where-they-are-asked) makes question
-boxes and the chat one conversation;
-[D28](decisions/assistant.md#d28-model-effort-and-selectors-are-set-in-the-assistant-panel) puts
-model, effort and selectors in the panel. Beyond those:
-
 - An empty question asks for an explanation of the target.
 - A question is private: not a thread, not stored in the review, no events, not sent to the
   submitting agent, and the queue is unchanged. One action makes it a comment draft, marked.
 - Each question keeps its own box. A closed box leaves a marker by the line and in the strip. If
   you have moved on when the answer arrives, a notice offers to take you back.
 
-A **selector** is a drop-down list you define, each option carrying prompt text sent with every
+A **selector** is a choice you define, each option carrying prompt text sent with every
 question; Review Master gives it no meaning. None exist by default, any number can, their prompts
 are sent together and a prompt may be empty (example: `assistant.selectors.explanation`, *Simple*
 and *Detailed*). A choice sticks from the next question; each option is a palette command.
@@ -66,7 +57,7 @@ and *Detailed*). A choice sticks from the next question; each option is a palett
   picked, and nowhere else is searched for keys.
 - Code leaves the machine only when you use the assistant, only to the connection in use, which
   the panel names. It can be turned off globally or per repository; without it everything else
-  works. Keys stay in the daemon ([security.md](security.md#agents-the-viewer-tools-and-settings)).
+  works.
 - A coding agent's client that Review Master wraps is told only the request, where you are and
   what the tools are for ([D17](decisions/principles.md#d17-agent-facing-guidance-assumes-capable-agents)).
 
@@ -78,8 +69,7 @@ one-session credential opens only the assistant's tools.
 
 Before an option ships, the client is tested (its real tools, what it loaded, how it signed in,
 what it wrote), its terms are reread, and its added latency and tokens are measured. An option
-existing does not show isolation. It is slower and shares the subscription's limits, but many
-would sooner use a subscription than set up a key.
+existing does not show isolation.
 
 ### Done when
 
@@ -102,10 +92,7 @@ Dictation is planned; reading answers aloud is an open question. Provider option
   store load" can become `SessionStore::load`.
 - **Clean-up:** local rules by default. A model-based pass is off until turned on, because it sends
   the text to the assistant's provider.
-- **Default provider:** the best one that keeps audio local, the operating system's or a local
-  model downloaded once with progress. A cloud provider only when you or your agent select it.
-- **Where it runs:** in the daemon, which holds keys and models; the window streams the microphone
-  to it. Capture needs a secure origin: loopback counts; another machine needs HTTPS.
+- **Capture** needs a secure origin: loopback counts; another machine needs HTTPS.
 - **Privacy:** it records only while the key is held or toggled on, and shows it. Audio is not
   stored. With hosted providers, the names on screen go to the speech provider and a dictated
   question to the assistant's provider, as a typed one does.
@@ -121,15 +108,10 @@ indexes and repository code are in [security.md](security.md#repository-content-
   An index is believed only after a check against the commit it claims; one from another or dirty
   tree is refused, and a file whose places do not hold the index's names uses the parser. The
   other side of a comparison uses the parser unless a second index is attached.
-- **An index in the repository** (SCIP or LSIF) is used unasked, checked at both ends of each
-  answer, and labelled as from the repository. It names no commit, so it drives a jump only where
-  the parser reaches no different answer through an import; otherwise both are listed.
 - A `tags` file adds name matches only, so its answers are lists.
 - **Building an index** with a tool on the machine is a one-click offer beside a best match, then
   kept current in the background. Not automatic, because it can take minutes and gigabytes and run
   project code; a setting makes it so. Survey toolchains and measure indexers before building it.
-- **A live language server**, if still wanted, is off until turned on for a repository, as it may
-  run the change's build scripts. It gives nothing for the base side.
 - Precise answers are marked precise; the window promotes these tiers only through the offer.
 - **Go to implementation** finds implementing types, methods and subclasses. Structural
   interfaces (Go, TypeScript) need separate evidence.
@@ -155,14 +137,3 @@ Language goals, by level:
 - **Rendered Markdown** takes pointing, comments and questions on a block; a comment is anchored
   to its file lines, and changed blocks get a margin bar. Relative links open the file at the same
   snapshot, repository images are shown, and a few harmless README tags are kept.
-
-## Reviewing a pull request
-
-The owner wants a pull request to open as a review, its description as the summary
-([D31](decisions/reviews.md#d31-a-pull-request-can-be-reviewed)). The plan is issue
-[#20](https://github.com/JosephWest2/review_master/issues/20).
-
-## Changing code from inside
-
-Under consideration, not a requirement; review and exploration come first. Recorded so the design
-does not rule it out ([D14](decisions/assistant.md#d14-changing-code-from-inside-review-master)).
