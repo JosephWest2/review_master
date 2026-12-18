@@ -71,6 +71,7 @@ fn main() { println!("{}", width("ab".into())); }
   const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
   counts[49] += ` // ${"detail ".repeat(90)}`;
   for (const n of [1, 2]) {
+    if (n === 2) file("words.md", "Words here.\n".repeat(80));
     const state = Array.from({ length: 1000 }, (_, i) => `// state ${i + 1}`);
     state[340] += " detail".repeat(18);
     state[429] += " detail".repeat(400);
@@ -260,7 +261,10 @@ async function nameBox(scope, line, name, side) {
       range.setStart(text, i);
       range.setEnd(text, i + name.length);
       const box = range.getBoundingClientRect();
-      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom };
+      const fragments = [...range.getClientRects()]
+        .filter((r) => r.width && r.height)
+        .map((r) => [r.left + r.width / 2, r.top + r.height / 2]);
+      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom, fragments };
     }
     throw Error("No such name in source");
   }, name);
@@ -1029,6 +1033,10 @@ export async function visibleDestinations(page, review, window) {
     await press("Control+p");
     await page.getByRole("textbox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
+    if (path === "words.md") {
+      await page.locator(".document").waitFor();
+      return;
+    }
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
     if (!(await file.evaluate((e) => e.classList.contains("split")))) await press("s");
@@ -1075,6 +1083,30 @@ export async function visibleDestinations(page, review, window) {
   }
   const painted = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // System fonts change the height of the toolbar. Font hinting can add
+  // wraps even with the same code font. Give these tests enough room for
+  // all the requested glyphs and, with a short toolbar, a full result.
+  // Only enlarge a pane that cannot fit those, allowing for rounding.
+  async function fitWrapped(word, resultSpace = 0) {
+    await page.evaluate(() => document.fonts.ready);
+    await painted();
+    const { top, bottom } = await nameBox(file, word, word, "head");
+    const pane = await file.evaluate((node) => node.clientHeight);
+    const missing = bottom - top + resultSpace - pane;
+    if (missing <= 0) return;
+    const zoom = window ? await window.evaluate((w) => w.webContents.getZoomFactor()) : 1;
+    const extra = Math.ceil(missing * zoom) + 2;
+    if (window)
+      await window.evaluate((w, extra) => {
+        const [width, height] = w.getContentSize();
+        w.setContentSize(width, height + extra);
+      }, extra);
+    else {
+      const { width, height } = page.viewportSize();
+      await resize(width, height + extra);
+    }
+    await painted();
+  }
   async function visibleMatch(line, word = "countCalls", side = "head") {
     const active = file.locator(`.row.active[data-row="${line - 1}"]`);
     await active.waitFor();
@@ -1082,9 +1114,9 @@ export async function visibleDestinations(page, review, window) {
     const name = await nameBox(active, word, word, side);
     assert.ok(
       await file.evaluate(
-        (code, { x, top, bottom }) =>
-          [top + 1, bottom - 1].every(
-            (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
+        (code, { x, top, bottom, fragments }) =>
+          [[x, top + 1], ...fragments, [x, bottom - 1]].every(
+            ([cx, cy]) => document.elementFromPoint(cx, cy)?.closest(".code") === code,
           ),
         name,
       ),
@@ -1109,7 +1141,107 @@ export async function visibleDestinations(page, review, window) {
     await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
     await uses();
   }
+  const card = page.locator(".findBar");
+  async function checkFindCard(input, pinned) {
+    await input.waitFor();
+    await painted();
+    const { x, y, focused, overflow } = await input.evaluate((field, pinned) => {
+      const card = field.closest(".findBar");
+      const rect = card.getBoundingClientRect();
+      const pane = document.querySelector(".canvas").getBoundingClientRect();
+      return {
+        x: rect.left + rect.width / 2 - (pinned ? pane.left + pane.width / 2 : innerWidth / 2),
+        y: pinned
+          ? Math.max(0, rect.bottom - pane.top)
+          : rect.top + rect.height / 2 - innerHeight / 2,
+        focused: document.activeElement === field,
+        overflow: card.scrollWidth - card.clientWidth,
+      };
+    }, pinned);
+    assert.ok(focused, "Find should accept typing immediately");
+    assert.ok(Math.abs(x) < 2 && Math.abs(y) < 2, JSON.stringify({ x, y, pinned }));
+    assert.equal(overflow, 0);
+  }
+  const reading = () =>
+    file.evaluate((code) => {
+      const box = (el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return [x, y, width, height];
+      };
+      return [code.scrollTop, code.scrollLeft, ...box(code), ...box(code.querySelector(".source"))];
+    });
   try {
+    await openFile(1280, 840, true, "counts.ts");
+    const beforeFind = await reading();
+    await press("Control+f");
+    const local = page.getByLabel("Search in the file", { exact: true });
+    await checkFindCard(local, false);
+    assert.deepEqual(await reading(), beforeFind);
+    await local.fill("countCalls(4)");
+    await card.getByRole("button", { name: "Match case" }).click();
+    await card.getByText("0 / 1", { exact: true }).waitFor();
+    assert.deepEqual(await reading(), beforeFind);
+    await press("Escape");
+    await card.waitFor({ state: "detached" });
+    assert.deepEqual(await reading(), beforeFind);
+    await press("Control+f");
+    await checkFindCard(local, false);
+    assert.equal(
+      await local.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)),
+      "countCalls(4)",
+    );
+    // Enter can arrive while the text is still waiting for the search to start.
+    await local.fill("countCalls(1199)");
+    await press("Enter");
+    await file.locator('.row.active[data-row="1199"]').waitFor();
+    await checkFindCard(local, true);
+    const atMatch = await reading();
+    await press("Control+f");
+    await checkFindCard(local, false);
+    await card.getByRole("button", { name: "Match case" }).click();
+    await press("Escape");
+    await card.waitFor({ state: "detached" });
+    assert.deepEqual(await reading(), atMatch);
+
+    // Opening the full source must keep the same search and selected hit.
+    for (const [path, word] of [
+      ["words.md", "Words"],
+      ["counts.ts", "countCalls"],
+    ]) {
+      await openFile(1280, 840, false, path);
+      if (path === "counts.ts") {
+        await page.getByRole("button", { name: "Changes only" }).click();
+        await page.getByRole("button", { name: "Whole file" }).waitFor();
+      }
+      await press("Control+f");
+      await local.fill(word);
+      await card
+        .locator(".findCount")
+        .filter({ hasText: /^0 \/ [1-9]/ })
+        .waitFor();
+      const total = (await card.locator(".findCount").textContent()).split(" / ")[1];
+      if (path === "words.md") {
+        assert.equal(total, "80");
+        assert.ok(await page.locator(".document").isVisible());
+      } else assert.ok(await page.getByRole("button", { name: "Whole file" }).isVisible());
+      for (const [key, i] of [
+        ["Enter", 1],
+        ["Enter", 2],
+        ["Shift+Enter", 1],
+      ]) {
+        await press(key);
+        await file.locator(".row.active").waitFor();
+        await checkFindCard(local, true);
+        assert.equal(await card.locator(".findCount").textContent(), `${i} / ${total}`);
+        assert.equal(
+          await page.evaluate(() =>
+            CSS.highlights.get("current-match")?.values().next().value?.toString(),
+          ),
+          word,
+        );
+      }
+    }
+
     await openFile(1280, 840, false, "contrast.ts");
     await press("Control+f");
     const price = page.getByLabel("Search in the file", { exact: true });
@@ -1162,11 +1294,192 @@ export async function visibleDestinations(page, review, window) {
     // have to survive the trip from repository search to the viewer.
     await openFile(520, 385, true, "counts.ts");
     await press("Control+Shift+f");
-    await page.getByLabel("Search in all files", { exact: true }).fill("countCalls");
+    const all = page.getByLabel("Search in all files", { exact: true });
+    await checkFindCard(all, false);
+    await all.fill("countCalls");
     await results.locator("button").first().waitFor();
     await press("Enter");
     await results.locator(".chosen").waitFor();
     await visibleMatch(1);
+    await checkFindCard(all, true);
+
+    // Keep the first result clickable before Enter, including at 200% zoom.
+    // In the shortest pane the name wraps past the bottom. Its first
+    // character is already visible, but the following wrap must fit too.
+    for (const [zoom, height] of [
+      [1, 385],
+      [2, 520],
+      [2, 490],
+    ]) {
+      await openFile(zoom === 1 ? 520 : 600, height, true, "counts.ts");
+      if (zoom === 2) {
+        if (window) await window.evaluate((w) => w.webContents.setZoomFactor(2));
+        else await resize(300, height / zoom);
+      }
+      try {
+        await fitWrapped("countCalls");
+        await press("Control+Shift+f");
+        await all.fill("countCalls");
+        const first = results.locator("button").first();
+        await first.waitFor();
+        await checkFindCard(all, false);
+        if (zoom === 2) {
+          // Keyboard focus scrolls the small card down to Directory.
+          const before = await reading();
+          for (let i = 0; i < 4; i++) await press("Tab");
+          const directory = page.getByLabel("Directory", { exact: true });
+          assert.ok(await directory.evaluate((field) => document.activeElement === field));
+          await press("Control+Shift+f");
+          await checkFindCard(all, false);
+          assert.ok(
+            await all.evaluate((field) => {
+              const rect = field.getBoundingClientRect();
+              return (
+                field.selectionStart === 0 &&
+                field.selectionEnd === field.value.length &&
+                document.elementFromPoint(
+                  rect.left + rect.width / 2,
+                  rect.top + rect.height / 2,
+                ) === field
+              );
+            }),
+            "The selected query should be visible when reopening a scrolled Find card",
+          );
+          assert.deepEqual(await reading(), before);
+        }
+        assert.ok(
+          await first.evaluate((button) => {
+            const row = button.getBoundingClientRect();
+            return [row.top + 1, row.bottom - 1].every(
+              (y) =>
+                document.elementFromPoint(row.left + row.width / 2, y)?.closest("button") ===
+                button,
+            );
+          }),
+          "Find covered the first result",
+        );
+        await first.click();
+        await results.locator(".chosen").waitFor();
+        await visibleMatch(1);
+        assert.ok(await page.locator(".findBar.pinned").isVisible());
+        assert.ok(
+          await results.locator(".chosen").evaluate((button) => {
+            const row = button.getBoundingClientRect();
+            return (
+              document
+                .elementFromPoint(row.left + row.width / 2, row.top + row.height / 2)
+                ?.closest("button") === button
+            );
+          }),
+          "Selected result should remain reachable after docking",
+        );
+      } finally {
+        if (zoom === 2 && window) await window.evaluate((w) => w.webContents.setZoomFactor(1));
+      }
+    }
+
+    // A match can use more than half the pane and still fit. In that
+    // case the list needs the spare space above the source.
+    await openFile(600, 550, true, "wrapped.ts");
+    if (window) await window.evaluate((w) => w.webContents.setZoomFactor(2));
+    else await resize(300, 275);
+    try {
+      const word = "runQuery$withSignature";
+      await fitWrapped(word);
+      await press("Control+Shift+f");
+      await all.fill(word);
+      await results.locator("button").first().waitFor();
+      await all.press("Enter");
+      await results.locator(".chosen").waitFor();
+      await visibleMatch(6, word);
+    } finally {
+      if (window) await window.evaluate((w) => w.webContents.setZoomFactor(1));
+    }
+
+    // A short toolbar leaves no room above the source, but the space
+    // below the last wrap still fits a full selected result.
+    for (const height of [350, 345, 330]) {
+      await openFile(640, height, true, "tall.ts");
+      await fitWrapped("hello ".repeat(40).trimEnd(), 30);
+      await press("Control+Shift+f");
+      await page.getByLabel("Regular expression", { exact: true }).click();
+      await all.fill("^const item2 = .*");
+      await results.locator("button").first().waitFor();
+      await all.press("Enter");
+      const chosenRow = results.locator(".chosen");
+      await chosenRow.waitFor();
+      await visibleMatch(1, "hello ".repeat(40).trimEnd());
+      assert.ok(
+        await chosenRow.evaluate((button) => {
+          const row = button.getBoundingClientRect();
+          const list = button.closest(".locations").getBoundingClientRect();
+          return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
+        }),
+        "the complete selected result should fit below the match",
+      );
+    }
+
+    // The retained results of an all-files search also share the pane with
+    // in-file Find. They have no selected row until a result is followed.
+    const sharedMatch = async (scope) => {
+      await fitWrapped(
+        scope === "file" ? "hello ".repeat(40).trimEnd() : `${"hello ".repeat(36)}"`,
+        30,
+      );
+      await press("Control+Shift+f");
+      await page.getByLabel("Regular expression", { exact: true }).click();
+      await all.fill(scope === "file" ? "^const item2 = .*" : '(hello ){36}";$');
+      const first = results.locator("button").first();
+      await first.waitFor();
+      if (scope === "file") {
+        await press("Control+f");
+        await page.getByLabel("Search in the file", { exact: true }).press("Enter");
+        await page.locator(".findBar").getByText("1 / 1", { exact: true }).waitFor();
+        await visibleMatch(1, "hello ".repeat(40).trimEnd());
+      } else {
+        // Neither gap fits one result, but shifting the source a few pixels
+        // joins the two gaps and leaves all the matching wraps in view.
+        await first.click();
+        await results.locator(".chosen").waitFor();
+        await visibleMatch(1, `${"hello ".repeat(36)}"`);
+      }
+      assert.ok(
+        await first.evaluate((button) => {
+          const row = button.getBoundingClientRect();
+          return [row.top + 1, row.bottom - 1].every(
+            (y) =>
+              document.elementFromPoint(row.left + row.width / 2, y)?.closest("button") === button,
+          );
+        }),
+        "a whole result must be clickable beside a fitting match",
+      );
+    };
+    for (const scope of ["file", "all"]) {
+      await openFile(640, scope === "file" ? 345 : 320, true, "tall.ts");
+      await sharedMatch(scope);
+      if (!window) continue;
+      // At 200% the scroll can require half a CSS pixel. At 125% the
+      // available gap and needed movement can differ by roundoff.
+      // At 110% and 175% a result fits only with the painted borders.
+      // At 300% the match and pane start on the same device pixel.
+      const sizes = [
+        [1280, scope === "file" ? 647 : 607, 2],
+        [704, scope === "file" ? 353 : 331, 1.1],
+        [1120, scope === "file" ? 560 : 525, 1.75],
+        [1920, scope === "file" ? 961 : 901, 3],
+      ];
+      if (scope === "file") sizes.push([800, 404, 1.25], [800, 400, 1.25]);
+      for (const [width, height, zoom] of sizes) {
+        await openFile(width, height, true, "tall.ts");
+        await window.evaluate((w, factor) => w.webContents.setZoomFactor(factor), zoom);
+        try {
+          await painted();
+          await sharedMatch(scope);
+        } finally {
+          await window.evaluate((w) => w.webContents.setZoomFactor(1));
+        }
+      }
+    }
 
     // A change can resolve to the base side only after its row is loaded.
     await openFile(520, 385, true, "dropped.ts");

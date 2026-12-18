@@ -620,6 +620,23 @@ only tools for it, and each opens with one key.
 | **Symbols in the file** | `o` | Shows the symbols list. |
 | **Go to a line** | `Ctrl-g` | Scrolls to a line number. |
 
+The search card opens in the middle of the window with the previous query selected.
+Type immediately, or choose the scope and matching options. Opening the card, editing
+the query and closing the card leave the code in place. In rendered Markdown and
+*Changes only*, you stay in that view until you follow a match into the full source.
+That match stays selected, so the next `Enter` advances from it.
+
+In all-files search the results appear below the centered card. On short screens the
+options scroll within the card to leave room for the first result.
+
+Press `Enter` or click a result to follow it. The card moves to the top center of the code pane,
+over the file toolbar. The reader scrolls to show the whole wrapped match if it fits,
+or the beginning of a taller match. When zoom leaves too little
+space for a result beside the match, the list can use the remaining toolbar space
+below the card. The card stays centered when you toggle the sidebar.
+Press the search shortcut again or choose *Search options* to
+return to the full card. `Escape` closes the search.
+
 Search in the file is the viewer's own and not the browser's, because the viewer draws only the
 rows on screen and the browser's search would miss the rest. Search in all files runs in the daemon
 over the snapshot, so it finds what is in the commit you are looking at, whether or not that commit

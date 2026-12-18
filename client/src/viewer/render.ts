@@ -150,7 +150,10 @@ export function renderCode(
     lastColumn: restored.lastColumn,
     whole: false,
   };
-  function destinationBounds(columns?: Interval) {
+  function destinationBounds(
+    columns?: Interval,
+    limit = host.clientHeight / 2,
+  ) {
     const line = lines.get(active);
     const cell = rows.data.get(active)?.[side];
     if (!line || !cell) return;
@@ -162,9 +165,9 @@ export function renderCode(
         first,
         end,
       )?.getBoundingClientRect();
-      // A match, name or entire line can fill the viewport. Keep its
-      // beginning visible and leave room to use the list.
-      if (!ink || ink.height <= host.clientHeight / 2) return ink;
+      // Reserve half the pane for a list unless it has space outside
+      // the source. For larger destinations keep the first wrap clear.
+      if (!ink || ink.height <= limit) return ink;
       return sourceRange(
         line,
         side,
@@ -201,10 +204,10 @@ export function renderCode(
     }
     return bounds(span[0], span[1] + 1);
   }
-  function rect(row: number, columns?: Interval) {
+  function rect(row: number, columns?: Interval, limit?: number) {
     // A followed name can be several visual lines into a wrapped row.
     if (row === active && wrap) {
-      const ink = destinationBounds(columns);
+      const ink = destinationBounds(columns, limit);
       if (ink?.height) return ink;
     }
     const box = host.getBoundingClientRect();
@@ -714,13 +717,15 @@ export function renderCode(
   function revealDestination() {
     if (wrap) {
       // The logical row can start in view but wrap past the bottom.
-      const ink = destinationBounds();
+      const ink = destinationBounds(undefined, host.clientHeight);
       const box = host.getBoundingClientRect();
       if (
         ink &&
         (ink.top < box.top || ink.bottom > box.top + host.clientHeight)
       ) {
-        host.scrollTop += ink.top - box.top - host.clientHeight * 0.25;
+        const room = Math.max(0, host.clientHeight - ink.height);
+        host.scrollTop +=
+          ink.top - box.top - Math.min(host.clientHeight * 0.25, room / 2);
         draw();
       }
     }
@@ -1259,6 +1264,20 @@ export function renderCode(
   return {
     rows,
     rect,
+    makeRoom(down, up) {
+      if (!wrap || !pinned) return;
+      // The list measured both possible shifts in whole device pixels.
+      // Compare the scroll limits at that same precision.
+      const pixel = (y: number) => Math.round(y * devicePixelRatio);
+      if (
+        pixel(host.scrollTop + down) <=
+        pixel(host.scrollHeight - host.clientHeight)
+      )
+        host.scrollTop += down;
+      else if (pixel(up) <= pixel(host.scrollTop)) host.scrollTop -= up;
+      else return;
+      draw();
+    },
     commands,
     signatureDelay: hint.setDelay,
     markers: markers.update,
