@@ -933,6 +933,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             owner.map(|s| intern(pool, s))
         };
         Some(Definition {
+            rust: RustDecl::Other,
             kind,
             pos: 0,
             scope,
@@ -946,7 +947,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             signature,
             documentation: self.documentation(i, kind),
             local,
-            exported,
+            visibility: if exported {
+                Visibility::Exported
+            } else {
+                Visibility::Local
+            },
             js_member,
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)

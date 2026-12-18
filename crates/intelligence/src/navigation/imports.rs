@@ -18,7 +18,7 @@ fn query(g: Grammar) -> &'static Query {
     }
     use Grammar::*;
     match g {
-        Rust => statements!("(use_declaration)"),
+        Rust => statements!("[(use_declaration) (extern_crate_declaration)]"),
         Typescript => statements!(
             "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
         ),
@@ -61,6 +61,7 @@ impl Symbols {
         src: &'s str,
         tree: &Tree,
         deadline: Instant,
+        rust_types: &mut extract::rust_receivers::Imports,
     ) -> Result<HashSet<&'s str>, Limit> {
         let mut receivers = HashSet::new();
         let mut cursor = QueryCursor::new();
@@ -203,6 +204,7 @@ impl Symbols {
             use Grammar::*;
             match self.grammar {
                 Rust => {
+                    rust_types.record(node, src, scope.clone());
                     let Some(path) = field("argument") else {
                         continue;
                     };
@@ -236,6 +238,7 @@ impl Symbols {
                         .split_once("::{")
                         .map_or(("", path), |(p, r)| (p, r.trim_end_matches('}')));
                     if items.contains(['{', '}']) {
+                        rust_types.opaque_imports.push(scope.clone());
                         continue;
                     }
                     for item in items.split(',') {

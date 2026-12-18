@@ -84,6 +84,119 @@ struct ClassBinding {
     suite_end: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RustSelfKind {
+    Value,
+    Shared,
+    Mutable,
+    Nested,
+}
+
+// Only parser-checked Rust declarations can establish a receiver. Keep the
+// ordinary (lossy) ranking hints separate from that decision.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RustDecl {
+    Other,
+    Nominal,
+    Module,
+    InlineModule,
+    Typed(RustSelfKind),
+    Imported(RustSelfKind),
+    // Keep the tag and the full argument count in two bytes. A larger
+    // enum adds a word to every definition, even outside Rust.
+    ValueMethod(u8),
+    SharedMethod(u8),
+    MutMethod(u8),
+    ImportedValueMethod(u8),
+    ImportedSharedMethod(u8),
+    ImportedMutMethod(u8),
+    TraitMethod(RustSelfKind),
+    NonItemMacro,
+    // A concrete owner can rule out a competitor even when the method
+    // itself (e.g. a trait override) is never a target.
+    Competitor,
+    ImportedCompetitor,
+}
+
+impl RustDecl {
+    fn receiver(self) -> Option<RustSelfKind> {
+        match self {
+            Self::Typed(r) | Self::Imported(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn method(self) -> Option<(RustSelfKind, u8)> {
+        match self {
+            Self::ValueMethod(n) | Self::ImportedValueMethod(n) => Some((RustSelfKind::Value, n)),
+            Self::SharedMethod(n) | Self::ImportedSharedMethod(n) => {
+                Some((RustSelfKind::Shared, n))
+            }
+            Self::MutMethod(n) | Self::ImportedMutMethod(n) => Some((RustSelfKind::Mutable, n)),
+            _ => None,
+        }
+    }
+
+    fn imported(self) -> bool {
+        matches!(
+            self,
+            Self::Imported(_)
+                | Self::ImportedValueMethod(_)
+                | Self::ImportedSharedMethod(_)
+                | Self::ImportedMutMethod(_)
+                | Self::ImportedCompetitor
+        )
+    }
+}
+
+struct RustCall {
+    byte: u32,
+    function: u32,
+    arguments: u8,
+    statement_macro: bool,
+    opaque_import: bool,
+}
+
+struct RustDependency {
+    source: String,
+    renamed: bool,
+}
+
+struct RustMacro {
+    byte: u32,
+    scope: std::ops::Range<u32>,
+    // Imports can rename the rule, so a spelling check cannot exclude it.
+    name: Option<Name>,
+}
+
+// A macro rule and its arguments may live in different files. Neither
+// a callback slot alone nor an ordinary argument named path or include
+// is sufficient evidence of a possible source redirect.
+#[derive(Default)]
+struct RustForwarding {
+    include: bool,
+    callback: bool,
+    split_include: bool,
+    adjacent_slots: bool,
+    path: bool,
+    attribute: bool,
+    path_value: bool,
+    meta: bool,
+}
+
+struct RustPath {
+    literal: Option<Box<str>>,
+    inline: bool,
+    directory: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Local,
+    Parent,
+    Exported,
+}
+
 #[derive(Clone, Copy)]
 enum RustString {
     Literal,
@@ -135,6 +248,7 @@ struct Documentation {
 }
 
 struct Definition {
+    rust: RustDecl,
     pos: u32,
     kind: Kind,
     scope: std::ops::Range<u32>,
@@ -153,7 +267,7 @@ struct Definition {
     signature: Name,
     documentation: Option<Box<Documentation>>,
     local: bool,
-    exported: bool,
+    visibility: Visibility,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
@@ -214,12 +328,37 @@ struct JsThis {
     is_static: bool,
 }
 
+const RUST_SCOPE_THRESHOLD: usize = 16;
+
+// Preorder tree over consecutive groups of declarations. A long-lived
+// outer declaration need not keep every intervening group in the search.
+struct RustBindingRange {
+    bytes: std::ops::Range<u32>,
+    first: u32,
+    after: u32,
+}
+
 pub struct Symbols {
     grammar: Grammar,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
+    rust_calls: Vec<RustCall>,
+    rust_scopes: HashMap<Name, Vec<RustBindingRange>>,
+    // A tagged declaration's exact path when it differs from its
+    // original short hint for ranking ambiguous matches.
+    rust_declared: HashMap<u32, Name>,
+    rust_paths: Vec<RustPath>,
+    rust_forwarding: RustForwarding,
+    rust_file_macro: bool,
+    rust_macro_module: bool,
+    rust_macro_use: bool,
+    rust_block_macros: Vec<RustMacro>,
     definitions: HashMap<Name, Vec<Definition>>,
+    // Indices into each spelling's definitions. Enum variants and other
+    // values can vastly outnumber the types sharing their name.
+    rust_types: HashMap<Name, Vec<RustTypeEntry>>,
+    rust_root_modules: HashSet<Name>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
     uncertain_bindings: bool,
@@ -271,6 +410,39 @@ impl Symbols {
                 .imports
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
+                .sum::<usize>()
+            + self.rust_root_modules.capacity() * (size_of::<Name>() + 1)
+            + self
+                .rust_root_modules
+                .iter()
+                .map(|n| n.len())
+                .sum::<usize>()
+            + self.rust_types.capacity() * (size_of::<(Name, Vec<RustTypeEntry>)>() + 1)
+            + self
+                .rust_types
+                .values()
+                .map(|v| v.capacity() * size_of::<RustTypeEntry>())
+                .sum::<usize>()
+            + self.rust_scopes.capacity() * (size_of::<(Name, Vec<RustBindingRange>)>() + 1)
+            + self
+                .rust_scopes
+                .values()
+                .map(|v| v.capacity() * size_of::<RustBindingRange>())
+                .sum::<usize>()
+            + self.rust_declared.capacity() * (size_of::<(u32, Name)>() + 1)
+            + self
+                .rust_declared
+                .values()
+                .filter(|s| s.contains("::"))
+                .map(|s| s.len() + 16)
+                .sum::<usize>()
+            + self.rust_calls.capacity() * size_of::<RustCall>()
+            + self.rust_block_macros.capacity() * size_of::<RustMacro>()
+            + self.rust_paths.capacity() * size_of::<RustPath>()
+            + self
+                .rust_paths
+                .iter()
+                .map(|p| p.literal.as_deref().map_or(0, str::len))
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
             + self.rust_methods.as_ref().map_or(0, |m| {
@@ -370,6 +542,7 @@ pub struct Link<'a> {
 
 struct File {
     path: String,
+    rust_target: bool,
     symbols: Arc<Symbols>,
     changed: bool,
     rust: RustScope,
@@ -410,10 +583,27 @@ pub struct Index {
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
     local_statistics: bool,
+    // Known only after a full pass with no omitted paths.
+    missing_rust_roots: Option<HashSet<String>>,
+    redirected_rust_roots: HashSet<String>,
+    // Packages with modern use paths and their direct path dependencies.
+    rust_packages: HashMap<String, HashMap<String, RustDependency>>,
+    rust_libraries: HashMap<String, String>,
+    unknown_rust_path: bool,
+    rust_forwarding: RustForwarding,
+    hidden_rust_module: bool,
+    noncanonical_rust_names: HashSet<String>,
     rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
     rust_module_paths: bool,
     rust_unseen_root: bool,
     pub incomplete: bool,
+}
+
+#[derive(Clone, Debug)]
+struct RustTypeEntry {
+    index: u32,
+    // Furthest end among nested scopes up to and including this entry.
+    until: u32,
 }
 
 impl Index {
@@ -529,8 +719,42 @@ impl Index {
         }
     }
 
+    /// Include roots retained from both indexed files and extra source inputs.
+    pub fn rust_redirect_bytes(&self) -> usize {
+        self.redirected_rust_roots.capacity() * (size_of::<String>() + 1)
+            + self
+                .redirected_rust_roots
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
+    }
+
+    /// Extra include inputs can redirect another crate's modules without
+    /// themselves being indexed as Rust files.
+    pub fn record_rust_redirects(&mut self, path: &str, symbols: &Symbols) {
+        self.hidden_rust_module |= symbols.rust_macro_module;
+        let seen = &mut self.rust_forwarding;
+        let here = &symbols.rust_forwarding;
+        seen.include |= here.include;
+        seen.callback |= here.callback;
+        seen.split_include |= here.split_include;
+        seen.adjacent_slots |= here.adjacent_slots;
+        seen.path |= here.path;
+        seen.attribute |= here.attribute;
+        seen.path_value |= here.path_value;
+        seen.meta |= here.meta;
+        self.unknown_rust_path |= seen.include && seen.callback
+            || seen.split_include && seen.adjacent_slots
+            || seen.path && seen.attribute
+            || seen.path_value && seen.meta;
+        for target in &symbols.rust_paths {
+            self.record_rust_redirect(path, target);
+        }
+    }
+
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        self.record_rust_redirects(&path, &symbols);
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path
@@ -580,12 +804,13 @@ impl Index {
                     .push(id);
             }
         }
-        for (i, n) in symbols
-            .names
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind != OccurrenceKind::Definition)
-        {
+        for (i, n) in symbols.names.iter().enumerate() {
+            if symbols.grammar == Grammar::Rust && !n.name.is_ascii() {
+                self.record_rust_spelling(&n.name);
+            }
+            if n.kind == OccurrenceKind::Definition {
+                continue;
+            }
             self.references
                 .entry(n.name.clone())
                 .or_default()
@@ -598,6 +823,7 @@ impl Index {
         }
         self.files.push(File {
             path,
+            rust_target: false,
             symbols,
             changed,
             rust: RustScope::default(),
@@ -623,7 +849,7 @@ impl Index {
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)
-            .map_or(Answer::None, |(file, n)| self.resolve(file, n, true))
+            .map_or(Answer::None, |(file, n)| self.resolve(file, n, true, None))
     }
     pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
         self.links_from(path, 0)
@@ -631,9 +857,10 @@ impl Index {
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
         self.paths.get(path).into_iter().flat_map(move |&id| {
             let f = &self.files[id];
+            let mut methods = Default::default();
             f.symbols.names.iter().skip(offset).map(move |n| Link {
                 span: n.span,
-                answer: self.resolve(f, n, false),
+                answer: self.resolve(f, n, false, Some(&mut methods)),
                 doc: None,
             })
         })

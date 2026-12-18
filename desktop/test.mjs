@@ -24,6 +24,7 @@ import { flags, installation, mac } from "./installation.mjs";
 import {
   bundledReferences,
   codeFixture,
+  declaredMethods,
   followExploration,
   followNames,
   lateAnswers,
@@ -620,6 +621,7 @@ async function installed(t, phase) {
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
   await followNames(page);
+  await declaredMethods(page, code.review);
   phase("desktop destinations");
   await visibleDestinations(page, code.review, window);
   phase("installed reference");
@@ -1126,6 +1128,7 @@ async function installed(t, phase) {
   await followNames(tab);
   phase("browser exploration navigation");
   await followExploration(tab, code);
+  await declaredMethods(tab, code.review);
   phase("browser reference");
   await bundledReferences(tab, code);
   phase("browser startup documentation");

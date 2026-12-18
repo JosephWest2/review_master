@@ -632,6 +632,133 @@ Chrome and 2.5 ms in Electron. Presentation took 22.5 and 14.4 ms
 respectively. A 390 ms delay took 390.9 to 391.2 ms, including after
 moving from one method to the other.
 
+### Declared Rust receivers
+
+At rust-analyzer `6b2e67779572`, `self.global_state.respond(response)` on
+line 66 of `handlers/dispatch.rs` linked to `GlobalState::respond` on line 592
+of `global_state.rs`. We tested the original tree and a copy without the
+eight-byte parser fixture that contains NUL. File links and explicit lookup
+agreed on both trees. The 986 names in the file included 408 jumps, up from
+400 before receiver lookup. Each ready batch grew by 1,944 bytes, to 150,524
+and 150,525 bytes of uncompressed JSON respectively.
+
+All 3,726 earlier method jumps kept their destinations on each tree.
+Receiver lookup added 249 across 58 files, including all eight calls
+to `respond` in `dispatch.rs`. Checking qualified macros returned two
+calls to `builder` to their original ranked lists. The original tree
+still had zero built-in references and the complete tree kept all 667.
+Explicit lookup agreed with the file links at every method jump. We
+checked individual examples against the source.
+
+We compiled 136 small Rust examples covering method access, receiver
+order, imports, shadowing, macros, conditional methods, shared files,
+Cargo targets, editions and missing sources. Of the 38 calls returned to
+lists, 31 had jumped to the wrong method and seven had two valid owners.
+All 115 lists had the same locations in the same order as before receiver
+lookup. The other 21 calls identified the expected declaration. Another
+15 examples checked aliases for `include!`, misleading directory names
+and alternative crate roots. Those kept 13 lists and two direct answers.
+
+Chrome and installed Electron each exercised `g` and `v` on both sides of
+all 151 comparisons. Per reader, 46 jumps and 46 previews reused the
+declaration. Each of the 512 list actions fetched one answer. No hover
+requested rows or navigation.
+
+In the real example each reader ran 25 timed hovers per comparison side
+and 20 in unified view, repeated on a second revision, plus 25 in each
+exploration. All 380 hovers showed the highlight and card by the next
+animation frame with zero row or navigation requests. The card appeared
+in the DOM in 1.0 ms at p95 in both readers.
+All 96 cached `g` actions started on the selected side by the next frame
+without a request. Key to DOM change took 2.4 ms in Chrome and 2.5 ms
+in Electron at p95.
+Adding a doc comment in the second revision moved only the head to line
+593 and showed the new text. The base still linked to line 592.
+
+We waited 75 seconds in each exploration and in two fresh comparisons per
+reader, following the head first in one and the base first in the other.
+In the first comparison, daemon memory fell from 161.88 to 25.65 MB with
+Chrome and from 158.67 to 24.67 MB with Electron. It stayed below 31 MB
+at the end of each idle period. Both readers still showed the declaration
+and followed it on the selected side without fetching the answer again.
+
+An earlier comparison of two builds measured the fetched-list path for
+[issue #47](https://github.com/JosephWest2/review_master/issues/47).
+An inferred receiver with one candidate needed one definition request per
+`g`. For each build and reader we measured 36 actions after the cached
+jumps and 108 more across three fresh sessions. We reversed the order of
+the builds between the last two sessions. The table gives p95 milliseconds
+from keydown to list insertion in the DOM and to the second animation
+frame after insertion, a proxy for presentation. The fetched-list path
+missed its 50 ms budget in both versions. The labels in this table refer
+to the two builds from that comparison.
+
+| Inferred receiver | Chrome, DOM / frame | Electron, DOM / frame |
+| --- | ---: | ---: |
+| Previous, after cached jumps | 31.0 / 48.2 | 19.7 / 48.1 |
+| Current, after cached jumps | 107.3 / 113.9 | 166.6 / 179.8 |
+| Previous, fresh sessions | 86.6 / 97.3 | 124.7 / 139.9 |
+| Current, fresh sessions | 103.6 / 113.9 | 51.8 / 79.7 |
+| Previous, simultaneous | 143.9 / 147.2 | 72.8 / 81.1 |
+| Current, simultaneous | 148.1 / 159.8 | 82.7 / 97.5 |
+
+The three fresh Electron sessions on the current build took 63.4, 51.8
+and 44.5 ms to list insertion at p95. To compare under similar load we
+also ran both builds at once, starting 72 pairs of actions per reader.
+In those runs the definition requests alone took 142.3 and 144.7 ms at p95
+in Chrome and 70.7 and 81.3 ms in Electron, previous and current.
+The same lookup on the in-memory index took 0.238 and 0.228 microseconds
+at p95 over 2,000 calls per build. All returned the same list.
+
+We measured three fresh Linux release processes per tree. Cold times include
+building the manifest. Each process resolved the file 21 times before JSON
+encoding. The table gives the median cold time, the median of the three file
+medians and the highest of the three p95s. Git and Rust use the 5,000-line
+excerpts above. Neither index reached the 1 GiB limit.
+
+| Snapshot | Files | Skipped | Cold, s | File links, ms | Worst p95, ms | Ready JSON bytes | Estimated index bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| rust-analyzer, original | 2,098 | 1 | 0.872 | 0.103 | 0.140 | 150,524 | 161,633,071 |
+| rust-analyzer, complete | 2,097 | 0 | 0.892 | 0.106 | 0.177 | 150,525 | 161,633,071 |
+| Git | 4,882 | 0 | 1.103 | 4.961 | 5.324 | 1,222,281 | 185,000,191 |
+| Rust 1.82 | 49,315 | 20 | 6.435 | 3.328 | 6.102 | 1,403,309 | 1,064,892,447 |
+
+Each 5,000-line Rust caller makes 4,704 calls on 64 types in 98 functions.
+One variant calls `emit` throughout. The other calls `emit_0` through
+`emit_47` on each type. The original files use explicitly borrowed
+parameters and qualified types. The grouped imports bring 16 or 64 types
+into scope for calls on owned values. These files have 9,801, 9,786 and
+9,768 identifiers respectively.
+
+We alternated builds on one CPU, five fresh release processes per build
+and 21 resolutions per process. Both grouped methods by owner. The change
+reuses an import check while its scope and receiver order stay the same.
+Times are median / p95 milliseconds before JSON encoding. Every variant
+kept all 4,704 owners and destination lines and the same bare JSON size.
+
+| Imported types | Names | Before, wall | After, wall | After, thread CPU | JSON bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 1 | 4.23 / 8.17 | 4.35 / 8.21 | 4.35 / 8.18 | 2,229,321 |
+| Original | 48 | 5.65 / 13.35 | 5.84 / 13.40 | 5.82 / 11.46 | 2,247,875 |
+| 16 | 1 | 28.67 / 55.41 | 4.68 / 6.84 | 4.67 / 6.81 | 2,215,227 |
+| 16 | 48 | 31.42 / 47.46 | 6.28 / 8.29 | 6.26 / 8.24 | 2,233,853 |
+| 64 | 1 | 94.20 / 177.47 | 5.42 / 10.78 | 5.40 / 10.72 | 2,199,397 |
+| 64 | 48 | 94.25 / 111.30 | 7.53 / 10.30 | 7.51 / 10.25 | 2,218,137 |
+
+The matched controls used borrowed parameters with the grouped imports or
+owned values with no imports. The highest wall p95 for those six files was
+12.23 ms. All twelve files passed the 20 ms budget at p95.
+
+We also fetched the originals and six variants with owned receivers four
+times per reader from the running service. All 64 reads fit in one ready
+batch each, with the correct owner and source line at every call.
+
+To repeat the 20 ms budget check after `make client`, run
+
+```sh
+cargo test --locked -p rvw-intelligence --release --test rust_receivers repeated_typed_calls -- --ignored --nocapture
+```
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.

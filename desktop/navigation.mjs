@@ -53,13 +53,30 @@ export function codeFixture(root, env, rvw) {
       i < 6 ? `//${" words".repeat(34)}` : `// line ${i + 1}`,
     ).join("\n"),
   );
-  file("lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
+  // Keep the conventional receiver modules separate from the custom Cargo targets.
+  mkdirSync(join(repo, "src"));
+  file("src/lib.rs", "mod dispatch; mod state;\n");
   file(
-    "included.rs",
+    "src/dispatch.rs",
+    [
+      "use crate::{state::{GlobalState, Request}};",
+      "struct Dispatcher<'a> { state: &'a mut GlobalState }",
+      "impl Dispatcher<'_> {",
+      "    fn run(&mut self, req: Request) {",
+      "        self.state.respond(req);",
+      "    }",
+      "}",
+      "fn unknown(x: External) { x.respond(); }",
+    ].join("\n"),
+  );
+  mkdirSync(join(repo, "shop"));
+  file("shop/lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
+  file(
+    "shop/included.rs",
     "fn width_of_text(description: &str) -> usize {\n    description.chars().count()\n}\n",
   );
   file(
-    "receipt.rs",
+    "shop/receipt.rs",
     `use core::fmt::Write;
 fn width(description: String) -> usize {
     description.chars().count()
@@ -139,11 +156,24 @@ fn main() { println!("{}", width("ab".into())); }
       ].join("\n"),
     );
     file(
-      "main.rs",
+      "src/state.rs",
+      [
+        "pub struct GlobalState;",
+        "pub struct Request;",
+        "impl GlobalState {",
+        `    /// Send response ${n}.`,
+        "    pub fn respond(&mut self, req: Request) {",
+        `        send(req, ${n});`,
+        "    }",
+        "}",
+      ].join("\n"),
+    );
+    file(
+      "shop/main.rs",
       `#! [allow(dead_code)]${n === 1 ? "" : " use foreign::Ticket as str;"}\ninclude!("included.rs");\n`,
     );
     file(
-      "Cargo.toml",
+      "shop/Cargo.toml",
       `[package]
 name = "shop"
 edition = "2024"
@@ -227,8 +257,9 @@ foreign = "1"
       { path: "scroll.ts" },
       { path: "sales.py" },
       { path: "labels.rs" },
-      { path: "receipt.rs" },
-      { path: "included.rs" },
+      { path: "shop/receipt.rs" },
+      { path: "shop/included.rs" },
+      { path: "src/dispatch.rs" },
       ...examples.map(({ path }) => ({ path })),
     ],
   };
@@ -668,6 +699,58 @@ export async function followNames(page) {
   }
 }
 
+export async function declaredMethods(page, review) {
+  const requests = [];
+  const listen = (request) => {
+    if (request.url().endsWith("/owner/navigation")) requests.push(request.postDataJSON().action);
+  };
+  await page.goto(review.items.find((item) => item.path === "src/dispatch.rs").url);
+  await page.locator('.code[aria-label="src/dispatch.rs"] .source').first().waitFor();
+  if (!(await page.locator(".code.split").count())) await page.keyboard.press("s");
+  await page.locator(".code.split").waitFor();
+  const card = page.locator(".signature");
+  page.on("request", listen);
+  try {
+    for (const [side, n] of [
+      ["head", 2],
+      ["base", 1],
+    ]) {
+      await point(page, "self.state.respond", "respond", side);
+      const path = card.locator(".definitionPath");
+      await path
+        .locator("strong")
+        .filter({ hasText: /^GlobalState$/ })
+        .waitFor();
+      assert.equal(await path.locator("span").textContent(), "src/state.rs · 5");
+      assert.equal(
+        await card.locator("code").textContent(),
+        "pub fn respond(&mut self, req: Request) {",
+      );
+      assert.equal(await card.locator(".documentation").textContent(), `Send response ${n}.`);
+      await page.keyboard.press("v");
+      await page
+        .locator(".peek")
+        .filter({ hasText: `send(req, ${n});` })
+        .waitFor();
+      await page.keyboard.press("Escape");
+    }
+    await point(page, "x.respond", "respond");
+    assert.equal(await card.count(), 0);
+    assert.ok(!requests.includes("definition"), JSON.stringify(requests));
+    await page.keyboard.press("g");
+    await page.locator(".locations .provenance").filter({ hasText: "Best matches" }).waitFor();
+    assert.equal(await page.locator(".results button").count(), 1);
+    await page.getByRole("button", { name: "Close locations" }).click();
+    requests.length = 0;
+    await point(page, "self.state.respond", "respond", "base");
+    await page.keyboard.press("g");
+    await page.locator('.code[aria-label="src/state.rs"] .row.active[data-active=base]').waitFor();
+    assert.ok(!requests.includes("definition"), JSON.stringify(requests));
+  } finally {
+    page.off("request", listen);
+  }
+}
+
 // Keep the same file open while changing the snapshots behind it.
 export async function followExploration(page, { repo, review }) {
   const press = (key) => page.keyboard.press(key);
@@ -920,7 +1003,7 @@ async function refreshedDocumentation(tab, review) {
   const page = await context.browser().newPage({ storageState: await context.storageState() });
   const file = "**/owner/file_rows";
   const navigation = "**/owner/navigation";
-  const polls = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const polls = Array.from({ length: 4 }, () => Promise.withResolvers());
   let index = 0;
   await page.clock.install();
   await page.route(file, async (route) => {
@@ -955,8 +1038,20 @@ async function refreshedDocumentation(tab, review) {
     const third = await polls[2].promise;
     assert.ok(await visible.evaluate((node) => node.isConnected), "refresh replaced the card");
     await changeDelay(page, 0);
+    // The owner alone can change when a fresh page replaces provisional links.
+    const owner = "Account".repeat(40);
+    for (const { answer } of batch.links) {
+      if (answer.kind === "jump") answer.target.container = owner;
+    }
+    await third.fulfill({ response, json: { ...batch, pending: true } });
+    const fourth = await polls[3].promise;
+    const origin = card.locator(".definitionPath");
+    assert.equal(await origin.locator("strong").textContent(), owner);
+    assert.equal(await origin.locator("span").textContent(), "main.ts · 10");
+    assert.ok(await origin.locator("strong").evaluate((el) => el.scrollWidth > el.clientWidth));
+    assert.ok(await card.evaluate((el) => el.scrollWidth === el.clientWidth));
     batch.docs = batch.docs.map((doc) => (doc === "Doubles the argument." ? "Updated." : doc));
-    await third.fulfill({ response, json: batch });
+    await fourth.fulfill({ response, json: batch });
     await card.filter({ hasText: "Updated." }).waitFor();
   } finally {
     await page.close();

@@ -1,11 +1,12 @@
 mod builtins;
 mod cs;
 mod modules;
+mod rust;
 use super::*;
 use builtins::builtin;
 use std::cmp::Reverse;
 
-const LIMIT: usize = 64;
+pub(super) const LIMIT: usize = 64;
 type Hit<'a> = (&'a File, &'a Definition);
 
 pub(super) fn directory(path: &str) -> &str {
@@ -56,6 +57,39 @@ impl File {
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
         self.symbols.definitions.get(name).into_iter().flatten()
     }
+    fn scope_candidates(
+        &self,
+        name: &str,
+        byte: u32,
+    ) -> impl Iterator<Item = &Definition> + use<'_> {
+        let defs = self
+            .symbols
+            .definitions
+            .get(name)
+            .map_or(&[][..], Vec::as_slice);
+        let tree = (defs.len() >= RUST_SCOPE_THRESHOLD && self.symbols.grammar == Grammar::Rust)
+            .then(|| &self.symbols.rust_scopes[name]);
+        let mut i = 0;
+        std::iter::from_fn(move || {
+            let Some(tree) = tree else {
+                let d = defs.get(i)?;
+                i += 1;
+                return Some(d);
+            };
+            while let Some(node) = tree.get(i) {
+                if !node.bytes.contains(&byte) {
+                    i = node.after as usize;
+                    continue;
+                }
+                i += 1;
+                if i == node.after as usize {
+                    return Some(&defs[node.first as usize]);
+                }
+            }
+            None
+        })
+    }
+
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
         if d.kind != Kind::Variable {
             return None;
@@ -132,6 +166,7 @@ impl Index {
         f: &'a File,
         n: &'a Occurrence,
         expand: bool,
+        methods: Option<&mut rust::MethodCache<'a>>,
     ) -> Answer<'a> {
         use Grammar::*;
         let g = f.symbols.grammar;
@@ -140,6 +175,13 @@ impl Index {
             .definitions
             .get(&family(g))
             .is_some_and(|map| map.contains_key(name));
+        if g == Rust
+            && known
+            && n.role == Role::Call
+            && let Some(target) = self.declared_rust_method(f, n, methods)
+        {
+            return target;
+        }
         let mut hint = None;
         if let Some(receiver) = n.receiver.as_deref() {
             if g == CSharp && (n.qualified || receiver == "this") {
@@ -214,13 +256,24 @@ impl Index {
                     receiver
                 };
                 let class = f.class_lookup(n, binding);
-                let bound = f
-                    .named(binding)
-                    .filter(|d| {
-                        d.visible_at(n)
-                            && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
-                    })
-                    .min_by_key(|d| d.scope.len());
+                // Preloads never display ranked lists. For Rust only the
+                // existence of a binding matters here, to suppress imports.
+                // Explicit lookup retains the original tie order for hints.
+                let bound = if g == Rust && !expand {
+                    f.scope_candidates(binding, n.byte)
+                        .find(|d| d.visible_at(n))
+                } else {
+                    f.named(binding)
+                        .filter(|d| {
+                            d.visible_at(n)
+                                && class.allows(
+                                    d.class,
+                                    &d.scope,
+                                    f.symbols.names[d.pos as usize].byte,
+                                )
+                        })
+                        .min_by_key(|d| d.scope.len())
+                };
                 hint = bound.and_then(|d| d.hint.as_deref());
                 if g == Python {
                     if let Some(imports) = class.modules(f, n, receiver, bound)
@@ -275,7 +328,7 @@ impl Index {
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
-        for d in f.named(name) {
+        for d in f.scope_candidates(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
             if d.js_member {
@@ -554,7 +607,9 @@ impl Index {
                 // ahead of unrelated methods when the list is capped.
                 Reverse((
                     js_member && other.path == f.path,
-                    js_member && n.receiver.as_deref() != Some("this") && d.exported,
+                    js_member
+                        && n.receiver.as_deref() != Some("this")
+                        && d.visibility == Visibility::Exported,
                 )),
                 Reverse(hint.is_some() && d.owner.as_deref() == hint),
                 Reverse(
@@ -589,7 +644,7 @@ impl Index {
         };
         // A local binding can only be used in its own lexical region.
         // Keep unknown receivers syntactic rather than treating them as locals.
-        let target = match self.resolve(file, at, false) {
+        let target = match self.resolve(file, at, false, None) {
             Answer::Jump { target, .. } => Some(target),
             _ => None,
         };

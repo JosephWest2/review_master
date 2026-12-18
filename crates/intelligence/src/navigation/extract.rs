@@ -2,6 +2,7 @@ mod bindings;
 mod conditions;
 mod documentation;
 mod rust;
+pub(super) mod rust_receivers;
 use super::*;
 use crate::{
     Limit,
@@ -330,7 +331,18 @@ impl Grammar {
             package: String::new(),
             csharp: Default::default(),
             names: vec![],
+            rust_calls: vec![],
+            rust_scopes: HashMap::new(),
+            rust_declared: HashMap::new(),
+            rust_paths: vec![],
+            rust_forwarding: Default::default(),
+            rust_file_macro: false,
+            rust_macro_module: false,
+            rust_macro_use: false,
+            rust_block_macros: vec![],
             definitions: HashMap::new(),
+            rust_types: HashMap::new(),
+            rust_root_modules: HashSet::new(),
             containers: vec![],
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
@@ -351,7 +363,8 @@ impl Grammar {
         if !self.navigable() {
             return Ok(out);
         }
-        let js_receivers = out.read_imports(source, tree, deadline)?;
+        let mut rust_types = rust_receivers::Imports::default();
+        let js_receivers = out.read_imports(source, tree, deadline, &mut rust_types)?;
         if self == Grammar::Rust && out.uncertain_bindings {
             // A parse error or truncated import list can hide any binding.
             // Actual globs below have a known scope at each include! site.
@@ -371,6 +384,7 @@ impl Grammar {
         let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
         let mut oversized_rust_names = Vec::new();
+        let mut last_include_or_bang = None;
         let mut rust_modules = rust::Modules::default();
         let mut count = 0;
         let mut last = 0;
@@ -386,7 +400,16 @@ impl Grammar {
                 return Err(Limit::Captures);
             }
             let field = cursor.field_name().unwrap_or("");
+            let macro_token = self == Grammar::Rust
+                && stack.last().is_some_and(|e: &Edge| {
+                    matches!(e.node.kind(), "token_tree" | "token_repetition")
+                });
             if self == Grammar::Rust {
+                // In a macro body or argument, mod is a keyword token,
+                // not a mod_item. Its name and invocation site can vary.
+                if kind == "mod" && macro_token {
+                    out.rust_macro_module = true;
+                }
                 if kind == "mod_item" {
                     if let Some(body) = node.child_by_field_name("body") {
                         if let Some(methods) = &mut out.rust_methods {
@@ -433,6 +456,26 @@ impl Grammar {
                 grammar: self,
                 typedefs: &conditions.typedefs,
             };
+            if self == Grammar::Rust {
+                match kind {
+                    "source_file" | "block" => rust_types.macros(&site, &mut pool, &mut out),
+                    "macro_invocation" => {
+                        rust_types.pattern_macro(&site);
+                        site.rust_include("macro", &mut out);
+                    }
+                    "use_as_clause" => site.rust_include("path", &mut out),
+                    "identifier" | "metavariable" | "token_repetition" | "!"
+                        if macro_token || alternate.is_some() =>
+                    {
+                        if kind == "identifier" {
+                            rust_types.statement_argument(&site, &out);
+                        }
+                        site.rust_macro_redirect(&mut out, macro_token, &mut last_include_or_bang);
+                    }
+                    "attribute" => rust_types.attribute(&site, &mut out),
+                    _ => {}
+                }
+            }
             if js {
                 if kind == "class_heritage"
                     && let Some(class) = stack.last()
@@ -532,6 +575,12 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    if self == Grammar::Rust
+                        && n.role == Role::Call
+                        && let Some(call) = site.rust_call(&n, &rust_types, &out)
+                    {
+                        out.rust_calls.push(call);
+                    }
                     if let Some(methods) = &mut out.rust_methods {
                         if let Some(raw) = token.strip_prefix("r#") {
                             // The same binding can be spelled with or without r#.
@@ -582,7 +631,39 @@ impl Grammar {
                             def.uncertain_from = n.byte;
                         }
                         def.pos = out.names.len() as u32;
-                        out.definitions.entry(n.name.clone()).or_default().push(def);
+                        let defs = out.definitions.entry(n.name.clone()).or_default();
+                        if self == Grammar::Rust {
+                            site.rust_declaration(
+                                &mut def,
+                                &rust_types,
+                                &mut pool,
+                                &mut out.rust_declared,
+                            );
+                            // In `mod a { mod b; }`, only a/ is a possible child
+                            // of the target directory. A block alone adds no prefix.
+                            if def.kind == Kind::Module
+                                && !site
+                                    .ancestors
+                                    .iter()
+                                    .rev()
+                                    .skip(1)
+                                    .any(|e| e.node.kind() == "mod_item")
+                            {
+                                use unicode_normalization::UnicodeNormalization;
+                                let module = n.name.strip_prefix("r#").unwrap_or(&n.name);
+                                out.rust_root_modules
+                                    .insert(module.nfc().collect::<String>().into());
+                            }
+                            if matches!(def.kind, Kind::Type | Kind::Module) {
+                                out.rust_types.entry(n.name.clone()).or_default().push(
+                                    RustTypeEntry {
+                                        index: defs.len() as u32,
+                                        until: 0,
+                                    },
+                                );
+                            }
+                        }
+                        defs.push(def);
                         n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
@@ -615,6 +696,35 @@ impl Grammar {
                             .is_some_and(|defs| defs.iter().any(|d| d.visible_at(n)))
                         {
                             out.uncertain_names.insert(n.name.clone());
+                        }
+                    }
+                    // Keep file-level types first. Among nested declarations,
+                    // an earlier scope may enclose several later ones.
+                    for (name, entries) in &mut out.rust_types {
+                        let defs = &out.definitions[name];
+                        entries.sort_unstable_by_key(|e| {
+                            let d = &defs[e.index as usize];
+                            (d.local || d.owner.is_some(), d.scope.start)
+                        });
+                        let mut until = 0;
+                        for e in entries {
+                            let d = &defs[e.index as usize];
+                            if d.local || d.owner.is_some() {
+                                until = until.max(d.scope.end);
+                            }
+                            e.until = until;
+                        }
+                    }
+                    if self == Grammar::Rust {
+                        for (name, defs) in &mut out.definitions {
+                            // Most names have one definition. Release the spare slots
+                            // before retaining these lists for the life of the index.
+                            defs.shrink_to_fit();
+                            if defs.len() < RUST_SCOPE_THRESHOLD {
+                                continue;
+                            }
+                            let bounds = rust_receivers::scope_index(defs, &out.names);
+                            out.rust_scopes.insert(name.clone(), bounds);
                         }
                     }
                     if let Some(methods) = &mut out.rust_methods
