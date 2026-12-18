@@ -51,12 +51,12 @@ A marked use says what the reader should get:
 | Marker | The reader gets |
 | --- | --- |
 | `^ jump <label>` | a jump to that declaration |
-| `^ jump <file>` | a jump to somewhere in that file of the fixture |
+| `^ jump <file>` | a jump to that file of the fixture itself, at a place that is not a name; a declaration inside the file does not count |
 | `^ list <label>, <label>` | a list that contains at least these candidates |
 | `^ list` | any list (only after `gets`: a right answer names its candidates) |
 | `^ outside` | an answer that the definition is outside this repository, or a language built-in |
 | `^ nothing` | no answer: the name is a link, but leads nowhere |
-| `^ plain text` | not a link at all, although the caret is on a word |
+| `^ plain text` | not a link at all, although the caret is on a word. It must be the marker's only answer: not joined with `or`, and not in a known failure |
 
 Join answers with `or` when more than one is right, as in
 `^ jump prop or nothing`.

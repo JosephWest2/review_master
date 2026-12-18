@@ -269,6 +269,17 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
                 None => (instruction, None),
             };
             match (want_of(want), gets.map(want_of).transpose()) {
+                // `plain text` stands alone. Beside another answer it would
+                // accept a caret on a keyword or a literal that the marker
+                // did not mean.
+                (Ok(want), Ok(gets))
+                    if (want.len() > 1 || gets.is_some()) && want.contains(&Want::PlainText)
+                        || gets.as_ref().is_some_and(|g| g.contains(&Want::PlainText)) =>
+                {
+                    fixture.errors.push(format!(
+                        "{at}: `plain text` must be the marker's only answer"
+                    ))
+                }
                 (Ok(want), _) if want.contains(&Want::List(vec![])) => fixture.errors.push(
                     format!("{at}: name the candidates a right answer's list must hold"),
                 ),
@@ -465,7 +476,7 @@ fn run(report: &mut Report, fixture: Fixture) {
         let answer = span.map(|_| index.lookup(&check.file, check.line, check.column));
         let answer = answer.as_ref();
         let got = describe(&fixture, answer);
-        let right = satisfies(&fixture, &check.want, answer);
+        let right = satisfies(&fixture, &index, &check.want, answer);
         match &check.gets {
             None if right => {}
             None => report.failures.push(format!(
@@ -475,7 +486,7 @@ fn run(report: &mut Report, fixture: Fixture) {
             Some(_) if right => report.failures.push(format!(
                 "{place}: now gives the right answer ({got}); remove the known-failure mark"
             )),
-            Some(gets) if satisfies(&fixture, gets, answer) => report.known.push(format!(
+            Some(gets) if satisfies(&fixture, &index, gets, answer) => report.known.push(format!(
                 "{place}: should {}, gets {got}",
                 alternatives(&check.want)
             )),
@@ -488,30 +499,41 @@ fn run(report: &mut Report, fixture: Fixture) {
     }
 }
 
-/// Whether a location is the definition marked with this label, or lies in
-/// the file this label names.
-fn at(fixture: &Fixture, location: &Location, label: &str) -> bool {
-    let Some((file, line, column)) = fixture.defs.get(label) else {
-        return location.path == label;
-    };
+/// Whether a location is the definition marked with this label, or, for a
+/// label that names a file, the file itself: a place in it that is not on a
+/// name, so that no declaration inside the file can stand for it.
+fn at(fixture: &Fixture, index: &Index, location: &Location, label: &str) -> bool {
+    if fixture.defs.contains_key(label) {
+        return at_def(fixture, location, label);
+    }
+    location.path == label
+        && index
+            .name_span(location.path, location.span.line, location.span.columns[0])
+            .is_none()
+}
+
+fn at_def(fixture: &Fixture, location: &Location, label: &str) -> bool {
+    let (file, line, column) = &fixture.defs[label];
     location.path == file
         && location.span.line == *line
         && (location.span.columns[0]..=location.span.columns[1]).contains(column)
 }
 
-fn satisfies(fixture: &Fixture, wants: &[Want], answer: Option<&Answer>) -> bool {
-    wants.iter().any(|want| matches(fixture, want, answer))
+fn satisfies(fixture: &Fixture, index: &Index, wants: &[Want], answer: Option<&Answer>) -> bool {
+    wants
+        .iter()
+        .any(|want| matches(fixture, index, want, answer))
 }
 
-fn matches(fixture: &Fixture, want: &Want, answer: Option<&Answer>) -> bool {
+fn matches(fixture: &Fixture, index: &Index, want: &Want, answer: Option<&Answer>) -> bool {
     let Some(answer) = answer else {
         return *want == Want::PlainText;
     };
     match (want, answer) {
-        (Want::Jump(label), Answer::Jump { target, .. }) => at(fixture, target, label),
+        (Want::Jump(label), Answer::Jump { target, .. }) => at(fixture, index, target, label),
         (Want::List(labels), Answer::Matches { targets, .. }) => labels
             .iter()
-            .all(|label| targets.iter().any(|t| at(fixture, t, label))),
+            .all(|label| targets.iter().any(|t| at(fixture, index, t, label))),
         (Want::Outside, Answer::Outside { .. }) => true,
         (Want::Nothing, Answer::None) => true,
         _ => false,
@@ -522,7 +544,7 @@ fn name(fixture: &Fixture, location: &Location) -> String {
     let labels: BTreeMap<_, _> = fixture.defs.iter().collect();
     labels
         .into_iter()
-        .find(|(label, _)| at(fixture, location, label))
+        .find(|(label, _)| at_def(fixture, location, label))
         .map_or_else(
             || {
                 format!(
@@ -660,7 +682,31 @@ fn check_the_harness() -> Result<(), String> {
         0,
         &["expected plain text, got jump first"],
     )?;
-    only(&fixture("//           ^ jump main.rs"), 0, &[])?;
+    // A file label means the file itself, never a declaration in it.
+    only(
+        &fixture("//           ^ jump main.rs"),
+        0,
+        &["expected jump main.rs, got jump first"],
+    )?;
+    only(
+        &fixture("//           ^ jump second or list main.rs"),
+        0,
+        &["expected jump second or list main.rs, got jump first"],
+    )?;
+    for marker in [
+        "^ jump second or plain text",
+        "^ plain text; known failure: gets jump first",
+        "^ jump second; known failure: gets plain text",
+    ] {
+        only(
+            &fixture(&format!("fn idle() {{ loop {{}} }}\n//           {marker}")),
+            0,
+            &[
+                "`plain text` must be the marker's only answer",
+                "no marked uses",
+            ],
+        )?;
+    }
     // A code line that starts like a comment in another language is still
     // the line a marker points into.
     only(
