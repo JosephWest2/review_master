@@ -1,15 +1,10 @@
 # Decisions: agents in the viewer and the assistant
 
-Who answers a question, how the assistant connects, where answers appear, voice, and changing
-code. Most of this is not built; what an unbuilt part must satisfy is on
-[planned.md](../planned.md). The [index](README.md) lists every decision.
-
 ## D10: Assistant runtime
 
 **Decision.** Offer both ways to connect and let the person pick: a coding agent's own client, run
 as a subprocess and given the tools over MCP, or a small loop in the daemon against provider APIs,
-with an API key or a local model. Nothing is used until a connection is chosen
-([D12](principles.md#d12-settings)).
+with an API key or a local model.
 
 **Status.** From the owner 2026-12-11. Not built. The checks for each client are open (see
 [planned.md](../planned.md#the-built-in-assistant)).
@@ -69,7 +64,7 @@ are worth answering without leaving the window. The viewer's tools are open to e
 so the assistant is one caller among them. A question for the submitting agent is a comment
 ([D25](reviews.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
 
-**Status.** From the owner 2026-12-11. Where `q` goes is set by D25 and D27.
+**Status.** Settled 2026-12-11. Where `q` goes was superseded by D25 and D27.
 
 **Reason.** Questions about intent need the author. Questions about the code as it is can be
 answered by any reader, much of it without a model. An author is not a neutral witness of its own
@@ -86,7 +81,8 @@ agent's turn, comes only if the agent is still listening, and spends the author'
 one started elsewhere. The built-in assistant is another caller, with one more tool,
 `draft_comment`. An agent can leave annotations on code.
 
-**Status.** From the owner 2026-12-11. Built except `draft_comment`.
+**Status.** From the owner 2026-12-11; the additions made in writing it down are proposed,
+among them that a call acts at once with no offer to accept. Built except `draft_comment`.
 
 **Reason.** The agent you already work with has the context and is already paid for, so help with
 reading code needs no model or key inside Review Master. The infrastructure is built once.
@@ -95,7 +91,7 @@ reading code needs no model or key inside Review Master. The infrastructure is b
 
 **Alternatives.** The tools as the built-in assistant's private equipment: outside agents could
 not help without a model inside Review Master. An offer to accept before the view moves: a move is
-undone with one key.
+undone with one key (this rejection is proposed).
 
 ## D27: Questions are answered where they are asked
 

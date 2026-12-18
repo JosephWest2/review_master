@@ -26,22 +26,22 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D13 | [A diff is a layer](principles.md#d13-a-diff-is-a-layer) | Accepted 2026-12-11; the control's form is D29 | principles |
 | D14 | [Changing code from inside Review Master](assistant.md#d14-changing-code-from-inside-review-master) | Under consideration | assistant |
 | D15 | [Pointing, not a cursor](reading.md#d15-pointing-not-a-cursor) | From the owner 2026-12-11; built except the symbols list | reading |
-| D16 | [Who answers a question](assistant.md#d16-who-answers-a-question) | From the owner 2026-12-11; routing of `q` replaced by D25 and D27 | assistant |
+| D16 | [Who answers a question](assistant.md#d16-who-answers-a-question) | Settled 2026-12-11; routing of `q` superseded by D25 and D27 | assistant |
 | D17 | [Agent-facing guidance assumes capable agents](principles.md#d17-agent-facing-guidance-assumes-capable-agents) | Accepted 2026-12-11 | principles |
-| D18 | [The submission sets the response options](reviews.md#d18-the-submission-sets-the-response-options) | From the owner 2026-12-11; built | reviews |
+| D18 | [The submission sets the response options](reviews.md#d18-the-submission-sets-the-response-options) | From the owner 2026-12-11; additions proposed; built | reviews |
 | D19 | [Mechanism in the core, behaviour in configuration](principles.md#d19-mechanism-in-the-core-behaviour-in-configuration) | From the owner 2026-12-11; selectors not built | principles |
-| D20 | [The viewer's tools are open to any agent](assistant.md#d20-the-viewers-tools-are-open-to-any-agent) | From the owner 2026-12-11; built except `draft_comment` | assistant |
+| D20 | [The viewer's tools are open to any agent](assistant.md#d20-the-viewers-tools-are-open-to-any-agent) | From the owner 2026-12-11; additions proposed; built except `draft_comment` | assistant |
 | D21 | [A queue and a history, and status that does not follow Git](reviews.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git) | Accepted as built | reviews |
 | D22 | [Exploring and reviewing are one system](reviews.md#d22-exploring-and-reviewing-are-one-system) | Accepted as built | reviews |
-| D23 | Changes from the outside review of 2026-12-11 | Proposed; kept as a record only, its changes live in D4 and [security.md](../security.md) | — |
+| D23 | Changes from the outside review of 2026-12-11 | Proposed; no body: its changes live in [D4](reviews.md#d4-enforcing-a-blocking-review), [security.md](../security.md) and [agents.md](../agents.md) | — |
 | D24 | [Solid code, a plain header and a curated reading list](reading.md#d24-solid-code-a-plain-header-and-a-curated-reading-list) | From the owner 2026-12-11; built | reading |
 | D25 | [One list of everything, and plain comment and question boxes](reviews.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes) | Plain comments accepted 2026-12-12; launcher built; question box not built | reviews |
-| D26 | [A right panel that can be put away](reading.md#d26-a-right-panel-that-can-be-put-away) | From the owner 2026-12-11; note bar and summary built, right panel not | reading |
+| D26 | [A right panel that can be put away](reading.md#d26-a-right-panel-that-can-be-put-away) | From the owner 2026-12-11; a working reference, not final; note bar and summary built, right panel not | reading |
 | D27 | [Questions are answered where they are asked](assistant.md#d27-questions-are-answered-where-they-are-asked) | From the owner 2026-12-11; not built | assistant |
 | D28 | [Model, effort and selectors are set in the assistant panel](assistant.md#d28-model-effort-and-selectors-are-set-in-the-assistant-panel) | From the owner 2026-12-11; settings declared, panel not built | assistant |
 | D29 | [A compact comparison control that agents can set](reading.md#d29-a-compact-comparison-control-that-agents-can-set) | From the owner 2026-12-11; built | reading |
 | D30 | [File filters in the explorer](reading.md#d30-file-filters-in-the-explorer) | From the owner 2026-12-11; details proposed; built | reading |
-| D31 | [A pull request can be reviewed](reviews.md#d31-a-pull-request-can-be-reviewed) | From the owner 2026-12-11; not built | reviews |
+| D31 | [A pull request can be reviewed](reviews.md#d31-a-pull-request-can-be-reviewed) | From the owner 2026-12-11; not built; proposed for after the first usable version | reviews |
 | D32 | [The sections of a reading list are free-form](reviews.md#d32-the-sections-of-a-reading-list-are-free-form) | Accepted 2026-12-12; built | reviews |
 | D33 | [An item the owner added is the owner's](reviews.md#d33-an-item-the-owner-added-is-the-owners) | Accepted as built | reviews |
 | D34 | [Project scope](principles.md#d34-project-scope) | Accepted 2026-12-12 | principles |

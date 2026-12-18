@@ -1,8 +1,5 @@
 # Decisions: principles
 
-The decisions that govern the whole product: scope, snapshots, settings, guidance for agents and
-configuration. The [index](README.md) lists every decision.
-
 ## D12: Settings
 
 **Decision.** One registry of settings in the daemon. The command line, the MCP tools and the

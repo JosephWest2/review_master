@@ -1,8 +1,5 @@
 # Decisions: platform
 
-How the application is built: the shell, the viewer, the daemon, feedback delivery, highlighting
-and reading repositories. The [index](README.md) lists every decision.
-
 ## D1: Application shell
 
 **Decision.** Electron, as a thin window around the web client the daemon serves. The same client

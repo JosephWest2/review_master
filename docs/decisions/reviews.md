@@ -1,8 +1,5 @@
 # Decisions: reviews
 
-What a review is, and how it is answered, listed, kept and enforced. The [index](README.md) lists
-every decision.
-
 ## D4: Enforcing a blocking review
 
 **Decision.** Tool descriptions tell agents to wait for the answer. `rvw gate` in a local Git hook
@@ -28,7 +25,7 @@ status on the hosting service: it ties a local tool to a service and to credenti
 saying what the agent will do with it. A response is one option plus a note. Nothing is fixed as
 accept or reject, and there is no verdict on each item: a check-off is a reading aid.
 
-**Status.** From the owner 2026-12-11. Built.
+**Status.** From the owner 2026-12-11; the additions made in writing it down are proposed. Built.
 
 **Reason.** A fixed verdict backs the tool into a corner: one review needs only *Seen*, another
 three alternatives. People comment where they have something to say and then answer the whole.
@@ -96,10 +93,9 @@ more room. An intent to pick on each comment: classifying it is the model's job.
 ## D31: A pull request can be reviewed
 
 **Decision.** Review Master should be usable to review a pull request, with its description as the
-review's summary. The pull request is read through the hosting service's own signed-in command
-line (`gh` first). Nothing is written back to the hosting service until that is decided.
+review's summary. Nothing is written back to the hosting service until that is decided.
 
-**Status.** From the owner 2026-12-11. Not built; planned after the first usable version. The
+**Status.** From the owner 2026-12-11. Not built; proposed for after the first usable version. The
 proposed form is issue #20 (see [planned.md](../planned.md#reviewing-a-pull-request)).
 
 **Reason.** None recorded.

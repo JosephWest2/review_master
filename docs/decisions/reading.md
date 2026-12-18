@@ -1,7 +1,5 @@
 # Decisions: reading
 
-How code is read and navigated in the viewer. The [index](README.md) lists every decision.
-
 ## D3: Navigation without a language server
 
 **Decision.** Navigation in tiers: a parser tier that is always on, an optional precise index and
@@ -62,8 +60,8 @@ counted in the header: the reader no longer sees the agent's chosen path.
 the chat with the assistant. The note for the open item is one line above the code that expands.
 The review's summary opens from a *Summary* button beside the options, as a box at the top right.
 
-**Status.** From the owner 2026-12-11. The left panel, note bar and summary are built. The right
-panel and the chat are not.
+**Status.** From the owner 2026-12-11; a working reference, not final. The left panel, note bar
+and summary are built. The right panel and the chat are not.
 
 **Reason.** The chat is also how a reading list gets written when there is none. A summary card
 over the code covered the code.
@@ -77,8 +75,7 @@ the code. Lists of threads and annotations in a panel: dropped in D24 and not br
 
 **Decision.** Two pickers side by side, what you are at and what it is compared with, each chosen
 on its own. With no comparison the second reads *None*, in a different colour from a branch name.
-Each shows only a name. The menu is a title, a search field, *None*, then the branch names. An
-agent can set both.
+Each shows only a name. An agent can set both.
 
 **Status.** From the owner 2026-12-11. Built.
 
