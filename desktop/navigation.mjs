@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
+import { methodCards, printer } from "./methods.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -71,6 +72,7 @@ fn main() { println!("{}", width("ab".into())); }
   const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
   counts[49] += ` // ${"detail ".repeat(90)}`;
   for (const n of [1, 2]) {
+    file("printer.ts", printer(n));
     const state = Array.from({ length: 1000 }, (_, i) => `// state ${i + 1}`);
     state[340] += " detail".repeat(18);
     state[429] += " detail".repeat(400);
@@ -666,6 +668,7 @@ export async function followNames(page) {
   } finally {
     page.off("request", listen);
   }
+  await methodCards(page, point, true);
 }
 
 // Keep the same file open while changing the snapshots behind it.
@@ -733,6 +736,7 @@ export async function followExploration(page, { repo, review }) {
     timeout: 10000,
   });
   await peek("head", 3);
+  await methodCards(page, point, false);
 }
 
 // Point at the new position before the browser delivers the scroll event.

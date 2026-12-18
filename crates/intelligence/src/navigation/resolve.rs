@@ -3,6 +3,7 @@ mod cs;
 mod modules;
 use super::*;
 use builtins::builtin;
+pub(super) use modules::relative;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;
@@ -115,13 +116,17 @@ fn accepts(role: Role, kind: Kind) -> bool {
 
 impl Index {
     fn candidates<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
+        self.indexed(file, name).filter(|(_, d)| !d.local)
+    }
+
+    fn indexed<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
         self.definitions
             .get(&family(file.symbols.grammar))
             .and_then(|by_name| by_name.get(name))
             .into_iter()
             .flatten()
             .map(|&id| &self.files[id])
-            .flat_map(move |f| f.named(name).filter(|d| !d.local).map(move |d| (f, d)))
+            .flat_map(move |f| f.named(name).map(move |d| (f, d)))
             .filter(move |(other, d)| {
                 file.symbols.grammar != Grammar::CSharp || other.cs_visible_from(d, file)
             })
@@ -146,6 +151,15 @@ impl Index {
                 return self
                     .csharp_definitions(f, n)
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
+            }
+            if family(g) == Typescript
+                && n.role == Role::Call
+                && let Some((owner, d, badge)) = self.js_method(f, n)
+            {
+                return Answer::Jump {
+                    badge,
+                    target: owner.location(d),
+                };
             }
             if family(g) == Typescript && receiver == "this" {
                 if let Some(identity) = f.symbols.js_this.get(&n.byte)
@@ -215,7 +229,8 @@ impl Index {
                 };
                 let class = f.class_lookup(n, binding);
                 let bound = f
-                    .named(binding)
+                    .symbols
+                    .bindings_at(binding, n.byte)
                     .filter(|d| {
                         d.visible_at(n)
                             && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
@@ -275,7 +290,7 @@ impl Index {
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
-        for d in f.named(name) {
+        for d in f.symbols.bindings_at(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
             if d.js_member {
@@ -529,7 +544,10 @@ impl Index {
             return Answer::NameOnly;
         }
         let mut hits = self
-            .candidates(f, name)
+            .indexed(f, name)
+            // Keep the function in ranked member results without making
+            // its lexical binding visible outside the static block.
+            .filter(|(_, d)| !d.local || n.receiver.is_some() && d.js_static_function)
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts(n.role, d.kind)
@@ -560,7 +578,7 @@ impl Index {
                 Reverse(
                     n.receiver.is_some()
                         && !n.qualified
-                        && matches!(d.kind, Kind::Method | Kind::Field),
+                        && (matches!(d.kind, Kind::Method | Kind::Field) || d.js_static_function),
                 ),
                 Reverse(n.qualified && d.kind == Kind::Function),
                 Reverse(matches!(

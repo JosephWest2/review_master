@@ -158,6 +158,8 @@ struct Definition {
     js_value_name: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
+    // A static block can install its own function on an outer object.
+    js_static_function: bool,
     rust_string: Option<RustString>,
 }
 
@@ -232,6 +234,7 @@ pub struct Symbols {
     // Binding position and property name, independent of statement order.
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
+    js_methods: Option<Box<extract::methods::Facts>>,
     js_derived: HashSet<u32>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
@@ -294,6 +297,10 @@ impl Symbols {
             })
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
+            + self
+                .js_methods
+                .as_deref()
+                .map_or(0, extract::methods::Facts::estimated_bytes)
             + self.js_derived.capacity() * 8
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
@@ -409,6 +416,8 @@ pub struct Index {
     // An own property installed by a base constructor can hide a derived
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
+    js_aliased_imports: HashSet<(usize, u16)>,
+    js_self_writes: HashSet<usize>,
     local_statistics: bool,
     rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
     rust_module_paths: bool,
@@ -559,6 +568,7 @@ impl Index {
         }
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
+        self.record_js_aliases(id, &path, &symbols);
         for (name, defs) in &symbols.definitions {
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {
@@ -571,7 +581,7 @@ impl Index {
             {
                 self.js_instance_properties.insert(Some(name.clone()));
             }
-            if defs.iter().any(|d| !d.local) {
+            if defs.iter().any(|d| !d.local || d.js_static_function) {
                 self.definitions
                     .entry(resolve::family(symbols.grammar))
                     .or_default()

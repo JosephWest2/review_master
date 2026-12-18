@@ -801,6 +801,123 @@ bodies can use that name. Parameters and local declarations can shadow it.
 The constructor in `new Model()` uses the value binding of `Model`, which can
 also be a parameter or local variable.
 
+In JavaScript, JSX, TypeScript and TSX, a call such as `searcher.next(text)`
+can show the signature and documentation of `Searcher.next` as soon as the
+file’s navigation answers arrive. Navigation follows an ordinary `const` or
+`let` initialized with `new Searcher(...)`, an inline `new Searcher().next(...)`
+or a required TypeScript parameter such as `searcher: Searcher`. It resolves
+the class at the initializer or annotation, then checks the receiver at
+the call. An inner binding named `Searcher` does not change the class of
+an existing instance. A local initializer must precede the call, and any
+annotation on it must name the same class. Declarations inside a class’s
+static block stay in that block. Assignments to members of an outer
+instance remain candidates outside the block. A function declared in the
+block can supply the replacement, so member searches still list it.
+A label never shadows a receiver.
+An ordinary function can supply its own `arguments`, so calls
+inside it that rely on a receiver or constructor with that name keep the
+list. An arrow alone introduces no such binding.
+
+A **Scoped** jump needs one directly declared instance method on that
+exact class in the file. An annotated parameter can also name a single
+interface declaration in a TypeScript module. A **Resolved** jump can
+follow a relative named import, including a renamed one, to a direct named
+export in a single source file. This needs a complete index for that side
+of the comparison. Default exports, re-exports, directory entry points
+and project aliases supply no instance evidence here. A type-only import
+cannot supply a constructor. These jumps identify the source declaration.
+The runtime implementation can differ, particularly for an interface.
+
+An extensionless import can identify a single `.js`, `.jsx`, `.ts` or
+`.tsx` file. An explicit extension needs the named source file. If
+`./widget.jsx` could also refer to `widget.tsx`, navigation keeps the
+list. The same applies to `.mjs` with `.mts`, `.cjs` with `.cts` and
+competing declaration files. Navigation leaves percent escapes and other
+loader-dependent spellings unresolved. For example, `./my%20file.js` can
+name a file with a space.
+
+Two imports can share a constructor through a default, renamed or quoted
+export. A write through any of them can rule out a jump. Navigation checks
+paths such as `./wire` and `././wire.js` from the caller’s directory,
+including imports of the caller itself. It also checks paths that cannot
+establish a jump on their own. For example, `./ui.widget` can reach
+`./ui.widget.js`, and `./model` can reach `./model/index.js`. Paths that
+differ only in case can also share a file. A namespace import, a literal
+`require` or `import()`, or a TypeScript import such as
+`import other = require("./wire")` can expose every export of that file.
+Parentheses around the loader or the path make no difference. For example,
+`(require)(("./wire"))` can reach the same class as a named import from
+`"./wire"`.
+
+Navigation keeps the existing matches when that evidence is missing.
+Examples include `var` initializers, untyped parameters, type aliases and
+unions, field chains, factory results, dynamic keys, overloads, a base class,
+a competing field or accessor, and a constructor that can return a replacement.
+Reassigning the binding, replacing a method on the instance or prototype,
+or copying the receiver to a possible alias can also prevent a jump.
+Copies include parameter defaults such as `copy = item` and values stored
+in object literals, arrays and class fields. Both `const [copy] = [item]`
+and `for (const copy of [item])` let code change `item` through `copy`.
+The same applies to arrays built with `Array`, `Array.of` or `concat` on
+a literal array.
+
+A write to `item[key]` affects that instance. A write through it, such as
+`Object.assign(item[key], patch)`, can reach the shared prototype when
+`key` is `"__proto__"`. This can affect other instances of the same class,
+just like a write through `Widget[key]` when `key` is `"prototype"`.
+When a copy hides the original receiver, this can rule out jumps for
+any class whose instances were copied in the file.
+
+Destructuring can expose the same shared objects. For example, both
+`const { constructor } = item` and `const { constructor: Owner } = item`
+give access to the constructor's prototype. A write through either name
+can change the method on a fresh instance. The same applies to
+`{ __proto__ }`, including in loops and patterns with defaults. When a
+function or `catch` parameter takes either property, navigation cannot
+tell which class supplied it and keeps the list for the whole file.
+
+Parse errors, dynamic scope (including `(eval)(code)`) and indirect
+prototype access can disable instance method preloading for the whole
+file. This includes destructuring `getPrototypeOf` from Object or Reflect
+and `get` from Reflect, even under a different local name. Each can expose
+a shared prototype. A conditional can select the helper or its receiver.
+A wrapper that returns its target preserves the receiver, so saving
+`Object(Reflect).get` has the same effect as saving `Reflect.get`.
+A write through the result of a computed Object or Reflect call can also
+change what a fresh instance sees.
+
+Saving `__defineGetter__` or `__defineSetter__` for use
+on another receiver can have the same effect. The accessor can come from
+a fallback such as
+`Object.prototype.__defineGetter__ || other`, either branch of a
+conditional, or a bracketed string with escapes. An object pattern can
+save one of these functions under any name. If navigation cannot tell
+which property the pattern selects, it keeps the list even when the key
+may be unrelated to the call. Copying a possible accessor such as
+`obj[key]` into an object or array and using `call`, `apply` or `bind`
+in the same file can also rule out jumps. Installing the function on an
+instance or its prototype with a write helper such as `Object.assign`
+lets it act on the instance directly. Destructuring and iteration can do
+the same when a member receives the function, as in
+`[item.install] = [obj[key]]` or `for (item.install of [obj[key]]) {}`.
+Navigation checks literal sources
+and descriptors, including spreads with comments before the operand.
+A descriptor can inherit its fields through `__proto__`. An inline call
+such as `Object.assign({}, { value: obj[key] })` can also supply them.
+Reading a slot with `[obj[key]][0]`, `[obj[key]].at(0)` or
+`({ fn: obj[key] }).fn` can supply the accessor too. Navigation keeps the list if a possible accessor
+appears in the inline container or builder’s inputs, even if a different
+slot is selected or the builder ignores it. It does not evaluate callbacks
+or trace arbitrary descriptor variables.
+In `Reflect.set(item, "install", ...args, obj[key])`, an empty spread
+would put the possible accessor in the value slot. Navigation keeps
+the list in that case too. A plain array copy such as
+`dst[i] = src[i]` alone does not affect unrelated instances.
+
+The checks use the source in the caller and the declaring file. They
+cannot track arbitrary aliases or changes made by other modules. A lone
+candidate with the right spelling still needs receiver evidence.
+
 Following a method or field name at its declaration selects that declaration.
 A bare name in the body still uses lexical scope. In a class declaration,
 `this.get()` looks for a member of that class, distinguishing instance and
@@ -810,6 +927,11 @@ because a base class may supply `get`. An arrow function keeps the surrounding
 surrounding `this`. Inside a class expression, an object method or an ordinary
 nested function, `this.get()` lists matches for `get`, including methods on
 the inner class or object.
+
+An assignment to `super.get` can write to the current instance, even in
+a constructor without an explicit base class. The same applies to a
+getter installed through `super.__defineGetter__`. These writes can rule
+out a jump without adding another declaration to the list.
 
 A write to `this.get` can replace a class method. Navigation lists matches
 for that property, including the replacement when its key is visible. A write
@@ -838,13 +960,56 @@ parenthesized targets such as `({fn: (api.read)} = source)` and
 `[...[(api["read"])]] = values`.
 
 For both modules and classes, navigation also checks the target and keys of
-`Object.assign`, `Object.defineProperty`, `Object.defineProperties` and
-`Reflect.defineProperty`, as well as `Reflect.set` with its optional receiver.
+`Object.assign`, `Object.defineProperty`, `Object.defineProperties`,
+`Reflect.defineProperty`, `Reflect.deleteProperty` and `Reflect.set`.
+For `Reflect.set`, this includes the optional receiver. Writing `__proto__`
+can change every instance method, including when the receiver is `this`.
+The legacy `__defineGetter__` and `__defineSetter__` methods can replace
+the named property on their receiver.
+
+A computed global property can select either Object or Reflect. For example,
+`globalThis[key].assign(item, patch)` and `Object(window).Object.assign(item, patch)`
+can both replace methods on `item`. Navigation checks these possible writes
+without adding declarations for speculative keys. The global object can
+also be reached through a repeated qualifier like `window.self` or via
+`this` in a classic script. A call such as `(globalThis[key])(item)`, with
+or without `new`, can return `item` itself when the key selects Object.
+A write through that result counts as a possible write to `item`.
+
+Saving a write helper under a local name also counts. For example,
+`const { assign: patch } = Object` followed by `patch(this, overrides)`
+can hide an instance method in a constructor. With `const put = Reflect.set`,
+`put(item, "read", fn)` affects `item.read` and leaves `item.close` alone.
+A second local can also copy an earlier helper directly. A call that
+returns its target preserves the helper or its owner. For example,
+`Object(Object).assign` still refers to the writer, and
+`const patch = Object.freeze(Object.assign)` still lets
+`patch(item, overrides)` replace an instance method. TypeScript type
+arguments leave the helper unchanged, including when it is saved as
+`const patch = Object.assign<Device, Device>` or grouped before a call.
+Navigation checks calls in the declaration's scope, including closures
+above it. A later assignment can reach an outer binding, so the check then
+covers the whole file. A shadowed name can therefore cost a jump. Conflicting
+helpers under one name or a copy into a container can disable instance
+method jumps for the file. A helper's name alone supplies no evidence.
+
+In `item[method]("read", getter)`, the unknown method could be a legacy
+accessor. The same applies to `Object.prototype[method].call(item, "read", getter)`.
+For a variable index or an interpolated template, navigation checks the
+receiver and property when the call can supply a key and a function.
+A numeric index or a literal name such as `"configure"` cannot select an accessor.
+These checks keep the existing candidates in order. An explicit getter or
+setter can supply a declaration. A possible accessor or a call to `Reflect.deleteProperty`
+cannot turn a string argument into one.
+
 Parentheses, literal brackets and global qualifiers work here too, as in
 `(globalThis.Object["assign"])(api, {read: other.read})`. Navigation expands
 spread arrays written in the call, such as `Object.assign(...[api, patch])`.
 This includes arrays built with `Array.of` and `concat` on a visible array.
-It follows `call`, `apply` and `Reflect.apply`. An applied object literal
+It follows `call`, `apply` and `Reflect.apply`, including a local copy of
+`Reflect.apply`. A computed invocation like `Object.assign[key](null, item, patch)`
+can hide a call with `item` as the target. Such a possibility can rule out a
+jump without adding a declaration. An applied object literal
 supplies arguments by index, even when the properties are written out of
 order. Numeric keys and lengths include forms such as `0x0` and `2e0`.
 Fractional lengths round down to a whole number of slots. When a computed
@@ -855,15 +1020,25 @@ visible argument.
 Navigation checks the possible functions and argument lists in a call.
 For example, `Object.assign(...(ok ? [api, patch] : []))` can change
 `api`, while `Object.assign(...(ok ? [api] : [{}, patch]))` cannot.
-Each branch keeps its own arguments. Calls with more alternatives or
-nested wrappers than the extraction limit allows leave the file unindexed.
+Each branch keeps its own arguments. Repeated computed calls on an opaque
+result, such as `factory()[key]()[key]()`, do not require guessing a helper
+at every step. If a computed invocation still exhausts the call budget,
+navigation keeps the file and its known declarations, treats visible receivers
+in the call as possible write targets and withholds instance method jumps
+for that file. Other calls with more alternatives or nested wrappers than
+the extraction limit allows leave the file unindexed.
 
 Creating a bound function performs no write. When the same expression invokes
 it, as in `Object.assign.bind(null, api)(patch)`, navigation combines the
-bound arguments with the arguments of the call. An opaque applied list can
-still supply unknown sources for a bound target. Navigation does not follow
-a bound function stored in a variable or infer a target hidden inside a
-variable holding an argument array.
+bound arguments with the arguments of the call. This also covers a bound
+function produced indirectly, as in `Object.bind.call(Object, null, api)[key]()`,
+where the key could select `call`, `apply` or another `bind`. The key can also
+select the helper itself. For example, `Function.prototype[key].call(Object,
+null, api)().start = replacement` changes `api.start` when the key is `bind`.
+An opaque applied list can still supply unknown sources for a bound target. Navigation does not follow
+a bound function stored in a variable. Saving a bound write helper can
+therefore disable instance method jumps for the file. Navigation cannot
+infer a target hidden inside a variable holding an argument array.
 
 For property writes and built-in targets, navigation follows the expressions
 that can supply the object. Both branches of a conditional count, as do both
@@ -876,15 +1051,33 @@ A write through a call that returns its target counts against that target.
 For example, `Object.assign(api, {version: 2}).read = fn` changes both
 `version` and `read`. This works through nested calls, including the Object
 descriptor methods, `Object(obj)`, `new Object(obj)`, `seal`, `freeze`, `preventExtensions` and
-`setPrototypeOf`. The Reflect methods that return booleans end the chain.
+`setPrototypeOf`. The returned value can itself be the Object constructor,
+as in `new (new Object(Object))(item)`. A computed call such as
+`Object[key](null, item)` can select `call`, `apply` or `bind`, so navigation
+also checks the target supplied through those invocation methods.
+For `Object.prototype.valueOf`, the explicit receiver is the returned object.
+For example, `Object.prototype.valueOf.call(api, other).read = fn` changes
+`api.read`. This also covers `apply`, invoked bound functions, computed keys
+and local copies of the helper. Navigation recognizes the same built-in on
+Object, Reflect, array literals, empty object literals (including comments)
+and the Array and Function prototypes. If a computed call saves its result
+in a local, a write through that local counts against the explicit receiver.
+For example, after `const copy = Object.prototype[key].call(api)`, assigning
+`copy.read` rules out a jump on `api.read`. Saving that result alone need
+not affect other methods, since the key might select an accessor instead.
+It does not assume that an arbitrary `item.valueOf()` returns `item`.
+
+Saving a helper keeps that behavior. For example, after
+`const { seal } = Object`, a write to `seal(Device.prototype).start` can
+replace the existing method. The Reflect methods that return booleans end the chain.
 A dynamic method name on Object or Reflect can mean a write to any public
 key. Navigation does not infer the return value of a user-defined function.
 An unknown source or computed key can affect every public property on that receiver.
 Navigation checks the whole file without trying to predict execution order or
 track aliases of the object.
 
-Syntactic hints such as a type annotation or `self` inside a type can narrow the list in
-step 5. We have yet to measure how much each hint adds.
+When the declaration is uncertain, a type annotation or `self` inside a type can
+narrow the list in step 5. We have yet to measure how much each hint adds.
 
 Each snapshot indexes its parsed blobs by language family and name. References point back
 to occurrences in those same blobs. Indexing another snapshot reuses the extracted facts

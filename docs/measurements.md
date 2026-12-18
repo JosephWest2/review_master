@@ -632,6 +632,63 @@ Chrome and 2.5 ms in Electron. Presentation took 22.5 and 14.4 ms
 respectively. A 390 ms delay took 390.9 to 391.2 ms, including after
 moving from one method to the other.
 
+### JavaScript and TypeScript instance calls
+
+We compared Linux release builds before and after adding instance method
+links. We indexed a single commit with the tree of
+[VS Code 1.20.1](https://github.com/microsoft/vscode/blob/f88bbf9137d24d36d968ea6b2911786bfe103002/src/vs/editor/common/model/textModelSearch.ts).
+Both builds indexed 1,945 files and skipped one source file. In
+`textModelSearch.ts`, five calls that previously offered 187 candidate
+rows now jump to their own declarations. The parameter and local variable
+both lead to `Searcher.reset` at line 491 and `Searcher.next` at 497.
+`SearchParams.parseSearchRequest` leads to line 58. The one-row lists
+for `toLowerCase` and `toUpperCase` still have no card.
+
+The file had 1,060 identifiers. Jumps rose from 716 to 729, and the
+navigation response grew from 266,061 to 268,896 bytes with nine distinct
+documentation excerpts in both. We alternated between `reset` and `next`
+120 times in Chrome and 120 times in the installed app. In the installed
+app we allowed two frames between moves to collect presentation timings.
+Every highlight and signature was ready by the first animation frame.
+No move requested a file or a definition. At p95, pointer event to card
+paint took 1.7 and 1.8 ms respectively. Presentation took 22.9 and 13.3 ms.
+
+After 75 seconds idle, the daemons used 29.7 and 31.9 MiB of resident
+memory. Both readers still showed `reset` and followed it to line 491
+without a navigation request. The next explicit lookup found the index
+rebuilding and then returned the same declaration.
+
+We timed resolution of all identifiers in 5,000-line TypeScript files
+with a warm index, excluding JSON encoding. Each row covers 20 runs
+per build for the first two files and 50 for the other three.
+
+| Source | Identifiers | Previous median | Median | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 4,995 calls on one local | 9,994 | 0.56 ms | 0.62 ms | 0.63 ms |
+| 4,996 functions with the same parameter name | 24,982 | 86.04 ms | 3.00 ms | 3.12 ms |
+| A file variable shadowed by 4,995 parameters | 24,979 | 92.06 ms | 2.44 ms | 3.09 ms |
+| 4,996 parameters each shadowed by a nested local | 44,966 | 649.50 ms | 4.95 ms | 5.02 ms |
+| 4,998 calls on an imported class | 9,999 | 0.56 ms | 2.23 ms | 2.44 ms |
+
+The nested case sent 11,050,924 bytes in three pages. All 9,992 calls
+had the right documentation entry. In both readers we pointed at
+`next` on lines 5, 2,500 and 5,000, then followed the last call to
+line 3. We repeated this with the imported class at lines 3, 2,500
+and 5,000. The cards showed **Resolved** and the signature and
+documentation from the other file. No hover or jump needed a
+definition request.
+
+Index times start with a captured snapshot and are medians of five fresh
+processes per build. VS Code took 1.41 and 1.57 seconds, with 179,432
+additional estimated bytes. We also paired small TypeScript files, one
+exporting a class and the other importing it. Indexing 5,000 files took
+96 and 107 ms. All 50,000 files took 1.01 and 1.05 seconds. Median peak
+process memory for the larger set grew from 210.8 to 216.4 MiB.
+In a separate 96,004-identifier file with 48,000 calls, estimated symbol
+storage grew from 13,634,062 to 14,210,110 bytes. Encoding all links
+in one array without documentation took 12.55 and 20.09 MB respectively.
+The reader receives large responses in pages.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.

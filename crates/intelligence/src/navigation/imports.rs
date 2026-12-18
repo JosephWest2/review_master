@@ -16,20 +16,20 @@ fn query(g: Grammar) -> &'static Query {
             })
         }};
     }
+    macro_rules! javascript {
+        () => {
+            statements!(
+                "[(import_statement) (export_statement) (variable_declarator) (class_declaration)
+                  (assignment_expression) (augmented_assignment_expression)]"
+            )
+        };
+    }
     use Grammar::*;
     match g {
         Rust => statements!("(use_declaration)"),
-        Typescript => statements!(
-            "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
-        ),
-        Tsx => statements!(
-            "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
-        ),
-        Javascript | Jsx => {
-            statements!(
-                "[(import_statement) (export_statement) (variable_declarator) (class_declaration)]"
-            )
-        }
+        Typescript => javascript!(),
+        Tsx => javascript!(),
+        Javascript | Jsx => javascript!(),
         Python => statements!("[(import_statement) (import_from_statement)]"),
         Go => statements!("[(import_spec) (package_clause)]"),
         C => statements!("(preproc_include)"),
@@ -61,6 +61,7 @@ impl Symbols {
         src: &'s str,
         tree: &Tree,
         deadline: Instant,
+        mut save: impl FnMut(crate::tree_sitter::Node<'_>),
     ) -> Result<HashSet<&'s str>, Limit> {
         let mut receivers = HashSet::new();
         let mut cursor = QueryCursor::new();
@@ -76,6 +77,14 @@ impl Symbols {
             let field = |key: &str| node.child_by_field_name(key).map(|v| &src[v.byte_range()]);
             let line = node.start_position().row as u32 + 1;
             let k = node.kind();
+            match k {
+                "variable_declarator" => save(node),
+                "assignment_expression" | "augmented_assignment_expression" => {
+                    save(node);
+                    continue;
+                }
+                _ => {}
+            }
             if k == "class_declaration" {
                 if let Some(name) = field("name").filter(|name| name.len() <= 512) {
                     receivers.insert(name);
