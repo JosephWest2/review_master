@@ -1,0 +1,138 @@
+# Decisions: reviews
+
+What a review is, and how it is answered, listed, kept and enforced. The [index](README.md) lists
+every decision.
+
+## D4: Enforcing a blocking review
+
+**Decision.** Tool descriptions tell agents to wait for the answer. `rvw gate` in a local Git hook
+gives a repository that wants one a hard stop. The caller names the review, the revision and the
+option it expects, and a pending blocking review of the same tree still stops it.
+
+**Status.** Accepted as built.
+
+**Reason.** Each review defines its own options, and even `ship` can mean different things on two
+reviews, so the gate compares ids and never interprets labels. It guards against slips by capable,
+cooperative agents, such as merging the wrong commit or a change made after approval. It does not
+guard against an agent set on cheating, and it is optional (D17).
+
+**What would change it.** A need for enforcement where merges happen. An approval would then be
+exported as a signed record that hosted CI can verify, together with the hosting integration.
+
+**Alternatives.** The agent only waits: it depends on instructions, and is kept as the default. A
+status on the hosting service: it ties a local tool to a service and to credentials.
+
+## D18: The submission sets the response options
+
+**Decision.** The submitting agent sets the options: each has an id, a label and an optional line
+saying what the agent will do with it. A response is one option plus a note. Nothing is fixed as
+accept or reject, and there is no verdict on each item: a check-off is a reading aid.
+
+**Status.** From the owner 2026-12-11. Built.
+
+**Reason.** A fixed verdict backs the tool into a corner: one review needs only *Seen*, another
+three alternatives. People comment where they have something to say and then answer the whole.
+It is in the core because the viewer and the agent need one record of the choice, on the revision
+the reader saw.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** Approved or changes requested, declared by the review's kind, with a mark on
+each item that gates approval: rejected for the reasons above.
+
+## D21: A queue and a history, and status that does not follow Git
+
+**Decision.** Two lists: the queue, waiting for you, and the history, what you have dealt with,
+which can be reopened. Responding moves a review from one to the other. No status changes because
+of Git.
+
+**Status.** Accepted as built.
+
+**Reason.** Status driven by Git worked for some reviews only: a squash or rebase changes commit
+ids, a question has no commits, and uncommitted work is on no branch. With a history, it also
+changed nothing you see.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** One inbox, with a review closed when its work is found merged: for the reasons
+above. Archiving after a retention period: a history has to open the code, so its pins are kept.
+
+## D22: Exploring and reviewing are one system
+
+**Decision.** Both open a snapshot in the same viewer. A review adds a request for you to answer.
+Exploring has no request and so no status: it is the same lifecycle with nothing in it, not a
+second one.
+
+**Status.** Accepted as built.
+
+**Reason.** Notes made while reading are worth as much to the next agent as notes on a diff, so a
+comment with no review belongs to the repository. A review is the repository at a comparison with
+a list and a request added, so it opens in the same window.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** Giving an exploration a status, a placeholder option or a queue entry: it looks
+joined, but adds states that mean nothing.
+
+## D25: One list of everything, and plain comment and question boxes
+
+**Decision.** One list, newest first, filtered by repository and by blocking. Items dealt with are
+*resolved* and folded at the bottom. The launcher holds the list. `c` opens a comment box and `q`
+is to open a question box, and a box never changes kind. Comments carry no intent: people and
+agents write what they mean, and the model interprets it.
+
+**Status.** Plain comments accepted 2026-12-12. The launcher is built. The question box waits for
+the assistant.
+
+**Reason.** Menus and sections ("waiting on you", repositories, history) were heavier than a
+filter. The launcher has room for reviews beside repositories and keeps the review screen's width.
+Interpreting a comment belongs to the model.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** Sidebar tabs: heavier than a filter. A rail at the far left: the launcher has
+more room. An intent to pick on each comment: classifying it is the model's job.
+
+## D31: A pull request can be reviewed
+
+**Decision.** Review Master should be usable to review a pull request, with its description as the
+review's summary. The pull request is read through the hosting service's own signed-in command
+line (`gh` first). Nothing is written back to the hosting service until that is decided.
+
+**Status.** From the owner 2026-12-11. Not built; planned after the first usable version. The
+proposed form is issue #20 (see [planned.md](../planned.md#reviewing-a-pull-request)).
+
+**Reason.** None recorded.
+
+**What would change it.** None recorded.
+
+**Alternatives.** None recorded.
+
+## D32: The sections of a reading list are free-form
+
+**Decision.** The author names the sections and sets the reading order. The program has no
+built-in section names. There is one level.
+
+**Status.** Accepted 2026-12-12. Built.
+
+**Reason.** The author knows which order makes the code easiest to read: authentication and then
+the front end, say, or a request from its entry point to storage.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** Built-in priority categories: the author knows the order better.
+
+## D33: An item the owner added is the owner's
+
+**Decision.** An item the owner added stays until the owner removes it. An agent's new list
+replaces the agents' items and keeps the owner's, with their check-offs. Where both name the same
+place there is one entry, and it stays the owner's.
+
+**Status.** Accepted as built.
+
+**Reason.** Amending a list or sending a new revision could otherwise drop an item the owner had
+added, without anyone being told.
+
+**What would change it.** None recorded.
+
+**Alternatives.** An agent's list replaces the whole list: it drops the owner's items.
