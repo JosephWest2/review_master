@@ -1613,9 +1613,20 @@ export async function viewerWindows(
       locations: [{ ...location, reason: "After reconnect" }],
     });
     const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    // Before the first delivery, this new browser loads the client, pairs and
+    // opens the review: most of the time to the entry, growing with every
+    // slower request. Time it apart from the redelivery, which keeps the page
+    // timeout.
+    const delivered = second.waitForEvent("requestfailed", {
+      predicate: (request) => request.url().endsWith("/owner/events"),
+      timeout: 10000,
+    });
     await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
-    await second.locator(".locations").getByText("After reconnect").waitFor();
+    await delivered;
     assert.equal(dropped, true);
+    phase("browser reconnect");
+    await second.locator(".locations").getByText("After reconnect").waitFor();
+    phase("browser window routing");
     assert.deepEqual(await second.getByLabel("Earlier lists").locator("option").allTextContents(), [
       "Earlier lists",
       "Reconnect",
