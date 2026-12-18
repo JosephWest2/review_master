@@ -62,7 +62,7 @@ Sources are at `b7d8fa01`. Item format: what to state — type — source — en
 
 ## The built-in assistant and voice (planned)
 
-29. One line: the security requirements of the unbuilt assistant and voice (off until connected, where code goes, read-only reach, the wrapped client's lock-down, voice privacy) are on `planned.md`; link it, do not restate. — reference — zero-setup.md:277-288; overview.md:346-347; overview.md:356-368; decisions.md:368-371; decisions.md:462-467; assistant.md:343-372; assistant.md:416-417; assistant.md:447-464; review-model.md:609-611; voice.md:56-58; voice.md:92-103 (all carried by `planned.md` P-AST-9 to P-AST-13, P-AST-24 to P-AST-30 and P-VOI-5, P-VOI-7, P-VOI-11)
+29. One line: the security requirements of the unbuilt assistant and voice (where code goes, read-only reach, the wrapped client's lock-down, voice privacy) are on `planned.md`, and "off until connected" is D12; link both, do not restate. — reference — zero-setup.md:277-288; overview.md:346-347; overview.md:356-368; decisions.md:368-371; decisions.md:462-467; assistant.md:343-372; assistant.md:416-417; assistant.md:447-464; review-model.md:609-611; voice.md:56-58; voice.md:92-103 (carried by `planned.md` P-AST-9 to P-AST-13, P-AST-25, P-AST-26, P-AST-29, P-AST-30 and P-VOI-5, P-VOI-7, P-VOI-11; off until connected by D12, decisions-principles spec)
 
 (Item count: 29.)
 
@@ -91,6 +91,6 @@ weighed and not carried:
 - code-intelligence.md:1000-1003 offer-not-automatic "minutes and gigabytes" reason → `planned.md`; security reason carried in 17.
 - ui.md:92-102 — viewer never asks notification permission: desktop/test.mjs:527.
 - review-model.md:609-612 — carried by `planned.md` P-AST-13.
-- voice.md:61-64 — settings list → `planned.md` (voice), speculative.
+- voice.md:61-64 — settings list: speculative until voice is built; cut (the `planned.md` spec lists it).
 
 Handoffs: merged into the target specs.

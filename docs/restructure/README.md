@@ -1,7 +1,7 @@
 # Documentation restructure: the plan
 
 At `b7d8fa01`, the 15 documents in `docs/` held 9,744 lines. Under the owner's rule they become
-15 pages of about 1,600 lines, against a cap of 3,150. The #275 language pages are counted
+15 pages of about 1,340 lines, against a cap of 3,150. The #275 language pages are counted
 separately. The rule is in `AGENTS.md`:
 
 - For what is built, the code and its tests are the source of truth.
@@ -15,30 +15,28 @@ This folder is the working plan. The last group deletes it.
 ```text
 docs/
 ├── README.md                  ~20   map of pages
-├── overview.md                ~60   what it is, priority order, scope, ideas a change must not undo
-├── using.md                  ~170   what a person can do today, area by area
-├── requirements.md            ~75   requirements a change must keep, with reasons
+├── overview.md                ~50   what it is, priority order, scope, links to the key decisions
+├── using.md                  ~155   what a person can do today, area by area
+├── requirements.md            ~66   requirements a change must keep, with reasons
 ├── security.md                ~75   trust boundaries, each requirement with its enforcing code
-├── agents.md                 ~125   MCP/CLI operation table, rules across tools, limits agents hit
-├── budgets.md                 ~72   each budget, latest number, date, commit; unmeasured budgets
-├── roadmap.md                 ~90   today, next, open questions
-├── planned.md                ~170   decided commitments for unbuilt work
+├── agents.md                 ~113   MCP/CLI operation table, rules across tools, limits agents hit
+├── budgets.md                 ~68   each budget, latest number, date, commit; unmeasured budgets
+├── roadmap.md                 ~89   today, next, open questions
+├── planned.md                ~135   decided commitments for unbuilt work
 ├── decisions/
-│   ├── README.md              ~55   index of D1–D35 with status
-│   ├── principles.md         ~105   D12 D13 D17 D19 D34
-│   ├── platform.md           ~125   D1 D2 D5 D6 D7 D9
-│   ├── reviews.md            ~165   D4 D18 D21 D22 D25 D31 D32 D33
-│   ├── reading.md            ~145   D3 D15 D24 D26 D29 D30 D35
-│   └── assistant.md          ~145   D10 D11 D14 D16 D20 D27 D28
+│   ├── README.md              ~50   index of D1–D35 with status
+│   ├── principles.md          ~79   D12 D13 D17 D19 D34
+│   ├── platform.md            ~94   D1 D2 D5 D6 D7 D9
+│   ├── reviews.md            ~124   D4 D18 D21 D22 D25 D31 D32 D33
+│   ├── reading.md            ~109   D3 D15 D24 D26 D29 D30 D35
+│   └── assistant.md          ~109   D10 D11 D14 D16 D20 D27 D28
 └── parser-support.md, parser-support/<lang>.md   (#275, not counted; each row gains a status)
-                             ~1,600 in all, blank lines included
+                             ~1,340 in all, blank lines included
 ```
 
-**How the projections were made.** They count blank lines, as `wc -l` does. They are calibrated
-on two drafts written in full:
-
-- [example-using.md](example-using.md), at 161 lines for 78 items, about two lines an item;
-- D9 in the new form, at about 20 lines a decision.
+**How the projections were made.** They count blank lines, as `wc -l` does. `using.md` is
+[example-using.md](example-using.md), written in full: 155 lines for 56 bullets, about two lines
+a bullet. A decision in the five-field form is about 15 lines (D9 in [example.md](example.md)).
 
 **D8 and D23.** They keep index rows only. D8 is superseded by D34. D23's reasons move into D4
 and `security.md`.
@@ -68,12 +66,8 @@ The old section maps are dropped. Their actions pointed at notes pages and desig
 neither will exist.
 
 **Coverage check.** After the moves, a script checked every passage of kind requirement or
-decision in the old maps, 138 in all. Each is cited by a spec item or a left-out line. Three are
-cited only through their decision's entry:
-
-- D25's comments passage;
-- D29's rejected merged control, which becomes an alternative;
-- D32's mockup reference, which is dropped.
+decision in the old maps, 138 in all. Each is cited by a spec item or a left-out line, except
+D29's rejected merged control, which its decision carries as an alternative.
 
 ## Where specs overlap, one page holds the fact
 
@@ -83,7 +77,7 @@ cited only through their decision's entry:
 | The navigation accuracy bar (proposed) | `budgets.md` | `requirements.md`, `planned.md` |
 | Security rules for the unbuilt assistant and voice | `planned.md` | `security.md` |
 | Security rules for the precise index tier | `security.md` | `planned.md` |
-| Connecting the assistant, off until connected | `planned.md` | `using.md` |
+| The assistant is off until a connection is set up | D12 | `planned.md`, `using.md` |
 | What is deliberately out of scope | `overview.md` | `requirements.md` |
 | What the code renderer must do (roadmap 98–116) | `requirements.md` | D2 |
 | Zero setup | `requirements.md#out-of-the-box` | `AGENTS.md` |
@@ -109,7 +103,9 @@ Where the old text and the code disagree, the specs mark it, and the pages follo
   - the built-in assistant (only its settings exist).
 - **Settings tools.** The old operation table lists get, list and unset settings as MCP tools.
   MCP offers only `find_settings` and `change_settings`.
-- **D9.** The Git binary does the reads. The gitoxide crates decode, hash and diff.
+- **D9.** Git does revisions, merge bases, objects, the index, attributes, ignore rules and the
+  pin refs. The daemon reads working-tree files itself. The gitoxide crates decode, hash and
+  diff.
 - **C++ lookup.** Reading the code shows that `helper()` inside `int detail::Reader::run()`
   jumps to the global `helper`. This has not been run yet. The old scope rules describe only the
   condition check. W6 adds the fixture and, if it confirms the failure, a known-failure row.

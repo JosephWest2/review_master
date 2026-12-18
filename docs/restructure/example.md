@@ -50,22 +50,25 @@ On `decisions/platform.md` it becomes:
 
 > ## D9: Reading repositories
 >
-> **Decision.** The installed Git binary does every repository read and writes the pin refs. The
-> gitoxide crates only decode, hash and diff. A working revision is captured without creating a
-> commit. Every Git call runs hardened (`security.md`).
+> **Decision.** Git does revisions, merge bases, objects, the index, attributes, ignore rules and
+> the pin refs. The daemon reads working-tree files itself. The gitoxide crates (`gix-hash`,
+> `gix-object`, `gix-imara-diff`) decode, hash and diff. Every Git call runs hardened
+> (`security.md`).
 >
 > **Status.** Accepted as built, 2026-12-17.
 >
-> **Reason.** Git reads every repository format correctly. One batched process avoids a process
-> per read, and because reads run in a child process, a stalled one can be stopped, even during
-> pack decompression.
+> **Reason.** Git is complete and correct for every repository format. One batched process avoids
+> a process per read, and a stalled read can be stopped, even during pack decompression. Reading
+> the working tree through Git could run a configured clean filter, so the daemon opens those
+> files itself, without following symlinks.
 >
 > **What would change it.** Nothing foreseen.
 >
-> **Alternatives.** gitoxide for all reads, with Git as the fallback: it was incomplete for
-> reftable, partial clones and SHA-256. libgit2: a C dependency whose repository handle is hard
-> to share across threads.
+> **Alternatives.** gitoxide for all reads, with Git as the fallback: incomplete for reftable,
+> partial clones and SHA-256 when compared. libgit2: a C dependency whose repository handle is
+> hard to share across threads.
 
-`crates/git` confirms the decision. `command.rs` runs `rev-parse`, `merge-base`, `cat-file
---batch`, `ls-files`, `check-attr`, `for-each-ref` and `update-ref --stdin`. The gitoxide crates
-in use are `gix-hash`, `gix-object` and `gix-imara-diff`.
+`crates/git` confirms it: `command.rs` runs `rev-parse`, `merge-base`, `cat-file --batch`,
+`ls-files`, `check-attr`, `for-each-ref` and `update-ref --stdin`, and
+`repository/worktree.rs` opens working-tree files with `openat`. The spec in
+`specs/decisions-platform.md` states the same.

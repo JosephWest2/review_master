@@ -3,7 +3,7 @@
 **Purpose.** What works today (in one screen, pointing to `using.md`), what is next, and the questions
 still open for the owner. No milestones, spikes or history.
 
-**Projected lines:** about 90 (heading and intro 4, "Today" 12, "Next" 28, "Open questions" table 34,
+**Projected lines:** about 90 (heading and intro 4, "Today" 11, "Next" 28, "Open questions" table 34,
 links 3; list lines and table rows are one line each). Sources are at b7d8fa01. Code checks done for this spec are named in brackets.
 
 ## Sections and items
@@ -29,8 +29,6 @@ links 3; list lines and table rows are one line each). Sources are at b7d8fa01. 
   cannot prove every binding. — product — roadmap.md:22-25
 - Snapshots are kept: commits pinned under `refs/review-master/`; captured working-tree files kept in the
   daemon's store, no Git commit made. — product — roadmap.md:26-30
-- Desktop notification when a review arrives. — product — roadmap.md:189-190 [built: client/src/App.tsx
-  `new Notification`]
 
 ### Next (about 26 lines; one line each; each links to `planned.md`, an issue, or nothing)
 Group A, decided (details in `planned.md`):
@@ -119,6 +117,8 @@ Drop the "Needed by" column (milestone names are gone).
 - roadmap.md:264-267 — M5 "Done when": carried in planned.md P-AST-33.
 - roadmap.md:286 — "Where q goes": D27 holds ("A box never changes what it is"; replaces D16's proposal), so the
   roadmap drops this open row.
+- roadmap.md:189-190 — desktop notification when a review arrives: a detail of the launcher, which `using.md`
+  states; not one of the areas "Today" names.
 - roadmap.md:305 — desktop shell details "still proposed": D1 is accepted; nothing left for the owner here.
 - roadmap.md:299-300 detail — the current filter and picker defaults are restated from code (client/src/Explorer.tsx,
   client/src/Selectors.tsx); the question stays.

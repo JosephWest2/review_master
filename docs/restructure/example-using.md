@@ -1,7 +1,7 @@
 # Using Review Master
 
-What you can do today, by area. `?` in the app lists every command and its key. Work that is
-decided but not built is in `planned.md`.
+What you can do today, by area. `?` in the app lists every command and its key; the few named
+here get you started. Work that is decided but not built is in `planned.md`.
 
 ## Getting started
 
@@ -39,13 +39,13 @@ decided but not built is in `planned.md`.
 ## Reviewing
 
 - The header shows the title, a *Blocking* mark on blocking reviews only, *Summary* and the
-  review's answers. *Summary* (`i`) shows the agent's summary and, on the latest pending revision,
+  review's answers. *Summary* shows the agent's summary and, on the latest pending revision,
   *Make informational* or *Make blocking* unless policy requires blocking;
   agents can change the mode too.
 - The reading list keeps the author's sections and order. Each item shows its file, ranges, check
   and open threads, and its note above the code; the header counts what you have read.
-- `x` checks the item off and moves on, `j`/`k` move, `b` returns to the current item, and the
-  eye hides checked items. A check means "read", not a verdict; the agent sees only counts.
+- `x` checks the item off and moves to the next, and the eye hides checked items. A check means
+  "read", not a verdict; the agent sees only counts.
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
@@ -65,60 +65,54 @@ decided but not built is in `planned.md`.
 
 - Two header pickers choose what you look at and what it is compared with; *None* means no diff.
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
-  from submission, or type a tag, commit or `HEAD~1`. `d` hides the comparison; `Shift-d` opens
-  *Compare with*.
+  from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list.
-- A comparison shows the whole file with changes inline and changed words marked. `s` splits, `z`
-  shows changes only, `y` wraps. Reviews open in `viewer.default_layout`.
+- A comparison shows the whole file with changes inline and changed words marked; it can also be
+  split, show changes only, or wrap. Reviews open in `viewer.default_layout`.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
   but do not open.
-- Markdown opens rendered when there is nothing to compare and as source when there is; `m`
-  switches. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
+- Markdown opens rendered when there is nothing to compare and as source when there is, and you
+  can switch. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
   the same way; links show their destination and images their description.
-- Without a mouse, Up and Down move by line, Left and Right through names, and Shift selects lines.
-  Screen readers hear the active row's side, line and text.
-- `Ctrl-+`, `Ctrl--` and `Ctrl-0` zoom the desktop app; `[` toggles the left panel.
+- You can read without a mouse, and screen readers hear the active row's side, line and text.
 
 ## Pointing and navigating
 
 - There is no text cursor: the token, line or function under the pointer is the target, and keys
   act on it. A selection is the target while the pointer is on it.
-- `g` or Ctrl/Cmd-click goes to the definition, `v` peeks below the line, and `w` lists uses,
-  changed files first. They work in a review and while exploring.
+- `g` goes to the definition; *Peek definition* opens it below the line and *Where used* lists
+  uses, changed files first. They work in a review and while exploring.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
   (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
   **Best matches** asks you to choose. A name from outside the repository shows its import.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
-  standard globals. For some Python functions `g` and `v` open the bundled source, read-only.
-- Back and Forward (Alt-Left/Right, mouse buttons or the browser's) restore the comparison,
-  layout, scroll and the name you followed.
+  standard globals. For some Python functions the definition opens bundled source, read-only.
+- Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
 
 ## Searching and the explorer
 
-- `Ctrl-f` searches the open file. `Ctrl-Shift-f` searches every file of the snapshot, checked
-  out or not, optionally only changed files or one directory. Both ignore case by default and
-  offer whole word and regular expressions.
-- `Ctrl-p` finds a file by fuzzy name, changed files first; `Ctrl-g` goes to a line.
+- Search the open file, or every file of the snapshot, checked out or not, optionally only changed
+  files or one directory. Both ignore case by default and offer whole word and regular expressions.
+- Find a file by fuzzy name, changed files first, or go to a line.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
-  files), with status letters in a comparison and a dot on listed files. `e` reveals the current
-  file.
-- *Filter* (`Shift-e`) narrows the tree by Include and Exclude (regular expressions on the path),
-  Contains and Lacks (text in the file) and, in a comparison, Changed only.
+  files), with status letters in a comparison and a dot on listed files, and reveals the open file.
+- *Filter* narrows the tree by Include and Exclude (regular expressions on the path), Contains
+  and Lacks (text in the file) and, in a comparison, Changed only.
 - The location list shows definitions, uses, search results and agents' lists without moving the
-  code. `F8` and `Shift-F8` step through it; *Earlier lists* recalls the last eight.
+  code; you step through it, and *Earlier lists* recalls the last eight.
 
 ## Commenting
 
-- Point at a line or select text, press `c` and write in your own words; `Ctrl-Enter` posts and
-  Escape keeps the draft. Comments can also go on a file or the review.
+- Point at a line or select text, press `c` and write in your own words; closing the box keeps
+  the draft. Comments can also go on a file or the review.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
-- In a review, comments reach the submitting agent as you write them. *Hold until I publish*
+- In a review, comments reach the submitting agent as you post them. *Hold until I publish*
   (under **Feedback**) keeps them private until **Publish** or until your answer is delivered.
 - You can ask a coding agent to send the author a question on selected code.
 - With no review open, a comment belongs to the repository, goes out at once and reaches the next
@@ -127,10 +121,10 @@ decided but not built is in `planned.md`.
 ## Agents in your window
 
 - An agent you are talking to elsewhere can show you a file at given lines, a list of places with
-  a reason each, or a tour with narration (`F8` continues).
+  a reason each, or a tour with narration.
 - It can set the pickers and explorer filters, and it sees what you are looking at (file, visible
   lines, selection, target, filters), so "explain this" means the code under your pointer.
-- Agents leave annotations on code in named sets; `n` shows or hides them. Annotations that no
+- Agents leave annotations on code in named sets, which you can show or hide. Annotations that no
   longer match are listed in the footer.
 - While exploring, ask an agent for a reading list ("show me how sessions expire"), or add the
   first item yourself.
@@ -138,14 +132,14 @@ decided but not built is in `planned.md`.
 
 ## Settings
 
-- The gear or `Ctrl-,` opens Settings. *Appearance* sets the code font, ligatures and colour
-  scheme in every open window. In a review, *Rubric and policy* shows the rules saved with the
-  revision; the gear turns amber for a policy change or a review warning.
+- The gear opens Settings. *Appearance* sets the code font, ligatures and colour scheme in every
+  open window. In a review, *Rubric and policy* shows the rules saved with the revision; the gear
+  turns amber for a policy change or a review warning.
 - Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
   edits apply at once. A repository can set review defaults in `.review-master/` on its default
-  branch. On macOS, Cmd replaces Ctrl.
+  branch.
 
 ## Limits you can meet
 

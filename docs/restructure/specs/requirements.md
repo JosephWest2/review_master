@@ -1,8 +1,8 @@
 # Spec: docs/requirements.md
 
 **Purpose.** Requirements a change must keep, with the reason, by area, where the code and tests
-do not already state them. **Projected lines: ~75** (28 items at about 2 lines each with blanks,
-plus 7 headings and an opening paragraph). The ~200 guess in the layout is too high once security, budgets,
+do not already state them. **Projected lines: ~66** (25 items at about 2 lines each with blanks,
+plus 6 headings and an opening paragraph). The ~200 guess in the layout is too high once security, budgets,
 priorities and scope live on their own pages and AGENTS.md "The design" is linked, not restated.
 
 Sources are at `b7d8fa01`. Item format: what to state — type — source.
@@ -22,12 +22,10 @@ link to `requirements.md#out-of-the-box`.
 
 ## Reviews
 
-5. Review Master never infers an action from an option's id, label or position; the description says what happens next, and the gate compares ids. Reason: the same label (`ship`) means different things on two reviews, so only the caller knows what a choice means. Link D18. — requirement + reason — review-model.md:326-334; decisions.md:200-205
-6. No part of a review depends on an agent being present; waiting is private to the caller, so the launcher and header show no "agent listening" sign and only blocking reviews carry a mark. Reason: a person reads and answers whether or not the submitting agent is still running. — requirement — review-model.md:275-277; ui.md:48-49
-6a. The reader sees every changed line, whatever the agent listed. Reason: a review is for the reader to see the whole change, not only what the agent chose to show. — requirement + reason — mcp-api.md:70-74; mcp-api.md:293-297
 6b. A check-off carries the target the reader saw, so a changed list makes the reader decide again. — requirement — mcp-api.md:1294-1305
-6c. An answer is checked against the option the reader was shown. Reason: the response is the reader's. — requirement + reason — mcp-api.md:1332-1337
-7. A snapshot with omissions, unavailable bytes or raw filtered changes cannot satisfy the gate. Reason: an approval must cover every byte that will ship. (No test pins this; the writer may note it as a requirement for a test.) — requirement + reason — review-model.md:161
+7. A snapshot with omissions, unavailable bytes or raw filtered changes cannot satisfy the gate. Reason: an approval must cover every byte that will ship. This page is the one copy; `agents.md` item 29 links here. (No test pins this; the writer may note it as a requirement for a test.) — requirement + reason — review-model.md:161
+
+8a. Reviews and comments saved by an earlier version stay readable after an upgrade. Reason: a person's record of past reviews must not be lost to a schema change. — requirement — decisions.md:1395-1396 (D34)
 
 ## Reading is never disturbed
 
@@ -61,15 +59,10 @@ The measurement matrix is on `budgets.md` (section 5).
 
 23. Keys are stable because agents and files refer to settings by key: a renamed setting keeps working as an alias and `rvw config` says what it became. Not built yet: the registry's `aliases` field (crates/server/src/settings/registry.rs:15) holds search words, not old keys. (Removal reporting is built, layers.rs "unknown setting"; leave it to the code.) — requirement + reason — configuration.md:449-451
 
-## Agent interface
+(Item count: 22, of which items 13–18 may be written as one list. Numbers are not reused: 5, 6, 6a, 6c, 22, 24 and 25 are cut.)
 
-24. Plain tool calls only: the design does not depend on server-to-client notifications, sampling or any optional MCP feature, because client support for them varies. — requirement + reason — mcp-api.md:35-36
-
-## The assistant (one line, built features)
-
-25. With no assistant connection everything else works; the location list, find references and search never depend on the assistant. — requirement — assistant.md:418-419
-
-(Item count: 28, of which items 13–18 may be written as one list.)
+8b. The window adds no interface of its own: nothing in the client depends on the desktop shell, so everything also works in a paired browser. Reason: the browser is the fallback when the shell is missing or broken. — requirement — decisions.md:89-90 (D1)
+8c. Whatever a person can set about what the window shows, an agent can set too. Reason: agents drive the window as a first-class interface. — requirement — decisions.md:1285-1286 (D30)
 
 ## Considered and left out
 
@@ -81,8 +74,8 @@ Every map row of kind `requirement` (57) not carried here, plus the other candid
 - overview.md:324-329, overview.md:330-338, overview.md:349-351, overview.md:352-355 — security rules: carried by `security.md`.
 - zero-setup.md:1-6 — page intro "requirement of the same rank as speed": duplicate of AGENTS.md and overview.md priorities.
 - zero-setup.md:7-23 — carried as items 2–4 except "Few controls, good defaults" (duplicate of overview.md priority 3 "Minimal").
-- zero-setup.md:245-263 — setup inventory table: defaults are product → `using.md` (setup item); proposals in it are undecided or in `planned.md`.
-- zero-setup.md:277-284 — assistant off until connected: carried by `planned.md` (P-AST-24).
+- zero-setup.md:245-263 — setup inventory table: defaults are code (`crates/server/src/settings/registry.rs`, language detection in `crates/intelligence`); proposals in it are undecided or in `planned.md`.
+- zero-setup.md:277-284 — assistant off until connected: D12 (decisions-principles spec); `planned.md` P-AST-24 links it.
 - zero-setup.md:311-319 — keeping it true: AGENTS.md (regression clause) and desktop/acceptance.mjs state it; the navigation accuracy bar is on `budgets.md`.
 - configuration.md:59-62 — no hard-coded tunables: duplicate of D19's table ("timings, limits, thresholds… are configuration") and AGENTS.md registry bullet.
 - configuration.md:158-164 — keys write-only and bound to an address: carried by `security.md`.
@@ -100,8 +93,8 @@ Every map row of kind `requirement` (57) not carried here, plus the other candid
 - decisions.md:130-134 — carried as items 13–18.
 - decisions.md:318-323 — hardened Git: carried by `security.md`.
 - decisions.md:359-373 — D10 checks before a client option ships: lock-down testing carried by `planned.md` (P-AST-29, P-AST-30); terms check stays with D10 (`decisions/assistant.md`); cost measurement → `budgets.md` never-measured list or D10.
-- decisions.md:723-732 — guidance tests: stay in D17 (`decisions/principles.md`); AGENTS.md links D17.
-- decisions.md:843-855 — contract vs configuration line: stays in D19 (`decisions/principles.md`).
+- decisions.md:723-732 — guidance tests: AGENTS.md "The design" states the rule (goal and reason, few rules); the tests themselves go.
+- decisions.md:843-855 — contract vs configuration line: D19's decision (`decisions/principles.md`).
 - extensibility.md:36-42 — keep the store/Git boundary where it serves code workflows: AGENTS.md "Keep the existing boundary…" states it.
 - offline-reference.md:200-205 — ordinary navigation stays when card checks give up: test crates/server/src/navigation.rs `rust_string_methods_keep_navigation_when_an_extra_source_exceeds_the_budget`; Rust-prelude part is a row in the parser-support-rows spec.
 - review-model.md:161 — carried as item 7.
@@ -117,10 +110,15 @@ Every map row of kind `requirement` (57) not carried here, plus the other candid
 - viewer-api.md:164-168 — text nodes for repository strings: carried by `security.md`; peek/history sentence is client code (client/src/viewer).
 - assistant.md:343-356 — assistant may/may not: carried by `planned.md` (P-AST-9 to P-AST-13).
 - assistant.md:415 — key never reaches the web client: carried by `security.md` (write-only keys) and `planned.md` P-AST-26.
-- assistant.md:416-420 — "no provider, everything works" carried as item 25; code-leaves-machine and off switch → `planned.md` (P-AST-26).
+- assistant.md:416-420 — "no provider, everything works", code leaving the machine and the off switch: `planned.md` P-AST-26 (was item 25 here too).
 - assistant.md:447-465 — lock-down list: carried by `planned.md` (P-AST-29).
-- voice.md:61-64 — voice settings list: speculative until voice is built and declared in the registry → `planned.md` (voice) if kept at all.
+- voice.md:61-64 — voice settings list: speculative until voice is built and declared in the registry; cut (the `planned.md` spec lists it).
 - voice.md:92-103 — voice privacy: carried by `planned.md` (P-VOI-11).
+- review-model.md:326-334, decisions.md:200-205 — no action inferred from an option's id, label or position (was item 5): D18 and D4's "why the caller names the option".
+- review-model.md:275-277, ui.md:48-49 — nothing depends on an agent being present, no "agent listening" sign (was item 6): D24 (decisions-reading spec).
+- mcp-api.md:70-74, 293-297 — the reader sees every changed line (was item 6a): D24 (the explorer shows every file, the list is curated, and why). The D17 spec no longer carries its "still enforced" line, so D24 is the holder.
+- mcp-api.md:1332-1337 — an answer is checked against the option shown (was item 6c): code and test (crates/core/src/reviews.rs `displayed`; crates/rvw/tests/lifecycle/review.rs `owner_inbox_actions_and_removal_on_both_lists`).
+- mcp-api.md:35-36 — plain tool calls only (was item 24): `agents.md` item 19.
 - Other candidates weighed: review-model.md:114-119 resolve-once (test `snapshots_remember_the_ref_git_resolved_at_capture`); review-model.md:426-432 history kept, nothing removed by default (D21 table, registry default); review-model.md:676-682 check-offs carry by content (test `rebase_maps_read_ranges_and_threads_but_changed_content_resets`); ui.md:92-102 notification permission never requested (desktop/test.mjs:527); ui.md:1021-1023 target by arithmetic (client/src/viewer/render.ts); mcp-api.md:28-34 idempotency and state-is-truth → `agents.md` rules across tools.
 
 Handoffs: merged into the target specs.

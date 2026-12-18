@@ -1,11 +1,11 @@
 # Spec: docs/decisions/README.md
 
-Purpose: index of D1–D35 with status and topic page, plus the form and status vocabulary. Projected lines: ~55.
+Purpose: index of D1–D35 with status and topic page, plus the form and status vocabulary. Projected lines: ~50 (intro 4, table 37, headings and blanks).
 
 ## Sections
 
 ### Intro (3–4 lines)
-- Each entry states the decision, its status, the reason, what would change it, and the alternatives with a brief reason each. Type: decision. Source: decisions.md:1-8 (form only; drop spike/MVP history).
+- Each entry states only five fields: the decision, its status, the reason, what would change it, and the alternatives with a brief reason each. A requirement belongs on requirements.md, not in a decision. Type: decision. Source: decisions.md:1-8 (form only; drop spike/MVP history).
 - Status vocabulary, one line each: **Accepted** (owner agreed, date); **Accepted as built** (built this way, recorded as the working choice); **From the owner** (working design given by the owner, parts may be unbuilt); **Proposed**; **Under consideration**; **Superseded by Dn**; **History** (no decision; Git keeps the text). Type: decision. Source: decisions.md:3-5.
 - Only the owner moves a decision from From the owner / Proposed to Accepted. Type: requirement. Source: decisions.md:3-5.
 
@@ -20,14 +20,14 @@ Purpose: index of D1–D35 with status and topic page, plus the form and status 
 | D6 | Feedback delivery | Accepted as built (long-poll wait); callback URL not built | platform |
 | D7 | Where highlighting happens | Accepted as built | platform |
 | D8 | Plugin mechanism | Superseded by D34: no review types beyond code (one line, no body) | — |
-| D9 | Reading repositories | Accepted as built: the Git binary does the reads | platform |
+| D9 | Reading repositories | Accepted as built, 2026-12-17 | platform |
 | D10 | Assistant runtime | From the owner 2026-12-11 (both ways to connect); not built; per-client checks open | assistant |
 | D11 | Voice providers | Proposed; not built | assistant |
 | D12 | Settings | Accepted 2026-12-11; one point open | principles |
 | D13 | A diff is a layer | Accepted 2026-12-11; control form superseded by D29 | principles |
 | D14 | Changing code from inside Review Master | Under consideration | assistant |
 | D15 | Pointing, not a cursor | From the owner 2026-12-11; built except the symbols list | reading |
-| D16 | Who answers a question | Settled 2026-12-11: a built-in assistant is required; routing superseded by D27 and D25 | assistant |
+| D16 | Who answers a question | From the owner 2026-12-11; routing of `q` superseded by D27 and D25 | assistant |
 | D17 | Agent-facing guidance assumes capable agents | Accepted 2026-12-11 | principles |
 | D18 | The submission sets the response options | From the owner 2026-12-11; built | reviews |
 | D19 | Mechanism in the core, behaviour in configuration | From the owner 2026-12-11; selectors not built | principles |
@@ -51,7 +51,7 @@ Purpose: index of D1–D35 with status and topic page, plus the form and status 
 Notes for the writer:
 - Anchors: each topic page uses `## Dn: Title` headings so `decisions/<page>.md#dn-...` links resolve; the index links each row to that anchor. D8 and D23 rows link nowhere (no body).
 - Fix D35 heading to `D35: Documentation beside the code` (colon was missing, decisions.md:1399).
-- D9 retitled "Reading repositories" (was "Git library") because the decision is now which program reads, not which library.
+- D9 is titled "Reading repositories": the decision is which program reads what, not which library.
 
 ## Considered and left out
 - decisions.md:5-7 spike references and pointer to the measurement report: history; budgets.md is linked from the pages that need it.

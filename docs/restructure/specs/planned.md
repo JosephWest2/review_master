@@ -6,7 +6,7 @@ the plan, the page links the issue and adds only what the issue does not say. De
 D11, D14, D16, D27, D28, D31) stay on the decision pages; this page links them and does not restate their
 options or reasons.
 
-**Projected lines:** about 170 (74 items at about 2 lines each with blanks, 7 headings, intro). 74 items. Sources at b7d8fa01. Code checks in brackets.
+**Projected lines:** about 135 (63 items, most about 2 lines with blanks and the link items one, 7 headings, intro). 63 items. Sources at b7d8fa01. Code checks in brackets.
 
 ## Sections and items
 
@@ -14,6 +14,9 @@ options or reasons.
 - One line: nothing on this page is built; when part of it is built, its text leaves this page (code and
   `using.md` take over) and any requirement moves to `requirements.md`. — product — (new framing per AGENTS.md)
 - Link the roadmap for order and open questions. — product — roadmap.md:32-33
+
+Spec note (not page text): only what is decided is listed; proposed keys and proposals go nowhere. Item ids
+are not renumbered: a gap is a cut item.
 
 ### The built-in assistant (about 80 lines)
 Status line: required (D16); connects in the two ways of D10; boxes and panel per D27 and D28. [Unbuilt: no
@@ -67,27 +70,18 @@ What it may and may not do (requirements, with the reason)
 - P-AST-14 Answers use restricted Markdown: no HTML, no images, links only to locations. — requirement —
   assistant.md:373-374
 
-Asking in place and the chat panel (D27, D28, D25 decide these; state behaviour only)
-- P-AST-15 `q` opens a question box at the target (or selection); `Enter` sends, `Shift-Enter` breaks the line;
-  an empty question asks for an explanation; the answer is written into the box. — decision —
-  assistant.md:270-272; ui.md:795-805; decisions.md:1178-1179
+Asking in place and the chat panel (D27, D28, D25 decide these; link them, state only what they leave out)
+- P-AST-15 An empty question asks for an explanation of the target. — decision — ui.md:803-804
 - P-AST-16 A question is private: not a thread, not stored in the review, no events, not delivered to the
   submitting agent, leaves the queue unchanged; one action turns an exchange into a comment draft that keeps
-  the assistant's mark. A question box only ever asks the assistant (D25, D27); intent questions go to the
-  author as comments with `c`. — requirement — assistant.md:282-288; ui.md:806-808, 819-824;
-  review-model.md:620-623; decisions.md:1193-1195
+  the assistant's mark. — requirement — assistant.md:282-288; ui.md:806-808, 819-824; review-model.md:620-623
 - P-AST-17 Each question keeps its own box; a closed box leaves a marker by the line and a mark in the strip; if
   you moved on when the answer arrives, a notice offers to take you back and the view does not move by itself.
   — decision — ui.md:809-813; decisions.md:1184-1187
-- P-AST-18 Boxes and the chat are one conversation: the chat shows every box's exchange with a link back; a box
-  can be continued in the chat with its place attached. — decision — assistant.md:290-291; ui.md:814-815;
-  decisions.md:1189-1191
-- P-AST-19 `a` opens the chat in the right panel with the current context; `Shift-q` (proposed key) asks about
-  the target in the chat. — decision — ui.md:828-834; decisions.md:1180-1182
-- P-AST-20 Model, effort and selectors are picked beside the chat's message box and are settings (remembered,
-  changeable by agents and the CLI). A question box has no controls: it follows the panel by default or its own
-  defaults by a setting. Effort applies only where the connection has it; a wrapped client that cannot choose a
-  model per request shows what it uses. — decision — assistant.md:409-413; decisions.md:1201-1219
+- P-AST-18 One line: boxes, the chat (`a`) and asking about the target in the chat are one conversation: link
+  D27. — reference — decisions.md:1176-1191
+- P-AST-20 One line: model, effort and selectors are picked in the panel, a question box has no controls: link
+  D28. — reference — decisions.md:1201-1219
 
 Selectors
 - P-AST-21 A selector is a named, person-defined drop-down of options, each carrying prompt text sent with every
@@ -96,28 +90,18 @@ Selectors
   Simple/Detailed) as the one example. — decision — assistant.md:303-331; decisions.md:1205-1206
 - P-AST-22 The choice sticks until changed and applies from the next question; each option is a palette
   command and can take a key. — decision — assistant.md:333-336
-- P-AST-23 Proposed, not decided: re-ask an answer under a new choice in one action; `get_context` exposes the
-  selected options to outside agents. — unbuilt — assistant.md:334-339
 
 Connecting it
-- P-AST-24 Off until you set up a connection; nothing is picked for you even when a key or agent is present;
-  the panel (or a box, when nothing is connected) lists the ways available; picking one is the setup, and it is
-  also an ordinary setting. Reason: a key on someone's machine was not put there for this. — requirement —
-  assistant.md:378-379, 388; zero-setup.md:277-283; decisions.md:351-354; decisions.md:462-467;
-  overview.md:356-359; ui.md:816-817
-- P-AST-25 The four choices and when each is offered: an installed coding agent (Claude Code, Codex,
-  Antigravity) using its own login; `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` set; a local model server answering
-  on its default port (the panel shows the model in use, since some forward to hosted models); a pasted key in
-  the system keyring. The list comes only from those three checks; it reads a variable's value only when
-  picked and looks nowhere else for keys. — requirement — assistant.md:381-390; zero-setup.md:270-275, 285-288
+- P-AST-24 One line: off until you set up a connection, nothing picked for you: link D12. — reference —
+  decisions.md:351-354, 462-467
+- P-AST-25 The panel lists the ways to connect available on this machine and you pick one; a key's value is
+  read only once its way is picked, and nowhere else is searched for keys. — requirement — assistant.md:378-390;
+  zero-setup.md:285-288
 - P-AST-26 Code leaves the machine only when you use the assistant, only to the connection in use, which the
   panel names; it can be turned off globally or per repository; with no connection everything else works. A key
-  stays in the daemon and never reaches the web client (the write-only key rule is configuration's, link it). —
+  stays in the daemon and never reaches the web client (the write-only key rule is `security.md` item 28; link it). —
   requirement — assistant.md:415-419; overview.md:366-367
-- P-AST-27 Two runtimes (D10): a loop in the daemon against the Anthropic and OpenAI-compatible APIs (the latter
-  covers local servers); or a coding agent's own client run non-interactively with the assistant's tools over
-  MCP. Both share the daemon-served tools, handles, location check and immediate show. — decision —
-  assistant.md:423-438; decisions.md:341-349; roadmap.md:250
+- P-AST-27 One line: the two runtimes: link D10. — reference — decisions.md:341-349
 - P-AST-28 What Review Master tells a wrapped client is short (the request, where you are, what the tools are
   for), per D17. — requirement — assistant.md:433-435
 - P-AST-29 Lock-down, required for each client and version before it is offered: built-in tools off (edits,
@@ -145,11 +129,6 @@ How it is judged
   time before the tool call is outside it and is measured per model once the assistant is built. — budget —
   overview.md:271; measurements.md:742
 
-Smaller unbuilt pieces around viewer tools (proposed, one line each)
-- P-AST-35 A list or tour can leave its reasons behind as annotations. — unbuilt — assistant.md:110-111
-- P-AST-36 A setting turns moves from outside agents into a notice to click. [no registry key] — unbuilt —
-  assistant.md:58-59
-
 ### Voice (about 30 lines)
 Status line: dictation is planned; reading answers aloud is an open question (roadmap); provider defaults are
 D11 (proposed). [Unbuilt: no voice code in client or crates.]
@@ -158,8 +137,7 @@ D11 (proposed). [Unbuilt: no voice code in client or crates.]
 - P-VOI-2 Where: every place you can type — comment box, question box, chat, review notes and response notes;
   with the pointer on code and no field open, holding the key opens a question box there and releasing sends it.
   — decision — voice.md:12-20; ui.md:852-856; decisions.md:579
-- P-VOI-3 Hold to talk or tap to toggle, one key, told apart by how long it is held; proposed key `Ctrl-Space`.
-  — decision — voice.md:26-28; ui.md:946
+- P-VOI-3 Hold to talk or tap to toggle, one key, told apart by how long it is held. — decision — voice.md:26-28
 - P-VOI-4 Partial text streams into the field; silence is trimmed. — requirement — voice.md:29-30
 - P-VOI-5 Nothing is posted by voice alone: dictation fills a field; release sends only a question to the
   assistant (box or chat); a comment is never posted by releasing a key; text is sent only after the final
@@ -174,9 +152,6 @@ D11 (proposed). [Unbuilt: no voice code in client or crates.]
   local model downloaded once on first use with progress); a cloud provider only when selected by you or an agent
   you asked. Options and per-platform choice: D11, settled by measurement. — decision — voice.md:56-59;
   decisions.md:410-417
-- P-VOI-9 Settings: provider, model, microphone, language (automatic), translate to English, silence trimming,
-  clean-up and its instructions, key and mode, a spelling list; declared in the registry like all settings. —
-  requirement — voice.md:61-63
 - P-VOI-10 Provider keys and models stay in the daemon; the UI captures the microphone and streams to it, so it
   works the same in a browser tab and the desktop shell. Microphone capture needs a secure origin: loopback
   counts; another machine needs HTTPS. — requirement — voice.md:87-90
@@ -218,9 +193,9 @@ that runs repository code are `security.md` items 17 and 18: link them and state
   for the base side. — decision — code-intelligence.md:1012-1025; roadmap.md:272-273; overview.md:350-351
 - P-NAV-9 Precise answers feed the same per-file answers as tier 0 and are marked precise; the UI does not push
   the optional tiers beyond that small offer. — requirement — code-intelligence.md:339, 385-386, 1147-1149
-- P-NAV-10 Go to implementation (`Shift-g`, proposed): from declarations to implementing types, methods and
+- P-NAV-10 Go to implementation: from declarations to implementing types, methods and
   subclasses; structural interfaces (Go, TypeScript) need separate evidence. — unbuilt —
-  code-intelligence.md:932-934; ui.md:608, 915
+  code-intelligence.md:932-934; ui.md:608
 - P-NAV-11 Language levels: Highlight (grammar and highlight query), Navigate (definitions by scope and name,
   references, implementation, outline; outlines and go to implementation are unbuilt at every level), First
   class (import resolution and the measured bar). Goals: first class
@@ -237,9 +212,9 @@ that runs repository code are `security.md` items 17 and 18: link them and state
 
 ### Reading and commenting (about 12 lines)
 - P-RD-1 Symbols list (owner, D15): every function, type and method in the open file, nested, in file order;
-  hidden until asked (`o`, proposed), then stays in the right panel across files; selecting scrolls; typing
+  hidden until asked, then stays in the right panel across files; selecting scrolls; typing
   narrows; the symbol containing the target is marked; with a comparison, touched symbols are marked and one
-  toggle shows only those. [no client code] — decision — ui.md:637-647; decisions.md:570; ui.md:931
+  toggle shows only those. [no client code] — decision — ui.md:637-647; decisions.md:570
 - P-RD-2 Rendered Markdown is not a dead end: pointing, `c` and `q` act on the block under the pointer; a comment
   on a rendered paragraph is anchored to its file lines so the agent receives it like any other; with a comparison,
   changed blocks carry a margin bar. — unbuilt — ui.md:443-446; roadmap.md:32, 210; code-intelligence.md:294-297
@@ -254,23 +229,31 @@ that runs repository code are `security.md` items 17 and 18: link them and state
   decisions.md:1289-1323; decisions.md:1301-1309;
   overview.md:311-313; roadmap.md:295, 303
 
-### Changing code from inside (D14, under consideration; about 14 lines)
+### Changing code from inside (D14, under consideration; about 4 lines)
 - P-CHG-1 Not a requirement; review and exploration come first; recorded so the design does not rule it out. —
   decision — assistant.md:471-473; decisions.md:520-521; overview.md:307-316
-- P-CHG-2 If built: a separate worker role (a coding agent's own client, own tools on, in the working tree or a
-  worktree; a bare API key is not enough), kept apart from the read-only assistant, which stays as it is. —
-  decision — assistant.md:479-489; decisions.md:537-538
-- P-CHG-3 The result comes back as the working tree compared with a snapshot taken when the request was made,
-  read in the same viewer; you accept or ask again. — decision — assistant.md:491-494; decisions.md:538
-- P-CHG-4 To settle first: permissions (whose rules govern the worker), where it works (in place vs a worktree),
-  undo (restoring would mean Review Master writing your files, which it otherwise never does), scope (small
-  requests from a selection, not a second agent front end), and per-agent terms. — requirement — assistant.md:520-529
-- P-CHG-5 Kept possible now: nothing assumes an agent started from here can never write; the agent-client runner
-  is to be a general session with stated permissions. — requirement — assistant.md:531-534; decisions.md:541-543
-- P-CHG-6 One line: what would decide it is D14's (link). — reference — decisions.md:545-546
+- P-CHG-2 One line: the shape if taken and what would decide it: link D14. — reference — decisions.md:520-546
 
 ## Considered and left out (requirement/decision rows and limits in roadmap, voice, assistant, extensibility,
 offline-reference not carried, plus planned items dropped)
+
+assistant.md, ui.md and voice.md: proposed, or held by a decision (P-AST ids are the cut or reduced items)
+- assistant.md:270-272, ui.md:795-805 — `q` box, `Enter`/`Shift-Enter` (was P-AST-15): `q` and the box are D27;
+  the line keys are not decided anywhere.
+- assistant.md:290-291, ui.md:814-815, 828-834 — boxes and chat as one conversation, `a`, `Shift-q` (were P-AST-18,
+  P-AST-19): D27; `Shift-q` proposed.
+- assistant.md:409-413 — model, effort, selectors in the panel (was P-AST-20): D28.
+- assistant.md:334-339 — re-ask under a new choice, `get_context` exposing selectors (was P-AST-23): proposed.
+- assistant.md:378-379, 388; zero-setup.md:277-283 — off until connected (was P-AST-24): D12.
+- assistant.md:381-390; zero-setup.md:270-275 — the four choices and the three checks behind them (P-AST-25,
+  reduced to its rule): mechanism of an unbuilt feature, as the D12 spec leaves out (decisions.md:355-357).
+- assistant.md:423-438 — the two runtimes (was P-AST-27): D10.
+- assistant.md:110-111, 58-59 — tours leaving annotations, a setting turning moves into a notice (were P-AST-35,
+  P-AST-36): proposed.
+- ui.md:946, ui.md:915, ui.md:931 — proposed keys `Ctrl-Space`, `Shift-g`, `o`.
+- voice.md:61-63 — voice settings list (was P-VOI-9): speculative until voice is built and declared.
+- assistant.md:479-534 — worker role, result as a diff, points to settle, what is kept possible (were P-CHG-2 to
+  P-CHG-6): D14 is under consideration and holds the shape; the rest is undecided.
 
 voice.md
 - voice.md:43-55 — provider table: duplicate of D11's option table (decisions.md:403-408); decisions page owns it.
@@ -296,7 +279,7 @@ assistant.md
 - assistant.md:538-545 — open points: moved to roadmap open questions (terms, history, prompt vs tools).
 
 roadmap.md
-- See roadmap spec's list. M5 bullets roadmap.md:250-262 carried as P-AST-25/27/15-23/32, P-VOI-*.
+- See roadmap spec's list. M5 bullets roadmap.md:250-262 carried as P-AST-15-18, 20-22, 24-25, 27, 32, P-VOI-*.
 - roadmap.md:274-276 — moved blocks, suggested changes, signed installers, callbacks: one-line roadmap "Next"
   items, not decided enough for this page.
 

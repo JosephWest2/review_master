@@ -2,7 +2,7 @@
 
 **Purpose.** What Review Master is, the order of its priorities, what is in and out of scope, and
 the few ideas a change must not undo. Every other page links here first.
-**Projected lines:** about 60 (22 items, one or two lines each, five headings, link line).
+**Projected lines:** about 50 (20 items, one or two lines each, five headings, link line).
 
 Sources are at b7d8fa01. Write present tense only for what is built. Link, do not restate, where
 `AGENTS.md` "The design" or a decision already states the rule.
@@ -55,46 +55,24 @@ Sources are at b7d8fa01. Write present tense only for what is built. Link, do no
 
 ## 4. The ideas it rests on
 
-One line each, each with its decision link. These are the reasons someone would otherwise undo.
+A list of links, one line each: the idea named in a few words and its decision. No restatement;
+the decision pages hold the rule and the reason. — decision — `overview.md:102-178`
 
-- A snapshot is the unit; a comparison is an optional layer on it. Link D13 and `AGENTS.md`; do
-  not restate. — decision — `overview.md:102-107`
-- People and agents choose the reading list: named sections (D32), an optional note per item, it
-  can be empty, you or any agent can add to it; the explorer marks every change, listed or not.
-  — product — `overview.md:109-113`
-- Feedback is an append-only, numbered event log with a cursor; the stored state is the source of
-  truth and events are only notifications, so an agent that missed events can read the current
-  state. Link D6. — decision — `overview.md:115-119`
-- Navigation comes in tiers: a parser tier that needs no setup and shows a ranked list when a name
-  is ambiguous instead of guessing; precise indexes and a live language server are future tiers
-  (link `planned.md`). Link D3. — decision — `overview.md:121-124`
-- The client is thin and read-only: no editing, so no parsing, diffing or typing in the client; it
-  draws rows the daemon computed and speaks a documented protocol, so it can be replaced without
-  touching the daemon. Link D2. — reason — `overview.md:126-128`
-- A location (a file and line range at a snapshot) is the shared unit: reading-list items, comment
-  anchors, definitions, search hits and everything an agent shows are locations in the same
-  clickable lists; any agent can reach the viewer through a few tools. Link D20. — decision —
-  `overview.md:130-135`
-- One daemon owns all data and heavy work; agents reach it over MCP or `rvw`, which are equal
-  ways in. One sentence, link D5; no diagram (the crate layout is in `AGENTS.md`). — decision —
-  `overview.md:53-54`
-- Exploring and reviewing are one system (D22): one viewer with no modes; highlighting,
-  navigation, search, location lists and annotations work the same with or without a review.
-  — decision — `overview.md:143-145`, `overview.md:161-165`
-- One lifecycle, belonging to what is asked: status, queue and history describe a request and your
-  answer; exploring asks nothing, so it has no status and is never in the queue. Keep the reason:
-  a status of its own would add states that mean nothing. — reason — `overview.md:167-171`
-- What a review adds to the viewer: the submitted comparison, a reading list per revision and the
-  answers to choose from; a repository can have its own reading list while exploring; comments
-  made outside a review belong to the repository and any agent working there can pick them up.
-  — product — `overview.md:173-178`
-- The review store and the Git snapshot layer are kept apart where that helps code review; link
-  D34 and `AGENTS.md`, no restatement. — decision — `overview.md:137-139`
+- A snapshot is the unit; a comparison is optional: D13.
+- The reading list is curated by people and agents, in free-form sections: D24, D32, D33.
+- Feedback is an event log agents wait on with a cursor: D6.
+- Navigation comes in tiers and lists rather than guesses: D3.
+- A read-only client drawing rows and tokens the daemon computed: D2, D7.
+- The viewer's tools are open to any agent: D20.
+- One daemon owns the data and the work: D5.
+- Exploring and reviewing are one system; exploring has no status: D22.
+- Code review and exploration only: D34; the store and Git kept apart where that helps: `AGENTS.md`
+  "The design".
 
 ## Considered and left out
 
 - `overview.md:51-99` architecture text and component diagram — code states it (`AGENTS.md`
-  crate list; `crates/*`); only the one-daemon sentence is carried (item in section 4).
+  crate list; `crates/*`); only the one-daemon link is carried (section 4).
 - `overview.md:141-160` flow diagram and activity table — duplicate of the items in section 4.
 - `overview.md:181-205` submit sequence diagram — code states it (`crates/server/src/operations.rs`,
   `crates/core`); design page dropped.
@@ -109,6 +87,11 @@ One line each, each with its decision link. These are the reasons someone would 
 - `overview.md:318-382` security rows (324-329, 330-338 incl. port squatting, 339-345, 349-351,
   352-355, 372-374, 375-382) — owned by `security.md`; that spec already cites each range.
 - `overview.md:383-431` requirement-to-page index — cut by the brief (history of the original asks).
+- `overview.md:102-178` the eleven ideas as prose — section 4 links the decision for each. Three
+  are not held by a decision: "a location is the shared unit" (`130-135`, not in D20), "stored state
+  is the truth" (`115-119`, `agents.md` item 9 holds it, not D6) and the store/Git boundary
+  (`137-139`, `AGENTS.md` holds it, not D34); they go, or point where the fact is. The lifecycle idea
+  (`167-171`) and what a review adds (`173-178`) fold into D22.
 - `overview.md:19-20`, `overview.md:25-26` in-brief bullets on the daemon and settings notices —
   duplicate of section 4 and of `using.md` settings items.
 

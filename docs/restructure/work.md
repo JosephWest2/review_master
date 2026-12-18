@@ -21,7 +21,8 @@ over its projection by more than a quarter is cut again before review.
 
 ## Notes per group
 
-- **W1.** `using.md` starts from [example-using.md](example-using.md).
+- **W1.** `using.md` is [example-using.md](example-using.md), checked against the code once more;
+  its spec lists the example's bullets with their sources.
 - **W3.** D4, D5, D6, D7, D9, D21, D22 and D33 are marked accepted as built. Every D-number stays
   in the index.
 - **W4.** Where an open issue states a plan (#20, #55, #260), `planned.md` links the issue.

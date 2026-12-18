@@ -2,7 +2,7 @@
 
 **Purpose.** Every performance budget, with its latest number, date and commit, plus the budgets never measured. It replaces `docs/measurements.md` and the budget table in `docs/overview.md`. `desktop/acceptance.mjs` reads it.
 
-**Projected lines:** about 72 (6 intro, 6 method, about 24 for the main table, 6 for the second table, 8 for unmeasured, 14 for the accuracy bar, plus headings). That is well under the layout's guess of 120 because history, diagnostics and the regression tables all go.
+**Projected lines:** about 68 (6 intro, 2 method, about 24 for the main table, 6 for the second table, 8 for unmeasured, 14 for the accuracy bar, plus headings). That is well under the layout's guess of 120 because history, diagnostics and the regression tables all go.
 
 **This group changes code.** `desktop/acceptance.mjs` changes (section B), and so do `AGENTS.md` and `README.md` (section C). It is not a documents-only change, so it goes through a pull request and needs `make acceptance` to pass. The rule that documents-only changes go straight to `main` does not apply.
 
@@ -14,14 +14,11 @@ Sources are at b7d8fa01. "meas" means `measurements.md`, "ov" means `overview.md
 - These are the targets for a desktop machine and snapshots of up to 50,000 files. AGENTS.md "The design" already says budgets are requirements and a change affecting one needs a measurement, so link it and do not restate it. Type: requirement. Source: ov.md:250-254 and ov.md:35.
 - CI runs the behavioural tests with no wall-clock threshold, because timing depends on the machine. Numbers come from runs on one machine, recorded here. Type: reason. Source: ui.md:1041-1046.
 
-### 2. Method (one paragraph of at most 6 lines, plus a one-line pointer to the harness)
-- The setup: Linux release builds on an Intel Core i5-13600KF (20 threads, 31 GiB, NVMe) and Chrome at 1440×900 and about 60 Hz, with other work sometimes overlapping. Type: budget (method). Source: meas.md:24-30. No host names.
-- The two trees: Git `effcdde3`, 4,879 files ("about 5,000"), and Rust 1.82 `f6e511ee`, 49,312 files ("about 50,000"). The viewer runs add three controlled files: 5,000-line C or Rust files, 20,000-line files and a 2,000-line Markdown file. Submission adds 20 files of 250 lines. Type: budget (method). Source: meas.md:32-42.
-- Times are **median / p95 / maximum** in milliseconds unless stated otherwise. The p95 is nearest-rank. "Cold" means a fresh application cache, with the OS file cache left alone. Paint means the browser's Element Timing, not display scanout. Type: budget (method). Source: meas.md:44-50.
-- The pointer to the harness, in one line: `make acceptance`, `RVW_MEASURE_CLIENT=1 make desktop-test` (`desktop/measure.mjs`) and the navigation example `crates/server/examples/navigation.rs`. Write the link from `docs/` as `../crates/...`. Type: budget (method). Source: meas.md:52-62 and ui.md:1035-1040.
+### 2. Method (one line)
+- One line: Linux release builds on an Intel Core i5-13600KF with Chrome at 1440×900; two trees, Git (about 5,000 files) and Rust (about 50,000 files); times are median / p95 / max in milliseconds unless a row says otherwise. Type: budget (method). Source: meas.md:24-50. No host names. `desktop/acceptance.mjs` needs "5,000", "50,000" and "p95" on the page, and this line carries all three.
 
 ### 3. Measured budgets (one table)
-Columns: `| Budget | Target | Git | Rust | Misses, Git / Rust | Measured |`. Git and Rust hold median / p95 / max with no thousands separators inside a triple. The Measured cell is `2026-12-13, a77cdb08` unless noted otherwise. Each row is one item of type budget:
+Columns: `| Budget | Target | Git | Rust | Misses, Git / Rust | Measured |`. Git and Rust hold median / p95 / max with no thousands separators inside a triple, except where a later run recorded only a median: the owner asked for the latest number, so those rows carry the later median, written `1.06 median`. The Measured cell is `2026-12-13, a77cdb08` unless the row says otherwise. Each row is one item of type budget:
 
 | Row name (first cell, exact) | Target | Git | Rust | Misses | Source |
 | --- | --- | --- | --- | --- | --- |
@@ -35,14 +32,15 @@ Columns: `| Budget | Target | Git | Rust | Misses, Git / Rust | Measured |`. Git
 | Mark the code under the pointer | Next frame, no request | 1.45 / 5.29 / 19.42 | 1.30 / 1.47 / 1.73 | 9 / 0 of 120 | ov.md:261; meas.md:252,256-258 |
 | Open a comment blurb at the pointer | Next frame | 11.64 / 17.64 / 28.64 | 8.39 / 15.27 / 15.77 | 0 / 0 | ov.md:262; meas.md:253,256-258 |
 | Show an agent's location list | 100 ms from the tool call to the list on screen | 18.20 / 33.39 / 47.21 | 13.88 / 21.25 / 47.47 | 0 / 0 | ov.md:271; meas.md:254,263,742-744 |
-| Build the index cold, seconds | 10 s (5,000 files) / 90 s (50,000 files), UI not blocked | 1.68 / 3.46 / 3.54 | 7.01 / 8.77 / 10.83 | 0 / 0 | ov.md:272-273; meas.md:472,467-468,750 |
-| Resolve every identifier in a 5,000-line file | 20 ms, off the first-paint path | 9.73 / 13.33 / 21.01 | 5.03 / 7.44 / 7.83 | 1 / 0 | ov.md:268; meas.md:473 |
+| Build the index cold, seconds | 10 s (5,000 files) / 90 s (50,000 files), UI not blocked | 1.06 median | 5.54 median | not recorded | ov.md:272-273; meas.md:573-575; Measured `2026-12-15, 51cb8579` |
+| Resolve every identifier in a 5,000-line file | 20 ms, off the first-paint path | 5.50 median | 3.78 median | not recorded | ov.md:268; meas.md:575-576; Measured `2026-12-15, 51cb8579` |
 | Ready definition jump, key to DOM | Next frame, no request | 1.50 / 5.20 / 13.00 | 1.30 / 4.50 / 7.10 | 0 / 0 | ov.md:266; meas.md:475,481 |
 | Fetched definition list, key to presentation | 50 ms at p95 | 36.70 / 41.20 / 67.20 | 36.50 / 49.10 / 108.90 | p95 met on both | ov.md:267, ci.md:371-372; meas.md:477,484 |
 | Submit 20 files and 5,000 changed lines | 1 s | 86.92 / 92.91 / 455.54 | 355.24 / 394.87 / 403.23 | 0 / 0 | ov.md:270; meas.md:675,750 |
 | Idle daemon memory | Under 50 MB | 28.90 MB | 30.69 MB | 0 / 0 | ov.md:274; meas.md:676 |
 
-Notes under the table (at most 5 lines in all):
+Notes under the table (at most 6 lines in all):
+- The index and resolve rows are medians of five fresh runs per tree from the later run; it recorded no p95, maximum or misses. Type: budget. Source: meas.md:573-576.
 - Scroll is held to main-thread processing per frame, because a 60 Hz display presents every 16.67 ms even for a blank page. No row was missing in 720 samples per tree. Type: reason. Source: meas.md:777-779 and meas.md:180-184,196-197.
 - The location-list row is the viewer's share of the assistant's budget. It runs over MCP `show` with no model, and the provider's time before the tool call is outside the budget. Type: budget. Source: ov.md:271 and meas.md:246-248,742-744.
 - Idle memory means the daemon alone, 75 s after the in-memory index was released (the next navigation request rebuilds it). The ignored test `navigation_idle_memory` in `crates/rvw/tests/lifecycle/viewer.rs` asserts the bound. Type: requirement (definition). Source: ov.md:279-281 and meas.md:679-680.
@@ -74,11 +72,12 @@ The bar a language must meet to be called first class. Its status is proposed (c
 
 **(b) What it must change to.** The table in A.3 is the shape I recommend. It serves readers first, and the script follows it:
 - Path: `readFileSync("docs/budgets.md", "utf8")`. Rename the test to something like "The budgets page records both repository sizes" and keep the step-11 comment.
-- Keep assertions 1–3. The method paragraph has "about 5,000" and "about 50,000", the conventions line has "p95", and the column header has "Misses".
-- Replace the metric list with the A.3 row names: "Open a link from a chat window", "Open a prefetched file", "Open a cold 5,000-line file", "Open rendered Markdown", "Mark matches in a 20,000-line file", "First snapshot search result", "Scroll a 20,000-line file", "Mark the code under the pointer", "Open a comment blurb", "Show an agent's location list", "Build the index cold", "Resolve every identifier", "Ready definition jump", "Fetched definition list", "Submit 20 files". The two-triples check stays as it is. No row name may be a prefix of an earlier row's name, and the list above meets that. The Target, Misses and Measured cells must not contain an `a / b / c` triple: "1 / 0", "10 s ... / 90 s" and "2 / 3 of 720" are each two numbers, so they are safe.
+- Keep assertions 1–3. The method line has "about 5,000", "about 50,000" and "p95", and the column header has "Misses".
+- Replace the metric list with the A.3 row names that carry triples: "Open a link from a chat window", "Open a prefetched file", "Open a cold 5,000-line file", "Open rendered Markdown", "Mark matches in a 20,000-line file", "First snapshot search result", "Scroll a 20,000-line file", "Mark the code under the pointer", "Open a comment blurb", "Show an agent's location list", "Ready definition jump", "Fetched definition list", "Submit 20 files". The two-triples check stays as it is for these.
+- The triple check cannot hold for "Build the index cold" and "Resolve every identifier", whose latest run recorded medians only. Check those two rows separately: exactly two matches of `/\d+(?:\.\d+)? median/`. When a later full run records triples for them, they move back into the triple list. No row name may be a prefix of an earlier row's name, and the list above meets that. The Target, Misses and Measured cells must not contain an `a / b / c` triple: "1 / 0", "10 s ... / 90 s" and "2 / 3 of 720" are each two numbers, so they are safe.
 - Replace 5 with `/\| Idle daemon memory \|[^|]+\| [\d.]+ MB \| [\d.]+ MB \|/`.
 - Replace 6 with a row check such as `/\| Client JavaScript at startup[^|]*\|[^|]+\| [\d,]+ bytes/`. If section 4 is two lines rather than a table, use `/Client JavaScript[^\n]*?[\d,]+ bytes/`.
-- Recommended addition, which enforces the owner's rule: each of those rows must also match `/\| \d{4}-\d{2}-\d{2}, [0-9a-f]{7,40} \|\s*$/`, so a number cannot land without its date and commit.
+- Recommended addition, which enforces the owner's rule: each of those rows must also carry `\d{4}-\d{2}-\d{2}, [0-9a-f]{7,40}` in its Measured cell, so a number cannot land without its date and commit.
 - Nothing else in `desktop/` reads the file. `desktop/measure.mjs` and `desktop/scroll.mjs` measure but read no documents.
 
 **(c) Other files that read or link `measurements.md` or the overview budget anchor** (HEAD of docs/restructure-plan; all must point at `docs/budgets.md`):
@@ -96,15 +95,18 @@ The bar a language must meet to be called first class. Its status is proposed (c
 - meas.md:189-191 (presentation and animation-frame intervals, intervals over 16 ms): display cadence, not the budget. See the scroll note.
 - meas.md:199-240 (delayed pages, sustained scrolling, read-ahead before/after, harness history): history. The read-ahead is in the client code and pinned by `desktop/scroll.mjs`.
 - meas.md:259-268 (startup repeat, MCP max 81.39, file-tree page size of 4,096): the latest table row supersedes them, and the page size is in code.
-- meas.md:269-299, 300-328 and 579-589, 626-634 (hover card paint and presentation tables, #192 formatting, method-card pointer runs): they fit the pointer budget ("next frame, no request") but are per-feature before/after runs. The main pointer row carries the budget.
+- meas.md:269-299, 300-328 and 579-589, 626-634 (hover card paint and presentation tables, #192 formatting, method-card pointer runs): they fit the pointer budget ("next frame, no request") but are per-feature before/after runs; the latest (3e71b907, 51cb8579) used one synthetic TypeScript or Rust file rather than the per-tree files from Git and Rust that the a77cdb08 row used, and timed card paint. Keeping a77cdb08 for the pointer row is a judgement call.
 - meas.md:321-327 (JS 59,374→61,443 and Electron launch 421→440 ms): superseded by 65,537 (5d2ecaa5), and the source says the launch figures were inconclusive.
-- meas.md:329-384 (synthetic excerpt-attachment sets and 1,024-import overflow): fix costs and regression history. The import limit is a limit a reader meets, carried by `using.md` (Limits).
+- meas.md:329-384 (synthetic excerpt-attachment sets and 1,024-import overflow): fix costs and regression history. The import limit is code (`crates/intelligence/src/navigation/extract.rs`); the reader sees the incomplete mark `using.md` states.
 - meas.md:385-449 (excerpt coverage, card timing fixes): regression history, now covered by desktop tests.
 - meas.md:450-462, 489-557 (other runs, concurrent builds, keypress timing, schedules, close/open list): diagnostics; issue #47.
 - meas.md:474 and 677 ("Resolve and encode" and peak daemon RSS of 145.92/806.22 MB): no budget.
-- meas.md:558-578, 590-625 (offline Rust method cards: synthetic 5,000-file index 158.65 ms, resolve 3.04 ms, later 5-run medians of 1.06 s / 5.54 s index and 5.50 / 3.78 ms resolve, 51cb8579): later numbers, but medians only, from 5 runs or synthetic workloads. I kept the a77cdb08 triples, which are the latest full run on the reference trees. This is flagged as a judgement call.
+- meas.md:573-577 (51cb8579, 5-run medians on the reference trees): carried as the index and resolve rows, replacing the a77cdb08 triples 1.68 / 3.46 / 3.54 and 7.01 / 8.77 / 10.83 s, 9.73 / 13.33 / 21.01 and 5.03 / 7.44 / 7.83 ms.
+- meas.md:558-572, 578, 590-625 (51cb8579 synthetic 5,000- and 50,000-file snapshots, card accuracy, pointer runs on one synthetic 5,000-line Rust file): synthetic workloads or no budget. The pointer runs met "next frame, no request" on every move; see the line above for why the pointer row keeps a77cdb08.
+- meas.md:791-815 (7ac93713, opening a plain directory, medians): no budget measures it; the closest, opening a link with the client not loaded, is a different path.
+- meas.md:24-50 except one line (hardware detail, the controlled files, nearest-rank p95, cold and paint definitions) and meas.md:52-62 with ui.md:1035-1040 (the harness pointer): method detail the harness code states (`desktop/measure.mjs`, `crates/server/examples/navigation.rs`, `make acceptance`).
 - meas.md:646-659 (100 small examples, PR #51 and issue #55 pointers): diagnostic set; the pooled 368-use sample is the one kept.
-- meas.md:660-666 (20 skipped Rust files, 1 MiB, NUL, parser limits, UTF-16 overload): this duplicates the limits in code-intelligence.md:510-520, which `using.md` (Limits) carries.
+- meas.md:660-666 (20 skipped Rust files, 1 MiB, NUL, parser limits, UTF-16 overload): this duplicates the limits in code-intelligence.md:510-520, which the code states; `using.md` says only that an incomplete index is marked.
 - meas.md:679-685 (glibc 1 MiB trim threshold): the code states it (daemon startup) and `navigation_idle_memory` tests it.
 - meas.md:688-695 (D1 Electron startup of 245 ms, 487.9 MiB, 111 ms handoff): no budget ("desktop runtime measured separately", ov.md:281). It is evidence for D1, which carries it in one line.
 - meas.md:699-706 (Mermaid frame bytes and drawing times): no budget.
@@ -112,8 +114,7 @@ The bar a language must meet to be called first class. Its status is proposed (c
 - meas.md:729 (binary of 38.17 MB): no budget.
 - meas.md:731-739 (setup, describing the acceptance test): reduced to the one setup line in A.4. The test itself is the code.
 - meas.md:746-789 (misses and next steps): the misses are in the Misses column. The next steps are proposals tracked in issue #47 and do not belong on a budgets page. meas.md:767-770's 25.37 ms Rust miss came from a separate 40-file run during builds, which is history.
-- meas.md:791-815 (empty Find canvas before/after, #188): fix history. The code and the desktop tests hold it.
-- meas.md:816-1123 (navigation regression tables and prose): regression history. PR #278's navigation fixtures cover the cases (see the map notes). meas.md:930-932 is a `using.md` limit; meas.md:851-853 is a C# row in the parser-support-rows spec.
+- meas.md:816-1123 (navigation regression tables and prose): regression history. PR #278's navigation fixtures cover the cases (see the map notes). meas.md:930-932 was a `using.md` limit, cut to match the example page; meas.md:851-853 is a C# row in the parser-support-rows spec.
 - ov.md:256-278 (the budget table itself): every row is carried in A.3, A.4 or A.5. None is dropped.
 - ci.md:68-79 (search measurements, a8f1771b, 2026-12-12): superseded by meas.md:83-84 (a77cdb08, 2026-12-13).
 - ci.md:371-372 (the 50 ms single lookup): duplicates the fetched-list row (listed as its source).
