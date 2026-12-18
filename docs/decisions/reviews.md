@@ -96,7 +96,7 @@ more room. An intent to pick on each comment: classifying it is the model's job.
 review's summary. Nothing is written back to the hosting service until that is decided.
 
 **Status.** From the owner 2026-12-11. Not built; proposed for after the first usable version. The
-proposed form is issue #20 (see [planned.md](../planned.md#reviewing-a-pull-request)).
+proposed form is [issue #20](https://github.com/JosephWest2/review_master/issues/20).
 
 **Reason.** None recorded.
 
