@@ -457,8 +457,8 @@ test("Install, review and explore in one paired desktop window", async (t) => {
 });
 
 // 11. Measurements use real repositories and are reported separately.
-test("The measurement report covers both repository sizes", () => {
-  const report = readFileSync("docs/measurements.md", "utf8");
+test("The budgets page records both repository sizes", () => {
+  const report = readFileSync("docs/budgets.md", "utf8");
   assert.match(report, /\b5,?000\b/);
   assert.match(report, /\b50,?000\b/);
   assert.match(report, /percentile|p95/i);
@@ -466,31 +466,48 @@ test("The measurement report covers both repository sizes", () => {
   // Check that measurements are present for both repositories. A missed budget
   // belongs in the report and must not prevent someone from running this test.
   const rows = report.split("\n").filter((line) => line.startsWith("| "));
-  for (const metric of [
-    "Open link",
-    "Prefetched file",
-    "Cold 5,000-line file",
-    "Rendered Markdown",
-    "Mark in-file matches",
-    "First search result",
-    "Presentation interval",
-    "Pointer movement",
-    "Comment blurb",
-    "MCP location list",
-    "Build index",
-    "Resolve whole file",
-    "Ready jump",
-    "Fetched list, key to presentation",
+  const row = (budget) => {
+    const line = rows.find((candidate) => candidate.startsWith(`| ${budget}`));
+    assert.ok(line, `Expected a row for ${budget}`);
+    // Every number carries the date and commit it was measured at.
+    assert.match(
+      line,
+      /\| \d{4}-\d{2}-\d{2}, [0-9a-f]{7,40} \|$/,
+      `Expected a date and commit in the last cell for ${budget}`,
+    );
+    return line;
+  };
+  const results = (budget, pattern) => {
+    const samples = row(budget).match(pattern);
+    assert.equal(samples?.length, 2, `Expected a result for both trees in ${budget}`);
+  };
+  for (const budget of [
+    "Open a link from a chat window",
+    "Open a prefetched file",
+    "Open a cold 5,000-line file",
+    "Open rendered Markdown",
+    "Mark matches in a 20,000-line file",
+    "First snapshot search result",
+    "Scroll a 20,000-line file",
+    "Mark the code under the pointer",
+    "Open a comment blurb",
+    "Show an agent's location list",
+    "Ready definition jump",
+    "Fetched definition list",
     "Submit 20 files",
   ]) {
-    const row = rows.find((line) => line.startsWith(`| ${metric}`));
-    const samples = row?.match(/\d+(?:\.\d+)? \/ \d+(?:\.\d+)? \/ \d+(?:\.\d+)?/g);
-    assert.equal(
-      samples?.length,
-      2,
-      `Expected median, p95 and maximum for both trees in ${metric}`,
-    );
+    results(budget, /\d+(?:\.\d+)? \/ \d+(?:\.\d+)? \/ \d+(?:\.\d+)?/g);
   }
-  assert.match(report, /\| Idle daemon RSS \|[^|]+\| [\d.]+ MB \| [\d.]+ MB \|/);
-  assert.match(report, /Initial JavaScript was [\d,]+ bytes/);
+  // The latest index and resolve runs recorded medians only.
+  for (const budget of ["Build the index cold", "Resolve every identifier"]) {
+    results(budget, / \d+(?:\.\d+)? median \|/g);
+  }
+  assert.match(
+    row("Idle daemon memory"),
+    /^\| Idle daemon memory \|[^|]+\| [\d.]+ MB \| [\d.]+ MB \|/,
+  );
+  assert.match(
+    row("Client JavaScript at startup"),
+    /^\| Client JavaScript at startup[^|]*\|[^|]+\| [\d,]+ bytes\b/,
+  );
 });
