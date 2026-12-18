@@ -4,9 +4,10 @@ Review Master is a local application for code review and exploration. Start with
 `docs/overview.md`. For what is built, the code and its tests are the source of truth. The
 documents under `docs/` hold what the code cannot say: what a person can do in each area, in
 brief; requirements a change must keep and the reasons that matter; decisions; measurements
-against the budgets; and what is decided about work not yet built. `docs/roadmap.md` distinguishes current features from future work. The MVP acceptance
-flow is in `desktop/acceptance.mjs` and results are in `docs/measurements.md`.
-Standalone questions, decisions, plans and other review types are out of scope for now (D34).
+against the budgets; and what is decided about work not yet built. `docs/roadmap.md`
+distinguishes current features from future work. The MVP acceptance flow is in
+`desktop/acceptance.mjs` and results are in `docs/measurements.md`. Standalone questions,
+decisions, plans and other review types are out of scope for now (D34).
 
 ## Building it
 
@@ -61,10 +62,13 @@ own client, is in real use. So nothing from this project may touch the real envi
 - A finding is a **blocker** when it lets the wrong party act or read, exposes a key, loses or
   corrupts data or configuration, gives a wrong answer silently, fails a "Done when" item of the
   issue, or fails in ordinary use on Linux or macOS. Everything else is a follow-up.
-- A finding that asks for a new parser or navigation case is a follow-up, even when the case gives
-  a wrong answer. A new case is taken on with evidence: an example from real code, or a navigation
-  fixture in `crates/server/tests/navigation/` showing the wrong answer. Review findings about forms
-  that searches of real code never showed once produced about 2,300 lines of navigation code.
+- A finding that asks for a new parser or navigation case is a follow-up. It stays a blocker when
+  the pull request itself makes an answer wrong that was right, or a list, before, in a form the
+  pull request set out to handle or already handled. A case it did not touch that was already
+  wrong, or a form nobody has shown evidence for, is the follow-up. A new case is taken on with
+  evidence: an example from real code, or a navigation fixture in `crates/server/tests/navigation/`
+  showing the wrong answer. Review findings about forms that searches of real code never showed
+  once produced about 2,300 lines of navigation code.
 - A known wrong answer gets fixed. Where its fix, or any other piece of work, would add a lot of
   scope, stop and bring the owner what it would cost and why before building it.
 - A fix round fixes blockers and nothing else. Follow-ups go into an issue named for the pull
