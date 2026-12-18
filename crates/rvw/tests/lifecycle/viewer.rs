@@ -196,6 +196,23 @@ fn markdown_uses_the_selected_side_and_respects_row_omissions() {
             h.owner("markdown", json!({"text":text}))
         );
     }
+    // The comparison drops a binary pair. Peek can still read the saved
+    // text on its own, including the original paths of renames.
+    for (path, side, text) in [
+        ("binary.md", "head", "# head alone"),
+        ("old.md", "base", "# Renamed"),
+        ("new.md", "head", "# Renamed"),
+        ("changed.md", "base", "# Before"),
+        ("changed.md", "head", "# After"),
+    ] {
+        let page = h.owner(
+            "file_rows",
+            json!({"exploration_id":shot["exploration_id"],"path":path,"source_side":side}),
+        );
+        assert_eq!(page["path"], path);
+        assert_eq!(page["rows"][0][side]["text"], text);
+        assert_eq!(page["comparison"], false);
+    }
     for path in [
         "gone.md",
         "invalid.md",
@@ -552,24 +569,35 @@ fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
                 .any(|t| t["path"] == "a.py" && t["line"] == 2)
         );
     }
-    let req = json!({"review_id":id,"revision":1,"path":"a.py","navigation":true,"limit":1});
-    let reply = h.post("owner/file_rows", &auth, &req.to_string());
-    assert!(reply.contains("application/x-ndjson"), "{reply}");
-    let mut body = reply.split_once("\r\n\r\n").unwrap().1;
-    let mut records = String::new();
-    loop {
-        let (hex, rest) = body.split_once("\r\n").unwrap();
-        let count = usize::from_str_radix(hex, 16).unwrap();
-        if count == 0 {
-            break;
+    let stream = |req: &Value| {
+        let reply = h.post("owner/file_rows", &auth, &req.to_string());
+        assert!(reply.contains("application/x-ndjson"), "{reply}");
+        let mut body = reply.split_once("\r\n\r\n").unwrap().1;
+        let mut records = String::new();
+        loop {
+            let (hex, rest) = body.split_once("\r\n").unwrap();
+            let count = usize::from_str_radix(hex, 16).unwrap();
+            if count == 0 {
+                break;
+            }
+            records.push_str(&rest[..count]);
+            body = &rest[count + 2..];
         }
-        records.push_str(&rest[..count]);
-        body = &rest[count + 2..];
-    }
-    let values = records.lines().map(parse).collect::<Vec<_>>();
+        records.lines().map(parse).collect::<Vec<_>>()
+    };
+    let req = json!({"review_id":id,"revision":1,"path":"a.py","navigation":true,"limit":1});
+    let values = stream(&req);
     assert_eq!(values[0]["rows"].as_array().unwrap().len(), 1);
     for (side, line) in [("base", 1), ("head", 3)] {
         let batch = &values[1][side];
+        let mut source = req.clone();
+        source["source_side"] = json!(side);
+        let single = stream(&source);
+        let other = if side == "base" { "head" } else { "base" };
+        assert_eq!(single[1][side], *batch);
+        assert_eq!(single[1][other], Value::Null);
+        assert_eq!(single[0]["rows"][0][other], Value::Null);
+        assert_eq!(single[0]["rows"][0][side], values[0]["rows"][0][side]);
         let greeting = if side == "base" {
             "Original"
         } else {
@@ -614,6 +642,31 @@ fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
         );
         assert_eq!(result["answer"]["target"]["line"], line);
     }
+    // Peek in a comparison with a previous revision reads that saved head
+    // as base. Diff-only lines must not count towards offsets or marks.
+    let mut source = json!({"review_id":id,"revision":2,"base_revision":1,
+        "path":"dep.py","source_side":"base","base_lines":[[3,3]],"limit":1,"marks":true});
+    let page = h.owner("file_rows", source.clone());
+    assert_eq!(page["total"], 4);
+    assert_eq!(page["offset"], 2);
+    assert_eq!(page["next"], 3);
+    assert_eq!(
+        page["marks"],
+        json!({"base":[[2,2]],"head":[],"changes":[]})
+    );
+    assert_eq!(
+        page["rows"][0]["base"]["text"],
+        "def greet(): \"Revised 🍐\""
+    );
+    assert_eq!(page["rows"][0]["base"]["selected"], true);
+    assert_eq!(page["rows"][0]["changed"], false);
+    assert_eq!(page["head"]["lines"], 0);
+    source["offset"] = json!(3);
+    let next = h.owner("file_rows", source.clone());
+    assert_eq!(next["rows"][0]["base"]["line"], 4);
+    assert_eq!(next["next"], Value::Null);
+    source["base_revision"] = Value::Null;
+    h.owner_status("file_rows", source, 400);
     let revised = fetch(
         json!({"review_id":id,"revision":2,"base_revision":1,"side":"head","action":"links","path":"a.py"}),
     );

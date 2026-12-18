@@ -72,6 +72,7 @@ export function markdown(path?: string) {
 
 export function Code(props: {
   children: JSX.Element;
+  peek: JSX.Element;
   place: Place;
   badge?: string;
   input: Query | undefined;
@@ -303,6 +304,7 @@ export function Code(props: {
             ref={host}
           />
           <div class="marks" ref={marks} aria-hidden="true" />
+          {props.peek}
         </div>
         {props.children}
       </div>

@@ -258,6 +258,7 @@ export function searchTools(
   compared: () => boolean,
   locations: Locations,
   source: () => void,
+  focusReader: () => void,
   fail: (e: unknown) => void,
 ) {
   const [mode, setMode] = createSignal<Mode>();
@@ -291,12 +292,12 @@ export function searchTools(
   }
   function close() {
     setMode();
-    viewer()?.focus();
+    focusReader();
   }
   function dismiss() {
     const floating = locations.list()?.origin;
     locations.show();
-    if (floating) viewer()?.focus();
+    if (floating) focusReader();
     else if (mode() === "all") close();
   }
   function stepLocation(delta: number) {

@@ -209,6 +209,7 @@ export function App() {
     view,
     snapshot,
     viewer,
+    focusReader,
     source,
     () => active() || (!!view() && !review()),
     refresh,
@@ -375,6 +376,7 @@ export function App() {
     if (here) remember(from ?? state(here), true);
   }
   function move(next: Place, initial = false, from?: Place) {
+    follow.close();
     const item = selectedItem();
     if (!next.item && item) next.reading = { id: item.id, target: item.target };
     // Filling in the explorer's default file must not cancel a pending open.
@@ -404,10 +406,12 @@ export function App() {
   function preserve(action: () => void) {
     const here = place();
     if (!here) return;
-    const focused = document.activeElement?.classList.contains("code") ?? false;
+    follow.preserve();
+    const focused =
+      !follow.reading() && document.activeElement?.classList.contains("code");
     batch(() => {
       action();
-      focusNext = focused;
+      focusNext = !!focused;
       const next = state(here);
       setPlace(next);
       remember(next, true);
@@ -570,6 +574,9 @@ export function App() {
         restore ||
         document.activeElement?.classList.contains("code") === true;
       batch(() => {
+        // The old file remains usable while the snapshot loads. Discard
+        // any Peek opened there since the request started.
+        follow.close();
         if (layoutSetting) {
           setSplit(layoutSetting === "split");
           setChanges(layoutSetting === "changes_only");
@@ -781,6 +788,7 @@ export function App() {
     ) {
       const row = v.rows.loaded(side, line);
       if (row !== undefined) {
+        follow.close();
         navigation++;
         save(from);
         // The first arrival banner takes height from the code viewport.
@@ -812,6 +820,9 @@ export function App() {
         locations.show();
     }),
   );
+  function focusReader() {
+    (follow.reading() ?? viewer())?.focus();
+  }
   const search = searchTools(
     snapshot,
     path,
@@ -819,9 +830,14 @@ export function App() {
     compared,
     locations,
     () => {
+      // Opening Find on ordinary source needs no new viewer. When Find
+      // does need the whole file, restore Peek without taking input focus.
+      if (viewer() && !changes()) return;
+      follow.preserve();
       setRendered(false);
       setChanges(false);
     },
+    focusReader,
     fail,
   );
   const session = agents(
@@ -914,17 +930,18 @@ export function App() {
     localStorage.setItem("rvw.wrap", String(wrap()));
   }
   function toggleDocument() {
+    follow.close();
     preserve(() => setRendered(!documentMode()));
   }
   function commands(): Command[] {
     const compareOn = compared();
     return [
-      ...comments.commands(),
+      ...comments.commands(!follow.reading()),
       ...follow.commands(),
       ...session.commands(),
       ...search.commands(),
       { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
-      ...(viewer()?.commands() ?? []),
+      ...((follow.reading() ?? viewer())?.commands() ?? []),
       {
         name: "Reviews and repositories",
         key: "l",
@@ -1079,7 +1096,9 @@ export function App() {
       modal("settings");
       return;
     }
-    if (!launcher() && !comments.visible() && search.key(e)) return;
+    // Escape belongs to the focused Peek, even with a file search open.
+    const inPeek = e.target instanceof Element && e.target.closest(".peek");
+    if (!launcher() && !comments.visible() && !inPeek && search.key(e)) return;
     if (e.key === "Escape") {
       if (comments.visible()) {
         comments.close();
@@ -1089,7 +1108,7 @@ export function App() {
         setLauncher(false);
         return;
       }
-      if (summary()) {
+      if (summary() && !inPeek) {
         setSummary(false);
         return;
       }
@@ -1506,13 +1525,13 @@ export function App() {
                     setReady(true);
                     setPainted(snapshot());
                   }}
+                  peek={<follow.Panel wrap={wrap()} />}
                   follow={() => follow.follow()}
                   moved={follow.moved}
                   beginJump={locations.beginJump}
                 >
                   <search.Panel />
                 </Code>
-                <follow.Panel />
               </main>
               <Show when={summary()}>
                 <Summary
@@ -1532,7 +1551,7 @@ export function App() {
               <button type="button" onClick={() => modal("commands")}>
                 <kbd>?</kbd> Commands
               </button>
-              <comments.Controls />
+              <comments.Controls target={!follow.reading()} />
               <session.Controls />
               <button type="button" onClick={() => search.start("all")}>
                 Search

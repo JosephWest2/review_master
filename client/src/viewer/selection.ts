@@ -23,6 +23,11 @@ export function word(point: Point, text: string): Selection {
   };
 }
 
+// CSS highlight names belong to the document, even with two readers.
+export function layerName(rows: Rows, name: string) {
+  return rows.input.source_side ? `peek-${name}` : name;
+}
+
 // Map scalar columns to a DOM range even before the file's links arrive.
 export function sourceRange(
   line: HTMLElement,
@@ -62,7 +67,7 @@ export function shade(
   name = "selection",
 ) {
   const layer = new Highlight();
-  CSS.highlights.set(name, layer);
+  CSS.highlights.set(layerName(rows, name), layer);
   if (!selection || selection.pendingSide) return;
   const { first: a, last: b, end } = selectionBounds(selection);
   const side = selection.anchor.side;

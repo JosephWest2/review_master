@@ -56,7 +56,7 @@ export interface Layout {
 }
 export type Query = Comparison &
   Layout &
-  Pick<Target, "path" | "lines" | "base_lines">;
+  Pick<Target, "path" | "lines" | "base_lines"> & { source_side?: Side };
 export function query(
   snapshot: Comparison,
   target: Target,
@@ -90,7 +90,10 @@ export class Rows {
   private pending = new Map<number, Promise<Page>>();
   readonly ready: Promise<Page>;
   page?: Page;
-  constructor(readonly input: Query) {
+  constructor(
+    readonly input: Query,
+    private signal?: AbortSignal,
+  ) {
     this.ready = this.load().then(async (page) => {
       // A small file cannot scroll its first selection to the top. Fill in
       // the preceding rows before revealing it, including during prefetch.
@@ -102,12 +105,16 @@ export class Rows {
   private load(offset?: number) {
     const page =
       offset === undefined
-        ? this.links.open(this.input)
-        : request<Page>("file_rows", {
-            ...this.input,
-            offset,
-            limit: Rows.pageSize,
-          });
+        ? this.links.open(this.input, this.signal)
+        : request<Page>(
+            "file_rows",
+            {
+              ...this.input,
+              offset,
+              limit: Rows.pageSize,
+            },
+            this.signal,
+          );
     return page.then((value) => {
       value.rows.forEach((row, i) => {
         this.data.set(value.offset + i, row);
@@ -134,6 +141,28 @@ export class Rows {
       i = page.next ?? total;
     }
   }
+  // A read-ahead can start two pages away and fill one more page.
+  // Keep that entire span so the next frame won't request part of it again.
+  private viewport?: Interval;
+  trim(viewport?: Interval) {
+    const side = this.input.source_side;
+    if (!side) return;
+    if (viewport) this.viewport = viewport;
+    if (
+      !this.viewport ||
+      this.pending.size ||
+      this.data.size < 8 * Rows.pageSize
+    )
+      return;
+    const [first, end] = this.viewport;
+    const keep = 3 * Rows.pageSize;
+    for (const [i, row] of this.data) {
+      if (i >= first - keep && i < end + keep) continue;
+      this.data.delete(i);
+      const cell = row[side];
+      if (cell) this.offsets[side].delete(cell.line);
+    }
+  }
   loaded(side: Side, line: number) {
     return this.offsets[side].get(line);
   }
@@ -148,13 +177,17 @@ export class Rows {
   async locate(side: Side, line: number) {
     const local = this.loaded(side, line);
     if (local !== undefined) return local;
-    const page = await request<Page>("file_rows", {
-      ...this.input,
-      lines: undefined,
-      base_lines: undefined,
-      [side === "head" ? "lines" : "base_lines"]: [[line, line]],
-      limit: 1,
-    });
+    const page = await request<Page>(
+      "file_rows",
+      {
+        ...this.input,
+        lines: undefined,
+        base_lines: undefined,
+        [side === "head" ? "lines" : "base_lines"]: [[line, line]],
+        limit: 1,
+      },
+      this.signal,
+    );
     return page.rows[0]?.[side]?.selected ? page.offset : undefined;
   }
 }

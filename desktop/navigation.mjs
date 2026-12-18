@@ -18,6 +18,15 @@ export function codeFixture(root, env, rvw) {
   const file = (path, body) => writeFileSync(join(repo, path), body);
   file("extra.ts", "export function find() {}\nexport function only() {}\n");
   file("more.ts", "export function find() {}\n");
+  file(
+    "long-line.ts",
+    [
+      "displayTitle();",
+      ...Array(8).fill("// context"),
+      `/* ${"wide 🦉 ".repeat(80)} */ export function displayTitle() { return 1; }`,
+      ...Array(60).fill("// more"),
+    ].join("\n"),
+  );
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
   file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
@@ -138,6 +147,26 @@ fn main() { println!("{}", width("ab".into())); }
         ...Array(18).fill("mod.readTitle();"),
       ].join("\n"),
     );
+    const lookup = Array(190).fill("");
+    lookup[0] = "from prices import subtotal";
+    lookup[87] = `# ${"Apply the discount first. ".repeat(12)}`;
+    lookup[90] = `cost = subtotal([${n}])`;
+    lookup[183] = "final = subtotal([])";
+    lookup[184] = `# ${"End of the price list. ".repeat(70)}`;
+    file("lookup.py", lookup.join("\n"));
+    const prices = Array(20000).fill("");
+    const side = n === 1 ? "base" : "head";
+    prices[0] = "def rate(count):";
+    prices[1] = `    """The ${side} rate."""`;
+    prices[2] = `    return count * ${n}`;
+    prices[9000] = "early = rate(1)";
+    prices[10000] = "def subtotal(items):";
+    prices[10001] = "    return rate(len(items))";
+    // A hunk longer than a row page immediately after the definition.
+    prices.fill(`# ${side} only`, 10002, 10502);
+    prices[11000] = "late = rate(2)";
+    prices[19999] = "last = rate(3)";
+    file("prices.py", `${prices.join("\n")}\n`);
     file(
       "main.rs",
       `#! [allow(dead_code)]${n === 1 ? "" : " use foreign::Ticket as str;"}\ninclude!("included.rs");\n`,
@@ -229,6 +258,7 @@ foreign = "1"
       { path: "labels.rs" },
       { path: "receipt.rs" },
       { path: "included.rs" },
+      { path: "lookup.py", lines: [[91, 91]] },
       ...examples.map(({ path }) => ({ path })),
     ],
   };
@@ -260,30 +290,44 @@ async function nameBox(scope, line, name, side) {
       range.setStart(text, i);
       range.setEnd(text, i + name.length);
       const box = range.getBoundingClientRect();
-      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom };
+      return {
+        x: box.left + box.width / 2,
+        top: box.top,
+        bottom: box.bottom,
+        peek: !!node.closest(".peek"),
+      };
     }
     throw Error("No such name in source");
   }, name);
 }
 
 async function moveToName(page, line, name, side, scope = page.locator(".code")) {
-  const { x, top, bottom } = await nameBox(scope, line, name, side);
+  const { x, top, bottom, peek } = await nameBox(scope, line, name, side);
   const y = (top + bottom) / 2;
   await page.mouse.move(x, y);
-  return [x, y];
+  return { position: [x, y], peek };
 }
 
-export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
-  const position = await moveToName(page, line, name, side, scope);
+export async function point(
+  page,
+  line,
+  name,
+  side = "head",
+  scope = page.locator(".readingSurface > .canvas > .code"),
+) {
+  const { position, peek } = await moveToName(page, line, name, side, scope);
   await page.waitForFunction(
-    ({ name, side }) => {
-      const range = CSS.highlights.get("follow")?.values().next().value;
+    ({ name, side, peek }) => {
+      const range = CSS.highlights
+        .get(peek ? "peek-follow" : "follow")
+        ?.values()
+        .next().value;
       return (
         range?.toString() === name &&
         range.startContainer.parentElement.closest(".cell").dataset.side === side
       );
     },
-    { name, side },
+    { name, side, peek },
   );
   return position;
 }
@@ -292,7 +336,7 @@ const delayKey = "viewer.signature_delay_ms";
 const delayRequest = (r) =>
   r.url().endsWith("/owner/get_setting") && r.postDataJSON().setting === delayKey;
 
-async function changeDelay(page, value) {
+export async function changeDelay(page, value) {
   const loaded = page.waitForResponse((r) => delayRequest(r.request()));
   await page.evaluate(
     async ({ key, value }) => {

@@ -32,6 +32,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteReview } from "./notes.mjs";
+import { scrollPeek } from "./peek.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
 
@@ -622,6 +623,8 @@ async function installed(t, phase) {
   await followNames(page);
   phase("desktop destinations");
   await visibleDestinations(page, code.review, window);
+  phase("installed peek");
+  await scrollPeek(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
   phase("zoom with a filter or a source target");
@@ -1126,6 +1129,8 @@ async function installed(t, phase) {
   await followNames(tab);
   phase("browser exploration navigation");
   await followExploration(tab, code);
+  phase("browser peek");
+  await scrollPeek(tab, code.review);
   phase("browser reference");
   await bundledReferences(tab, code);
   phase("browser startup documentation");

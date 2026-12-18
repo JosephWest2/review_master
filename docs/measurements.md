@@ -632,6 +632,47 @@ Chrome and 2.5 ms in Electron. Presentation took 22.5 and 14.4 ms
 respectively. A 390 ms delay took 390.9 to 391.2 ms, including after
 moving from one method to the other.
 
+### Definition Peek
+
+A separate Linux release run opened a Python definition at line 10,001 of
+20,000 in a saved comparison. The file contained about 5,000 calls, with
+comments and blank lines between them. For each client and size we used a
+new snapshot and waited for the calling file's links. The first open had a
+cold row cache. We closed and reopened the pane 20 more times. Element
+Timing measured the definition text from the `v` keydown, in milliseconds.
+
+| Reader and window | First paint | Repeat paint | Repeat presentation | Scroll processing |
+| --- | ---: | ---: | ---: | ---: |
+| Installed, 1,440 × 900 | 63.2 | 14.9 / 27.1 / 27.2 | 24.3 / 47.2 / 49.1 | 2.92 / 4.75 / 8.93 |
+| Installed, 480 × 580 | 47.2 | 30.6 / 31.5 / 31.8 | 35.3 / 38.2 / 38.5 | 2.15 / 2.73 / 4.36 |
+| Chrome, 1,440 × 900 | 49.3 | 14.9 / 15.5 / 15.9 | 21.4 / 23.6 / 23.7 | 1.94 / 3.53 / 5.60 |
+| Chrome, 480 × 580 | 51.0 | 31.1 / 31.8 / 31.9 | 35.3 / 37.5 / 37.6 | 2.00 / 2.64 / 4.57 |
+
+Each trace moved 180 pixels per frame, down 60 times, up 120 and down
+60. All 960 sampled steps had source under the probe point and less than
+16 ms of main-thread work for events, style, layout and paint. At 60 Hz
+the animation frame intervals still reached 16.8 ms. The docked panes
+mounted at most 59 rows and requested eight more row pages per trace.
+The bottom overlays mounted at most 29 rows and requested six. The main
+reader stayed at the same scroll offset throughout. The slowest repeat took
+49.1 ms to reach presentation.
+
+With the default delay, all 240 pointer moves between a documented call
+and Python's `len` showed the correct underline and card by the next
+animation frame. Only the regular event polls ran during the sweeps.
+With a 450 ms delay, both clients displayed the cards in 451.8–453.1 ms.
+Changing the delay to zero took effect in the open pane.
+
+With wrapping on, docking made a comment above the active line grow from
+61 to 122 pixels. The active line moved zero pixels on open and close in
+both clients. The unwrapped reader retained a 42-pixel horizontal offset.
+We resized the window from 1,450 down to 290 pixels and changed zoom
+from 85% to 175% (desktop zoom in the installed reader and CSS zoom in
+Chrome). Both clients kept the same active line and snapshot side.
+The [reader checks](../desktop/peek.mjs) cover both snapshot sides, paging,
+selection, layout changes, cancellation, return navigation and compact
+windows. The startup bundle compressed to 66,255 bytes with gzip level 9.
+
 ### Navigation accuracy
 
 **What this says about D3.** Keep syntax-based lookup with ranked alternatives.

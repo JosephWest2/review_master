@@ -6,7 +6,8 @@ import { hover } from "./hover";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import { type Page, Rows } from "./rows";
-import { copy, shade, sourceRange, word } from "./selection";
+import { copy, layerName, shade, sourceRange, word } from "./selection";
+
 import {
   type Point,
   type Selection,
@@ -49,13 +50,15 @@ interface Options {
   itemJump?: boolean;
   position?: Position;
   active?: number;
+  column?: number;
+  lastColumn?: number;
   snippet?: { side: Side; last: number };
   checkedSide?: Side;
-  follow: () => void;
-  moved: () => void;
-  beginJump: () => () => void;
+  follow?: () => void;
+  moved?: () => void;
+  beginJump?: () => () => void;
   fail: (e: unknown) => void;
-  report: (line: number, side: Side) => void;
+  report?: (line: number, side: Side) => void;
 }
 export function renderCode(
   host: HTMLElement,
@@ -96,7 +99,7 @@ export function renderCode(
       options.checkedSide ??
       options.snippet?.side ??
       (page.after ? "head" : "base"),
-    column = restored?.column ?? 1;
+    column = restored?.column ?? options.column ?? 1;
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: ReturnType<typeof pointerAt> | undefined;
   let fontDialog: HTMLDialogElement | undefined;
@@ -112,7 +115,8 @@ export function renderCode(
   let pinned: "opening" | "jump" | "marker" | "change" | false =
     restored?.marker
       ? "marker"
-      : options.itemJump ||
+      : rows.input.source_side ||
+          options.itemJump ||
           (options.position && !options.position.passive) ||
           options.checkedSide
         ? "jump"
@@ -143,11 +147,11 @@ export function renderCode(
   );
   // The result supplies its full span. The file's links can arrive after
   // the first paint, so place the panel using the text already on screen.
-  let destination = restored && {
+  let destination = {
     row: active,
     side,
     column,
-    lastColumn: restored.lastColumn,
+    lastColumn: options.position ? restored?.lastColumn : options.lastColumn,
     whole: false,
   };
   function destinationBounds(columns?: Interval) {
@@ -224,7 +228,27 @@ export function renderCode(
   function focus() {
     host.focus({ preventScroll: true });
   }
-  function position() {
+  function position(): Position | undefined {
+    // Peek shows a single saved side. Each row maps directly to a line,
+    // even if the page requested by End is still in flight during reflow.
+    const source = rows.input.source_side;
+    if (source && total) {
+      const row = heights.row(host.scrollTop);
+      return {
+        side: source,
+        line: row + 1,
+        offset: host.scrollTop - heights.top(row),
+        left: host.scrollLeft,
+        active: visible(active)
+          ? {
+              side: source,
+              line: active + 1,
+              column,
+              offset: host.scrollTop - heights.top(active),
+            }
+          : undefined,
+      };
+    }
     const current = visible(active) ? rows.data.get(active) : undefined;
     const selected = current?.[side];
     const top = host.scrollTop;
@@ -363,7 +387,7 @@ export function renderCode(
       previous.column !== column
     ) {
       previous = { row: active, side, column };
-      options.moved();
+      options.moved?.();
     }
     hint.show(
       !drag && (pinned || pointer) && visible(active) ? target() : undefined,
@@ -413,7 +437,7 @@ export function renderCode(
         host.setAttribute("aria-activedescendant", node.id);
       }
       if (node.dataset.active !== side) node.dataset.active = side;
-      options.report(cell.line, spoken);
+      options.report?.(cell.line, spoken);
       // A distant row can take a second draw to arrive. Only the jump
       // that still owns the active row should reposition an open list.
       if (afterJump && pinned && !selection?.pendingSide) {
@@ -511,7 +535,7 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, page, split);
+        node = paintRow(row, i, page, split, `${layerName(rows, "row")}-${i}`);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
@@ -567,6 +591,7 @@ export function renderCode(
     if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
     else announce();
     if (fetching || signal.aborted) return;
+    if (rows.input.source_side) rows.trim([first, end]);
     if (missing >= 0) {
       load(Math.max(0, missing - (missing < top ? 128 : 0)), end);
     } else if (scrolling) {
@@ -679,7 +704,7 @@ export function renderCode(
     lastColumn?: number,
   ) {
     openingScroll = undefined;
-    afterJump = options.beginJump();
+    afterJump = options.beginJump?.();
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
     if (mode === "extend") {
@@ -712,17 +737,26 @@ export function renderCode(
     shade(rows, lines, selection);
   }
   function revealDestination() {
-    if (wrap) {
-      // The logical row can start in view but wrap past the bottom.
-      const ink = destinationBounds();
-      const box = host.getBoundingClientRect();
-      if (
-        ink &&
-        (ink.top < box.top || ink.bottom > box.top + host.clientHeight)
-      ) {
-        host.scrollTop += ink.top - box.top - host.clientHeight * 0.25;
-        draw();
-      }
+    if (!wrap && !rows.input.source_side) return;
+    const ink = destinationBounds();
+    if (!ink) return;
+    const box = host.getBoundingClientRect();
+    // A declaration can start far to the right of a narrow Peek.
+    if (
+      !wrap &&
+      (ink.left < box.left || ink.right > box.left + host.clientWidth)
+    ) {
+      host.scrollLeft +=
+        ink.left - box.left - Math.max(0, (host.clientWidth - ink.width) / 2);
+    }
+    // The logical row can start in view but wrap past the bottom.
+    if (ink.top < box.top || ink.bottom > box.top + host.clientHeight) {
+      const margin = Math.min(
+        host.clientHeight / 4,
+        Math.max(0, (host.clientHeight - ink.height) / 2),
+      );
+      host.scrollTop += ink.top - box.top - margin;
+      draw();
     }
   }
   function change(direction: number) {
@@ -803,10 +837,22 @@ export function renderCode(
     "scroll",
     () => {
       markers.hide();
+      if (opening) {
+        // A resize can fire scroll first. Let the observer reflow the
+        // marked row before deciding whether the name is still in view.
+        if (width !== host.clientWidth || height !== host.clientHeight) return;
+        if (opening.top !== host.scrollTop || opening.left !== host.scrollLeft)
+          opening = undefined;
+      }
       draw();
     },
     { signal },
   );
+  // A stationary pointer may leave when the panel moves underneath it.
+  // A real trip outside the code should also count as movement when the
+  // pointer returns to exactly the same word.
+  const nearOrigin = (e: PointerEvent) =>
+    origin && Math.hypot(e.clientX - origin.x, e.clientY - origin.y) <= 4;
   function followsMouse() {
     return !pinned || (pinned === "opening" && !selection && !nameTarget);
   }
@@ -828,13 +874,14 @@ export function renderCode(
   }
   host.addEventListener(
     "pointerleave",
-    () => {
+    (e) => {
       if (!drag && !document.querySelector("dialog[open]")) {
+        if (!nearOrigin(e)) origin = undefined;
         pointer = undefined;
         // A floating panel can move under a stationary pointer during F8.
         // The keyboard destination is still the active name.
         dismiss(!!pinned);
-        options.moved();
+        options.moved?.();
       }
     },
     { signal },
@@ -849,7 +896,7 @@ export function renderCode(
         e.preventDefault();
         pointer = pointerAt(e);
         point(e.clientX, e.clientY);
-        if (at(e.clientX, e.clientY)) options.follow();
+        if (at(e.clientX, e.clientY)) options.follow?.();
         return;
       }
       if (e.shiftKey && selection?.pendingSide) return;
@@ -898,12 +945,7 @@ export function renderCode(
     "pointermove",
     (e) => {
       pointer = e.pointerType === "mouse" && mouse ? mouse : pointerAt(e);
-      if (
-        pinned &&
-        origin &&
-        Math.hypot(pointer.x - origin.x, pointer.y - origin.y) <= 4
-      )
-        return;
+      if (pinned && nearOrigin(e)) return;
       pinned = false;
       point(e.clientX, e.clientY, true);
     },
@@ -972,10 +1014,10 @@ export function renderCode(
     const found = cols.find((n) => (n - column) * direction > 0);
     if (found !== undefined) {
       openingScroll = undefined;
-      afterJump = options.beginJump();
-      destination = undefined;
+      afterJump = options.beginJump?.();
       column = found;
       const start = { row: active, side, column };
+      destination = { ...start, lastColumn: undefined, whole: false };
       allowHint(start);
       nameTarget = true;
       selection = undefined;
@@ -1103,6 +1145,11 @@ export function renderCode(
     block.style.height = `${heights.top(total)}px`;
     rail.draw();
   }
+  function keepPeekTargetVisible() {
+    const bottom = heights.top(active) + heights.line;
+    if (bottom > host.scrollTop + host.clientHeight)
+      host.scrollTop = bottom - host.clientHeight;
+  }
   size();
   // A different base can insert or remove an entire hunk above the
   // visible target, even when both views show a comparison.
@@ -1123,8 +1170,11 @@ export function renderCode(
     (options.snippet || (restored && options.position?.offset !== undefined))
   )
     openingScroll = host.scrollTop;
-  host.scrollLeft = options.position?.left ?? 0;
+  // Find can make the pane shorter while the main source is reopening.
+  if (rows.input.source_side && restored) keepPeekTargetVisible();
   draw();
+  // Until rows are mounted the empty block has no horizontal overflow.
+  host.scrollLeft = options.position?.left ?? 0;
   if (!wrap && options.snippet) {
     // The first draw can add a horizontal scrollbar.
     const before = host.scrollTop;
@@ -1132,16 +1182,17 @@ export function renderCode(
     if (host.scrollTop !== before) draw();
   }
   if (
-    restored?.lastColumn !== undefined &&
+    destination.lastColumn !== undefined &&
     options.position?.offset === undefined
   )
     revealDestination();
+
   rows.links.watch(rows.input, page, markName, signal, options.fail);
   window.addEventListener(
     "blur",
     () => {
       dismiss();
-      options.moved();
+      options.moved?.();
     },
     { signal },
   );
@@ -1153,41 +1204,70 @@ export function renderCode(
         e.target.matches("input,select,textarea")
       ) {
         dismiss();
-        options.moved();
+        options.moved?.();
       }
     },
     { signal },
   );
   let width = host.clientWidth;
+  // Keep the opening name in view through a resize until the reader moves.
+  const peekPosition = () => ({
+    destination,
+    top: host.scrollTop,
+    left: host.scrollLeft,
+  });
+  let opening =
+    rows.input.source_side &&
+    !options.position &&
+    destination.lastColumn !== undefined
+      ? peekPosition()
+      : undefined;
   function layout(fontChanged = false) {
     let readingRow: number | undefined;
-    if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
-    const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
+    const left = host.scrollLeft;
+    if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
+    // A reader can also scroll and resize within one frame. Only follow
+    // the opening if the offset stayed put or the taller pane clamped it.
+    const follow =
+      pinned &&
+      opening?.destination === destination &&
+      Math.abs(
+        host.scrollTop -
+          Math.min(opening.top, host.scrollHeight - host.clientHeight),
+      ) < 1;
+    const line = parseFloat(getComputedStyle(host).lineHeight);
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
-      // Ignore the sliver of the previous row left by fractional scroll
-      // rounding. Reuse the same row when measuring the new wrapped heights.
-      const delta = pointer
-        ? pointer.y - host.getBoundingClientRect().top
-        : fontChanged
-          ? heights.line / 2
-          : 0;
-      const index =
-        !followsMouse() || (fontChanged && pinned && visible(active))
-          ? active
-          : heights.row(host.scrollTop + delta);
-      if (fontChanged) readingRow = index;
-      const offset = host.scrollTop - heights.top(index);
-      heights = new Heights(total, line, wrap);
-      block.replaceChildren();
-      lines.clear();
-      hits.clear();
-      size();
-      // A partly scrolled keyboard target may be many lines tall. Until
-      // draw measures it, any offset past the first line hits another row.
-      if (wrap && !followsMouse() && offset > 0) pinnedOffset = offset;
-      host.scrollTop = heights.top(index) + offset - pinnedOffset;
+      hint.layoutChanged();
+      // Plain lines keep their geometry and horizontal scroll offsets when
+      // the pane narrows. Reflow wrapped lines around the pinned target.
+      if (wrap || line !== heights.line) {
+        // Ignore the sliver of the previous row left by fractional scroll
+        // rounding. Reuse the same row when measuring the new wrapped heights.
+        const delta = pointer
+          ? pointer.y - host.getBoundingClientRect().top
+          : fontChanged
+            ? heights.line / 2
+            : 0;
+        const index =
+          follow ||
+          !followsMouse() ||
+          (fontChanged && pinned && visible(active))
+            ? active
+            : heights.row(host.scrollTop + delta);
+        if (fontChanged) readingRow = index;
+        const offset = host.scrollTop - heights.top(index);
+        heights = new Heights(total, line, wrap);
+        block.replaceChildren();
+        lines.clear();
+        hits.clear();
+        size();
+        // A partly scrolled keyboard target may be many lines tall. Until
+        // draw measures it, any offset past the first line hits another row.
+        if (wrap && !followsMouse() && offset > 0) pinnedOffset = offset;
+        host.scrollTop = heights.top(index) + offset - pinnedOffset;
+      }
     } else if (fontChanged) {
       // Keep measured heights as estimates until draw remeasures each
       // wrapped row. Resetting to one line per row would clamp scrollTop
@@ -1214,6 +1294,11 @@ export function renderCode(
     }
     rail.draw();
     draw(readingRow, pinnedOffset);
+    if (left !== host.scrollLeft) host.scrollLeft = left;
+    if (follow) {
+      revealDestination();
+      opening = peekPosition();
+    } else opening = undefined;
   }
   const observer = new ResizeObserver(() => layout());
   observer.observe(host);
@@ -1259,6 +1344,11 @@ export function renderCode(
   return {
     rows,
     rect,
+    pin() {
+      if (!visible(active) || blank) return;
+      origin = pointer;
+      pinned ||= "jump";
+    },
     commands,
     signatureDelay: hint.setDelay,
     markers: markers.update,
@@ -1279,11 +1369,11 @@ export function renderCode(
     change,
     destroy() {
       hint.clear();
-      find.clear();
+      if (!rows.input.source_side) find.clear();
       controller.abort();
       observer.disconnect();
       cancelAnimationFrame(frame);
-      CSS.highlights.delete("selection");
+      CSS.highlights.delete(layerName(rows, "selection"));
       host.removeAttribute("aria-activedescendant");
       host.replaceChildren();
       marks.replaceChildren();

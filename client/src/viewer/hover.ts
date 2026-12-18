@@ -2,7 +2,7 @@ import type { Side } from "../api";
 import { reference } from "../reference";
 import { badges, type Link } from "./links";
 import type { Rows } from "./rows";
-import { shade } from "./selection";
+import { layerName, shade } from "./selection";
 import { signatureCard } from "./signature";
 import type { CodeTarget } from "./target";
 
@@ -65,13 +65,29 @@ function place(
   const height = hint.offsetHeight;
   const above = box.top - 8;
   const below = box.bottom + 8;
-  if (above >= height + 6) {
+  const peek = host.closest(".peek")?.getBoundingClientRect();
+  let space: number;
+  if (peek) {
+    // Keep the toolbar clear. A tall card in docked Peek may have more
+    // room next to the hovered line than above the whole pane.
+    const before = Math.min(above, peek.top - 8);
+    space = Math.max(before - 6, above - top, bottom - below, 0);
+    const shown = Math.min(height, space);
+    const y0 =
+      before - 6 >= shown
+        ? before - shown
+        : above - top >= shown
+          ? above - shown
+          : below;
+    hint.style.top = `${y0}px`;
+  } else if (above >= height + 6) {
     hint.style.top = `${Math.max(6, Math.min(view.top, box.top) - 8 - height)}px`;
     return;
+  } else {
+    const under = innerHeight - below;
+    hint.style.top = under >= above ? `${below}px` : "6px";
+    space = Math.max(under, above) - 6;
   }
-  const under = innerHeight - below;
-  hint.style.top = under >= above ? `${below}px` : "6px";
-  const space = Math.max(under, above) - 6;
   if (height <= space) return;
   hint.style.height = `${Math.max(0, space)}px`;
 
@@ -159,7 +175,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   }
   function clear() {
     hide();
-    if (last) CSS.highlights.delete("follow");
+    if (last) CSS.highlights.delete(layerName(rows, "follow"));
     last = undefined;
   }
   function show(target: CodeTarget | undefined, rest: boolean) {
@@ -226,7 +242,8 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         !range ||
         !node.isConnected ||
         !document.hasFocus() ||
-        document.querySelector("dialog[open], .blurb, .peek")
+        document.querySelector("dialog[open], .blurb") ||
+        (!rows.input.source_side && document.querySelector(".peek"))
       )
         return;
 

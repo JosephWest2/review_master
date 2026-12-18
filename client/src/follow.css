@@ -1,4 +1,5 @@
-::highlight(follow) {
+::highlight(follow),
+::highlight(peek-follow) {
   text-decoration: underline;
   text-decoration-color: var(--blue);
 }
@@ -142,8 +143,7 @@
 .signature.aboveSource .documentation {
   -webkit-line-clamp: 5;
 }
-.symbolCard .declaration,
-.excerpt {
+.symbolCard .declaration {
   font: 0.98rem / 1.6 var(--mono);
 }
 .provenance {
@@ -157,29 +157,80 @@
 .followMessage {
   position: fixed;
   bottom: 3.6rem;
-  align-self: center;
+  inset-inline: 0;
+  margin-inline: auto;
+  width: fit-content;
   overflow-wrap: anywhere;
 }
 .peek {
-  background: var(--panel);
-  border-top: 1px solid var(--edge);
-  max-height: 34vh;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 2;
+  height: min(100%, clamp(10rem, 44%, 26rem));
+  background: var(--panel);
+  border-top: 1px solid var(--edge);
+  box-shadow: 0 -5px 18px #0004;
 }
-.excerpt {
-  overflow: auto;
-  white-space: pre;
-  tab-size: 4;
-  padding-block: 0.5rem;
+.peek.docked {
+  position: relative;
+  flex: 0 0 50%;
+  /* A window can shrink before the observer undocks the pane. */
+  max-width: 50%;
+  height: 100%;
+  border: none;
+  box-shadow: none;
 }
-.excerpt div:first-child {
+.peek .locationHeader {
+  flex-wrap: nowrap;
+  gap: 0.55rem;
+  padding: 0.5rem 0.7rem;
+  background: var(--raised);
+}
+.peek .locationHeader :is(button, small) {
+  flex: none;
+}
+.peekTarget {
+  display: flex;
+  align-items: baseline;
+  flex: 1;
+  min-width: 0;
+  gap: 0.55rem;
+}
+.peek .peekTarget strong {
+  max-width: none;
+}
+.peek .peekTarget small {
+  display: block;
+  white-space: nowrap;
+}
+.peek .code {
+  overscroll-behavior: contain;
+}
+.peek .range {
   background: var(--highlight);
 }
-.excerpt div > span {
-  display: inline-block;
-  text-align: right;
-  min-width: 5rem;
-  padding-right: 1.5rem;
-  color: var(--muted);
+.peek .range .number {
+  color: var(--amber);
+}
+@container (max-width: 38rem) {
+  .peek .locationHeader {
+    gap: 0.3rem;
+  }
+  .peekTarget {
+    display: block;
+  }
+}
+@container (max-width: 32rem) {
+  .peek .provenance {
+    display: none;
+  }
+}
+@container (max-width: 24rem) {
+  .peek kbd {
+    display: none;
+  }
 }

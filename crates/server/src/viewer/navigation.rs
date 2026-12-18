@@ -213,11 +213,20 @@ impl Subject {
         }))
     }
 
-    pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {
+    pub(super) fn file_links(
+        &self,
+        head: &str,
+        base: &str,
+        side: Option<Which>,
+    ) -> Result<Vec<u8>> {
         let mut bytes = b"{\"head\":".to_vec();
-        bytes.extend(links(&self.head, head, 0)?);
+        if side == Some(Which::Base) {
+            bytes.extend(b"null")
+        } else {
+            bytes.extend(links(&self.head, head, 0)?);
+        }
         bytes.extend(b",\"base\":");
-        if self.revision.payload["base"].is_null() {
+        if side == Some(Which::Head) || self.revision.payload["base"].is_null() {
             bytes.extend(b"null")
         } else {
             bytes.extend(links(&self.base, base, 0)?)

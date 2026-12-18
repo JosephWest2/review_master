@@ -103,13 +103,17 @@ export class FileLinks {
   private updated?: () => void;
   private active?: AbortController;
 
-  async open(input: Query): Promise<Page> {
-    const result = await response("file_rows", {
-      ...input,
-      limit: 96,
-      marks: true,
-      navigation: true,
-    });
+  async open(input: Query, signal?: AbortSignal): Promise<Page> {
+    const result = await response(
+      "file_rows",
+      {
+        ...input,
+        limit: 96,
+        marks: true,
+        navigation: true,
+      },
+      signal,
+    );
     if (!result.body) throw Error("Missing file rows");
     const stream = records(result.body);
     const first = await stream.next();

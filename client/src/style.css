@@ -614,6 +614,7 @@ main {
   color: var(--muted);
 }
 .canvas {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -749,6 +750,7 @@ main {
 .base .word {
   background: color-mix(in srgb, var(--red) 24%, var(--paper));
 }
+::highlight(peek-selection),
 ::highlight(selection) {
   background: var(--selection);
   color: var(--strong);

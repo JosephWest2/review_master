@@ -90,13 +90,19 @@ has no effect. A page stops after 256 KiB of path bytes, including old names.
   or `split`. The default shows the entire file. `changes_only:true` keeps changes
   and three lines of context on each side. With no comparison the viewer always
   gets plain head rows.
+- For Peek, set `source_side` to `head` or `base` and give the exact path on
+  that side of the same snapshot selector. This reads only the chosen file,
+  including when the other side is binary or has a different name. It returns
+  plain rows with `comparison:false`, ignoring layout and change filtering.
+  Metadata, cells, ranges and marks keep their original side. The first row
+  is line 1 of that source. A base request needs a base snapshot.
 - `lines` (head) and `base_lines` are optional arrays of one-based inclusive line
   pairs, up to 256 total. They mark cells and locate the first selection. They do
   not cut the file into pieces. `offset` is a zero-based display row, defaulting to
   the first visible selection or zero. `limit` defaults to 128 and ranges from 1
   to 512. To prefetch the next item, request its first page with its ranges, then
   use `next` as the offset for the following page. Keep revision, comparison, path,
-  layout, filter and ranges fixed while paging.
+  layout, filter, source side and ranges fixed while paging.
 
 Set `marks:true` to also receive `marks:{changes,base,head}`. Each array contains
 zero-based inclusive display-row intervals across the **entire** filtered layout.
@@ -143,8 +149,9 @@ decoded stream on newlines, since a network chunk can end anywhere.
 
 1. The normal page above. Paint it immediately.
 2. `{head,base}` with the whole file's links on each side, independent of row
-   offset, layout and filters. Base is null without a comparison. Use `path`
-   from the first record for head, and `previous ?? path` for base.
+   offset, layout and filters. For `source_side`, only that side has links
+   and the other is null. Otherwise base is null without a comparison. Use
+   `path` from the first record for head, and `previous ?? path` for base.
 
 Each side is `{links,docs,pending,incomplete,next}`. Links are sorted by source
 position. A link has `line`, `columns:[first,last]` and `answer`. Use the same
@@ -162,9 +169,11 @@ matching emphasis. A fence closes with the same character repeated at least
 as many times as in the opener. Use the definition language or path to
 distinguish PHPDoc from parameter tags that put the name first.
 Create text nodes for all repository strings, including
-HTML and link destinations. Showing a card needs no request. To peek,
-open a separate row page at that target. History can retain the original review,
-revision, comparison, side, path, source line and scroll position.
+HTML and link destinations. Showing a card needs no request.
+Peek opens its own stream at the definition with the same navigation options.
+Closing it cancels the stream, subsequent pages and pending link updates.
+History retains the original review, revision, comparison, side, path, source
+line and scroll position when opening the definition in the main reader.
 
 - `pending` means the side is indexing. The first record is usable even if links
   are still empty. Refresh with the links action below, replacing provisional
