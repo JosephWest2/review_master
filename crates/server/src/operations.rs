@@ -137,6 +137,10 @@ macro_rules! operations {
 }
 
 operations! {
+    AttachIndex, "attach_index", "index attach", "Attach a prebuilt SCIP file to a Git snapshot for precise definitions, references and documentation. Supply the commit used to generate it and an absolute local file path.",
+        &["repo","commit","file"], &[], &["commit","tree","documents","occurrences","tool"];
+    DetachIndex, "detach_index", "index detach", "Remove an attached SCIP index and return to parser navigation for this snapshot.",
+        &["repo","commit"], &[], &["commit","tree","removed"];
     Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",
         &[], &["query","keys","repo","modified"], &["settings"];
     Change, "change_settings", "config set", "Apply a batch of settings together. Omit value to unset a key.",
@@ -265,6 +269,8 @@ impl Operation {
         matches!(
             self.action,
             Action::Amend
+                | Action::AttachIndex
+                | Action::DetachIndex
                 | Action::Decide
                 | Action::Gate
                 | Action::Reply
@@ -355,14 +361,14 @@ impl Operation {
                 ("locations" | "notes", _) => json!("array"),
                 ("files" | "snapshot", _) => json!("object"),
                 ("compare", Action::Context) => json!(["string", "integer"]),
-                ("id", _) => json!("integer"),
+                ("id" | "documents" | "occurrences", _) => json!("integer"),
                 ("settings" | "changes", _) => json!("array"),
                 ("tools" | "guidelines", _) => json!("object"),
                 ("base" | "stats", _) => json!(["object", "null"]),
                 ("cursor", _) => json!(["string", "null"]),
                 ("revision", Action::Status) | ("reviews", Action::Wait) => json!("object"),
                 ("revision" | "suggested_note_words", _) => json!("integer"),
-                ("removed", Action::RemoveList)
+                ("removed", Action::RemoveList | Action::DetachIndex)
                 | ("allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out", _) => {
                     json!("boolean")
                 }

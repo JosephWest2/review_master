@@ -461,9 +461,10 @@ job.
 
 **The target** is what a key acts on. It is the code under the pointer: the token, the line it is
 on, and the function or type around it. The viewer shows it as you move: the line is lightly
-marked, and a name that can be followed is underlined. The answers for every name in the file
-arrived with the file ([code-intelligence.md](code-intelligence.md#what-is-computed-when)), so
-showing the target takes no request and keeps up with the pointer.
+marked, and a name that can be followed is underlined. The viewer
+[loads answers with the file](code-intelligence.md#what-is-computed-when).
+Pointing at a name can bring a pending refresh forward. Once the answers
+are ready, moving between names needs no requests.
 
 The target is the first of these that applies:
 
@@ -534,9 +535,26 @@ or with any comparison.
 - **Documentation** appears with the underline when you point at a resolved
   name or move to it with the left or right arrow. The card shows the signature,
   how the viewer found it, the owner when known, the path and line, and any
-  attached documentation. Recognizable declaration tokens use the source colors.
+  attached documentation. Holding a modifier such as Ctrl keeps the card
+  open. A selection on the same line takes priority over a different name
+  under the pointer, so that name gets neither an underline nor a card.
+  Recognizable declaration tokens use the source colors.
   The text keeps its original spelling and spacing. Offline references show
   the bundled version and origin.
+
+  For an uncertain name, **Possible definitions** previews up to five ranked
+  choices with signatures and locations. Press `g` to pin that card, then
+  click a definition to open it. Scroll for any remaining choices in the
+  same order. The preview shows fewer choices when the window is too short
+  for five complete rows. A single possible match still needs a choice.
+  While the index is warming up, pointing at a name advances the lookup.
+  A resolving card or provisional choices update under the stationary
+  pointer. Choices you pin are usable while the lookup finishes. If you
+  choose one, a late answer leaves your choice in place.
+  If the file's links fail to load after retries, the card says
+  **Unavailable** and the name loses its underline. A known name
+  without a target shows **Unresolved** without an underline. Plain text,
+  whitespace and comments do not get a speculative destination.
 
   The excerpt separates paragraphs, headings, lists and fenced examples. It
   shows inline code and emphasis, and gives parameters, returns and exceptions
@@ -557,11 +575,14 @@ or with any comparison.
   name to read the full comment in the source.
 
   The card sits 16 pixels to the right of the visible source in that pane,
-  aligned with the line. If it cannot fit there, a shorter card floats above
+  aligned with the line. In a wide pane, a long line well away from the card
+  can extend farther right. If the card cannot fit, a shorter card floats above
   the code. At the top of a small window it can go below the name to keep it
-  visible. The card ignores clicks
+  visible. Until pinned, the card ignores clicks
   and leaves wrapping and selection alone. Selecting the name, moving it
-  by scrolling, leaving the viewer or losing focus hides the card. Pointing at a name as
+  by scrolling, leaving the viewer or losing focus hides the card. Pointing
+  at a name in a visible window shows its card even while another window
+  has keyboard focus. Pointing at a name as
   scrolling finishes shows its card at the new position. The card stays visible
   when another split line scrolls sideways or when loading wrapped lines above
   the name keeps it under the pointer. As nearby lines load and wrap, the
@@ -569,16 +590,25 @@ or with any comparison.
   When the pointer sets the target,
   a horizontal scroll makes peek follow the name now under the pointer.
   The global setting `viewer.signature_delay_ms` defaults to zero.
-  An explicit delay of up to 10,000 milliseconds counts from the
-  underline. When indexing returns the same definition and documentation
+  An explicit delay of up to 10,000 milliseconds counts from pointing at
+  the name. When indexing returns the same definition and documentation
   for the same occurrence, the delay keeps running and a visible card stays
   in place. While the setting loads, only the card waits. If the read fails,
   the viewer uses the last known delay or the default on startup.
   See [D35](decisions.md#d35-documentation-beside-the-code).
+- **SCIP** in the status line indicates [attached navigation](code-intelligence.md#tier-1-a-precise-index)
+  on this side of the file. Hover shows any supplied signature and documentation.
+  **External** identifies a library symbol even when its source is absent.
+  If the export names a symbol but omits its definition, **Checking…** means
+  the reader is still looking in the snapshot. Press `g` once to follow the
+  definition as soon as the reader finds it.
+  The status line names the index. Cards, destinations and lists describe
+  the answer, such as **Definition** or **Multiple definitions**.
+  Attaching or removing an index refreshes answers in place.
 - **Scoped** and **Resolved** identify answers found through local scope and
   cross-file resolution. A single such definition opens directly. Several answers
-  open in the location list with signatures and paths, in the order returned by
-  the [index](code-intelligence.md#go-to-definition-in-tiers). **Best matches**
+  appear with signatures and paths, in the order returned by
+  the [index](code-intelligence.md#go-to-definition-in-tiers). **Possible definitions**
   always lets you choose, even for one result. A name defined outside the
   repository shows the import or a description of the built-in.
 - **[Offline reference](offline-reference.md)** cards identify the bundled
@@ -588,10 +618,19 @@ or with any comparison.
 - **Peek** with `v` opens an excerpt on the same side below the code. Open the
   definition from there or press `Escape` to close it. An ambiguous name offers
   the same list as `g`.
-- **Where used** with `w` opens **Syntactic uses** in the location list. Changed
-  files come first. Uses show the name and column, and may include other symbols
-  with the same name. *More uses* fetches the next page. Use `F8` and `Shift-F8`
-  to step through results.
+- **Where used** with `w` pins the same card beside the name and shows uses
+  there. The arrow points back to the code. Files have their own headings,
+  with line numbers and previews below.
+  For a symbol covered by an attached index, definitions come first, followed
+  by uses of that symbol. Otherwise it shows **Possible uses**. Changed
+  files come first. Possible uses can include other symbols with the same
+  name. They show a line preview when the reader already has the text, or
+  the name and column otherwise. *More uses* fetches the next page. If
+  the attached index changes, you can still reopen the original results
+  from **Earlier lists**. Press `w` on the name again to get a fresh list.
+  Use `F8` and `Shift-F8` to step through results. The panel stays in place as
+  the reader brings each occurrence into view. In a narrow window, it opens
+  above or below the name and keeps that position as you move through the list.
 - A name on the base side stays in that snapshot, even on an unchanged line in
   split view. A jump outside the loaded rows opens the whole file so that a
   definition hidden by *Changes only* is visible. The browser's Back and Forward
@@ -657,13 +696,25 @@ entry opens it in the viewer with the range highlighted. Two keys step to the ne
 entry from anywhere (`F8` and `Shift-F8`), so you can walk a list while your attention stays on the
 code.
 
-The list opens over the code, towards the bottom right when you're reading near the top and
+**Definitions** and **Where used** share the card beside the name. Once
+pinned, it stays open as you move across other names to click a row.
+Until you choose a result, pressing `g` or `w` with the pointer on the card
+still acts on the name that opened it. The card keeps its place as you
+step through results, including across files.
+If you press `g` while a name is still resolving and there are choices,
+the card grows to show them. If it won't fit beside the source, it opens
+above or below the name. In a short window it can extend over the toolbar
+to keep the name, the controls and a complete result visible. The reader
+scrolls a covered destination into the free space. In **Where used**, each
+file's heading stays in view when there is room for both a heading and a result.
+
+Other lists open over the code, towards the bottom right when you're reading near the top and
 towards the top right when you're near the bottom. On a narrow screen it can span most of
 the width. The list takes clicks and scrolls independently, even where it covers
 a comment or annotation marker. Opening it, loading more results or closing it leaves
 the code at the same size and position, with the same selection. Use the close button or
 press `Escape` to dismiss definition or use results. When you follow a result, step through
-matches or use Go to Line, the list moves above or below the destination. On a wrapped
+matches or use Go to Line, search and agent lists move above or below the destination. On a wrapped
 line it leaves the matched text visible. Go to Line keeps the text on the chosen side
 clear of the list, including deleted lines on the base side. If the line, name or
 match takes more than half the view, it keeps the start of the text visible so

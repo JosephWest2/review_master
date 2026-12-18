@@ -1,0 +1,455 @@
+//! Translate SCIP to private lookup tables once, against saved Git blobs.
+//! An export may come from a different checkout and often omits source text.
+use super::{display, wire};
+use anyhow::{Context, Result, ensure};
+use prost::{Message, bytes::Bytes};
+use rusqlite::{Connection, params};
+use rvw_git::{Reader, Snapshot};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs::File,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+
+const MAX_INPUT: usize = 128 << 20;
+
+// SCIP counts code units. The reader counts scalars and uses one-based
+// inclusive spans. Build a map only for non-ASCII lines that need one.
+struct Source<'a> {
+    lines: Vec<&'a str>,
+    encoding: i32,
+    units: HashMap<usize, Vec<(usize, usize)>>,
+}
+impl<'a> Source<'a> {
+    fn new(text: &'a str, encoding: i32) -> Result<Self> {
+        ensure!(
+            (0..=3).contains(&encoding),
+            "Unknown SCIP position encoding"
+        );
+        Ok(Self {
+            lines: text
+                .split('\n')
+                .map(|s| s.strip_suffix('\r').unwrap_or(s))
+                .collect(),
+            encoding,
+            units: HashMap::new(),
+        })
+    }
+    fn column(&mut self, row: usize, at: usize) -> Result<(usize, usize)> {
+        let s = self.lines.get(row).context("SCIP line outside the file")?;
+        let units = self.units.entry(row).or_insert_with(|| {
+            if s.is_ascii() {
+                return vec![];
+            }
+            let mut offset = 0;
+            let mut units = vec![(0, 0)];
+            for (i, c) in s.char_indices() {
+                offset += match self.encoding {
+                    2 => c.len_utf16(),
+                    3 => 1,
+                    _ => c.len_utf8(),
+                };
+                units.push((offset, i + c.len_utf8()));
+            }
+            units
+        });
+        if units.is_empty() {
+            ensure!(at <= s.len(), "SCIP column outside the line");
+            return Ok((at, at));
+        }
+        let col = units
+            .binary_search_by_key(&at, |v| v.0)
+            .ok()
+            .context("SCIP column outside a character boundary")?;
+        ensure!(
+            self.encoding != 0 || col == at,
+            "Missing SCIP encoding for a non-ASCII column"
+        );
+        Ok((col, units[col].1))
+    }
+}
+
+fn clipped(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit.min(text.len()))]
+}
+
+fn docs(parts: &[String]) -> String {
+    let mut text = String::new();
+    for part in parts {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        if text.len() >= 4096 {
+            break;
+        }
+        text.push_str(clipped(part, 4096 - text.len()));
+    }
+    text
+}
+
+#[derive(Default)]
+struct Symbol {
+    name: String,
+    signature: String,
+    help: String,
+    display: display::Name,
+    declaration: String,
+    conflicting: bool,
+    external: bool,
+    described: bool,
+}
+
+#[derive(Default)]
+struct Import {
+    typescript: bool,
+    globals: HashMap<String, usize>,
+    locals: HashMap<String, usize>,
+    symbols: Vec<Symbol>,
+}
+
+pub(super) fn spelling(word: &str) -> &str {
+    word.strip_prefix("r#")
+        .or_else(|| word.strip_prefix('$'))
+        .unwrap_or(word)
+        .trim_matches('\x60')
+}
+
+impl Import {
+    fn intern(&mut self, key: String) -> Result<usize> {
+        ensure!(!key.is_empty() && key.len() <= 8192, "Invalid SCIP symbol");
+        let local = key.starts_with("local ");
+        let names = if local {
+            &mut self.locals
+        } else {
+            &mut self.globals
+        };
+        if let Some(&id) = names.get(&key) {
+            return Ok(id);
+        }
+        let id = self.symbols.len();
+        ensure!(id < wire::MAX_SYMBOLS, "Too many SCIP symbols");
+        self.symbols.push(Symbol {
+            display: if local {
+                display::Name::default()
+            } else {
+                display::name(&key).unwrap_or_default()
+            },
+            ..Default::default()
+        });
+        names.insert(key, id);
+        Ok(id)
+    }
+
+    fn describe(&mut self, mut info: wire::Symbol, external: bool) -> Result<()> {
+        if self.typescript {
+            display::typescript_signature(&mut info);
+        }
+        let id = self.intern(info.symbol)?;
+        let sym = &mut self.symbols[id];
+        sym.external |= external;
+        sym.described |= !external;
+        if !info.display_name.is_empty() {
+            let name = spelling(&info.display_name);
+            sym.conflicting |= !sym.name.is_empty() && sym.name != name;
+            sym.name = name.to_owned();
+        }
+        if let Some(signature) = info.signature {
+            let form = clipped(signature.text.trim(), 1024);
+            if !form.is_empty() {
+                sym.conflicting |= !sym.signature.is_empty() && sym.signature != form;
+                sym.signature = form.to_owned();
+            }
+        }
+        if !info.documentation.is_empty() {
+            let help = docs(&info.documentation);
+            sym.conflicting |= !sym.help.is_empty() && sym.help != help;
+            sym.help = help;
+        }
+        Ok(())
+    }
+
+    fn document(
+        &mut self,
+        conn: &Connection,
+        id: usize,
+        doc: wire::Document,
+        text: &str,
+    ) -> Result<()> {
+        self.locals.clear();
+        let supplied = !doc.text.is_empty();
+        ensure!(
+            !supplied || doc.text == text,
+            "SCIP source text differs from the snapshot"
+        );
+        let mut source = Source::new(text, doc.position_encoding)?;
+        for sym in doc.symbols {
+            self.describe(sym, false)?;
+        }
+        conn.execute(
+            "INSERT INTO files VALUES(?1,?2)",
+            params![id, doc.relative_path],
+        )?;
+        let mut lines = conn.prepare_cached("INSERT OR IGNORE INTO excerpts VALUES(?1,?2,?3)")?;
+        let mut previous = None;
+        let mut put = conn.prepare_cached(
+            "INSERT INTO sites VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+            ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def)",
+        )?;
+        for record in doc.occurrences {
+            let site = wire::Occurrence::decode(record)?;
+            if site.symbol.is_empty() {
+                continue;
+            }
+            let [line, a, end, b] = site.bounds()?;
+            let (first, i) = source.column(line, a)?;
+            let (last, j) = source.column(end, b)?;
+            if end != line || first >= last || j - i > 512 {
+                continue;
+            }
+            let word = &source.lines[line][i..j];
+            if word.chars().any(char::is_whitespace)
+                || !word.chars().any(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let def = site.roles & 1 != 0;
+            let property = self.typescript && site.symbol.ends_with(':');
+            let sym = self.intern(site.symbol)?;
+            let evidence = &mut self.symbols[sym];
+            let mut name = spelling(word);
+            if self.typescript {
+                name = name.trim_matches(['\'', '"']);
+                // scip-typescript links the class name in "new Rows()" to
+                // the constructor keyword. Only accept the stated owner.
+                if evidence.display.terminal == "<constructor>"
+                    && (if def {
+                        name == "constructor"
+                    } else {
+                        evidence.display.owner.as_deref() == Some(word)
+                    })
+                {
+                    name = "<constructor>";
+                }
+            }
+            if def && !supplied && evidence.name.is_empty() {
+                // Some exporters (including scip-typescript) omit both
+                // source and display name. A descriptor with a different
+                // name might be synthetic. Don't make it a jump target.
+                let terminal = spelling(&evidence.display.terminal);
+                // Object literal properties are meta descriptors with a
+                // decimal counter appended to the declared property name.
+                let numbered = property
+                    && terminal
+                        .strip_prefix(name)
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+                if !terminal.is_empty() && terminal != name && !numbered {
+                    continue;
+                }
+            }
+            if previous != Some(line) {
+                lines.execute(params![
+                    id,
+                    line + 1,
+                    clipped(source.lines[line].trim(), 256)
+                ])?;
+                previous = Some(line);
+            }
+            if def {
+                ensure!(
+                    supplied || evidence.name.is_empty() || name == evidence.name,
+                    "SCIP definition differs from the snapshot at line {}",
+                    line + 1
+                );
+                if evidence.name.is_empty() {
+                    evidence.name = name.to_owned();
+                }
+                if evidence.declaration.is_empty() {
+                    evidence.declaration = clipped(source.lines[line].trim(), 512).to_owned();
+                }
+            }
+            let check = (!supplied).then_some(name);
+            let note = (!site.documentation.is_empty()).then(|| docs(&site.documentation));
+            put.execute(params![
+                id,
+                line + 1,
+                first + 1,
+                last,
+                sym,
+                def,
+                check,
+                note
+            ])?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Stats {
+    pub tool: String,
+    pub documents: usize,
+    pub occurrences: usize,
+}
+
+pub(super) fn compile(
+    path: &Path,
+    reader: &Reader,
+    snapshot: &Snapshot,
+    database: &Path,
+) -> Result<Stats> {
+    ensure!(
+        path.is_absolute(),
+        "Give an absolute path to a local SCIP file"
+    );
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .context("Cannot open the SCIP file")?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= MAX_INPUT as u64,
+        "Give a regular SCIP file up to 128 MiB"
+    );
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= MAX_INPUT, "SCIP file exceeds 128 MiB");
+    let index = wire::read(Bytes::from(bytes)).context("Cannot read SCIP")?;
+    let mut input = BTreeMap::new();
+    for (path, data) in index.documents {
+        ensure!(
+            !path.is_empty()
+                && path.len() <= 4096
+                && !path.contains(['\\', '\0'])
+                && !path.split('/').any(|p| matches!(p, "" | "." | "..")),
+            "Invalid relative path in SCIP"
+        );
+        let entry = snapshot
+            .files()
+            .get(&path)
+            .filter(|e| matches!(e.mode, 0o100644 | 0o100755) && !e.unavailable())
+            .with_context(|| format!("SCIP document {path:?} is not a saved source file"))?;
+        ensure!(
+            input.insert(path, (entry.size, data)).is_none(),
+            "Duplicate SCIP document"
+        );
+    }
+    let mut conn = Connection::open(database)?;
+    // Build in a private scratch file. Only a completed transaction is published.
+    conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;
+        CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
+        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE);
+        CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
+        CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
+        CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
+            PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;")?;
+    let transaction = conn.transaction()?;
+    let mut import = Import {
+        typescript: index.tool == "scip-typescript",
+        ..Default::default()
+    };
+    for external in index.external {
+        import.describe(wire::Symbol::decode(external)?, true)?;
+    }
+    let documents = input.len();
+    let mut entries = input.into_iter().peekable();
+    let mut id = 0;
+    while entries.peek().is_some() {
+        let mut batch = Vec::new();
+        let mut size = 0;
+        while let Some((_, (n, _))) = entries.peek() {
+            if !batch.is_empty()
+                && (batch.len() >= 256 || size + n > reader.budgets().batch_bytes as u64)
+            {
+                break;
+            }
+            size += n;
+            batch.push(entries.next().unwrap());
+        }
+        let names = batch
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        let blobs = reader.contents(snapshot, &names)?;
+        for ((name, (_, record)), bytes) in batch.into_iter().zip(blobs) {
+            let bytes = bytes.context("SCIP document exceeds the snapshot limits")?;
+            let text = std::str::from_utf8(&bytes).context("Expected UTF-8 source for SCIP")?;
+            import
+                .document(&transaction, id, wire::Document::decode(record)?, text)
+                .with_context(|| format!("SCIP document {name:?}"))?;
+            id += 1;
+        }
+    }
+    {
+        // A size-limited export can retain uses but omit the declaring
+        // document. Distinguish packages represented in the export from
+        // dependencies mentioned only by reference.
+        let mut packages = HashMap::<_, HashSet<_>>::new();
+        for (key, &id) in &import.globals {
+            let symbol = &import.symbols[id];
+            if (symbol.described || !symbol.declaration.is_empty())
+                && let Some((scheme, package)) = display::package(key)
+            {
+                packages.entry(scheme).or_default().insert(package);
+            }
+        }
+        for (key, &id) in &import.globals {
+            let symbol = &mut import.symbols[id];
+            // A references-only export can still name the missing file.
+            // Otherwise a matching declaration spelling alone is insufficient.
+            symbol.external |= match display::package(key) {
+                Some((scheme, package)) if packages.contains_key(scheme) => {
+                    !packages[scheme].contains(package)
+                }
+                _ => symbol.display.file.is_empty(),
+            };
+        }
+        let mut write = transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+        for (id, mut sym) in import.symbols.into_iter().enumerate() {
+            // A producer can reuse one symbol for multiple targets, such as
+            // a library and a test crate. Never present the last one as fact.
+            if sym.conflicting {
+                sym.help.clear();
+                sym.signature.clear();
+            }
+            let sig = if sym.signature.is_empty() {
+                sym.declaration
+            } else {
+                sym.signature
+            };
+            // Library references often have no display_name or declaration.
+            // A standard descriptor still provides an independent spelling.
+            let name = if sym.name.is_empty() {
+                spelling(&sym.display.terminal)
+            } else {
+                &sym.name
+            };
+            write.execute(params![
+                id,
+                sig,
+                sym.help,
+                sym.display.origin,
+                name,
+                sym.display.owner,
+                (!sym.external).then_some(sym.display.file)
+            ])?;
+        }
+    }
+    // A rename or re-export may have a different spelling. Without embedded
+    // source text we cannot verify such a use, so leave it to the parser.
+    transaction.execute_batch(
+        "DELETE FROM sites WHERE word IS NOT NULL AND EXISTS (
+        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word);
+        CREATE INDEX uses ON sites(sym,def DESC,file,line,col)",
+    )?;
+    let occurrences: usize =
+        transaction.query_row("SELECT count(*) FROM sites", [], |row| row.get(0))?;
+    ensure!(occurrences > 0, "No usable SCIP names in this snapshot");
+    transaction.commit()?;
+    Ok(Stats {
+        tool: clipped(&index.tool, 128).into(),
+        documents,
+        occurrences,
+    })
+}

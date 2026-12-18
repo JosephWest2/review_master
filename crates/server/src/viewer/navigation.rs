@@ -2,7 +2,8 @@
 //! forget their indexes after inactivity. Never hold the queue across Git or parsing.
 use super::*;
 use crate::navigation::Blobs;
-use rvw_intelligence::navigation::{Answer, Index};
+use crate::scip;
+use rvw_intelligence::navigation::{Answer, Badge, Candidates, Identifier, Index, Link, Span};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -19,8 +20,16 @@ struct Side {
     done: AtomicBool,
 }
 
+#[derive(Default)]
+struct Attached {
+    head: Option<scip::Database>,
+    base: Option<scip::Database>,
+}
+
 pub(super) struct Subject {
     scope: String,
+    directory: std::path::PathBuf,
+    attached: Mutex<Option<Arc<Attached>>>,
     revision: Revision,
     reader: Reader,
     head: Side,
@@ -36,12 +45,29 @@ pub(super) struct Background {
 }
 
 impl Background {
+    pub(super) fn invalidate(&self, scope: &str) {
+        // Refresh only the optional layer. Keep the parser warm and let
+        // outstanding reads finish against their original attachment.
+        let jobs: Vec<_> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(job, _)| job.scope == scope)
+            .map(|(job, _)| job.clone())
+            .collect();
+        for job in jobs {
+            job.attached.lock().unwrap().take();
+        }
+    }
+
     pub(super) fn schedule(
         &self,
         scope: String,
         reader: &Reader,
         rev: &Revision,
         base: bool,
+        directory: std::path::PathBuf,
     ) -> Result<Arc<Subject>> {
         let mut jobs = self.jobs.lock().unwrap();
         let payload = serde_json::json!({"head":{"manifest":rev.payload["head"]["manifest"]},"base":rev.payload["base"]["manifest"].as_str().map(|m|serde_json::json!({"manifest":m}))});
@@ -54,6 +80,8 @@ impl Background {
         } else {
             Arc::new(Subject {
                 scope,
+                directory,
+                attached: Default::default(),
                 reader: reader.clone(),
                 revision: Revision {
                     payload,
@@ -158,6 +186,30 @@ pub(super) struct Request {
     offset: usize,
 }
 impl Subject {
+    // This runs with the navigation response, after source rows have been
+    // sent. Neither side waits for the parser queue or for the opposite
+    // side to finish indexing.
+    fn attached(&self) -> Arc<Attached> {
+        self.attached
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| {
+                if !self.directory.join("scip").is_dir() {
+                    return Arc::default();
+                }
+                let Ok((head, base)) = self.reader.saved(&self.revision) else {
+                    return Arc::default();
+                };
+                Arc::new(Attached {
+                    head: scip::Database::open(&self.directory, &self.scope, &head, base.as_ref()),
+                    base: base.as_ref().and_then(|b| {
+                        scip::Database::open(&self.directory, &self.scope, b, Some(&head))
+                    }),
+                })
+            })
+            .clone()
+    }
+
     fn build(&self, cache: &mut Blobs, side: &Side, base: bool) -> anyhow::Result<()> {
         let (head, before) = self.reader.saved(&self.revision)?;
         let snapshot = if base {
@@ -182,22 +234,61 @@ impl Subject {
     }
 
     pub(super) fn request(&self, req: Request) -> Result<Vec<u8>> {
-        let side = if req.side == Which::Base {
+        let attached = self.attached();
+        let (side, db) = if req.side == Which::Base {
             if self.revision.payload["base"].is_null() {
                 return Err(invalid("No base snapshot"));
             }
-            &self.base
+            (&self.base, attached.base.as_ref())
         } else {
-            &self.head
+            (&self.head, attached.head.as_ref())
         };
         if matches!(req.action, Action::Links) {
-            return links(side, &req.path, req.offset);
+            return links(side, db, &req.path, req.offset);
         }
+        let attachment = db.map(|db| &db.id);
         let (Some(line @ 1..), Some(column @ 1..)) = (req.line, req.column) else {
             return Err(invalid("Expected a positive line and column"));
         };
         let pending = !side.done.load(Ordering::Acquire);
+        let uses = matches!(req.action, Action::References);
+        let semantic = db.and_then(|db| db.file(&req.path, Some(line)).ok());
         let index = side.index.read().unwrap();
+        let parser_response = |columns, answer| {
+            json(serde_json::json!({
+                "pending": pending,
+                "attachment": attachment,
+                "incomplete": pending || index.incomplete,
+                "columns": columns,
+                "answer": answer,
+            }))
+        };
+        if let Some((span, answer)) = semantic
+            .as_ref()
+            .and_then(|file| file.lookup(line, column, uses, req.offset))
+        {
+            let external = matches!(answer, Answer::External { .. });
+            if external
+                && index
+                    .name_span(&req.path, line, column)
+                    .is_some_and(|s| s.columns == span.columns)
+            {
+                let local = index.lookup(&req.path, line, column);
+                if prefer_parser(&local, &answer, semantic.as_ref(), &index, span) {
+                    return parser_response(Some(span.columns), local);
+                }
+            }
+            // The parser may still find a local destination for this use.
+            // Attached definitions and exact use lists are already final.
+            let pending = pending && external;
+            return json(serde_json::json!({
+                "pending": pending,
+                "attachment": attachment,
+                "incomplete": pending,
+                "columns": span.columns,
+                "answer": answer,
+            }));
+        }
         let answer = match req.action {
             Action::References => index.references(&req.path, line, column, req.offset),
             _ => index.lookup(&req.path, line, column),
@@ -205,30 +296,101 @@ impl Subject {
         // A point lookup can reach the reader before the streamed links.
         // Return the same parser range for positioning the results then.
         let columns = index.name_span(&req.path, line, column).map(|s| s.columns);
-        json(serde_json::json!({
-            "pending": pending,
-            "incomplete": pending || index.incomplete,
-            "columns": columns,
-            "answer": answer,
-        }))
+        parser_response(columns, answer)
     }
 
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {
         let mut bytes = b"{\"head\":".to_vec();
-        bytes.extend(links(&self.head, head, 0)?);
+        let attached = self.attached();
+        bytes.extend(links(&self.head, attached.head.as_ref(), head, 0)?);
         bytes.extend(b",\"base\":");
         if self.revision.payload["base"].is_null() {
             bytes.extend(b"null")
         } else {
-            bytes.extend(links(&self.base, base, 0)?)
+            bytes.extend(links(&self.base, attached.base.as_ref(), base, 0)?)
         }
         bytes.extend(b"}\n");
         Ok(bytes)
     }
 }
 
-fn links(side: &Side, path: &str, offset: usize) -> Result<Vec<u8>> {
+// A partial export can omit a declaration. Even scoped and resolved
+// parser targets can be namesakes, so check each against this same index.
+fn prefer_parser(
+    local: &Answer<'_>,
+    external: &Answer<'_>,
+    file: Option<&scip::File<'_>>,
+    index: &Index,
+    span: Span,
+) -> bool {
+    let missing = |target| file.is_some_and(|f| f.can_define(span, index, target));
+    match local {
+        Answer::Jump { target, .. } => missing(target),
+        Answer::Matches {
+            badge: Badge::Scoped | Badge::Resolved,
+            targets,
+            ..
+        } => targets.iter().all(missing),
+        Answer::Outside {
+            reference: Some(_), ..
+        } => matches!(
+            external,
+            Answer::External {
+                signature: None,
+                documentation: None,
+                ..
+            }
+        ),
+        _ => false,
+    }
+}
+
+enum Entry<'a> {
+    Syntax(Identifier<'a>),
+    Ready(Link<'a>),
+    External(Identifier<'a>, Link<'a>),
+}
+
+// Merge before resolving syntax. Only an external answer on the same
+// name needs a parser lookup. Attached definitions always take precedence.
+fn merged<'a>(
+    syntax: impl Iterator<Item = Identifier<'a>>,
+    semantic: impl Iterator<Item = Link<'a>>,
+) -> impl Iterator<Item = Entry<'a>> {
+    let mut p = syntax.peekable();
+    let mut s = semantic.peekable();
+    std::iter::from_fn(move || {
+        let Some(b) = s.peek() else {
+            return p.next().map(Entry::Syntax);
+        };
+        let Some(a) = p.peek().copied() else {
+            return s.next().map(Entry::Ready);
+        };
+        let span = a.span();
+        if (span.line, span.columns[1]) < (b.span.line, b.span.columns[0]) {
+            return p.next().map(Entry::Syntax);
+        }
+        if (b.span.line, b.span.columns[1]) < (span.line, span.columns[0]) {
+            return s.next().map(Entry::Ready);
+        }
+        if span.columns == b.span.columns && matches!(b.answer, Answer::External { .. }) {
+            p.next();
+            return s.next().map(|link| Entry::External(a, link));
+        }
+        let end = (b.span.line, b.span.columns[1]);
+        while p
+            .next_if(|item| (item.span().line, item.span().columns[0]) <= end)
+            .is_some()
+        {}
+        s.next().map(Entry::Ready)
+    })
+}
+
+fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) -> Result<Vec<u8>> {
     let pending = !side.done.load(Ordering::Acquire);
+    let semantic = db
+        .and_then(|db| db.file(path, None).ok())
+        .filter(|f| f.links().next().is_some());
     let index = side.index.read().unwrap();
     let mut bytes = b"{\"links\":[".to_vec();
     let mut next = None;
@@ -237,16 +399,52 @@ fn links(side: &Side, path: &str, offset: usize) -> Result<Vec<u8>> {
     // encoded dictionary against the same byte budget as the links.
     let mut ids = HashMap::new();
     let mut docs = Vec::new();
-    for (i, mut link) in index.links_from(path, offset).enumerate() {
-        if bytes.len() + docs.len() >= 4 << 20
-            || i.is_multiple_of(128) && start.elapsed() > Duration::from_millis(40)
+    let mut choices = Vec::new();
+    let mut lists = Candidates::default();
+    let skip = if semantic.is_some() { offset } else { 0 };
+    let all = merged(
+        index.identifiers(path, offset - skip),
+        semantic.iter().flat_map(scip::File::links),
+    );
+    for (i, entry) in all.skip(skip).enumerate() {
+        if bytes.len() + docs.len() + choices.len() >= 4 << 20
+            || i > 0 && i.is_multiple_of(128) && start.elapsed() > Duration::from_millis(40)
         {
             next = Some(offset + i);
             break;
         }
-        if let Answer::Jump { target, .. } = &link.answer
-            && let Some(text) = target.documentation_lines.or(target.documentation)
-        {
+        let count = lists.answers().len();
+        let mut link = match entry {
+            Entry::Ready(link) => link,
+            Entry::Syntax(id) => id.preload(&mut lists),
+            Entry::External(id, link) => {
+                let basic = id.basic();
+                if prefer_parser(
+                    &basic.answer,
+                    &link.answer,
+                    semantic.as_ref(),
+                    &index,
+                    link.span,
+                ) {
+                    basic
+                } else {
+                    link
+                }
+            }
+        };
+        if let Some(new) = lists.answers().get(count) {
+            if count != 0 {
+                choices.push(b',');
+            }
+            serde_json::to_writer(&mut choices, new)
+                .map_err(|_| invalid("Cannot encode candidates"))?;
+        }
+        let text = match &link.answer {
+            Answer::Jump { target, .. } => target.documentation_lines.or(target.documentation),
+            Answer::External { documentation, .. } => *documentation,
+            _ => None,
+        };
+        if let Some(text) = text {
             let id = ids.len();
             if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(text) {
                 entry.insert(id);
@@ -265,9 +463,13 @@ fn links(side: &Side, path: &str, offset: usize) -> Result<Vec<u8>> {
     }
     bytes.extend_from_slice(br#"],"docs":["#);
     bytes.extend_from_slice(&docs);
+    bytes.extend_from_slice(br#"],"candidates":["#);
+    bytes.extend_from_slice(&choices);
     bytes.extend(
         format!(
-            "],\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",
+            "],\"scip\":{},\"attachment\":{},\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",
+            semantic.is_some(),
+            serde_json::json!(db.map(|db| &db.id)),
             pending || index.incomplete,
             serde_json::json!(next)
         )

@@ -206,6 +206,8 @@ tool.
   ([ui.md](ui.md#pointing-not-a-cursor)).
 - The parser tier: definitions, implementations, references, peek, jump history, the ambiguity list.
 - Background indexing of the whole snapshot.
+- Optional [prebuilt SCIP attachments](code-intelligence.md#tier-1-a-precise-index)
+  for individual snapshots, with parser fallback.
 - Search in the file, search in all files, and the symbols list.
 - Later work includes commenting on rendered Markdown. Use source view to comment today.
 - The viewer tools over MCP: `get_context`, `show` and `annotate`, with location lists, tours and
@@ -268,9 +270,8 @@ reading it in an editor.
 
 ### M6: precision and packaging
 
-- The precise tier: `rvw index attach`, automatic use of an index file that already exists, and
-  the one-click offer to build one with a tool already on the machine. The live language server
-  tier, if still wanted.
+- Build a local SCIP index with an available tool. Consider local discovery
+  and managed language servers after evaluating coverage and cost.
 - Moved-block detection, suggested changes in comments.
 - Signed installers and updates for the Electron shell.
 - Callbacks for orchestrators.

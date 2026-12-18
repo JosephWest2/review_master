@@ -93,8 +93,10 @@ the returned `url` in a paired browser.
 - Point at a resolved name to see its signature and any documentation attached to its
   definition. The card appears beside the source or above it in a narrow pane.
   Press `g` to follow the name, `v` to peek and `w` for uses. Press `Alt-Left` to go back.
-  Ambiguous matches open a ranked list. The [navigation guide](docs/code-intelligence.md)
-  describes the limits.
+  Uncertain names preview up to five choices. Press `g` for the full ranked list.
+  To add exact symbol links and documentation for a commit, run
+  `rvw index attach HEAD /path/to/index.scip` with a prebuilt export from that commit.
+  See [how attachments work](docs/code-intelligence.md#tier-1-a-precise-index).
 - Press `x` to check off the current reading item and advance. The eye hides or shows read items.
 - For Markdown, choose **Source** to comment. Point at a line or select text, press `c`,
   type a comment and post with `Ctrl-Enter`. An agent can reply while you keep reading.

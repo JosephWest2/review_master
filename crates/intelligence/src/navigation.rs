@@ -32,7 +32,7 @@ pub enum Kind {
     Declaration,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Role {
     Read,
     Call,
@@ -315,6 +315,8 @@ pub enum Badge {
     Resolved,
     BestMatches,
     Syntactic,
+    Scip,
+    ScipUses,
 }
 
 #[derive(Debug, Serialize)]
@@ -326,6 +328,8 @@ pub struct Location<'a> {
     pub kind: Option<Kind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<Box<str>>,
     #[serde(skip)]
     pub documentation: Option<&'a str>,
     #[serde(skip)]
@@ -354,9 +358,48 @@ pub enum Answer<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         reference: Option<&'static str>,
     },
-    // Defer the whole-snapshot search until asked.
+    External {
+        origin: &'a str,
+        signature: Option<&'a str>,
+        #[serde(skip)]
+        documentation: Option<&'a str>,
+    },
+    // Index into the candidate lists shipped alongside this page of links.
+    Candidates {
+        id: usize,
+    },
+    // A caller asking just for name spans can defer candidate ranking.
     NameOnly,
     None,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct RankKey<'a> {
+    path: &'a str,
+    name: &'a str,
+    role: Role,
+    receiver: Option<&'a str>,
+    qualified: bool,
+    hint: Option<&'a str>,
+    scope: Option<u32>,
+}
+
+/// Reuse a ranking only within a single response from the same index.
+#[derive(Default)]
+pub struct Candidates<'a> {
+    ids: HashMap<RankKey<'a>, usize>,
+    answers: Vec<Answer<'a>>,
+}
+impl<'a> Candidates<'a> {
+    pub fn answers(&self) -> &[Answer<'a>] {
+        &self.answers
+    }
+}
+
+enum Expansion<'a, 'b> {
+    Names,
+    Full,
+    Page(&'b mut Candidates<'a>),
 }
 
 #[derive(Debug, Serialize)]
@@ -366,6 +409,36 @@ pub struct Link<'a> {
     pub answer: Answer<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<usize>,
+}
+
+/// A source name whose parser lookup can be skipped when another index
+/// covers its span. It borrows the file and its lexical context.
+#[derive(Clone, Copy)]
+pub struct Identifier<'a> {
+    index: &'a Index,
+    file: &'a File,
+    occurrence: &'a Occurrence,
+}
+impl<'a> Identifier<'a> {
+    pub fn span(self) -> Span {
+        self.occurrence.span
+    }
+
+    pub fn preload(self, choices: &mut Candidates<'a>) -> Link<'a> {
+        self.link(Expansion::Page(choices))
+    }
+
+    pub fn basic(self) -> Link<'a> {
+        self.link(Expansion::Names)
+    }
+
+    fn link(self, expansion: Expansion<'a, '_>) -> Link<'a> {
+        Link {
+            span: self.span(),
+            answer: self.index.resolve(self.file, self.occurrence, expansion),
+            doc: None,
+        }
+    }
 }
 
 struct File {
@@ -621,21 +694,36 @@ impl Index {
     pub fn name_span(&self, path: &str, line: u32, column: u32) -> Option<Span> {
         self.at(path, line, column).map(|(_, name)| name.span)
     }
+    /// The declaration can have a different spelling from an import alias.
+    pub fn target_name(&self, target: &Location<'_>) -> Option<&str> {
+        let span = target.span;
+        self.at(target.path, span.line, span.columns[0])
+            .map(|(_, name)| name.name.as_ref())
+    }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)
-            .map_or(Answer::None, |(file, n)| self.resolve(file, n, true))
+            .map_or(Answer::None, |(file, n)| {
+                self.resolve(file, n, Expansion::Full)
+            })
+    }
+    pub fn identifiers(&self, path: &str, offset: usize) -> impl Iterator<Item = Identifier<'_>> {
+        self.paths.get(path).into_iter().flat_map(move |&id| {
+            let file = &self.files[id];
+            file.symbols
+                .names
+                .iter()
+                .skip(offset)
+                .map(move |occurrence| Identifier {
+                    index: self,
+                    file,
+                    occurrence,
+                })
+        })
     }
     pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
         self.links_from(path, 0)
     }
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        self.paths.get(path).into_iter().flat_map(move |&id| {
-            let f = &self.files[id];
-            f.symbols.names.iter().skip(offset).map(move |n| Link {
-                span: n.span,
-                answer: self.resolve(f, n, false),
-                doc: None,
-            })
-        })
+        self.identifiers(path, offset).map(Identifier::basic)
     }
 }

@@ -493,6 +493,71 @@ fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
 }
 
 #[test]
+fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacement() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("a.rs"), "fn add() {}\nfn go() { add() }\n").unwrap();
+    h.git(&["add", "a.rs"]);
+    h.git(&["commit", "-qm", "Rust"]);
+    // One SCIP document, a local definition at [0,3,6] and a use at [1,10,13].
+    let file = h.root.path().join("index.scip");
+    let data = b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1";
+    fs::write(&file, data).unwrap();
+    let args = json!({"repo":repo,"commit":"HEAD","file":file});
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    let attached = agent.call("attach_index", args.clone());
+    assert_eq!(attached["occurrences"], 2);
+    assert_eq!(attached["documents"], 1);
+    let revision = attached["commit"].as_str().unwrap();
+    assert_eq!(
+        h.rvw(&["index", "attach", revision, "../index.scip"]),
+        attached
+    );
+    // A clean working copy can use the commit's index, a change anywhere
+    // in the tree (even outside a.rs) must not carry the answer along.
+    let clean = h.rvw(&["submit", "--head", "WORKTREE"]);
+    fs::write(repo.join("f"), "dirty").unwrap();
+    let dirty = h.rvw(&["submit", "--head", "WORKTREE", "--base", "HEAD"]);
+    fs::write(&file, b"truncated").unwrap();
+    h.refused(&["index", "attach", "HEAD", "../index.scip"]);
+    fs::remove_file(file).unwrap();
+    drop(agent);
+    h.stop();
+    h.rvw(&["status", clean["review_id"].as_str().unwrap()]);
+    let query = |id: &Value, side: &str| {
+        let start = Instant::now();
+        loop {
+            let result=h.owner("navigation",json!({"review_id":id,"revision":1,"action":"definition","path":"a.rs","side":side,"line":2,"column":12}));
+            if result["pending"] == false {
+                return result["answer"].clone();
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let answer = query(&clean["review_id"], "head");
+    assert_eq!(answer["badge"], "scip");
+    assert_eq!(answer["target"]["line"], 1);
+    assert_eq!(query(&dirty["review_id"], "base"), answer);
+    assert_ne!(query(&dirty["review_id"], "head")["badge"], "scip");
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    assert_eq!(
+        agent.call("detach_index", json!({"repo":repo,"commit":revision}))["removed"],
+        true
+    );
+    assert_ne!(query(&clean["review_id"], "head")["badge"], "scip");
+    assert_eq!(h.rvw(&["index", "detach", revision])["removed"], false);
+}
+
+#[test]
 fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");

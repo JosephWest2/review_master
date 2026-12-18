@@ -247,7 +247,7 @@ connect, and a shim that is newer than the running daemon restarts it.
 | Area | Default in the MVP | Options and proposals |
 | --- | --- | --- |
 | **Languages** | The parser checks the file name, extension and first line. Unknown languages appear as plain text. Grammars and queries for all supported languages are compiled into the binary. | Proposed language overrides via `.gitattributes`. |
-| **Navigation** | The built-in parser finds definitions and uses in [supported languages](code-intelligence.md#languages). Ambiguous names can give a ranked list. | Proposed automatic use of a precise index or an offer to build one. See [code-intelligence.md](code-intelligence.md#using-what-is-already-there). |
+| **Navigation** | The built-in parser finds definitions and uses in [supported languages](code-intelligence.md#languages). Ambiguous names can give a ranked list. | Optionally [attach an existing SCIP file](code-intelligence.md#tier-1-a-precise-index) with the CLI or MCP. Reading it needs no compiler or language server. |
 | **Repositories** | Naming a subdirectory registers the working tree root. Linked worktrees have separate review scopes. | Proposed restriction to listed directories. |
 | **The daemon** | The MVP starts it on demand at a fixed default port and reports conflicts to keep links stable. Service registration with `rvw install` comes later. | Change the port. Run it by hand. |
 | **Credentials between agent and daemon** | A token is generated on first run and read by the shim. You never see it. | |

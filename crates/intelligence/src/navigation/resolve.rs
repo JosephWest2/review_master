@@ -41,6 +41,7 @@ impl File {
             span: self.symbols.names[d.pos as usize].span,
             kind: Some(d.kind),
             signature: Some(&d.signature),
+            excerpt: None,
             documentation: d.documentation.as_ref().map(|doc| &*doc.plain),
             documentation_lines: d
                 .documentation
@@ -131,7 +132,7 @@ impl Index {
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
-        expand: bool,
+        expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
         use Grammar::*;
         let g = f.symbols.grammar;
@@ -482,8 +483,8 @@ impl Index {
         f: &'a File,
         n: &'a Occurrence,
         known: bool,
-        expand: bool,
-        hint: Option<&str>,
+        expand: Expansion<'a, '_>,
+        hint: Option<&'a str>,
     ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
@@ -525,9 +526,28 @@ impl Index {
                 Answer::None
             };
         }
-        if !expand {
-            return Answer::NameOnly;
-        }
+        let page = match expand {
+            Expansion::Names => return Answer::NameOnly,
+            Expansion::Full => None,
+            Expansion::Page(lists) => {
+                // C# arity/namespace and visible JS writes are position-specific.
+                let scope =
+                    (g == Grammar::CSharp || replacements.peek().is_some()).then_some(n.byte);
+                let key = RankKey {
+                    path: &f.path,
+                    name,
+                    role: n.role,
+                    receiver: n.receiver.as_deref(),
+                    qualified: n.qualified,
+                    hint,
+                    scope,
+                };
+                if let Some(&id) = lists.ids.get(&key) {
+                    return Answer::Candidates { id };
+                }
+                Some((lists, key))
+            }
+        };
         let mut hits = self
             .candidates(f, name)
             .chain(replacements.map(|d| (f, d)))
@@ -580,7 +600,15 @@ impl Index {
                 d.pos,
             )
         });
-        answer(hits, Badge::BestMatches)
+        let choices = answer(hits, Badge::BestMatches);
+        if let Some((lists, key)) = page {
+            let id = lists.answers.len();
+            lists.ids.insert(key, id);
+            lists.answers.push(choices);
+            Answer::Candidates { id }
+        } else {
+            choices
+        }
     }
 
     pub fn references(&self, path: &str, line: u32, column: u32, offset: usize) -> Answer<'_> {
@@ -589,7 +617,7 @@ impl Index {
         };
         // A local binding can only be used in its own lexical region.
         // Keep unknown receivers syntactic rather than treating them as locals.
-        let target = match self.resolve(file, at, false) {
+        let target = match self.resolve(file, at, Expansion::Names) {
             Answer::Jump { target, .. } => Some(target),
             _ => None,
         };
@@ -638,6 +666,7 @@ impl Index {
                     span: f.symbols.names[pos as usize].span,
                     kind: None,
                     signature: None,
+                    excerpt: None,
                     documentation: None,
                     documentation_lines: None,
                     container: None,

@@ -172,6 +172,175 @@ export const examples = [
   })),
 ];
 
+// A window can receive real pointer movement without taking keyboard focus.
+// Model that condition in both readers, including under headless Chrome.
+async function pointerPreviews(page, review, point) {
+  await page.mouse.move(0, 0);
+  await page.goto(review.items[0].url);
+  const card = page.locator(".signature");
+  await point(page, "math.compute", "compute");
+  await card.locator(".documentation").waitFor();
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.down(modifier);
+  try {
+    assert.equal(await card.isVisible(), true, "holding the follow modifier hid the preview");
+  } finally {
+    await page.keyboard.up(modifier);
+  }
+  await page.evaluate(() => {
+    window.dispatchEvent(new FocusEvent("blur"));
+    Object.defineProperty(document, "hasFocus", { configurable: true, value: () => false });
+  });
+  try {
+    assert.equal(await card.count(), 0);
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
+    await point(page, "obj.pick", "pick");
+    assert.equal(await card.locator(".candidateRow:visible").count(), 5);
+    assert.match(await card.textContent(), /Showing 5 of 7/);
+    await point(page, "math.compute", "compute");
+    assert.equal(await card.locator(".documentation").textContent(), "Adds 2 to <value> 🍐");
+  } finally {
+    await page.evaluate(() => {
+      delete document.hasFocus;
+      window.dispatchEvent(new FocusEvent("focus"));
+    });
+  }
+  await page.keyboard.press("v");
+  await page.locator(".peek").waitFor();
+  await point(page, "obj.find", "find");
+  assert.equal(await card.locator(".candidateRow:visible").count(), 2);
+  assert.ok(
+    await card.evaluate(
+      (el) =>
+        el.getBoundingClientRect().bottom <=
+        document.querySelector(".peek").getBoundingClientRect().top,
+    ),
+    "hover covered the open excerpt",
+  );
+  await page.keyboard.press("Escape");
+  await point(page, "obj.pick", "pick");
+  await page.keyboard.down(modifier);
+  try {
+    await page.mouse.down();
+    await page.mouse.up();
+  } finally {
+    await page.keyboard.up(modifier);
+  }
+  const choices = page.locator(".locations.definitionPanel .results button.candidateRow");
+  await choices.first().waitFor();
+  assert.equal(await choices.count(), 7);
+  assert.equal(await card.count(), 0, "the preview stayed over the full candidate list");
+  await page.keyboard.press("Escape");
+}
+
+// Leave real candidate lists in a partial index, lose a refresh, then
+// complete the shared lookup while Go is waiting on the same occurrence.
+async function interruptedPreview(page, review, point) {
+  const files = "**/owner/file_rows";
+  const navigation = "**/owner/navigation";
+  const release = Promise.withResolvers();
+  const requests = [];
+  const partial = async (route) => {
+    const input = route.request().postDataJSON();
+    if (input.path !== "main.ts" || !input.navigation) return route.continue();
+    const response = await route.fetch();
+    const [rows, tail] = (await response.text()).trim().split("\n");
+    const links = JSON.parse(tail);
+    links.head.pending = true;
+    links.head.incomplete = true;
+    return route.fulfill({ response, body: `${rows}\n${JSON.stringify(links)}\n` });
+  };
+  const interrupt = async (route) => {
+    const { action, path, side } = route.request().postDataJSON();
+    if (path !== "main.ts" || side !== "head") return route.continue();
+    requests.push(action);
+    if (requests.length === 1) return route.fulfill({ status: 503 });
+    await release.promise;
+    return route.continue();
+  };
+  await page.route(files, partial);
+  await page.route(navigation, interrupt);
+  try {
+    await page.mouse.move(0, 0);
+    await page.goto(review.items[0].url);
+    const [x, y] = await point(page, "obj.pick", "pick");
+    const card = page.locator(".signature");
+    await card.filter({ hasText: "Searching snapshot" }).waitFor();
+    const paths = await card.locator(".candidatePath bdi").allTextContents();
+    assert.equal(paths.length, 5);
+    const original = await card.elementHandle();
+    await page.keyboard.press("g");
+    await page.mouse.move(x - 9, y);
+    const panel = page.locator(".locations.definitionPanel");
+    const pending = panel.getByText("Partial results", { exact: true });
+    await pending.waitFor();
+    assert.ok(await panel.evaluate((el, preview) => el === preview, original));
+    const results = panel.locator(".results button.candidateRow");
+    const shown = await results.locator(".candidatePath bdi").allTextContents();
+    assert.deepEqual(shown.slice(0, paths.length), paths);
+    release.resolve();
+    await pending.waitFor({ state: "hidden" });
+    assert.equal(await results.count(), 7);
+    assert.ok(await panel.evaluate((el, preview) => el === preview, original));
+    const choices = await results.locator(".candidatePath bdi").allTextContents();
+    assert.deepEqual(choices.slice(0, paths.length), paths);
+    assert.deepEqual(requests, ["links", "links"]);
+    await page.keyboard.press("Escape");
+  } finally {
+    release.resolve();
+    await page.unroute(files, partial);
+    await page.unroute(navigation, interrupt);
+  }
+}
+
+// Let the source arrive, then hold the second record indefinitely.
+export function stallFileLinks(page) {
+  return page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await fetch(url, options);
+      if (url !== "/owner/file_rows") return response;
+      const { path, navigation } = JSON.parse(options.body);
+      if (path !== "main.ts" || !navigation) return response;
+      const [rows] = (await response.text()).split("\n");
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(`${rows}\n`));
+            options.signal.addEventListener("abort", () => controller.close(), { once: true });
+          },
+        }),
+      );
+    };
+  });
+}
+
+// The reader should recover the links on hover without waiting for Go.
+async function stalledPreview(page, review, point) {
+  const script = await stallFileLinks(page);
+  const actions = [];
+  const record = (request) => {
+    if (request.url().endsWith("/owner/navigation")) {
+      const { action, path, side } = request.postDataJSON();
+      if (path === "main.ts" && side === "head") actions.push(action);
+    }
+  };
+  page.on("request", record);
+  try {
+    await page.mouse.move(0, 0);
+    await page.goto(review.items[0].url);
+    await point(page, "obj.pick", "pick");
+    await page.locator(".candidateCard").filter({ hasText: "Showing 5 of 7" }).waitFor();
+    await page.keyboard.press("g");
+    await page.locator(".locations.definitionPanel .results button.candidateRow").first().waitFor();
+    assert.deepEqual(actions, ["links"]);
+    await page.keyboard.press("Escape");
+  } finally {
+    page.off("request", record);
+    await script.dispose();
+  }
+}
+
 // Exercise actual index answers and viewer styles in both installed readers.
 export async function formattedExamples(page, review, resize, point) {
   const card = page.locator(".signature");
@@ -192,6 +361,11 @@ export async function formattedExamples(page, review, resize, point) {
     [420, 320],
   ]) {
     await resize(width, height);
+    if (width === 1440) {
+      await pointerPreviews(page, review, point);
+      await interruptedPreview(page, review, point);
+      await stalledPreview(page, review, point);
+    }
     for (const { path, name, form, call } of examples) {
       if (height === 320 && name !== "search" && name !== "lookup") continue;
       await page.mouse.move(0, 0);
