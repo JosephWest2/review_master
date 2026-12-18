@@ -249,7 +249,11 @@ each cell's `text` and `ending` on the chosen side.
 - `start` and `end` name a `tag` from paragraph, h1–h6, quote, list, item, table,
   header, row, cell, emphasis, strong, strike, link and code_block. An ordered
   list has a numeric `start`. A link start can carry a `destination` for display
-  alongside the label. It is inert text. Images reduce to their description.
+  alongside the label. The client parses it as an absolute URL. Only HTTP and
+  HTTPS destinations without credentials and outside the reader's origin become
+  active links. A browser opens them in a new tab without an opener or referrer.
+  The desktop shell hands them to the default browser. Images reduce to their
+  descriptions, including when a link encloses the image or appears in its description.
 - `text` and `code` carry `text`. Other kinds are `soft_break`, `break`, `rule`
   and `task` (with `checked`). Raw HTML is omitted.
 

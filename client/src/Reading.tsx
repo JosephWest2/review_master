@@ -3,6 +3,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -49,6 +50,35 @@ export function Note(props: {
     props.expand(!props.expanded);
   };
   onMount(() => {
+    const clipped = new WeakMap<HTMLAnchorElement, string>();
+    function fitLinks(body: HTMLElement, folded: boolean) {
+      // Clipping the note to one line still leaves every link in the tab
+      // order. Keep the text selectable, but only offer a complete link.
+      const links = body.querySelectorAll<HTMLAnchorElement>("a.md-link");
+      if (!links.length) return;
+      const limit = folded ? body.getBoundingClientRect() : undefined;
+      for (const link of links) {
+        const box = limit && link.getBoundingClientRect();
+        if (
+          limit &&
+          box &&
+          (box.bottom > limit.bottom ||
+            box.right > limit.right ||
+            box.left < limit.left)
+        ) {
+          if (link.hasAttribute("href")) {
+            clipped.set(link, link.href);
+            link.removeAttribute("href");
+          }
+        } else {
+          const url = clipped.get(link);
+          if (url) {
+            link.href = url;
+            clipped.delete(link);
+          }
+        }
+      }
+    }
     function measure() {
       const body = bar.querySelector<HTMLElement>(".markdown");
       let first = body?.firstElementChild;
@@ -94,7 +124,10 @@ export function Note(props: {
         cancel();
         props.expand(false);
       }
+      fitLinks(body, hidden && !props.expanded);
     }
+    // Update tab stops as soon as the fold changes, before the next paint.
+    createEffect(on(() => props.expanded, measure, { defer: true }));
     const resize = new ResizeObserver(measure);
     // Expanding changes the bar's height. Observe the available space
     // instead, so removing a redundant control cannot feed back into resize.

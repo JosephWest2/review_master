@@ -375,11 +375,12 @@ The daemon reads source code, takes input from agents and may hold a model key.
 
 The [viewer API](viewer-api.md) reads paths in saved review or exploration snapshots by
 content id. Opening a directory and following changes on disk are explicit capture actions.
-Opening a link only selects an existing snapshot. A symlink can appear in the explorer, but the
-viewer refuses to open or follow it. Restricted Markdown produces text and layout events.
-Links show their destinations as text and images contribute only their descriptions.
-Opening a document makes no requests to those destinations. A fenced Mermaid
-diagram is drawn locally in an isolated frame and displayed as a static image.
+Opening a review link selects an existing snapshot. A symlink can appear in the explorer,
+but the viewer refuses to open or follow it. Restricted Markdown produces text and layout
+events. External web links show their destinations and open in the browser when you follow
+them. Images contribute only their descriptions. Opening a document makes no requests to
+those destinations. A fenced Mermaid diagram is drawn locally in an isolated frame and
+displayed as a static image.
 
 ## Where each requirement is addressed
 

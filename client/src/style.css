@@ -911,7 +911,7 @@ pre {
 .markdown ol {
   padding-left: 1.5em;
 }
-.markdown .md-link {
+.markdown a.md-link[href] {
   color: var(--blue);
 }
 .diagram-frame {
@@ -1330,7 +1330,7 @@ textarea {
 .note.measuring button {
   position: absolute;
 }
-.note .md-link {
+.note span.md-link {
   cursor: text;
 }
 .note:not(.expanded, .measuring) .markdown .md-diagram > * {

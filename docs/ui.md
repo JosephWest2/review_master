@@ -67,6 +67,8 @@ review are outside the project for now ([D34](decisions.md#d34-project-scope)).
   click anywhere on the bar to expand or collapse it, or focus the button and press Enter or
   Space. A click on text waits briefly so you can double-click to select a word. Clicking empty
   space or the button works immediately. Selecting text and clicking links leave the bar alone.
+  A folded note offers a link only if its label and destination fit on the visible line.
+  Expand the note to follow a link that wraps or appears further down.
   The first line stays in place and a long note scrolls separately from the code.
   The bar checks the fit again when you resize, toggle a panel or zoom. Opening another item
   starts with its note folded.
@@ -432,6 +434,11 @@ A Markdown file can be shown two ways, and `m` switches between them:
 - **Source**, as text with highlighting. This is the default when the file has changes to compare,
   because a diff is about exact lines.
 
+In rendered files, summaries, notes and comments, web links show their destinations.
+Click a link or focus it and press Enter. The desktop app opens your default browser.
+In a browser the link opens in a new tab. Your reading position and the size of
+the note bar stay the same. Relative paths and heading references stay as text.
+
 Rendered Markdown draws fenced `mermaid` blocks locally, including flowcharts,
 sequences, state diagrams, entity relationships and user journeys. Journey
 boxes widen to fit longer task and section names. Open **Diagram source** to
@@ -763,8 +770,10 @@ strip targets its line on the marked side, even when both sides share a row in u
 Closing the box leaves that target in place. There is no separate list of the threads or
 annotations in a file.
 
-An agent's location list opens over the code without moving the reader. `F8` and `Shift-F8`
-step through verified places. A tour adds the current stop's narration above the results.
+An agent's location list opens over the code without moving the reader. A web link in
+the title or a row is active only when its label and destination fit in the preview.
+`F8` and `Shift-F8` step through verified places. A tour adds the current stop's
+narration above the results.
 A single untitled place opens directly and goes into jump history. `Alt-Left` returns to
 the earlier position. While the tour is open, Back and Forward restore the stop and its
 narration. Changing either comparison picker, including hiding the comparison with `d`,
