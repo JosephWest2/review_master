@@ -255,6 +255,10 @@ fn stdio_review() {
 
 fn run(stdio: bool) {
     let home = Home::repo();
+    // Each answer is delivered when its hold ends. Keep the holds short
+    // except where a check needs one to still be active.
+    let hold = |ms: &str| home.rvw(&["config", "set", &format!("review.undo_ms={ms}")]);
+    hold("500");
     let mut agent = Agent {
         home: &home,
         mcp: stdio.then(|| Mcp::new(&home)),
@@ -348,11 +352,13 @@ fn run(stdio: bool) {
         second["base"]["requested_commit"],
         first["base"]["requested_commit"]
     );
-    home.owner(
-        "respond",
-        json!({"review_id":id,"revision":2,"option":"approve"}),
-    );
+    let approve = json!({"review_id":id,"revision":2,"option":"approve"});
+    hold("600000");
+    home.owner("respond", approve.clone());
     home.gate(id.as_str().unwrap(), 2, "approve", false);
+    // A replacement takes the window in force when it is made.
+    hold("500");
+    home.owner("respond", approve);
     fs::create_dir_all(home.root.path().join("repo/crates")).unwrap();
     fs::write(home.root.path().join("repo/crates/rvwt_parser.rs"), "").unwrap();
     let list = agent.call(
