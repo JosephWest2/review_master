@@ -2,7 +2,7 @@
 
 **Purpose.** Every performance budget, with its latest number, date and commit, plus the budgets never measured. It replaces `docs/measurements.md` and the budget table in `docs/overview.md`. `desktop/acceptance.mjs` reads it.
 
-**Projected lines:** about 70 (6 intro, 6 method, about 24 for the main table, 6 for the second table, 6 for unmeasured, 14 for the accuracy bar, plus headings). That is well under the layout's guess of 120 because history, diagnostics and the regression tables all go.
+**Projected lines:** about 72 (6 intro, 6 method, about 24 for the main table, 6 for the second table, 8 for unmeasured, 14 for the accuracy bar, plus headings). That is well under the layout's guess of 120 because history, diagnostics and the regression tables all go.
 
 **This group changes code.** `desktop/acceptance.mjs` changes (section B), and so do `AGENTS.md` and `README.md` (section C). It is not a documents-only change, so it goes through a pull request and needs `make acceptance` to pass. The rule that documents-only changes go straight to `main` does not apply.
 
@@ -53,12 +53,13 @@ Notes under the table (at most 5 lines in all):
 
 ### 5. Not yet measured
 - **Dictation.** First partial text 500 ms after you start speaking, with a local provider. Unmeasured because voice is not built. Type: unbuilt budget. Source: ov.md:275; meas.md:741.
+- **Other browsers.** The viewer budgets were set for 500-, 5,000- and 20,000-line files in Electron and in a paired browser (Chromium, Firefox, WebKitGTK, Safari on macOS); only Chrome and Electron have been timed. One line; drop it if the owner no longer requires browsers beyond Chromium. Type: budget (method). Source: roadmap.md:112-115.
 - **Fixed desktop hardware.** Nothing in this table has been timed on macOS hardware. macOS CI runs the workflows without timing them. Type: budget. Source: meas.md:29-30,776,787-789. (This is a single clause. Cut it if the executing agent judges it obvious.)
 
 ### 6. Navigation accuracy bar (proposed)
 The bar a language must meet to be called first class. Its status is proposed (ci.md:1134). The sample so far is pooled across ten languages, so no language has yet been measured against it.
 - The bar: wrong jumps under 1% of jumps made; the share of identifiers that jump at all is reported, with no bar; for names defined in the repository, the right definition is jumped to or listed first in at least 85% of cases, and jumped to or in the first five in at least 95%; names defined outside are reported as outside, or shown as clearly marked best matches, in at least 90%; the warm lookup time is the fetched-list row above. Type: budget (proposed). Source: ci.md:1123-1133.
-- Counting rules that make the bar able to fail: the error rate is counted over jumps, not over all identifiers; showing under 1% takes at least 300 jumps per language with none wrong; references, and go to implementation when it exists, are measured separately with no threshold yet. Type: requirement. Source: ci.md:1134-1146.
+- Counting rules that make the bar able to fail: the error rate is counted over jumps, not over all identifiers (else refusing to jump passes); no wrong jump in 200 shows only under 1.5%, so showing under 1% takes at least 300 jumps per language with none wrong, and the first 200 per language find the kinds of failure before the sample widens; a person settles an answer in doubt; references, and go to implementation when it exists, are measured separately with no threshold yet. This page holds the bar; `requirements.md` and `planned.md` link it, and `planned.md` says what happens to a language that misses. Type: requirement. Source: code-intelligence.md:1123-1149.
 - Latest pooled sample, `2026-12-13, a77cdb08`: 368 hand-checked uses on changed lines in ten languages gave 172 direct jumps with 0 wrong. 244 of 265 in-repository names (92%) were first and 260 (98%) were in the first five. 60 of 103 external names (58%, under the 90% bar) were flagged. Type: budget. Source: meas.md:637-644.
 
 ## B. desktop/acceptance.mjs
@@ -97,22 +98,22 @@ The bar a language must meet to be called first class. Its status is proposed (c
 - meas.md:259-268 (startup repeat, MCP max 81.39, file-tree page size of 4,096): the latest table row supersedes them, and the page size is in code.
 - meas.md:269-299, 300-328 and 579-589, 626-634 (hover card paint and presentation tables, #192 formatting, method-card pointer runs): they fit the pointer budget ("next frame, no request") but are per-feature before/after runs. The main pointer row carries the budget.
 - meas.md:321-327 (JS 59,374→61,443 and Electron launch 421→440 ms): superseded by 65,537 (5d2ecaa5), and the source says the launch figures were inconclusive.
-- meas.md:329-384 (synthetic excerpt-attachment sets and 1,024-import overflow): fix costs and regression history. The import limit is a limit a reader meets; see the handoffs.
+- meas.md:329-384 (synthetic excerpt-attachment sets and 1,024-import overflow): fix costs and regression history. The import limit is a limit a reader meets, carried by `using.md` (Limits).
 - meas.md:385-449 (excerpt coverage, card timing fixes): regression history, now covered by desktop tests.
 - meas.md:450-462, 489-557 (other runs, concurrent builds, keypress timing, schedules, close/open list): diagnostics; issue #47.
 - meas.md:474 and 677 ("Resolve and encode" and peak daemon RSS of 145.92/806.22 MB): no budget.
 - meas.md:558-578, 590-625 (offline Rust method cards: synthetic 5,000-file index 158.65 ms, resolve 3.04 ms, later 5-run medians of 1.06 s / 5.54 s index and 5.50 / 3.78 ms resolve, 51cb8579): later numbers, but medians only, from 5 runs or synthetic workloads. I kept the a77cdb08 triples, which are the latest full run on the reference trees. This is flagged as a judgement call.
 - meas.md:646-659 (100 small examples, PR #51 and issue #55 pointers): diagnostic set; the pooled 368-use sample is the one kept.
-- meas.md:660-666 (20 skipped Rust files, 1 MiB, NUL, parser limits, UTF-16 overload): this duplicates the limits in ci.md:510-520 (handed off with them).
+- meas.md:660-666 (20 skipped Rust files, 1 MiB, NUL, parser limits, UTF-16 overload): this duplicates the limits in code-intelligence.md:510-520, which `using.md` (Limits) carries.
 - meas.md:679-685 (glibc 1 MiB trim threshold): the code states it (daemon startup) and `navigation_idle_memory` tests it.
-- meas.md:688-695 (D1 Electron startup of 245 ms, 487.9 MiB, 111 ms handoff): no budget ("desktop runtime measured separately", ov.md:281). It is evidence for D1, so it is handed off.
+- meas.md:688-695 (D1 Electron startup of 245 ms, 487.9 MiB, 111 ms handoff): no budget ("desktop runtime measured separately", ov.md:281). It is evidence for D1, which carries it in one line.
 - meas.md:699-706 (Mermaid frame bytes and drawing times): no budget.
-- meas.md:708-724 (D2 renderer evidence, Orca focus trials): handoff to decisions and roadmap.
+- measurements.md:708-724 (D2 renderer evidence, Orca focus trials): D2 (`decisions/platform.md`) and D3 (`decisions/reading.md`) carry the evidence; the Orca trials are a `roadmap.md` open question.
 - meas.md:729 (binary of 38.17 MB): no budget.
 - meas.md:731-739 (setup, describing the acceptance test): reduced to the one setup line in A.4. The test itself is the code.
 - meas.md:746-789 (misses and next steps): the misses are in the Misses column. The next steps are proposals tracked in issue #47 and do not belong on a budgets page. meas.md:767-770's 25.37 ms Rust miss came from a separate 40-file run during builds, which is history.
 - meas.md:791-815 (empty Find canvas before/after, #188): fix history. The code and the desktop tests hold it.
-- meas.md:816-1123 (navigation regression tables and prose): regression history. PR #278's navigation fixtures cover the cases (see the map notes). meas.md:851-853 and 930-932 are limits, handed off.
+- meas.md:816-1123 (navigation regression tables and prose): regression history. PR #278's navigation fixtures cover the cases (see the map notes). meas.md:930-932 is a `using.md` limit; meas.md:851-853 is a C# row in the parser-support-rows spec.
 - ov.md:256-278 (the budget table itself): every row is carried in A.3, A.4 or A.5. None is dropped.
 - ci.md:68-79 (search measurements, a8f1771b, 2026-12-12): superseded by meas.md:83-84 (a77cdb08, 2026-12-13).
 - ci.md:371-372 (the 50 ms single lookup): duplicates the fetched-list row (listed as its source).
@@ -121,14 +122,7 @@ The bar a language must meet to be called first class. Its status is proposed (c
 - ui.md:1003-1032 (how it stays fast) and 1033-1051 (benchmark mechanics): the code states it (`desktop/measure.mjs`, `desktop/scroll.mjs`). Only the CI-has-no-threshold reason is kept (A.1).
 - roadmap.md:82-83 (the spike pass bar): history. It points at the accuracy bar and budgets, which are kept here.
 - decisions.md:102 and 135 (D1/D2 "what would change it" cite the budgets): owned by the decisions pages, which link here.
-- zero-setup.md:183-193 (descriptor budget, private connection 500 ms, public 5 s): internal or agent-facing limits, not performance budgets. See the handoffs.
-- assistant.md:545 and voice.md:58 ("settle by measurement"): open questions with no budget. They belong to planned.md (handoff).
+- zero-setup.md:183-193 (descriptor budget, private connection 500 ms, public 5 s): internal or agent-facing limits, not performance budgets; `agents.md` item 33 carries the agent-facing ones.
+- assistant.md:545 and voice.md:58 ("settle by measurement"): open questions with no budget: a `roadmap.md` open question (prompt versus tools) and D11's "what would change it".
 
-## D. Handoffs
-- **planned.md (assistant).** The provider's time before a tool call has no budget and is measured per model when the assistant is built. Type: unbuilt. Source: ov.md:271 and meas.md:742.
-- **planned.md (precise navigation tiers).** A language that misses the accuracy bar is not listed as first class, still gets the parser tier, and is labelled best matches more often; the UI does not push optional tiers. A wider study includes library identifiers, and for those the right answer is "defined outside this repository". Link the bar in budgets.md and do not restate it. Type: requirement. Source: ci.md:1119-1122,1147-1149.
-- **decisions/platform.md (D1).** The desktop shell costs about 245 ms of cold start and about 488 MiB of summed working sets on Linux; keeping indexing in the daemon lets a browser use the client without Electron. One line, if the decision needs its evidence. Type: reason. Source: meas.md:688-695.
-- **decisions/reading.md (D2, D3).** D2: tests copy exact source across 20,000 lines in both layouts. D3: the 368-use sample had no wrong direct jumps. Link budgets.md#navigation-accuracy-bar-proposed rather than copying the numbers. Type: decision. Source: meas.md:708-711,637-640.
-- **roadmap.md (open questions).** Screen-reader focus: Orca needed one to three Escapes before Home reached the code (issue #39), and VoiceOver is untested. Type: unbuilt. Source: meas.md:713-724.
-- **using.md (navigation limits).** Files over 1 MiB, with NUL bytes or invalid UTF-8, or over parser limits are skipped, and the index is marked incomplete. Over 1,024 imports in a file, coverage is reported incomplete. A virtual call opens the declaration in the lexical base class, not the override. Where inheritance could change the overload, C# offers a list. Type: limit. Source: meas.md:660-665, meas.md:383, meas.md:930-932, meas.md:851-853 (canonical statement at ci.md:510-520). The C# item goes to the C# #275 page as a row if it is language-specific.
-- **agents.md (limits).** Private connections get 500 ms each for headers and body, and public headers get 5 s. Owned by the agents/security spec, listed only so the budgets page does not absorb them. Type: limit. Source: zero-setup.md:191-193 and mcp-api.md:116.
+Handoffs: merged into the target specs.

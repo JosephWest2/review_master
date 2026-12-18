@@ -44,7 +44,7 @@ Sources are at b7d8fa01. Write present tense only for what is built. Link, do no
   highlighting and go-to-definition with no checkout and no build; blocking and non-blocking
   reviews, private check-offs, comments delivered live to agents; location lists, tours and
   annotations from connected agents. — product — `overview.md:285-297`
-- Deliberately left out: standalone questions, decisions, plans and other review types (link D34);
+- Deliberately left out (this page holds it; `requirements.md` links here): standalone questions, decisions, plans and other review types (link D34);
   typing code (the viewer is read-only, agents make changes); terminals, debuggers, extensions,
   source control operations; hosting (a local tool; the browser and the window run on the
   daemon's machine; it does not replace a pull request on a hosting service). — requirement —
@@ -112,10 +112,4 @@ One line each, each with its decision link. These are the reasons someone would 
 - `overview.md:19-20`, `overview.md:25-26` in-brief bullets on the daemon and settings notices —
   duplicate of section 4 and of `using.md` settings items.
 
-## Handoffs
-
-- To `requirements.md`: it currently also carries `overview.md:299-306` (out of scope). The layout
-  puts scope on `overview.md`; keep it in one place (here) and link from `requirements.md`. —
-  requirement — `overview.md:299-306`
-- To `planned.md`: the "Designed for, built later" list including "asking an agent to change code"
-  as under consideration, not a requirement. — unbuilt — `overview.md:307-316`
+Handoffs: merged into the target specs.

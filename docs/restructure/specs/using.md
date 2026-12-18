@@ -1,7 +1,7 @@
 # Spec: docs/using.md
 
 **Purpose.** What a person can do today, area by area, in a few bullets each: what, not how.
-**Projected lines:** about 135 (78 items at one to two lines each, 11 headings). The layout's
+**Projected lines:** about 170 (83 items; the example draft came to 161 lines for 78 items). The layout's
 guess of ~200 is high: the keyboard table, layout picture and interaction mechanics are answered
 by the code (`client/src/App.tsx` command list, which `?` shows).
 
@@ -18,10 +18,14 @@ anything listed under "Not built" in present tense; it goes nowhere on this page
   Gemini CLI) and pairs a browser; `--dry-run` shows the plan; `rvw uninstall` removes the entries.
   Name the clients only; the file table is in `crates/rvw/src/install.rs`. **drift:** source heading
   says proposed; built. — product — `zero-setup.md:45-58`, `mcp-api.md:1196-1199`
-- `rvw .`, `rvw <path>[:line]`, `rvw <path> --at <rev> --compare <rev>` open a repository (or a
+- `rvw .`, `rvw <path>[:line]`, `rvw <path> --at <rev> --compare <rev> [--browser]` open a repository (or a
   plain directory, without comparisons) like opening an editor; naming a subdirectory opens its
   repository with the explorer there. Linked worktrees are separate review scopes. — product —
-  `ui.md:201-204`, `zero-setup.md:251`, `zero-setup.md:255`; `crates/rvw/src/main.rs:193,470`
+  `ui.md:201-204`, `zero-setup.md:251`, `zero-setup.md:255`, `mcp-api.md:1178-1193`;
+  `crates/rvw/src/main.rs:193,470`
+- Nothing to set up: languages are detected by file name, extension or first line, and unknown
+  files show as plain text; the agent token is generated and never shown; settings need no file.
+  — product — `zero-setup.md:247-262`
 - `rvw open [review]` opens the queue or a review in the running window, otherwise a paired
   browser; `--browser` always uses the browser. A second launch raises the existing window;
   a review link in a paired browser opens in the window. Closing the window leaves the daemon
@@ -34,8 +38,11 @@ anything listed under "Not built" in present tense; it goes nowhere on this page
   directory with any `reviews.sqlite-wal`/`-shm` files kept beside it under their names. Say where
   the data directory is (XDG data home / Application Support). — product — `zero-setup.md:204-214`
   (location only), `zero-setup.md:224-229`
-- If the port is taken, `rvw config set server.port=0` recovers on a free port. — product —
-  `zero-setup.md:205-207`
+- If the port is taken, the daemon says so and `rvw config set server.port=0` recovers on a free
+  port; after a port change, links and browser pairings are made again. — product —
+  `zero-setup.md:205-207`, `mcp-api.md:570-573`
+- Review and item links stay valid while the port does; an item link opens the file at its first
+  range with its note. — product — `mcp-api.md:564-569`
 
 ## 2. The launcher, queue and history
 
@@ -135,11 +142,15 @@ anything listed under "Not built" in present tense; it goes nowhere on this page
   product — `ui.md:458-466`, `ui.md:470-475`, `ui.md:493-499`
 - `g` or Ctrl/Cmd-click goes to the definition, `v` peeks below the line, `w` lists syntactic
   uses (changed files first, *More uses* for the next page). The same commands work in a review
-  and while exploring. — product — `ui.md:527-533`, `ui.md:588-594`
+  and while exploring. Where used lists uses with the same spelling, narrowed to its scope for a
+  local, so homonyms appear and an import alias can hide a use. — product — `ui.md:527-533`,
+  `ui.md:588-594`, `code-intelligence.md:929-930`, `code-intelligence.md:910-911`
 - Pointing at a resolved name shows a documentation card: signature, how it was found, owner,
   path and the attached comment. `viewer.signature_delay_ms` (0 by default, up to 10 s) delays
   it. — product — `ui.md:534-540`, `ui.md:571-573`
-- Answers carry a badge: **Scoped** and **Resolved** open a single answer directly; **Best
+- The parser follows locals, functions, types with distinct names, and imports; `x.load()` gives
+  a list; generated code and dependencies outside the snapshot are not seen. Answers carry a
+  badge: **Scoped** and **Resolved** open a single answer directly; **Best
   matches** always asks you to choose. A name defined outside the repository shows the import or
   a description of the built-in. — product — `ui.md:578-583`, `code-intelligence.md:918-928`
 - Offline reference cards cover Python built-ins, Go predeclared identifiers, Rust primitives and
@@ -149,8 +160,9 @@ anything listed under "Not built" in present tense; it goes nowhere on this page
 - Back and Forward (Alt-Left/Right, mouse buttons, the browser's own) restore comparison, layout,
   scroll and the name you followed. A name on the base side stays in the base snapshot. — product
   — `ui.md:595-603`, `ui.md:950-952`
-- You can read while indexing runs; a request that needs the index shows progress and an
-  incomplete index is marked. — product — `ui.md:604-606`
+- You can read while indexing runs; a request that needs the index shows progress, a lookup that
+  falls back to name search says the list may be incomplete, and an incomplete side is marked. —
+  product — `ui.md:604-606`, `code-intelligence.md:563-564`, `code-intelligence.md:515-517`
 
 ## 6. Searching and the explorer
 
@@ -196,8 +208,9 @@ anything listed under "Not built" in present tense; it goes nowhere on this page
 
 - Any agent you are talking to, in another window, can show you places: open a file at lines, a
   list of places with a reason each, or a tour with narration per stop (`F8` continues). It acts at
-  once; lists do not move the code and moves go into jump history. — product — `assistant.md:3-13`,
-  `assistant.md:55-58`, `ui.md:766-773`
+  once; lists do not move the code and moves go into jump history. Choosing a file yourself while
+  its `show` loads cancels the jump. — product — `assistant.md:3-13`, `assistant.md:55-58`,
+  `ui.md:766-773`, `mcp-api.md:885-890`
 - It can set the two pickers and the explorer filters while you look, and see what you are
   looking at (file, visible lines, selection, target, filters), so "explain this" means the code
   under your pointer. — product — `assistant.md:60-66`, `ui.md:351-354`
@@ -220,7 +233,7 @@ anything listed under "Not built" in present tense; it goes nowhere on this page
 - Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`); open windows show who changed what with **Undo**. `rvw config get` says
   which layer a value came from. — product — `configuration.md:6-10`, `configuration.md:98-101`,
-  `configuration.md:222`
+  `configuration.md:222`, `configuration.md:63-67`, `configuration.md:149-157`
 - Your settings live in `review-master/config.toml` in the platform config directory; hand edits
   apply live and an invalid file keeps the previous values. A repository can set review defaults
   for everyone in `.review-master/` on its default branch. — product — `configuration.md:226-228`,
@@ -233,11 +246,19 @@ anything listed under "Not built" in present tense; it goes nowhere on this page
 One short list. Numbers a person hits that are not settings; for the rest say "`rvw config search
 git` lists the adjustable reader limits".
 
-- Search: a query up to 4,096 bytes; up to 100,000 matches in a file and 10,000 matching lines
-  across files; a 30-second deadline; the status shows skipped files and when a limit was hit. —
-  limit — `viewer-api.md:44`, `viewer-api.md:59-62`, `ui.md:634`; `crates/server/src/viewer/search.rs`
+- Search: a query, and the explorer's Contains and Lacks text, up to 4,096 bytes; up to 100,000
+  matches in a file and 10,000 matching lines across files; a 30-second deadline; the status shows
+  skipped files and when a limit was hit. — limit — `viewer-api.md:44`, `viewer-api.md:50`,
+  `viewer-api.md:59-62`, `ui.md:634`; `crates/server/src/viewer/search.rs`
 - A Markdown file over 1 MiB, or past another rendering limit, opens as Source with the reason. —
-  limit — `ui.md:448-450`
+  limit — `ui.md:448-450`, `viewer-api.md:239-240`, `viewer-api.md:264-265`
+- A definition or uses list shows up to 64 targets. — limit — `viewer-api.md:210`
+- A file that is skipped (over 1 MiB, NUL bytes, invalid UTF-8, past a parser limit) or has over
+  1,024 imports leaves its side's index marked incomplete; so does a side past an estimated 1 GiB
+  of index (`MAX_COST`, `crates/server/src/navigation.rs:24`). — limit — `measurements.md:660-665`,
+  `measurements.md:383`, `code-intelligence.md:510-520`
+- A call through a base type opens the declaration in the base class, not an override. — limit —
+  `measurements.md:930-932`
 - A commented selection can quote up to 65,536 bytes. — limit — `ui.md:500-501`
 - Changed lines over 8 KiB or 512 tokens together keep line colour only (no word marks). — limit —
   `viewer-api.md:133-134`, `ui.md:364-365`
@@ -248,6 +269,9 @@ git` lists the adjustable reader limits".
   `code-intelligence.md:315-318`, `ui.md:440-441`
 
 ## Not built (do not write as current; source is present tense or "planned")
+
+The decided ones are items in the `planned.md` spec (asking in place, chat, selectors, dictation,
+symbols list, go to implementation, Markdown blocks and links); the rest are `roadmap.md` lines.
 
 `q` asking in place, `Shift-q`, the chat panel `a`, selectors (`ui.md:793-848`, `assistant.md:268-342`);
 dictation (`ui.md:850-857`); symbols list `o` and symbol finder (`ui.md:620`, `ui.md:637-650`);
@@ -262,8 +286,8 @@ as annotations (`assistant.md:110-111`); generated-file collapsing (`code-intell
 
 ## Considered and left out
 
-Requirement, decision and limit rows in the seven source documents not carried here or by a
-handoff below. Rows already carried by another agent's spec are noted with that page.
+Requirement, decision and limit rows in the seven source documents not carried here. Rows
+carried by another page's spec are noted with that page.
 
 - `ui.md:92-102` notification permission never requested — code states it (`desktop/test.mjs:527`);
   also in the `requirements.md`/`security.md` specs. Product half carried in section 2.
@@ -320,14 +344,20 @@ handoff below. Rows already carried by another agent's spec are noted with that 
   (`crates/rvw/src/daemon.rs`, `daemon_reports_an_unusable_file_limit`), and the error names it.
 - `zero-setup.md:191-198` 64 KiB public header buffer — internal; code states it; security reason
   belongs to `security.md` if wanted.
-- `zero-setup.md:245-263`, `277-284`, `311-319` — in `requirements.md`/`planned.md`/`security.md` specs.
+- `zero-setup.md:245-263` setup inventory — carried in section 1 ("Nothing to set up"); `277-284`
+  assistant off until connected — `planned.md` spec; `311-319` — `requirements.md` spec.
+- `measurements.md:851-853` C# offers a list where inheritance could change the overload — a C#
+  row in the parser-support-rows spec.
+- `crates/server/src/settings/registry.rs:298-310` `viewer.fold_unchanged` and
+  `viewer.split.sync_scroll` are declared but nothing reads them — not written as features (folding
+  is a `roadmap.md` line).
 - `offline-reference.md:60-66`, `79-82`, `132-141`, `155-162`, `220-225`, `236-245`, `266-274`,
   `283-285` Rust binding rows; `offline-reference.md:304-311` Python — language rows: go to the
   #275 Rust and Python pages or are dropped; not this page.
 - `offline-reference.md:190-199` Rust card budgets — internal budget; code states it
   (`crates/server/src/navigation/rust_sources.rs`).
-- `offline-reference.md:200-205` ordinary navigation stays when card checks give up — in
-  `requirements.md`/`planned.md` specs; Rust specifics to the #275 Rust page.
+- `offline-reference.md:200-205` ordinary navigation stays when card checks give up — a test
+  states it; the Rust specifics are a row in the parser-support-rows spec.
 - `viewer-api.md:7-16`, `116-128`, `242-255` path keys, symlinks, text nodes, inert Markdown — in
   `security.md` spec (`viewer-api.md:12-15`, `127`, `244-254`).
 - `viewer-api.md:153-168` docs index and text-node contract — in `agents.md`/`requirements.md` specs;
@@ -338,21 +368,4 @@ handoff below. Rows already carried by another agent's spec are noted with that 
   32,768 events — the 1 MiB fallback is carried in section 10; the rest is code
   (`crates/server/src/viewer/markdown.rs:41-66`).
 
-## Handoffs
-
-- To `security.md`: the desktop window accepts only the daemon origin and denies other
-  permissions; a link opening the window grants no access. Not cited in the security spec. —
-  requirement — `zero-setup.md:159`, `zero-setup.md:161-167`
-- To `requirements.md`: every action is reachable from the command palette whatever happens to its
-  key in a browser tab, because browsers reserve some keys. Check it is carried with
-  `ui.md:954-959`. — requirement — `ui.md:954-959`
-- To `requirements.md`: in the launcher and header only blocking reviews carry a mark, and there is
-  no "agent listening" indicator, because waiting is private to the caller. — requirement —
-  `ui.md:48-49`, `review-model.md:275-276`
-- To `planned.md`: everything in "Not built" above that is decided (asking in place and the chat
-  panel per D25-D28, dictation, symbols list, go to implementation, folding and whitespace
-  toggles, Markdown block targeting and repository links/images, history removal). — unbuilt —
-  sources as listed there.
-- To the lead (drift in code, not docs): `viewer.fold_unchanged` and `viewer.split.sync_scroll`
-  are declared in `crates/server/src/settings/registry.rs` with no folding in the client. —
-  unbuilt — `crates/server/src/settings/registry.rs:298-310`
+Handoffs: merged into the target specs.

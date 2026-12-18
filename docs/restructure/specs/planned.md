@@ -6,8 +6,7 @@ the plan, the page links the issue and adds only what the issue does not say. De
 D11, D14, D16, D27, D28, D31) stay on the decision pages; this page links them and does not restate their
 options or reasons.
 
-**Projected lines:** about 185 (intro 5; assistant 80; voice 30; precise navigation 45; reading and
-commenting 12; pull requests 4; changing code 14). 73 items. Sources at b7d8fa01. Code checks in brackets.
+**Projected lines:** about 170 (74 items at about 2 lines each with blanks, 7 headings, intro). 74 items. Sources at b7d8fa01. Code checks in brackets.
 
 ## Sections and items
 
@@ -47,11 +46,13 @@ Its tools
   quote is unverified. (The quote check itself is built; see `agents.md`.) — requirement — assistant.md:140-144,
   152-154
 - P-AST-8 `draft_comment`, for the built-in assistant only: puts a draft in a comment box at a location, marked
-  as drafted by the assistant; you post or discard it. — decision — assistant.md:197-199; ui.md:848
+  as drafted by the assistant; you post or discard it. — decision — assistant.md:197-199; ui.md:848;
+  decisions.md:881-882
 
 What it may and may not do (requirements, with the reason)
 - P-AST-9 Read-only towards code, the repository and the disk, except Review Master settings when asked, through
-  the same two settings tools, each change shown with an undo. — requirement — assistant.md:345-348
+  the same two settings tools outside agents use, each change shown with an undo. — requirement — assistant.md:345-348;
+  configuration.md:136-138
 - P-AST-10 It does not decide: never checks off, resolves a thread or responds; it can draft a comment. —
   requirement — assistant.md:349-350
 - P-AST-11 It moves the view only when asked; every jump goes into the jump history. — requirement —
@@ -61,7 +62,8 @@ What it may and may not do (requirements, with the reason)
   these limits a hostile file can cause only a misleading answer (defence: every claim has locations), a
   misleading comment draft (defence: the mark stays on the posted comment and the agent is told a model drafted
   it), or a changed setting (defence: notice and undo; the few settings that run repository code or send code
-  or audio somewhere new are the open point in D12). — reason — assistant.md:357-371; decisions.md:474-487
+  or audio somewhere new are the open point in D12). This page holds these security rules; `security.md` links
+  here. [built part: crates/core/src/model.rs Author `assistant_drafted`] — reason — assistant.md:357-371; decisions.md:474-487; review-model.md:609-611; overview.md:359-368
 - P-AST-14 Answers use restricted Markdown: no HTML, no images, links only to locations. — requirement —
   assistant.md:373-374
 
@@ -101,7 +103,8 @@ Connecting it
 - P-AST-24 Off until you set up a connection; nothing is picked for you even when a key or agent is present;
   the panel (or a box, when nothing is connected) lists the ways available; picking one is the setup, and it is
   also an ordinary setting. Reason: a key on someone's machine was not put there for this. — requirement —
-  assistant.md:378-379, 388; zero-setup.md:277-283; decisions.md:351-354; ui.md:816-817
+  assistant.md:378-379, 388; zero-setup.md:277-283; decisions.md:351-354; decisions.md:462-467;
+  overview.md:356-359; ui.md:816-817
 - P-AST-25 The four choices and when each is offered: an installed coding agent (Claude Code, Codex,
   Antigravity) using its own login; `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` set; a local model server answering
   on its default port (the panel shows the model in use, since some forward to hosted models); a pasted key in
@@ -110,7 +113,7 @@ Connecting it
 - P-AST-26 Code leaves the machine only when you use the assistant, only to the connection in use, which the
   panel names; it can be turned off globally or per repository; with no connection everything else works. A key
   stays in the daemon and never reaches the web client (the write-only key rule is configuration's, link it). —
-  requirement — assistant.md:415-419
+  requirement — assistant.md:415-419; overview.md:366-367
 - P-AST-27 Two runtimes (D10): a loop in the daemon against the Anthropic and OpenAI-compatible APIs (the latter
   covers local servers); or a coding agent's own client run non-interactively with the assistant's tools over
   MCP. Both share the daemon-served tools, handles, location check and immediate show. — decision —
@@ -122,8 +125,8 @@ Connecting it
   instruction files); started in an empty directory; provider keys removed from its environment (reason: a
   client that finds a key may bill it instead of the subscription that was picked); no session file except where
   Review Master puts it; a credential made for that one session that opens only the assistant's tools. A client
-  that cannot meet every point is not offered. — requirement — assistant.md:447-459; zero-setup.md:298-301;
-  overview.md:346-348
+  that cannot meet every point is not offered. D10 links this list; it is the one copy. — requirement —
+  assistant.md:447-459; zero-setup.md:298-301; decisions.md:368-371; overview.md:346-348
 - P-AST-30 Before each agent's option ships: test the client (which tools it really has, what it loaded, how it
   signed in, what it wrote to disk); read its terms again (not offered if they say no); measure added time to
   first action and tokens per request. That an option exists does not show isolation. — requirement —
@@ -138,8 +141,9 @@ How it is judged
 - P-AST-33 Done when the owner can ask where something is handled, typed or spoken, get checked locations and
   click through faster than searching by hand; and when on an unseen repository a tour and a few questions give
   a working picture faster than reading it in an editor. — requirement — roadmap.md:264-267
-- P-AST-34 Budget: tool call to list on screen in 100 ms — link `budgets.md`, do not restate. — budget —
-  overview.md:271
+- P-AST-34 Budget: tool call to list on screen in 100 ms — link `budgets.md`, do not restate. The provider's
+  time before the tool call is outside it and is measured per model once the assistant is built. — budget —
+  overview.md:271; measurements.md:742
 
 Smaller unbuilt pieces around viewer tools (proposed, one line each)
 - P-AST-35 A list or tour can leave its reasons behind as annotations. — unbuilt — assistant.md:110-111
@@ -178,17 +182,19 @@ D11 (proposed). [Unbuilt: no voice code in client or crates.]
   counts; another machine needs HTTPS. — requirement — voice.md:87-90
 - P-VOI-11 Privacy: records only while the key is held or toggle on, and shows it; audio is never stored, only
   the text where you put it; with a local provider audio never leaves; with hosted providers, screen names go to
-  the speech provider and a dictated question to the assistant's provider, as a typed one does. — requirement —
-  voice.md:94-101
+  the speech provider and a dictated question to the assistant's provider, as a typed one does. Write it as
+  behaviour, not a list of promises. — requirement — voice.md:92-103; voice.md:56-58
 - P-VOI-12 Budget: first partial text within 500 ms with a local provider — link `budgets.md`. — budget —
   overview.md:275
 
 ### Precise navigation (about 45 lines)
 Status line: tier 0 (parser) is built; everything here refines it. D3 (proposed) holds the reasons. [Unbuilt: no
-SCIP, LSIF, tags or language-server code in crates.]
-- P-NAV-1 A supplied SCIP index: attach and remove through the CLI and MCP; plan in issue #260 (link, do not
-  restate). — unbuilt — code-intelligence.md:936-961; roadmap.md:271 (issue #260 supersedes the "CLI only"
-  sentence at 957-958)
+SCIP, LSIF, tags or language-server code in crates.] The security requirements for found indexes and for anything
+that runs repository code are `security.md` items 17 and 18: link them and state only the behaviour here.
+- P-NAV-1 A supplied SCIP index: attach and remove it through the CLI and MCP (per #260; owner to confirm); the
+  plan is issue #260 (link, do not restate). — unbuilt — code-intelligence.md:936-961; roadmap.md:271;
+  decisions.md:151-154 (issue #260 supersedes the "a CLI command, not an MCP tool" sentence at
+  code-intelligence.md:957-959)
 - P-NAV-2 An index is only believed after a check against the blobs of the commit it claims: an index from a
   different or dirty tree is refused; a file whose places do not hold the names the index says falls back to tier
   0; an index covers one commit, so the other side of a comparison uses tier 0 unless a second index is attached.
@@ -216,17 +222,16 @@ SCIP, LSIF, tags or language-server code in crates.]
   subclasses; structural interfaces (Go, TypeScript) need separate evidence. — unbuilt —
   code-intelligence.md:932-934; ui.md:608, 915
 - P-NAV-11 Language levels: Highlight (grammar and highlight query), Navigate (definitions by scope and name,
-  references, implementation, outline), First class (import resolution and the measured bar). Goals: first class
+  references, implementation, outline; outlines and go to implementation are unbuilt at every level), First
+  class (import resolution and the measured bar). Goals: first class
   Rust, TS/JS (JSX), Python, Go, C/C++, Java, C#, PHP; navigate Kotlin, Swift, Ruby, Zig, Lua (owner keeps these);
-  highlight JSON, TOML, YAML, HTML, CSS, SQL, shell and other config and markup; Markdown rendered. — requirement
-  — code-intelligence.md:1045-1058
-- P-NAV-12 First-class bar (proposed): wrong jumps under 1% of jumps made; jump rate reported; in-repo names
-  correct at jump or first ≥85%, in first five ≥95%; outside names reported as outside or marked best matches
-  ≥90%; warm lookup under 50 ms p95. — requirement — code-intelligence.md:1123-1132
-- P-NAV-13 Why the bar can fail: errors counted over jumps, not all identifiers (else refusing to jump passes);
-  the sample must support the claim (≥300 jumps with none wrong for under 1%; first 200 per language find
-  failure kinds); references and implementation measured separately, no threshold yet; a person settles a
-  disputed answer. A language that misses stays tier 0, not "first class". — reason — code-intelligence.md:1134-1148
+  highlight JSON, TOML, YAML, HTML, CSS, SQL (no grammar yet), shell and other config and markup; Markdown rendered. No language
+  meets the first-class bar yet (link `budgets.md`). This page holds the goals and level definitions. —
+  requirement — code-intelligence.md:1042-1062
+- P-NAV-12 One line: the first-class bar and its counting rules are on `budgets.md`; link
+  `budgets.md#navigation-accuracy-bar-proposed`, do not restate. — reference — code-intelligence.md:1123-1132
+- P-NAV-13 A language that misses the bar is not listed as first class, stays on tier 0 and is labelled best
+  matches more often. — requirement — code-intelligence.md:1134-1149
 - P-NAV-14 The larger study on fresh code, including library identifiers where the right answer is "defined
   outside": issue #55 (link). — unbuilt — code-intelligence.md:1113-1121; decisions.md:162-165
 
@@ -237,17 +242,21 @@ SCIP, LSIF, tags or language-server code in crates.]
   toggle shows only those. [no client code] — decision — ui.md:637-647; decisions.md:570; ui.md:931
 - P-RD-2 Rendered Markdown is not a dead end: pointing, `c` and `q` act on the block under the pointer; a comment
   on a rendered paragraph is anchored to its file lines so the agent receives it like any other; with a comparison,
-  changed blocks carry a margin bar. — unbuilt — ui.md:443-446; roadmap.md:32, 210
+  changed blocks carry a margin bar. — unbuilt — ui.md:443-446; roadmap.md:32, 210; code-intelligence.md:294-297
+- P-RD-3 In rendered Markdown, a relative link opens the file in the viewer at the same snapshot, images in the
+  repository are shown from the snapshot, and a few harmless README tags are kept. [not built: links and images
+  are inert text today] — unbuilt — code-intelligence.md:301-306; code-intelligence.md:319-321
 
 ### Reviewing a pull request (about 4 lines)
 - P-PR-1 Wanted by the owner (D31): a pull request can be opened as a review, its description as the summary;
   read through the host's signed-in CLI (`gh` first), no token lookup; nothing written back until decided. The plan,
-  open points and done-when are in issue #20 — link it, do not restate. — decision — decisions.md:1289-1323;
+  open points and done-when (including `rvw pr`) are in issue #20 — link it, do not restate. — decision —
+  decisions.md:1289-1323; decisions.md:1301-1309;
   overview.md:311-313; roadmap.md:295, 303
 
 ### Changing code from inside (D14, under consideration; about 14 lines)
 - P-CHG-1 Not a requirement; review and exploration come first; recorded so the design does not rule it out. —
-  decision — assistant.md:471-473; decisions.md:520-521
+  decision — assistant.md:471-473; decisions.md:520-521; overview.md:307-316
 - P-CHG-2 If built: a separate worker role (a coding agent's own client, own tools on, in the working tree or a
   worktree; a bare API key is not enough), kept apart from the read-only assistant, which stays as it is. —
   decision — assistant.md:479-489; decisions.md:537-538
@@ -258,9 +267,7 @@ SCIP, LSIF, tags or language-server code in crates.]
   requests from a selection, not a second agent front end), and per-agent terms. — requirement — assistant.md:520-529
 - P-CHG-5 Kept possible now: nothing assumes an agent started from here can never write; the agent-client runner
   is to be a general session with stated permissions. — requirement — assistant.md:531-534; decisions.md:541-543
-- P-CHG-6 What would decide it: how often the next step after reading is a small change request, and how awkward
-  it is elsewhere. — decision — decisions.md:545-546 (one line; the decision page owns it, link instead if the
-  decisions agent carries it)
+- P-CHG-6 One line: what would decide it is D14's (link). — reference — decisions.md:545-546
 
 ## Considered and left out (requirement/decision rows and limits in roadmap, voice, assistant, extensibility,
 offline-reference not carried, plus planned items dropped)
@@ -305,7 +312,7 @@ offline-reference.md (all built; nothing planned)
   index.ts, client/tests/reference.test.js, crates/intelligence/tests/navigation.rs.
 - offline-reference.md:200-205 — requirement "ordinary navigation stays available when card checks give up":
   stated by tests crates/server/src/navigation.rs `rust_string_methods_keep_navigation_when_an_extra_source_exceeds_the_budget`;
-  if the lead wants a sentence, it is a Rust #275 page row.
+  the Rust part is a row in the parser-support-rows spec.
 - offline-reference.md:190-199 — limits: Rust page rows (reader-visible) per the brief; not this page.
 - offline-reference.md:320-341 — maintenance procedure: belongs beside the catalog (a comment in
   scripts/python-reference.py or the catalog), not in docs.
@@ -317,21 +324,22 @@ code-intelligence.md (unbuilt tiers only)
 - code-intelligence.md:1006-1008 — storage of found indexes: mechanism.
 - code-intelligence.md:1017-1020 — how the language server is started: speculative mechanism.
 - code-intelligence.md:1026-1032 — prior art (stack graphs): history.
-- code-intelligence.md:1060-1070 — C#/PHP current coverage: language pages (#275); PSR-4 handoff in roadmap spec.
+- code-intelligence.md:1060-1070 — C#/PHP current coverage: language pages (#275); PSR-4 is a PHP row in the parser-support-rows spec and a `roadmap.md` "Next" line.
 
 zero-setup.md / mcp-api.md (read for unbuilt items)
 - zero-setup.md:290-296, mcp-api.md:1222 — `rvw assistant connect --from-env`: speculative, depends on the
   unbuilt service manager.
 - mcp-api.md:1225 — `rvw index attach <commit> <file>` syntax: issue #260 owns the interface.
 - zero-setup.md:249, 251, 259 — `.gitattributes` language overrides, restriction to listed directories, following
-  the system theme: proposals, not decided [no code]. Left out; add as roadmap "Next" lines only if the lead
-  wants them.
+  the system theme: proposals, not decided [no code].
+- mcp-api.md:1246-1249 — `rvw code <operation>`: the read tools' command form follows P-AST-6 when they are built;
+  not decided.
+- ui.md:374-375, 383, 918 — whitespace and fold toggles (`f`): wanted, design not settled; `roadmap.md` "Next"
+  group B lines.
+- review-model.md:430-431 — removing history entries and an age setting: undecided; the `roadmap.md` retention
+  question.
+- decisions.md:243 — D6's callback URL for orchestrators: not decided beyond a wish; `roadmap.md` "Next" carries it.
+- mcp-api.md:75-80, 1006-1012, 1027, 1035-1036 — session-start hooks, Streamable HTTP, per-client wait tuning, the
+  MCP tasks extension: speculative, no decision names them; the tasks extension is a D6 alternative.
 
-## Handoffs
-- H1 → `agents.md`: when the read tools (P-AST-6) or `draft_comment` are built, they enter the MCP/CLI table.
-  Nothing to add now. — unbuilt — assistant.md:181-199
-- H2 → `budgets.md`: the assistant (100 ms) and dictation (500 ms) budgets are never-measured budgets; planned.md
-  links them. — budget — overview.md:271, 275
-- H3 → decisions (`decisions/reading.md`): D3's status and reasons; issue #260 now says attach works through the
-  CLI and MCP, which contradicts code-intelligence.md:957-958 ("a CLI command, not an MCP tool"). The decision
-  page should follow the issue or the owner should say. — decision — code-intelligence.md:957-958
+Handoffs: merged into the target specs.

@@ -3,8 +3,8 @@
 **Purpose.** What works today (in one screen, pointing to `using.md`), what is next, and the questions
 still open for the owner. No milestones, spikes or history.
 
-**Projected lines:** about 85 (heading and intro 4, "Today" 12, "Next" 28, "Open questions" table 30,
-links 3). Sources are at b7d8fa01. Code checks done for this spec are named in brackets.
+**Projected lines:** about 90 (heading and intro 4, "Today" 12, "Next" 28, "Open questions" table 34,
+links 3; list lines and table rows are one line each). Sources are at b7d8fa01. Code checks done for this spec are named in brackets.
 
 ## Sections and items
 
@@ -58,16 +58,17 @@ Group B, wanted, design not settled (one line each, no detail):
 - Rules for notifications. — unbuilt — zero-setup.md:257
 - Starting the daemon from a service manager. — unbuilt — zero-setup.md:238-243, 252
 - Signed installers and automatic updates. — unbuilt — roadmap.md:33, 275
-- Callbacks for orchestrators. — unbuilt — roadmap.md:276
-- PSR-4 paths from `composer.json` (PHP). — unbuilt — code-intelligence.md:1068 (handoff: the PHP language page
-  owns the row; roadmap carries only this one line or nothing)
+- Callbacks for orchestrators (D6). — unbuilt — roadmap.md:276; decisions.md:243
+- PSR-4 paths from `composer.json` (PHP). — unbuilt — code-intelligence.md:1068 (the PHP row is in the
+  parser-support-rows spec; this one line or nothing)
 
 ### Open questions (table: question, link; about 20 rows, one line each)
 Drop the "Needed by" column (milestone names are gone).
 - Changing code from inside: is it wanted? → planned.md D14 section. — decision — roadmap.md:285; decisions.md:518-546
 - Plain click to follow a name, as a setting to try? (D15) — decision — roadmap.md:287; decisions.md:596
-- Without a pointer: is a reading mode needed for off-screen rows and screen-reader key conflicts? (D15) —
-  decision — roadmap.md:288; decisions.md:594
+- Without a pointer: is a reading mode needed for off-screen rows and screen-reader key conflicts? (D15) Orca
+  needed one to three Escapes before Home reached the code (issue #39); VoiceOver is untested. — decision —
+  roadmap.md:288; decisions.md:594; measurements.md:713-724
 - Claude Code's terms and the lock-down: can removing provider keys coexist with "sign-in not restricted"? (D10)
   — decision — roadmap.md:289; decisions.md:390-392
 - Other machines: remote review or review of cloud agents' work? — decision — roadmap.md:290
@@ -79,13 +80,19 @@ Drop the "Needed by" column (milestone names are gone).
 - How much of a review goes in the assistant's prompt up front versus through tools (settle by measurement). —
   decision — assistant.md:544-545
 - Voice scope: read answers aloud too? — decision — roadmap.md:294; voice.md:7-8
-- The assistant and the few settings that run code or send data (D12 open point). — decision —
+- The assistant and the few settings that run code or send data (D12 open point; recommendation: narrow the
+  built-in assistant only, coding agents unaffected). — decision —
   decisions.md:474-487; assistant.md:366-371
 - Hosting service: write comments or approvals back to a pull request, show its existing comments? → issue #20
   "Not decided". Merge roadmap rows 295 and 303 into one. — decision — roadmap.md:295, 303
 - Several reviewers: is one human permanent? — decision — roadmap.md:296
 - Exploring: should an exploration ever be resolved? (D25) — decision — roadmap.md:297
-- May an agent rewrite the note on an owner's item? (D33) — decision — roadmap.md:298; decisions.md:1370-1372
+- May an agent rewrite the note on an owner's item? (D33) — decision — roadmap.md:298; decisions.md:1370-1373
+- Response options (D18): may the reader add or change options; may an option ask for more than a note; may more
+  than one be chosen? — decision — decisions.md:802-808
+- Should a reply that asks you something return a review to the queue? (D21) — decision — decisions.md:960-961
+- Should an explored repository appear in history, and can you start a review yourself? (D22) — decision —
+  decisions.md:1004-1009
 - File filters and pickers: keep the current defaults? (D30, D29) One row, no restated defaults. — decision —
   roadmap.md:299-300
 - Summary box: open on the first visit? (D26) — decision — roadmap.md:301
@@ -99,30 +106,23 @@ Drop the "Needed by" column (milestone names are gone).
   the built store.
 - roadmap.md:61-89 — spike 1 design. The open part (a larger study against language servers on fresh code) is
   stated by issue #55; the indexer survey moves to planned.md item P-NAV-7. Rest is history/speculative.
-- roadmap.md:98-116 — renderer must-haves: kept requirement, but it belongs on `requirements.md`. Handoff H1.
+- roadmap.md:98-116 — renderer must-haves: kept requirement, carried by `requirements.md` items 13–18; the
+  measurement matrix is `budgets.md` section 5.
 - roadmap.md:121-142 — spike 3 plan. The per-client isolation, terms and cost checks are carried in planned.md
-  (assistant, P-AST-9/10); tokens per hour of waiting and wait-length per client are built questions (D6 built,
+  (assistant, P-AST-29/30); tokens per hour of waiting and wait-length per client are built questions (D6 built,
   `docs/agents.md` owns wait limits); rest history.
 - roadmap.md:159-165 — toolchain rule duplicates AGENTS.md "Development" and `docs/zero-setup.md`'s requirement.
 - roadmap.md:166-247 — M1-M3 lists: built (history). Unbuilt residue carried in "Next" (rebindable keys,
   settings page, symbols list, folding, rendered-Markdown comments).
 - roadmap.md:199-201, 227-230, 245-246 — M1-M3 "Done when": met (issue #1 closed).
 - roadmap.md:232-233 — D1 shell decided; decision page holds it.
-- roadmap.md:264-267 — M5 "Done when": carried in planned.md P-AST-14.
-- roadmap.md:286 — "Where q goes": answered by D27 ("A box never changes what it is"; replaces D16's proposal).
+- roadmap.md:264-267 — M5 "Done when": carried in planned.md P-AST-33.
+- roadmap.md:286 — "Where q goes": D27 holds ("A box never changes what it is"; replaces D16's proposal), so the
+  roadmap drops this open row.
 - roadmap.md:305 — desktop shell details "still proposed": D1 is accepted; nothing left for the owner here.
 - roadmap.md:299-300 detail — the current filter and picker defaults are restated from code (client/src/Explorer.tsx,
   client/src/Selectors.tsx); the question stays.
 - voice.md, assistant.md, offline-reference.md, extensibility.md rows — see planned.md's list (one list for both
   pages, not repeated here).
 
-## Handoffs
-- H1 → `requirements.md` (viewer area): what the code renderer must do — the target under the pointer, correct
-  through wrapped lines, tabs, non-ASCII, combining characters, right-to-left text, split view and removed
-  lines, while scrolling, while an answer streams in above, and through a resize; a blurb under any line;
-  selection and copy across off-screen rows; search in the file; wrapped lines; unified and split view;
-  measured on 500, 5,000 and 20,000-line files for paint, cold paint, scroll and pointer-move frame times in
-  Chromium, Firefox, WebKitGTK and Safari; checked with a screen reader and keyboard alone. — requirement —
-  roadmap.md:98-116 (owner listed it as kept)
-- H2 → the PHP language page (#275): "Resolving PSR-4 paths from `composer.json` is planned." — unbuilt —
-  code-intelligence.md:1067-1070
+Handoffs: merged into the target specs.

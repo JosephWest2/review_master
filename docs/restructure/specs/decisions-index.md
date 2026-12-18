@@ -55,8 +55,7 @@ Notes for the writer:
 
 ## Considered and left out
 - decisions.md:5-7 spike references and pointer to the measurement report: history; budgets.md is linked from the pages that need it.
-- overview.md:217-231 "Decisions that need the owner" table: duplicate of D1, D2, D3, D4, D6, D10 entries and of this index; the 45 s wait default goes to agents.md (handoff in platform spec, D6).
+- overview.md:217-231 "Decisions that need the owner" table: duplicate of D1, D2, D3, D4, D6, D10 entries and of this index; the 45 s wait default is the `server.wait_ms` setting, named by agents.md item 34.
 - docs/restructure plan of one page per decision (work.md:43, 120; questions.md layout question): replaced by five topic pages per the brief; 33 bodies at 10–15 lines fit five pages under 250 each.
 
-## Handoffs
-- none from the index itself.
+Handoffs: merged into the target specs.

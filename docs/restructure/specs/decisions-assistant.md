@@ -1,12 +1,12 @@
 # Spec: docs/decisions/assistant.md
 
-Purpose: agents in the viewer and the built-in assistant: who answers, how it connects, where answers appear, voice, changing code. Projected lines: ~105 (7 entries × ~14 + 4). Most of this is unbuilt: keep what was decided and what it must satisfy; mechanism goes to planned.md.
+Purpose: agents in the viewer and the built-in assistant: who answers, how it connects, where answers appear, voice, changing code. Projected lines: ~145 (7 entries × ~20 with blanks + 4). Most of this is unbuilt: keep what was decided and what it must satisfy; mechanism goes to planned.md.
 
 ## D10: Assistant runtime
 - Decision: offer both ways to connect and let the person pick: a coding agent's own client run as a subprocess and given the tools over MCP, or a small loop in the daemon against provider APIs (API key or local model). Nothing is used until a connection is chosen (stated once in D12; link it). Type: decision. Source: decisions.md:341-344.
 - Status: From the owner 2026-12-11 (both ways); not built; per-client checks open.
 - Why: the tools are defined once and served by the daemon, so both options share the read tools, handles, location check and viewer tools and differ only in what runs the conversation; serving them over MCP is the same mechanism outside agents use (D20). Type: reason. Source: decisions.md:346-349.
-- Must satisfy before a client's option ships: its terms allow another tool to run the client on the person's own login (read again for each agent; if no, that agent is not offered); it passes the lock-down list (built-in tools off, no user configuration, empty directory, no provider keys in its environment, no stray session file, its own credential); its added time to first action and tokens per request are measured. Type: requirement (unbuilt). Source: decisions.md:359-372.
+- Must satisfy before a client's option ships: its terms allow another tool to run the client on the person's own login (read again for each agent; if no, that agent is not offered); it passes the lock-down list, which planned.md holds (P-AST-29; link it, do not restate); its added time to first action and tokens per request are measured. Type: requirement (unbuilt). Source: decisions.md:359-372.
 - What would change it: no client passing the checks drops the second option (key or local model only); if the wrapped client proves fast enough and is what people pick, the daemon's loop may not be worth keeping for more than one provider. Source: decisions.md:394-397.
 - Alternatives (as the two options' costs): daemon loop needs an API key many lack and a loop maintained per provider; a wrapped client is slower, uses more tokens, needs its tools reliably off, and depends on each agent's terms. Source: decisions.md:336-339.
 
@@ -66,18 +66,13 @@ Purpose: agents in the viewer and the built-in assistant: who answers, how it co
 - decisions.md:541-543 D14 "what is done now": unchecked claim about code; speculative.
 - decisions.md:620-623 owner's observation (five agents each waiting): folded into D16's reason.
 - decisions.md:647-656 what option B changes: a rejected option; history.
-- decisions.md:659-663 time-to-answer and resume risks: belong to routing to the submitting agent, superseded by D27; dropped (see conflict note).
+- decisions.md:659-663 time-to-answer and resume risks: belong to routing to the submitting agent, superseded by D27; dropped, superseded by D27.
 - decisions.md:672-686 not yet worked out for B: moving the view settled by D20; M2/M5 roadmap bullet is history; lock-down of an attached answering session and snapshot-carrying questions apply to a superseded route: dropped.
 - decisions.md:694-697 proposed routing of `q`: superseded by D27.
 - decisions.md:908 viewer tools in M2: history.
 - decisions.md:919-920 D20 not settled (annotation retention, own annotations): speculative; dropped.
 - decisions.md:1214-1216 proposed setting names: code (crates/server/src/settings/registry.rs:582-593).
 - assistant.md:23-26 `q` routing: superseded by D27; duplicate of roadmap row.
-- roadmap.md:283-286 open questions on D14 and "where q goes": D14 kept here; see conflict note below.
+- roadmap.md:283-286 open questions on D14 and "where q goes": D14 kept here; "where q goes" (roadmap.md:286) is answered by D27, which holds, and the roadmap drops that row.
 
-Conflict for the lead: decisions.md:1193-1195 (D27) says a question box no longer goes to the submitting agent, while roadmap.md:286 still asks whether the blurb should also offer it. Not resolved here; the roadmap owner should either drop the row or the owner reopens D27.
-
-## Handoffs
-- security.md: an agent with the token can see what you have open and move your view; accepted because it already runs as you. Text an agent sends appears unasked, labelled with its source and rendered as restricted Markdown. Type: requirement. Source: decisions.md:912-917.
-- security.md: the wrapped client's lock-down list (link D10 here as the decision; list lives on planned.md or security.md, one copy). Type: requirement. Source: decisions.md:368-371.
-- planned.md: `draft_comment` for the built-in assistant puts a draft in front of you to post or discard. Type: unbuilt. Source: decisions.md:881-882.
+Handoffs: merged into the target specs.

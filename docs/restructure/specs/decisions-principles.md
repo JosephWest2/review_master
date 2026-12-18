@@ -1,10 +1,10 @@
 # Spec: docs/decisions/principles.md
 
-Purpose: the decisions that govern the whole product: scope, snapshots, settings, guidance for agents, configuration. Projected lines: ~80 (5 entries × ~14 + heading/intro 4). Each entry uses the fields Decision / Status / Why / What would change it / Alternatives. AGENTS.md "The design" links D13, D17, D18, D19 here; keep the anchors.
+Purpose: the decisions that govern the whole product: scope, snapshots, settings, guidance for agents, configuration. Projected lines: ~105 (5 entries × ~20 with blanks + heading/intro 4). Each entry uses the fields Decision / Status / Why / What would change it / Alternatives. AGENTS.md "The design" links D13, D17, D18, D19 here; keep the anchors.
 
 ## D12: Settings
 - Decision: one registry of settings in the daemon; CLI, MCP tools, settings page and reference all come from it; any caller, agents included, changes any setting and it applies at once, with no confirmation. Type: decision. Source: decisions.md:419-429.
-- Status: Accepted 2026-12-11; one point open (handoff to roadmap). Source: decisions.md:421.
+- Status: Accepted 2026-12-11; one point open (a roadmap.md open question). Source: decisions.md:421.
 - Why a registry: settings read ad hoc end up reachable from the UI only or the file only, and an agent cannot discover them; one declaration with a model-readable description makes "ask for it" work for every setting. Type: reason. Source: decisions.md:431-434.
 - Why no confirmation: anyone with file-system access can edit the settings file, so a confirmation in one interface protects nothing; agents are cooperative, the same assumption as D4. Type: reason. Source: decisions.md:436-443.
 - Kept instead: visibility, not permission: every change shows a notice with who made it and an undo, and is logged; a review records the policy and rubric it was submitted under. Type: requirement. Source: decisions.md:445-447.
@@ -58,7 +58,4 @@ Purpose: the decisions that govern the whole product: scope, snapshots, settings
 - decisions.md:866-868 D19 left open (guidance as named parts): speculative; it is text today.
 - decisions.md:828-835 selector example detail: kept as one example word; selector design is D28/planned.md.
 
-## Handoffs
-- roadmap.md (open questions): D12's open point: whether the built-in assistant should show a one-click change for the few settings that run repository code or add a destination; recommendation is to narrow the assistant only; coding agents unaffected. Type: decision (open). Source: decisions.md:474-487.
-- security.md: a stored key belongs to the address it was entered for and is never sent to another; keys can be set by an agent but are never returned by any path. Type: requirement. Source: decisions.md:447, 470-472.
-- security.md: repository text is untrusted wherever it reaches a model; a repository's guidance reaches agents only through `get_guidelines`, marked as the repository's (the reason: a repository file could otherwise supply instructions). Type: requirement. Source: decisions.md:739-740, 1030.
+Handoffs: merged into the target specs.

@@ -1,6 +1,6 @@
 # Spec: docs/decisions/reviews.md
 
-Purpose: what a review is and how it is answered, listed, kept and enforced. Projected lines: ~120 (8 entries × ~14 + 4).
+Purpose: what a review is and how it is answered, listed, kept and enforced. Projected lines: ~165 (8 entries × ~20 with blanks + 4).
 
 ## D4: Enforcing a blocking review
 - Decision: tool descriptions tell agents to wait; `rvw gate` in a local Git hook gives a repository that wants one a hard stop. The caller names the review, revision and expected option. Type: decision. Source: decisions.md:179-185.
@@ -49,7 +49,7 @@ Purpose: what a review is and how it is answered, listed, kept and enforced. Pro
 - Status: From the owner 2026-12-11; not built; planned after the first usable version.
 - Requirements the design must satisfy: read through the hosting service's own signed-in CLI (`gh` first), run as the owner would; the daemon does not look for or read tokens; nothing written back to the hosting service until decided. Type: requirement. Source: decisions.md:1312-1315, 1319-1321.
 - What would change it: none stated.
-- Writer note: the proposed form (`rvw pr`, revisions on new commits) goes to planned.md (handoff), not here.
+- Writer note: the proposed form (`rvw pr`, revisions on new commits) is issue #20, which planned.md P-PR-1 links; not here.
 
 ## D32: The sections of a reading list are free-form
 - Decision: the author names sections and sets the reading order; the program has no built-in section names; one level. Type: decision. Source: decisions.md:1327-1329, 1335.
@@ -68,27 +68,19 @@ Purpose: what a review is and how it is answered, listed, kept and enforced. Pro
 
 ## Considered and left out
 - decisions.md:167-171 question text: folded into the decision line.
-- decisions.md:183-199 gate exit conditions and edge cases: handed to agents.md (rules across tools), below.
-- decisions.md:207-213 hook coverage: handed to agents.md; hosted-CI sentence kept as D4's "what would change it".
+- decisions.md:183-199 gate exit conditions and edge cases: carried by agents.md item 29.
+- decisions.md:207-213 hook coverage: carried by agents.md item 29a; hosted-CI sentence kept as D4's "what would change it".
 - decisions.md:800 `r` opens options: product, code (client); history clause dropped.
 - decisions.md:947, 949 statuses as stored, withdrawn vs closed: code (crates/core/src/schema.sql `ended`, crates/core/src/reviews.rs).
 - decisions.md:936-941 delegated-answer detail (records session, reading policy, drafts and undo window): code (crates/core/src/reviews.rs; `record_review_decision` in crates/server/src/operations.rs).
 - decisions.md:989-990 thread storage detail (path, quoted text, content id): code (crates/core/src/schema.sql).
 - decisions.md:994-995 reading lists in both uses: product, using.md.
-- decisions.md:1011-1053 D23 whole entry: history; its reasons are carried in D4 (1025) and security handoff (1030); the found-index reason goes to reading spec D3.
+- decisions.md:1011-1053 D23 whole entry: history; its reasons are carried in D4 (1025) and security.md 16 (1030); the found-index reason goes to reading spec D3.
 - decisions.md:1105-1108 kept as mapping; 1116-1117 question for the submitting agent is a comment: carried in D27 (assistant spec).
 - decisions.md:1125-1126 exploring as a resolvable item: open question already in roadmap.md (Exploring row).
-- decisions.md:1299-1311 D31 proposed form: unbuilt mechanism, handed to planned.md.
+- decisions.md:1299-1311 D31 proposed form: unbuilt; issue #20 states it and planned.md P-PR-1 links it.
 - decisions.md:1322-1323 D31 open (existing comments, timing): roadmap.md:303-305 holds it.
 - decisions.md:1335-1338, 1342-1343, 1345, 1348-1351 D32 shape and details: product/code (client reading list; review-model rules in code).
 - decisions.md:1375-1377 D33 missing-file state and issue #22: code (crates/core/tests/review.rs); issue history.
 
-## Handoffs
-- agents.md (rules across tools): `rvw gate` exits 0 only if the named review is in this repository, the named revision is still latest, its head tree matches the commit, the delivered answer is the named option and the review is not withdrawn (closure keeps an answer), and no blocking review of that tree is pending; a response in its undo window counts as pending; tree comparison allows a rebase or squash that keeps the files. Type: limit. Source: decisions.md:183-198.
-- agents.md: `pre-push` is the dependable hook; `pre-merge-commit` does not run for fast-forward merges or hand-resolved conflicts; the gate does not work in hosted CI. Type: limit. Source: decisions.md:207-212.
-- security.md: an agent can record an approval, including on its own review; the gate assumes it records the reader's instruction accurately; independent enforcement needs a boundary outside the machine. Type: requirement. Source: decisions.md:217-220.
-- roadmap.md (open questions): D18 not settled: may the reader add or change options; may an option ask for more than a note; may more than one be chosen. Source: decisions.md:802-808.
-- roadmap.md: D21: should a reply that asks you something return a review to the queue (retention question already there). Source: decisions.md:960-961.
-- roadmap.md: D22: whether an explored repository appears in history; whether you can start a review yourself. Source: decisions.md:1004-1009.
-- roadmap.md: D33: may an agent rewrite the note on an owner's item (already roadmap row). Source: decisions.md:1371-1373.
-- planned.md: D31 proposed form: `rvw pr <number or URL>` opens a pull request as a review with its title, description as summary, base and head; summary card links to it; no reading list until written; re-running adds a revision. Type: unbuilt. Source: decisions.md:1301-1309.
+Handoffs: merged into the target specs.

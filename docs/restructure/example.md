@@ -15,22 +15,24 @@ one 107-line paragraph under "Tier 0: the parser". The passage reads as general 
 **What the code does.** These rules apply only to one check: whether a C++ condition such as
 `if (Number(*value))` declares a variable. `extract/conditions/aliases.rs` holds that check, and
 the tests in `navigation_sources.rs` state it. Ordinary navigation does not follow the rules.
-`helper()` inside `int detail::Reader::run()` jumps to the global `helper`, not to
-`detail::helper`.
+Reading `extract.rs` and `resolve.rs` shows that `helper()` inside `int detail::Reader::run()`
+jumps to the global `helper`, not to `detail::helper`. This was read from the code, not run, and
+W6 checks it with a fixture.
 
-**What remains.** The 76 lines leave nothing on any general page. On `parser-support/cpp.md` they
-become:
-
-- a status on the existing row `cpp.def.grouped-condition-declarator`: **works**, with its tests;
-- one new row, the failure the old text hid:
+**What remains.** The 76 lines leave nothing on any general page. Lines 601–619 and 649–670 become
+a status on the existing row `cpp.def.grouped-condition-declarator`: **works**, with its tests.
+Four smaller spans become statuses on their own rows: 620–630 (prototype parameters), 638–640
+and 644–646 (callback typedefs) and 671–673 (a comment between `#` and the directive). The fixture
+may add one new row, for the failure the old text hid:
 
 | Case | You get | Status |
 | --- | --- | --- |
-| A call inside an out-of-line member body, `int detail::Reader::run() { return helper(); }`, with `helper` declared in `detail` and globally | a jump to the global `helper` | known failure (`cpp/out-of-line-body-lookup.cpp`) |
+| A call inside an out-of-line member body, `int detail::Reader::run() { return helper(); }`, with `helper` declared in `detail` and globally | a jump to the global `helper` | known failure, if `cpp/out-of-line-body-lookup.cpp` confirms it |
 
 **What goes.** The owner, namespace, directive and macro rules are mechanism, and the code states
-them. The two clauses about class-template inline methods and template-template parameters have
-no test, and they serve only the condition check.
+them. So is the callback typedef retry (631–648 apart from the spans above), which the
+`navigation_sources.rs` tests state. The clauses about class-template inline methods and
+template-template parameters (620–622) have no test and serve only the condition check.
 
 ## 2. A product page as it will read
 
@@ -48,12 +50,9 @@ On `decisions/platform.md` it becomes:
 
 > ## D9: Reading repositories
 >
-> **Decision.** The installed Git binary does the repository reads: revisions, merge bases, raw
-> objects (batched through `cat-file --batch`), index entries, attributes and ignore rules. It
-> also updates the pin refs. The gitoxide crates decode commits and trees, hash and encode
-> objects, and compute diffs. A working revision pins the checkout commit and keeps other
-> captured content outside the repository; no commit is created. Every Git call runs hardened
-> (`security.md`).
+> **Decision.** The installed Git binary does every repository read and writes the pin refs. The
+> gitoxide crates only decode, hash and diff. A working revision is captured without creating a
+> commit. Every Git call runs hardened (`security.md`).
 >
 > **Status.** Accepted as built, 2026-12-17.
 >

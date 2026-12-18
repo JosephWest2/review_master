@@ -1,6 +1,6 @@
 # Spec: docs/decisions/platform.md
 
-Purpose: how the application is built: shell, viewer, daemon, feedback delivery, highlighting, repository reads. Projected lines: ~90 (6 entries × ~14 + 4).
+Purpose: how the application is built: shell, viewer, daemon, feedback delivery, highlighting, repository reads. Projected lines: ~125 (6 entries × ~20 with blanks + 4).
 
 ## D1: Application shell
 - Decision: Electron, as a thin window around the web client the daemon serves; part of the MVP; the client also opens in a paired browser on the same machine. Type: decision. Source: decisions.md:58-61.
@@ -8,6 +8,7 @@ Purpose: how the application is built: shell, viewer, daemon, feedback delivery,
 - Why not a browser window (owner, from daily use): an app-mode window belongs to the browser and closes with it; it is hard to find in the window switcher; the tool has one window and a launcher, not tabs; a page cannot bring an existing window forward, so links from chat open new tabs. Type: reason. Source: decisions.md:63-79.
 - Requirement kept from the shell list: the shell has no UI of its own and nothing in the client depends on it, so everything also works in a browser. Type: requirement. Source: decisions.md:89-90.
 - Cost accepted: the cost falls on the project (download size, memory, Chromium fixes only via release, per-platform packaging and signing), not on the person installing. Type: reason. Source: decisions.md:81-85.
+- Evidence, one line: the shell costs about 245 ms of cold start and about 488 MiB of summed working sets on Linux; keeping indexing in the daemon lets a browser use the client without Electron. Type: reason. Source: measurements.md:688-695.
 - What would change it: the client in Electron missing the scroll, open or cold-link budgets; the native option is reconsidered. Source: decisions.md:101-102.
 - Alternatives: browser tab or app-mode window (reasons above); Tauri (system webview, WebKitGTK slower and inconsistent on Linux); native Rust GUI (viewer, selection, comments and accessibility all by hand; pre-1.0). Source: decisions.md:51-56.
 
@@ -16,6 +17,7 @@ Purpose: how the application is built: shell, viewer, daemon, feedback delivery,
 - Status: Accepted 2026-12-12.
 - Why: no text cursor (D15), solid code with boxes over it (D24), tokens and rows paged from the daemon, one row model for unified and split; an editor core wants the whole document client-side and brings an unused cursor model. SolidJS is lowest-stakes because the viewer does not depend on it. Type: reason. Source: decisions.md:119-124, 139-140.
 - What it must build an editor would give: link the renderer list in requirements.md (roadmap.md:98-116), do not restate. Type: requirement. Source: decisions.md:130-133.
+- Evidence, one line: tests copy exact source across 20,000 lines in both layouts; link `budgets.md` for the viewer numbers rather than copying them. Type: reason. Source: measurements.md:708-711.
 - What would change it: the renderer missing the scroll and pointer budgets with all of that built; fallback is read-only CodeMirror 6 with removed lines interleaved. Source: decisions.md:135-137.
 - Alternatives: CodeMirror 6 (mature, but two-side numbers and split built on top; more than needed); an existing diff component (highlights with its own engine, so the daemon's tokens are not drawn); Monaco (large, built for editing). Source: decisions.md:112-117.
 
@@ -52,18 +54,14 @@ Purpose: how the application is built: shell, viewer, daemon, feedback delivery,
 - Alternatives: gitoxide for all reads with Git as fallback (the original recommendation; incomplete for reftable, partial clones and SHA-256 at the time); libgit2 (C dependency, handle hard to share across threads). Source: decisions.md:298-306, 308-316.
 
 ## Considered and left out
-- decisions.md:87-99 the shell's behaviour list (pairing, one window, sandbox, `rvw` inside, signed installers later): built behaviour in desktop/main.cjs and desktop tests; sandbox rule handed to security.md; signed installers are roadmap.md's.
+- decisions.md:87-99 the shell's behaviour list (pairing, one window, sandbox, `rvw` inside, signed installers later): built behaviour in desktop/main.cjs and desktop tests; sandbox rule carried by security.md 25; signed installers are roadmap.md's.
 - decisions.md:104-106 state of Tauri and GPUI at the time: history.
 - decisions.md:126-128 word comparison on paired lines: mechanism, crates/git/src/diff/words.rs.
 - decisions.md:130-134 what the renderer must build: duplicate of roadmap.md:98-116 (kept by requirements.md); linked.
 - decisions.md:151-154: see reading spec (D3).
-- decisions.md:252-257 vendor timeout figures as reported: history, unchecked; 45 s default handed to agents.md.
+- decisions.md:252-257 vendor timeout figures as reported: history, unchecked; the 45 s default is the `server.wait_ms` setting, which agents.md item 34 names.
 - decisions.md:308-317 gitoxide known-gaps table: described gitoxide as reader, which it is not; history.
-- decisions.md:318-323 hardening detail list: mechanism in crates/git/src/command.rs; the requirement goes to security.md.
+- decisions.md:318-323 hardening detail list: mechanism in crates/git/src/command.rs; the requirement is security.md 11.
 - ui.md:678-689 why a custom viewer: duplicate of D2.
 
-## Handoffs
-- security.md: every Git call is hardened: no hooks, filters, external diff or text conversion, pager, prompts or fetching of missing objects; system and global configuration ignored where they could name a program. It is the primary reader, not a fallback. Type: requirement. Source: decisions.md:318-322; crates/git/src/command.rs.
-- security.md: the desktop page runs sandboxed with context isolation and no Node integration, shows only the daemon's origin, and opens other origins in the system browser. Type: requirement. Source: decisions.md:95-96.
-- agents.md (limits): a feedback wait holds up to 45 seconds by default (`server.wait_ms`). Type: limit. Source: decisions.md:256-257; crates/server/src/settings/registry.rs.
-- planned.md: a callback URL for orchestrators (D6). Type: unbuilt. Source: decisions.md:243.
+Handoffs: merged into the target specs.

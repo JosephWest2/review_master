@@ -7,8 +7,8 @@ row, or it is dropped with a reason. Nothing goes to a `notes/` page.
 
 **Projected size.** Language pages are not counted against the cap. The change there is a
 `Status` column on every row (368 entries), plus 6 new rows and 9 amended rows listed below.
-The general statements for `using.md`, `requirements.md` and `parser-support.md` add about
-14 lines, listed under Handoffs.
+The general statements for `parser-support.md` add about 8 lines, listed below; those for
+`using.md`, `requirements.md` and `planned.md` are items in those pages' specs.
 
 ## How status is assigned
 
@@ -241,8 +241,8 @@ Item format: *row (case → what the reader gets)* · status · basis · source.
   fixtures `php/use-in-extends-implements-instanceof/`, `php/trait-use-in-class/` · contradicts
   code-intelligence.md:538-540 ("for a simple type name").
 - **New row** (or amend `php.imp.composer-psr4`): "Classes found through `composer.json` PSR-4
-  paths" · not built · code-intelligence.md:1067-1068. The old text says "planned". Add it to
-  `planned.md` only if the owner confirms the plan.
+  paths" · not built · code-intelligence.md:1067-1068. The old text says "planned"; `roadmap.md`
+  carries it as one "Next" line.
 - `php.imp.namespace-siblings`, `php.imp.literal-relative-include` · works ·
   code-intelligence.md:905, 1067-1070.
 - `php.def.variable-and-function-share-a-name`, `php.def.named-argument-label` · known failure ·
@@ -297,6 +297,10 @@ Item format: *row (case → what the reader gets)* · status · basis · source.
   `rust.def.loop-labels` · known failure · fixtures `rust/crate-root-of-binaries/`,
   `rust/crate-root-outside-src/`, `rust/lifetimes.rs`, `rust/loop-labels.rs`.
 - `rust.card.str-chars`, `rust.card.iterator-count` · works · code-intelligence.md:403-405.
+- **New row** (or amend the Rust prelude card row): when the reference-card budget runs out, Rust
+  prelude names on that side are uncertain; ordinary navigation stays · works · test
+  `rust_string_methods_keep_navigation_when_an_extra_source_exceeds_the_budget`
+  (`crates/server/src/navigation.rs`) · offline-reference.md:200-205.
 
 ## Highlight-only (`highlight-only.md`)
 
@@ -308,7 +312,21 @@ Item format: *row (case → what the reader gets)* · status · basis · source.
 ## General statements a reader of navigation needs
 
 Statements from code-intelligence.md that apply to every language. Skip anything that
-`every-language.md` already has as a row. These are listed under Handoffs with their target page.
+`every-language.md` already has as a row. Those for `requirements.md` (member access, outside
+answers, no toolchain), `using.md` (what a reader can expect, where used, incomplete lists, the
+1 GiB side limit) and `planned.md` (language goals and levels, go to implementation) are items in
+those specs. These go on `parser-support.md`:
+
+- Opening: when the parser cannot settle a name it gives a list, even of one; it jumps only where
+  the code says which declaration is meant (local scope, the same file, the same package, an
+  import). Link D3, do not restate it. Type: requirement. Source: code-intelligence.md:561-564,
+  573-577.
+- The status column's meaning (works / known failure / not built), and that fixtures under
+  `crates/server/tests/navigation/` decide a row's status. Do not restate the marker table from
+  the fixture README; link to it. Type: product. Source: this spec.
+- Correct the old "same package" list to the languages that have it: Go, Java, PHP, and C#
+  through namespaces. Kotlin and Swift are not parsed. Type: product. Source:
+  code-intelligence.md:549-550.
 
 ## Considered and left out
 
@@ -327,15 +345,15 @@ Statements from code-intelligence.md that apply to every language. Skip anything
   1,024 imports, 512-byte identifiers, 1 GiB, partial index). The reader-visible part is already
   in `all.def.skipped-file-marks-side-incomplete`, `all.def.identifier-limits` and
   `all.imp.incomplete-index-downgrades`. The numbers are in code (`navigation.rs` budgets).
-  The 1 GiB side ceiling is a limit a reader can hit: handed off to `using.md` below.
+  The 1 GiB side ceiling is a limit a reader can hit: carried by `using.md` (Limits).
 - code-intelligence.md:522-526: glibc trim. Implementation; test `navigation_idle_memory`.
 - code-intelligence.md:601-624, 649-676: C++ owner, namespace, directive and macro rules. These
   are mechanism for `cpp.def.grouped-condition-declarator` only (`extract/conditions/aliases.rs`,
   tests in `navigation_sources.rs`). They also read as general lookup, which is false (see the new
   C++ row).
 - code-intelligence.md:620-622: class-template inline methods and template-template parameters.
-  No test or row was found, and they serve only the condition check. Dropped; unsure, see final
-  message.
+  No test or row was found, and they serve only the condition check. Dropped: when unsure, the
+  sentence goes.
 - code-intelligence.md:631-648 (except 638-640): callback typedef retry mechanism.
   `navigation_sources.rs` tests `nested_callback_typedefs_keep_separate_parameters_and_aliases`,
   `omitting_a_failed_suffix_preserves_callbacks_in_the_parameter_list` and
@@ -347,12 +365,12 @@ Statements from code-intelligence.md that apply to every language. Skip anything
   original spelling shown). Code `resolve/cs.rs`, `csharp.rs`, and the tests named above.
 - code-intelligence.md:840-854, 860-884: JavaScript write-tracking mechanism. `extract.rs`
   (around 984 and 1398) and the `lexical_bindings.rs` tests state it.
-- code-intelligence.md:886-887: "yet to measure" hints. History or plan; the roadmap owner decides.
+- code-intelligence.md:886-887: "yet to measure" hints. History or an unmade plan; no row.
 - code-intelligence.md:889-891: per-snapshot index reuse. Implementation.
 - code-intelligence.md:893-906: import coverage table. Every row maps to the language rows above.
   The table goes.
 - code-intelligence.md:913-916: why languages differ in level. Reasoning about cost. Dropped as
-  history; the levels themselves are handed off.
+  history; the levels themselves are `planned.md` P-NAV-11.
 - code-intelligence.md:1063-1070: C# and PHP summaries. Duplicate the language pages' opening
   paragraphs.
 - measurements.md:928-929: in two measured sets, lists omitted the expected replacement behind a
@@ -368,52 +386,7 @@ Statements from code-intelligence.md that apply to every language. Skip anything
   and `php.doc.phpdoc-tags-literal`. Client test `formattedExamples`.
 - viewer-api.md:151-152: PHP link columns start after `$`. A client contract, stated in
   `extract.rs`. The reader-visible part is `php.def.class-qualifier-vs-variable`.
-- roadmap.md:68-73: a PHP Composer sample in the measurement plan. Not a navigation row; for the
-  roadmap/budgets owner.
+- roadmap.md:68-73: a PHP Composer sample in the measurement plan. Not a navigation row; history of a
+  measurement plan, dropped.
 
-## Handoffs
-
-- **parser-support.md** (opening): "When the parser cannot settle a name it gives a list, even of
-  one; it jumps only where the code says which declaration is meant (local scope, the same file,
-  the same package, an import)". Type: requirement. Link D3, do not restate it.
-  Source: code-intelligence.md:561-564, 573-577.
-- **parser-support.md**: the status column's meaning (works / known failure / not built) and
-  that fixtures under `crates/server/tests/navigation/` decide a row's status. Type: product.
-  Source: this spec. Do not restate the marker table from the fixture README; link to it.
-- **parser-support.md**: correct the old "same package" list to the languages that have it: Go,
-  Java, PHP, and C# through namespaces. Kotlin and Swift are not parsed. Type: product.
-  Source: code-intelligence.md:549-550.
-- **requirements.md**: "A member access (`x.get()`) never jumps on spelling alone. It lists,
-  except through `self`/`this` in the enclosing type. A declared receiver type only orders the
-  list. Reason: a confident jump to an unrelated `get` on a library type costs trust." Type:
-  requirement + reason. Source: code-intelligence.md:566-571 (correct "type hint identifies" to
-  "orders"), 909-910.
-- **requirements.md**: "An import that points outside the repository is a correct answer, not a
-  failure, and shows the import line". Type: requirement. Source: code-intelligence.md:554-556.
-  Which languages produce it is on `every-language.md` `all.imp.outside-answer`.
-- **requirements.md**: language goals. First class: Rust, TypeScript/JavaScript (JSX), Python, Go,
-  C, C++, Java, C#, PHP. Navigate: Kotlin, Swift, Ruby, Zig, Lua (not built; no grammar). Highlight:
-  JSON, TOML, YAML, HTML, CSS, SQL (SQL not built), shell. Rendered: Markdown. Keep the level
-  definitions without folding, outlines or go-to-implementation as current. Type: requirement.
-  Source: code-intelligence.md:1042-1059, 1060-1062.
-- **requirements.md**: "Grammars and queries ship in the executable; reading a language needs
-  no toolchain (no JDK, no Cargo)". Type: requirement. Source: code-intelligence.md:1036-1038,
-  1072-1073. This may already be covered by AGENTS.md "zero setup"; if so, link instead.
-- **using.md** (reading and navigating code): what a reader can expect. The parser follows
-  locals, functions, types with distinct names, and imports. `x.load()` gives a list. Generated
-  code and dependencies outside the snapshot are not seen. Badges are **Scoped**, **Resolved**
-  and **Best matches**; Best matches always asks you to choose. Type: product.
-  Source: code-intelligence.md:918-925.
-- **using.md**: Where used lists uses with the same spelling, changed files first, narrowed to
-  its scope for a local. Homonyms appear, and an import alias can hide a use. Type: product.
-  Source: code-intelligence.md:929-930, 910-911.
-- **using.md**: a lookup that reaches name search while indexing runs says the list may be
-  incomplete, and a side whose index is incomplete is marked. Type: product.
-  Source: code-intelligence.md:563-564, 515-517.
-- **using.md** (limit): navigation on one side stops at an estimated 1 GiB of index, and the side
-  is then marked incomplete. Type: limit. Source: code-intelligence.md:513. A grep for the constant
-  found nothing under `crates/intelligence` or `crates/server`. Confirm it exists in the code
-  before writing it; if it does not, drop the item.
-- **planned.md**: go to implementation, including that structural interfaces (Go, TypeScript)
-  need separate evidence. Type: unbuilt. Source: code-intelligence.md:932-934, ui.md:608. Only if
-  the roadmap owner keeps it as decided.
+Handoffs: merged into the target specs.

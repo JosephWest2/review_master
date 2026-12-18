@@ -1,12 +1,13 @@
 # Spec: docs/decisions/reading.md
 
-Purpose: how code is read and navigated in the viewer. Projected lines: ~105 (7 entries × ~14 + 4).
+Purpose: how code is read and navigated in the viewer. Projected lines: ~145 (7 entries × ~20 with blanks + 4).
 
 ## D3: Navigation without a language server
 - Decision: navigation in tiers: a parser tier that is always on, an optional precise index, an optional live language server; when the parser is unsure it shows a ranked list rather than jumping. Type: decision. Source: decisions.md:146-149.
-- Status: Proposed; parser tier built (crates/intelligence); index and language-server tiers not built (planned.md).
+- Status: Proposed; parser tier built (crates/intelligence); index and language-server tiers not built (planned.md). Attaching a supplied index is planned through the CLI and MCP (issue #260); this replaces the earlier "a CLI command, not an MCP tool" (code-intelligence.md:957-959).
 - Why not only a language server: needs a checkout and usually a build, warms up slowly, covers one snapshot, may run code from the change under review. Why not only the parser: no types, so some lookups are ambiguous, and a tool that silently jumps wrong would not be trusted. Type: reason. Source: decisions.md:156-160.
 - A found index's answer is used for a jump only where the parser does not disagree, because an index in the repository is not trusted. Type: requirement (unbuilt). Source: decisions.md:1032.
+- Evidence, one line: the 368-use sample had no wrong direct jumps; link `budgets.md#navigation-accuracy-bar-proposed` for the numbers. Type: reason. Source: measurements.md:637-640.
 - What would change it: a larger comparison against a language server on real diffs could justify recommending an attached index for a language that misses the bar; the current sample is too small for a first-class claim. Source: decisions.md:162-165.
 - Alternatives: language server only; parser only (both above). Source: decisions.md:156-160.
 
@@ -55,9 +56,9 @@ Purpose: how code is read and navigated in the viewer. Projected lines: ~105 (7 
 
 ## Considered and left out
 - decisions.md:142-145 question: folded.
-- decisions.md:151-154 index used automatically, build offered in one click: unbuilt mechanism; handed to planned.md.
+- decisions.md:151-154 index used automatically, build offered in one click: unbuilt, carried by planned.md P-NAV-3 and P-NAV-6.
 - decisions.md:565-570 owner's key list (`c`, `q`, search): product, code (client/src/commands.ts) and using.md; `q`'s "full tool set" predates D27.
-- decisions.md:573-579, 584-588 keys added in writing (`g`, `w`, `v`, `b`, `p`, blurb keys): product, code; `Shift-g` implementation and `f` fold were proposed and are not built: dropped.
+- decisions.md:573-579, 584-588 keys added in writing (`g`, `w`, `v`, `b`, `p`, blurb keys): product, code; `Shift-g` implementation and `f` fold were proposed and are not built: planned.md P-NAV-10 and a roadmap.md line.
 - decisions.md:589-599 costs table: implemented rows are code; plain click and screen-reader mode are roadmap.md:287-288 rows already.
 - decisions.md:600-606 what D15 changed elsewhere: history; Vim kept as one alternative.
 - decisions.md:1061-1073 D24 rows: reader surfaces, marks strip, opening a range (one-third rule, client/src/viewer/render.ts), explorer marks, exploring lists: product and code; right-panel row superseded by D26.
@@ -66,10 +67,7 @@ Purpose: how code is read and navigated in the viewer. Projected lines: ~105 (7 
 - decisions.md:1164-1167 what D26 needs from the model: history (add_items delivered).
 - decisions.md:1242-1246, 1251-1253 D29 defaults and agent parameters: product and code (client/src/Selectors.tsx; `show`); roadmap.md pickers row keeps the open question.
 - decisions.md:1269-1283, 1284-1287 D30 form and details: product and code (client/src/Explorer.tsx); roadmap.md file-filters row keeps the open question; the extension to other view choices is speculative.
-- decisions.md:1406-1413 D35 presentation: product and code (client/src/viewer/hover.ts); the HTML-as-text rule goes to security.md.
-- code-intelligence.md:957-959 attaching an index is CLI-only because it would sit in every agent's tool list: belongs with the unbuilt index tier, handed to planned.md.
+- decisions.md:1406-1413 D35 presentation: product and code (client/src/viewer/hover.ts); the HTML-as-text rule is security.md 19.
+- code-intelligence.md:957-959 attaching an index is CLI-only because it would sit in every agent's tool list: superseded by issue #260 (CLI and MCP); D3's status line and planned.md P-NAV-1 say so.
 
-## Handoffs
-- planned.md: precise index tier: an index file already in the project is used without a command; where a language tool and a built project exist, building one is offered in one click because it can be slow and run the project's code; attaching is a CLI command, not an MCP tool, because it is rare and would cost every agent context. Type: unbuilt. Source: decisions.md:151-154; code-intelligence.md:957-959.
-- planned.md: the symbols list for the file, hidden by default (owner-specified in D15, not built). Type: unbuilt. Source: decisions.md:570.
-- security.md: documentation cards use only text that arrived with the links or ships with the reader, and treat HTML and link destinations as text. Type: requirement. Source: decisions.md:1412-1413.
+Handoffs: merged into the target specs.
