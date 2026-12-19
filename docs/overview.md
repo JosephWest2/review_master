@@ -31,7 +31,7 @@ everything agents read.
 
 In scope:
 - Exploring any repository, at any commit or on disk, alone or compared, with no agent or review.
-- Code reviews between two snapshots over MCP or the CLI, including merged and uncommitted work.
+- Code reviews of a snapshot, optionally compared, over MCP or the CLI, of merged or uncommitted work.
 - A curated reading list with free-form sections and notes.
 - A whole-file diff with split view as a toggle, and an explorer that reveals the open file.
 - Highlighting and go-to-definition with no checkout and no build.
