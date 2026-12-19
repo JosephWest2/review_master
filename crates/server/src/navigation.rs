@@ -2,7 +2,7 @@
 mod rust_sources;
 use rvw_git::{Reader, Snapshot};
 use rvw_intelligence::{
-    Grammar,
+    Grammar, Limit,
     navigation::{Index, Symbols},
 };
 use std::{
@@ -15,9 +15,19 @@ use std::{
 // under .c or .cpp must still use the language fixed by that suffix.
 type Cache = HashMap<(String, Option<Grammar>), Weak<Symbols>>;
 
-#[derive(Default)]
 pub struct Blobs {
     parsed: Cache,
+    // How long one file may take to parse. None means no limit.
+    parse_time: Option<Duration>,
+}
+
+impl Default for Blobs {
+    fn default() -> Self {
+        Self {
+            parsed: Cache::default(),
+            parse_time: Some(Duration::from_millis(500)),
+        }
+    }
 }
 
 // Estimated retained bytes per side, including the reverse index.
@@ -41,11 +51,24 @@ pub unsafe fn limit_idle_memory() {
 #[derive(Debug, Default)]
 pub struct Stats {
     pub skipped: usize,
+    /// Each skipped source file and the limit that skipped it.
+    pub skipped_paths: Vec<(String, &'static str)>,
     pub limited: bool,
     pub estimated_bytes: usize,
 }
 type Parsed = Option<Arc<Symbols>>;
-fn parse(path: &str, bytes: Option<&[u8]>, cached: &Cache, id: &str) -> Result<Parsed, ()> {
+fn deadline(parse_time: Option<Duration>) -> Instant {
+    // A day stands for no limit and stays far from Instant's range.
+    Instant::now() + parse_time.unwrap_or(Duration::from_secs(86_400))
+}
+
+fn parse(
+    path: &str,
+    bytes: Option<&[u8]>,
+    cached: &Cache,
+    id: &str,
+    parse_time: Option<Duration>,
+) -> Result<Parsed, &'static str> {
     // A path or a readable first line can identify source even when the
     // reader omitted the blob or the rest of it isn't usable text.
     let first_line = bytes
@@ -55,20 +78,24 @@ fn parse(path: &str, bytes: Option<&[u8]>, cached: &Cache, id: &str) -> Result<P
     let Some(grammar) = Grammar::detect(path, first_line).filter(|g| g.navigable()) else {
         return Ok(None);
     };
-    let bytes = bytes.filter(|b| !b.contains(&0)).ok_or(())?;
-    let src = std::str::from_utf8(bytes).map_err(|_| ())?;
+    let bytes = bytes.filter(|b| !b.contains(&0)).ok_or("not text")?;
+    let src = std::str::from_utf8(bytes).map_err(|_| "not UTF-8")?;
 
     let language = cache_language(path, grammar);
     if let Some(symbols) = cached.get(&(id.into(), language)).and_then(Weak::upgrade) {
         return Ok(Some(symbols));
     }
-    let deadline = Instant::now() + Duration::from_millis(500);
+    let deadline = deadline(parse_time);
     match language {
         Some(grammar) => grammar.symbols(src, deadline),
         None => Grammar::header_symbols(src, deadline),
     }
     .map(|s| Some(Arc::new(s)))
-    .map_err(|_| ())
+    .map_err(|limit| match limit {
+        Limit::Size => "file or line too long",
+        Limit::Timeout => "parse time limit",
+        Limit::Captures => "capture limit",
+    })
 }
 
 fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
@@ -935,6 +962,15 @@ impl<'a> CargoManifests<'a> {
 }
 
 impl Blobs {
+    /// Parses with no time limit, so that the result does not depend on how
+    /// busy the machine is. For tests and developer tools, not for readers.
+    pub fn without_time_limit() -> Self {
+        Self {
+            parse_time: None,
+            ..Self::default()
+        }
+    }
+
     /// Only one builder owns this weak cache. Publish one batch at a time,
     /// outside all Git and parsing work. Readers may inspect partial results.
     pub fn build(
@@ -1008,6 +1044,12 @@ impl Blobs {
                     // overload can make the remaining candidate look unique.
                     if regular && Grammar::detect(path, "").is_some_and(Grammar::navigable) {
                         stats.skipped += 1;
+                        let reason = if e.unavailable() {
+                            "unavailable"
+                        } else {
+                            "over 1 MiB"
+                        };
+                        stats.skipped_paths.push((path.clone(), reason));
                     }
                     entries.next();
                     continue;
@@ -1032,12 +1074,13 @@ impl Blobs {
                 }
             }
             let cache = &self.parsed;
+            let parse_time = self.parse_time;
             let process = |i: usize| {
                 let (path, id) = batch[i];
                 if cancel() {
                     return Ok(None);
                 }
-                parse(path, data[i].as_deref(), cache, id)
+                parse(path, data[i].as_deref(), cache, id, parse_time)
             };
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
@@ -1066,8 +1109,9 @@ impl Blobs {
                 let symbols = match result {
                     Ok(Some(s)) => s,
                     Ok(None) => continue,
-                    Err(()) => {
+                    Err(reason) => {
                         stats.skipped += 1;
+                        stats.skipped_paths.push((path.to_owned(), reason));
                         continue;
                     }
                 };
@@ -1097,7 +1141,8 @@ impl Blobs {
             }
         }
         cargo.check_configs(reader, snapshot, &cancel)?;
-        let includes = sources.collect(reader, snapshot, index, &cargo, &cancel)?;
+        let includes =
+            sources.collect(reader, snapshot, index, &cargo, &cancel, self.parse_time)?;
         stats.estimated_bytes += includes.estimated_bytes();
         if cancel() || stats.estimated_bytes > MAX_COST {
             stats.limited = true;

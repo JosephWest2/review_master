@@ -405,11 +405,21 @@ fn build(files: &[(String, String)]) -> Result<Index, String> {
     .map_err(|e| e.to_string())?;
     let shot = reader.snapshot("WORKTREE").map_err(|e| e.to_string())?;
     let index = RwLock::new(Index::default());
-    let stats = Blobs::default()
+    // No parse time limit: a busy machine must not change the answers.
+    let stats = Blobs::without_time_limit()
         .build(&reader, &shot, &Default::default(), &index, || false)
         .map_err(|e| e.to_string())?;
     if stats.skipped > 0 || stats.limited {
-        return Err(format!("the index skipped files: {stats:?}"));
+        let skipped = stats
+            .skipped_paths
+            .iter()
+            .map(|(path, limit)| format!("{path} ({limit})"))
+            .collect::<Vec<_>>();
+        return Err(format!(
+            "the index skipped files: [{}], limited {}",
+            skipped.join(", "),
+            stats.limited
+        ));
     }
     Ok(index.into_inner().unwrap())
 }
