@@ -13,9 +13,8 @@ relative imports jump, and `from pkg import sub` jumps to the file `pkg/sub.py`.
 packages outside the repository give an outside answer, or a list when a Python file declares
 the name. Re-exports through `__init__.py` and star imports give a list.
 
-Wrong today: after `global count`, a use jumps to a later assignment in the function, not the
-module's `count`; and a type parameter (`def first[T]`) jumps to a class `T`. `type X = …` aliases are not recognised. Built-in functions and types
-have reference cards.
+Wrong today: a type parameter (`def first[T]`) jumps to a class `T`. `type X = …` aliases are
+not recognised. Built-in functions and types have reference cards.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -39,7 +38,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A class name bound on one path only | `if flag:` `rate = 2` `total = rate` in a class | A list of the class binding and the module binding. | List | `py.def.class-conditional-binding` |
 | `del` in a class body | `ping = 1` `del ping` `after = ping` | After `del`, a jump to the module binding. | Works | `py.def.class-del` |
 | Bare annotation in a class | `rate: int` | Declares a field: `self.rate` jumps to it. A bare `rate` in the class refers to the module. | Works | `py.def.class-bare-annotation` |
-| `global` and `nonlocal` | `count = 0` at module level; in a function `global count`, `print(count)`, `count = count + 1` | Ignored: `print(count)` jumps to the later assignment in the function, not the module's `count`. | Wrong, to fix | `py.def.global-nonlocal-del` [#358](https://github.com/JosephWest2/review_master/issues/358) |
+| `global` and `nonlocal` | `count = 0` at module level; in a function `global count`, `print(count)`, `count = count + 1` | Yes. Every `count` in the function, assignment targets included, jumps to the module's `count`. After `nonlocal`, to the enclosing function's binding. A global that no module-level statement binds jumps to the function's own assignment. | Works | `py.def.global-nonlocal-del` |
 | `type` alias | `type Vector = list[float]` then `v: Vector` | No. Nothing, or a list of other `Vector`s. † | Gap, to fix | `py.def.type-alias-statement` [#348](https://github.com/JosephWest2/review_master/issues/348) |
 | Type parameter | `class T: pass` then `def first[T](xs: list[T]) -> T` | Not a declaration: every `T` jumps to the class `T`. | Wrong, to fix | `py.def.type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
 
