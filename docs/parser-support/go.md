@@ -12,8 +12,7 @@ directory of the repository when there is no root `go.mod`. Other imports get an
 also for other modules in the same repository. A package whose name is not its last path
 segment, and a dot import, give a list or nothing.
 
-Wrong today: the variable of a type switch (`switch v := v.(type)`) jumps to the outer `v`, a
-type parameter jumps to a package type of the same name, and a struct-literal key
+Wrong today: a type parameter jumps to a package type of the same name, and a struct-literal key
 (`Server{addr: addr}`) jumps to a local of the same name. Type aliases are not
 recognised, and `break` and `goto` labels get no answer. Predeclared names such as `len` and
 `error` have reference cards.
@@ -29,7 +28,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | Local variable and parameter | `x := 1; use(x)` | Yes. Two declarations in the same scope, such as `err :=` twice, give a list. | Works | `all.def.lexical-scope-jump` |
 | `range` variable and named result | `for i, v := range xs { total += i + v }`, `func f() (total int)` | Yes. A use jumps to it. | Works | `all.def.lexical-scope-jump` |
 | A `:=` that redeclares | `a, err := g()` `b, err := g()` `return err` | After the second `:=`, a list of both lines. Between them, a jump. | List | `go.def.short-var-redeclaration` |
-| Type switch and `select` variables | `func f(v any) { switch v := v.(type) { case int: return v } }` | Not declarations: `v` in the case jumps to the parameter `v`. Without an outer `v`, a list or nothing. | Wrong, to fix | `go.def.type-switch-and-select-bindings` [#300](https://github.com/JosephWest2/review_master/issues/300) |
+| Type switch and `select` variables | `func f(v any) { switch v := v.(type) { case int: return v } }` | Yes. In each case, `v` jumps to the `switch` line or the `case` line; outside it, to the outer `v`. | Works | `go.def.type-switch-and-select-bindings` |
 | Type parameter | `type T int` in the package, then `func Max[T any](a, b T) T` | Not a declaration: every `T`, the one in `[T any]` too, jumps to `type T int`. Otherwise a list or nothing. | Wrong, to fix | `go.def.type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
 | Type alias | `type Handler = func(ctx Context) error` | No. A list or nothing for `Handler`. † | Gap, to fix | `go.def.type-alias-not-indexed` [#330](https://github.com/JosephWest2/review_master/issues/330) |
 | Method | `func (s *Server) Run() {}` | Yes, owned by `Server`. | List | `go.mem.receiver-methods` |

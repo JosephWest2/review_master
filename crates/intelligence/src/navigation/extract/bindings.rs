@@ -357,6 +357,12 @@ impl<'t, 's> Site<'_, 't, 's> {
             {
                 Variable
             }
+            ("type_switch_statement", "alias") if g == Grammar::Go => Variable,
+            ("receive_statement", "left")
+                if g == Grammar::Go && p.children(&mut p.walk()).any(|c| c.kind() == ":=") =>
+            {
+                Variable
+            }
             ("resource" | "instanceof_expression", "name") if g == Grammar::Java => Variable,
             ("type_pattern" | "record_pattern_component", "")
                 if g == Grammar::Java && self.node.kind() == "identifier" =>
@@ -778,6 +784,24 @@ impl<'t, 's> Site<'_, 't, 's> {
                     p.start_byte() as u32..body.end_byte() as u32,
                     0..p.end_byte() as u32,
                 ))
+            }
+            // Each type case has its own implicit variable. The guard and the
+            // first case's types still see the outer scope. The scope starts
+            // after them, so that a built-in there keeps its answer.
+            (Grammar::Go, "type_switch_statement") => {
+                let body = p
+                    .named_children(&mut p.walk())
+                    .filter(|case| matches!(case.kind(), "type_case" | "default_case"))
+                    .find_map(|case| {
+                        case.named_children(&mut case.walk())
+                            .find(|child| child.kind() == "statement_list")
+                    })?;
+                Some((body.start_byte() as u32..p.end_byte() as u32, 0..0))
+            }
+            // The received value is bound for the rest of its case only.
+            (Grammar::Go, "receive_statement") => {
+                let case = outer.last()?.node;
+                Some((p.end_byte() as u32..case.end_byte() as u32, 0..0))
             }
             (Grammar::Rust, "match_pattern") => {
                 let start = p

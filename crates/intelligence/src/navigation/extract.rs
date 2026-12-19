@@ -2249,33 +2249,6 @@ impl<'t, 's> Site<'_, 't, 's> {
                     n.kind = OccurrenceKind::Other;
                     break;
                 }
-                // Each type case has its own implicit variable. The case
-                // types and the guard expression still use the outer scope.
-                (Go, "type_switch_statement", "alias") => {
-                    n.kind = OccurrenceKind::Other;
-                    for case in edge.node.named_children(&mut edge.node.walk()) {
-                        if matches!(case.kind(), "type_case" | "default_case")
-                            && let Some(body) = case
-                                .named_children(&mut case.walk())
-                                .find(|child| child.kind() == "statement_list")
-                        {
-                            shadows.push((range(body), n.name.clone()));
-                        }
-                    }
-                    break;
-                }
-                (Go, "receive_statement", "left")
-                    if edge
-                        .node
-                        .children(&mut edge.node.walk())
-                        .any(|child| child.kind() == ":=") =>
-                {
-                    n.kind = OccurrenceKind::Other;
-                    if let Some(case) = self.ancestors[..i].last() {
-                        shadows.push((range(edge.node).end..range(case.node).end, n.name.clone()));
-                    }
-                    break;
-                }
                 (Python, "augmented_assignment", "left")
                     if self.ancestors[i + 1..].iter().all(|e| {
                         matches!(e.node.kind(), "tuple_pattern" | "parenthesized_expression")

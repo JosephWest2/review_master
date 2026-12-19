@@ -4335,6 +4335,7 @@ func f(x any, ch chan int, channels []chan int) {
  }
  switch ~error := x.(type) {
  case @error, string: println(~error)
+ case @error: println(~error)
  default: println(~error)
  }
  select {

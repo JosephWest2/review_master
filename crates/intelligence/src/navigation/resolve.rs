@@ -295,7 +295,7 @@ impl Index {
             if g == CSharp && !d.local {
                 continue;
             }
-            if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
+            if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp | Go) && own)
                 || (d.hidden_at(n) && !own)
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)

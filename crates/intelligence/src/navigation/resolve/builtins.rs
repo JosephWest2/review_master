@@ -45,8 +45,16 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
                     || i.alias == "*"
                     || symbols.grammar == Grammar::Python && python::binding(&i.alias) == &*n.name)
         })
-        || f.named(&n.name)
-            .any(|d| !d.js_member && d.scope.contains(&n.byte) && d.class.is_none())
+        || f.named(&n.name).any(|d| {
+            !d.js_member
+                && d.scope.contains(&n.byte)
+                && d.class.is_none()
+                // A Go variable never names a type. A type switch variable's
+                // scope also spans the type lists of its later cases.
+                && !(symbols.grammar == Grammar::Go
+                    && n.role == Role::Type
+                    && d.kind == Kind::Variable)
+        })
     {
         return None;
     }
