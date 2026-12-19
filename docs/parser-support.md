@@ -15,9 +15,9 @@ run. Where a row has several entries, its statuses follow their order.
 
 | Status | Meaning | Entries |
 | --- | --- | ---: |
-| Works | The reader gets the intended answer: a jump, an outside answer, a card, or nothing where nothing is meant. | 175 |
+| Works | The reader gets the intended answer: a jump, an outside answer, a card, or nothing where nothing is meant. | 176 |
 | List | The reader gets a list, by design. Choosing from it needs type inference, which is left to the precise index. | 39 |
-| Wrong, to fix | The reader gets a wrong answer today. It is to be fixed. | 28 |
+| Wrong, to fix | The reader gets a wrong answer today. It is to be fixed. | 27 |
 | Gap, to fix | The reader gets a list or nothing where the code says which declaration is meant, or loses text or colour. It is to be fixed. | 71 |
 | Limit | The reader gets less than the code says, and no fix is planned. | 26 |
 | To be removed | The code for this case is to be removed, provided the reader then gets a list or nothing and never a wrong jump. | 30 |
@@ -41,5 +41,5 @@ recounts both tables.
 | [JavaScript and TypeScript](parser-support/javascript-typescript.md) | 29 | 9 | 4 | 13 | 5 | 2 | 0 |
 | [PHP](parser-support/php.md) | 5 | 1 | 5 | 9 | 1 | 0 | 1 |
 | [Python](parser-support/python.md) | 21 | 4 | 2 | 7 | 5 | 1 | 0 |
-| [Rust](parser-support/rust.md) | 23 | 3 | 5 | 8 | 2 | 11 | 2 |
+| [Rust](parser-support/rust.md) | 24 | 3 | 4 | 8 | 2 | 11 | 2 |
 | [Highlight-only formats](parser-support/highlight-only.md) | 7 | 0 | 0 | 0 | 1 | 0 | 0 |

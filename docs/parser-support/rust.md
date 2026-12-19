@@ -12,9 +12,8 @@ When the type is wrapped (`t: Box<Widget>`) or inferred (`let w = Widget::new()`
 re-exports, other crates in the workspace and registry crates give a list or nothing.
 
 Wrong today: the name inside a lifetime or a loop label jumps to a variable or function of the
-same name, `crate::` resolves against the wrong root in `src/bin/` and in crates without
-`src/`, and a value in a struct literal (`Widget { x: v }`) gets nothing, or a list of only the
-field for `x: x`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
+same name, and `crate::` resolves against the wrong root in `src/bin/` and in crates without
+`src/`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
 
 Reference cards cover `str::chars`, `Iterator::count` and the primitive types, and the card is
 withheld wherever the crate could have replaced the standard library.
@@ -53,7 +52,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#m
 | A method call on a variable of an inferred type | `let w = Widget::new(); w.draw();` | A list of every `draw`, in no particular order of type. | List | `all.mem.member-access-lists` |
 | A field | `t.x` with `t: &Widget` | A list of every field `x`. | List | `all.mem.member-access-lists` |
 | A field in a struct literal | `Widget { x: 1 }` | A list of every field `x`. | List | `all.mem.member-access-lists` |
-| A value in a struct literal | `Widget { x: v, y: name }` with parameters `v` and `name` | `v` and `name` get nothing. In `Widget { x: x, y }` the value `x` gives a list of only the field. `x: x + 0` and the shorthand `y` jump. | Wrong, to fix | `rust.def.struct-literal-values` [#359](https://github.com/JosephWest2/review_master/issues/359) |
+| A value in a struct literal | `Widget { x: v, y: name }` with parameters `v` and `name` | Each value jumps to the binding in scope, as in `x: x`, `x: x + 0` and the shorthand `y`. | Works | `rust.def.struct-literal-values` |
 | A trait method called by path | `Shape::area(&w)` | A list. | Gap, to fix | `rust.imp.qualified-paths` [#321](https://github.com/JosephWest2/review_master/issues/321) |
 | A call to a closure held in a variable | `let add = \|a: i32\| a + 1; add(2);` | Jump to the variable. | Works | `rust.def.local-bindings-and-sequential-let` |
 | `self` and `Self` | `self.b()`, `Self::new()`, `Self::MAX` inside an `impl` | Jump to the member of the enclosing type in the same file, or a list when several match. A member only in another file gives a list. † | Limit | `rust.mem.self-receiver` |
