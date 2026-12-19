@@ -86,8 +86,8 @@ own client, is in real use. So nothing from this project may touch the real envi
 
 ## Development
 
-Images are stored in Git LFS. Before packaging the desktop icon or working with mockups, run
-`git lfs install --local` and `git lfs pull` in the checkout. Keep the image patterns
+Images are stored in Git LFS. Before packaging the desktop icon, run `git lfs install --local` and
+`git lfs pull` in the checkout. Keep the image patterns
 in `.gitattributes` and enable LFS in any CI checkout that uses those files.
 
 Run these commands at the repository root on Linux or macOS. Use Git 2.36+, GNU Make,
