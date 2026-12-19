@@ -327,7 +327,7 @@ impl Operation {
         }
         if self.action == Action::Wait {
             schema["properties"]["session"]["description"] = json!(
-                "Session whose activity to watch. It names the watched session, not the caller."
+                "Watch the reviews this session submitted. It names that session, not the caller."
             );
         }
         if self.viewer() {
@@ -465,21 +465,31 @@ mod tests {
         let revise = description(Action::Revise, "base");
         assert!(revise.contains("Omit to keep the previous revision's base"));
         assert!(revise.contains("null removes"));
+        assert!(description(Action::Submit, "head").contains("uncommitted changes included"));
         let until = description(Action::Wait, "until");
         for meaning in [
             "actionable (default)",
-            "caller's own actions",
+            "leaving out the caller's own actions and what they caused",
             "response: only an answer, a close or a withdrawal",
             "any: every event",
         ] {
             assert!(until.contains(meaning), "{meaning}");
         }
-        assert!(description(Action::Wait, "session").contains("not the caller"));
+        let session = description(Action::Wait, "session");
+        assert!(session.contains("reviews this session submitted"));
+        assert!(session.contains("not the caller"));
         for op in OPERATIONS
             .iter()
             .filter(|op| op.fields().any(|f| f == "key"))
         {
-            assert!(description(op.action, "key").contains("same key and input"));
+            let key = description(op.action, "key");
+            for meaning in [
+                "same key and input returns the first result",
+                "same key with other input is refused",
+                "Keys belong to one session and one tool.",
+            ] {
+                assert!(key.contains(meaning), "{meaning}");
+            }
         }
     }
 }
