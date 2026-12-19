@@ -4369,6 +4369,24 @@ fn go_type_switch_variable_is_used_in_every_case() {
     );
 }
 
+// Go's blank identifier declares nothing, so it has no uses to list.
+#[test]
+fn go_blank_identifier_has_no_uses() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "x.go",
+        "package p\nfunc f() {\n a, _ := g()\n a, _ = g()\n _ = a\n}\n",
+        false,
+    );
+    for (line, column) in [(3, 5), (4, 5), (5, 2)] {
+        assert!(matches!(
+            index.references("x.go", line, column, 0),
+            Answer::None
+        ));
+    }
+}
+
 #[test]
 fn reference_js_loop_assignments() {
     for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {

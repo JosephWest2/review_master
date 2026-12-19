@@ -19,6 +19,10 @@ pub(super) fn family(g: Grammar) -> Grammar {
         _ => g,
     }
 }
+/// Go's blank identifier `_` declares nothing, so it has no definition and no uses.
+fn blank(f: &File, n: &Occurrence) -> bool {
+    f.symbols.grammar == Grammar::Go && &*n.name == "_"
+}
 fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)
 }
@@ -151,6 +155,9 @@ impl Index {
         expand: bool,
     ) -> Answer<'a> {
         use Grammar::*;
+        if blank(f, n) {
+            return Answer::None;
+        }
         let g = f.symbols.grammar;
         let name = &*n.name;
         let known = self
@@ -603,7 +610,7 @@ impl Index {
     }
 
     pub fn references(&self, path: &str, line: u32, column: u32, offset: usize) -> Answer<'_> {
-        let Some((file, at)) = self.at(path, line, column) else {
+        let Some((file, at)) = self.at(path, line, column).filter(|(f, n)| !blank(f, n)) else {
             return Answer::None;
         };
         // A local binding can only be used in its own lexical region.

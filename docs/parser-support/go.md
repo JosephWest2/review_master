@@ -29,6 +29,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | `range` variable and named result | `for i, v := range xs { total += i + v }`, `func f() (total int)` | Yes. A use jumps to it. | Works | `all.def.lexical-scope-jump` |
 | A `:=` that redeclares | `a, err := g()` `b, err := g()` `return err` | After the second `:=`, a list of both lines. Between them, a jump. | List | `go.def.short-var-redeclaration` |
 | Type switch and `select` variables | `func f(v any) { switch v := v.(type) { case int: return v } }` | Yes. In each case, `v` jumps to the `switch` line or the `case` line; outside it, to the outer `v`. | Works | `go.def.type-switch-and-select-bindings` |
+| Blank identifier | `id, _, err := f()` `id, _, _ = f()` `_ "unsafe"` | Not a declaration. Every `_` gives nothing, also for Where used. | Works | `go.def.blank-identifier` |
 | Type parameter | `type T int` in the package, then `func Max[T any](a, b T) T` | Not a declaration: every `T`, the one in `[T any]` too, jumps to `type T int`. Otherwise a list or nothing. | Wrong, to fix | `go.def.type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
 | Type alias | `type Handler = func(ctx Context) error` | No. A list or nothing for `Handler`. † | Gap, to fix | `go.def.type-alias-not-indexed` [#330](https://github.com/JosephWest2/review_master/issues/330) |
 | Method | `func (s *Server) Run() {}` | Yes, owned by `Server`. | List | `go.mem.receiver-methods` |
