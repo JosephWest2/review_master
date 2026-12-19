@@ -14,6 +14,6 @@ cannot say. The writing rules are in `AGENTS.md` under "Writing the documents".
 | [roadmap.md](roadmap.md) | What is next and the open questions |
 | [planned.md](planned.md) | What is decided about work not yet built, and what it must satisfy |
 | [decisions/README.md](decisions/README.md) | Index of D1–D35 with status; the records are on [principles.md](decisions/principles.md), [platform.md](decisions/platform.md), [reviews.md](decisions/reviews.md), [reading.md](decisions/reading.md) and [assistant.md](decisions/assistant.md) |
+| [parser-support.md](parser-support.md) | What the built-in parser gives in each language, one row per case with a status |
 | [mockups/](mockups/README.md) | Pictures used to choose the window's layout; the client is the reference |
 
-Language support has no page yet; PR #275 adds one row per case with a status.

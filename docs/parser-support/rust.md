@@ -1,0 +1,108 @@
+# Rust
+
+Local bindings, parameters, patterns and closures are recognised, and a use jumps to the visible
+binding. Top-level items (functions, structs, enums, traits, type aliases, modules, constants, statics,
+variants and `macro_rules!` macros) jump within their file. From another file they jump when a
+`use crate::…`, `self::…` or `super::…` path leads to them, and otherwise give a list.
+
+`self.m()`, `Self::f()` and `Self::MAX` jump to a member of the enclosing `impl` in the same
+file. Any other method call or field access is a list. When the variable is declared with the
+type's name (`t: &Widget`, `t: &mut Widget`, `let v: Widget`), that type's methods come first.
+When the type is wrapped (`t: Box<Widget>`) or inferred (`let w = Widget::new()`), they do not. Qualified paths (`util::parse`, `Ticket::new`), glob imports from another file, `pub use`
+re-exports, other crates in the workspace and registry crates give a list or nothing.
+
+Wrong today: the name inside a lifetime or a loop label jumps to a variable or function of the
+same name, `crate::` resolves against the wrong root in `src/bin/` and in crates without
+`src/`, and a value in a struct literal (`Widget { x: v }`) gets nothing, or a list of only the
+field for `x: x`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
+
+Reference cards cover `str::chars`, `Iterator::count` and the primitive types, and the card is
+withheld wherever the crate could have replaced the standard library.
+
+On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#modules-and-use), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
+
+## Declarations
+
+| Declaration | Example | Recognised | Status | Entry |
+| --- | --- | --- | --- | --- |
+| `let` binding | `let x = 1; let x = x + 1; use_it(x);` | Yes. A later `let` shadows an earlier one. | Works | `rust.def.local-bindings-and-sequential-let` |
+| Parameter and closure parameter | `fn f(value: i32) { read(value); }` | Yes. | Works | `rust.def.local-bindings-and-sequential-let` |
+| Generic type parameter | `fn f<T: Shape>(t: T) -> T` | Yes. `T` jumps to the parameter. | Works | `all.def.lexical-scope-jump` |
+| `if let` and `while let` bindings | `if let Some(n) = next(n) { use_it(n) }` | Yes, in later conditions and the body. The initializer and `else` see the outer name. | Works | `rust.def.if-let-while-let-scope` |
+| `match` arm bindings | `Some(n) if n > 0 => use_it(n),` | Yes, in the guard and the arm. | Works | `rust.def.match-arm-bindings-and-guards` |
+| Or-pattern alternatives | `Ok(n) \| Err(n) => use_it(n)` | Each alternative binds, so a use gives a list of both. | List | `rust.def.or-pattern-alternatives-listed` |
+| Destructuring patterns | `let Point { x, y: py } = p;` | Yes: tuple-struct, struct, shorthand, slice, reference and `@` patterns. | Works | `rust.def.destructuring-patterns` |
+| A capitalised name in a pattern | `match v { LIMIT => 1, other => other }` | Not a new binding. It is looked up like any name: with `const LIMIT` in the file, it jumps to it, otherwise a list or nothing. | Works | `rust.def.uppercase-pattern-not-a-binding` |
+| Item | `fn`, `struct`, `enum`, `trait`, `type`, `mod`, `const`, `static`, enum variants | Yes. A use in the same file jumps. From another file, a list unless a `use` path leads to it. | Works | `rust.def.items-and-owners` |
+| Method or associated function in an `impl` or `trait` | `impl Ticket { fn price(&self) {} }` | Yes, owned by `Ticket`. | Works | `rust.def.items-and-owners` |
+| `macro_rules!` macro | `macro_rules! sq { … } fn f() { sq!(2); }` | Yes. `sq!` jumps within the file, and gives a list from another file. † | Works | `rust.def.macro-rules-definitions` |
+| Item inside an inline module | `mod m { pub fn g() {} } fn f() { m::g(); }` | Inside the module, yes. `m::g()` from outside gets nothing. | Gap, to fix | `rust.def.inline-module-items` |
+| Items under `#[cfg]` | `#[cfg(unix)] fn imp() {} #[cfg(windows)] fn imp() {}` | Both are kept, so a use gives a list. `cfg` is not evaluated. | List | `rust.def.cfg-alternatives-listed` |
+| Lifetime | `fn f<'s>(s: &'s str)` | Not a lifetime. The `s` in `<'s>` and in `&'s` jumps to the parameter `s`. | Wrong, to fix | `rust.def.lifetimes` |
+| Loop label | `let outer = 1; 'outer: loop { break 'outer; }` | Not a label. `break 'outer` jumps to `let outer`, or to a `fn outer` in scope. | Wrong, to fix | `rust.def.loop-labels` |
+| Items a macro creates | `bitflags! { struct Flags: u32 { const A = 1; } }` then `Flags::A` | No. Nothing, or a list of unrelated names spelled the same. † | Not supported | `rust.def.macro-generated-items` |
+| A line starting `#! [` | `#! [allow(dead_code)] use shop::Ticket as str;` | Read as an inner attribute, so the items on that line are coloured and navigable. | To be removed | `rust.def.spaced-inner-attribute-recovery` |
+
+## Uses
+
+| You point at | Example | You get | Status | Entry |
+| --- | --- | --- | --- | --- |
+| A name inside a macro call | `assert!(xs.iter().any(\|x\| x.ok))` | Plain names jump. `x.get()` inside the macro gives a list. Closure parameters inside the macro jump. | Works | `rust.def.macro-arguments` |
+| A method call on a variable of a declared type | `fn f(t: &Widget) { t.draw() }`, `t: &mut Widget`, `let v: Widget = …; v.draw()` | A list of every `draw`, with `Widget`'s first. Never a jump. | List | `rust.mem.method-call-on-typed-binding` |
+| A method call on a wrapped type | `fn f(t: Box<Widget>) { t.draw() }` | A list of every `draw`, in no particular order of type. | Gap, to fix | `rust.mem.declared-type-spelling` |
+| A method call on a variable of an inferred type | `let w = Widget::new(); w.draw();` | A list of every `draw`, in no particular order of type. | List | `all.mem.member-access-lists` |
+| A field | `t.x` with `t: &Widget` | A list of every field `x`. | List | `all.mem.member-access-lists` |
+| A field in a struct literal | `Widget { x: 1 }` | A list of every field `x`. | List | `all.mem.member-access-lists` |
+| A value in a struct literal | `Widget { x: v, y: name }` with parameters `v` and `name` | `v` and `name` get nothing. In `Widget { x: x, y }` the value `x` gives a list of only the field. `x: x + 0` and the shorthand `y` jump. | Wrong, to fix | `rust.def.struct-literal-values` |
+| A trait method called by path | `Shape::area(&w)` | A list. | Gap, to fix | `rust.imp.qualified-paths` |
+| A call to a closure held in a variable | `let add = \|a: i32\| a + 1; add(2);` | Jump to the variable. | Works | `rust.def.local-bindings-and-sequential-let` |
+| `self` and `Self` | `self.b()`, `Self::new()`, `Self::MAX` inside an `impl` | Jump to the member of the enclosing type in the same file, or a list when several match. A member only in another file gives a list. † | Limit | `rust.mem.self-receiver` |
+| A trait method on a generic or `dyn` value | `fn show<T: Display>(t: T) { t.fmt(f) }` | A list of every `fmt`, the trait's and every implementation's. † | Not supported | `rust.mem.trait-dispatch` |
+| A qualified path | `util::parse(s)`, `Ticket::new(3)` | A list, even when a `use` names the module. A tuple variant call `Shape::Circle(1.0)` gets nothing. | Gap, to fix | `rust.imp.qualified-paths` |
+| Where used, on any name | `let total = 1; total + 1` | Every use of the spelling in the Rust files, changed files first. A local lists only its own uses. Paths in `use` lines are listed too. | Works | `rust.ref.find-references` |
+
+## Modules and `use`
+
+| Construct | Example | You get | Status | Entry |
+| --- | --- | --- | --- | --- |
+| `use crate::`, `self::`, `super::` | `use crate::dep::Remote; Remote(1);` | Jump when exactly one file matches (`dep.rs` or `dep/mod.rs` under the nearest `src/`), otherwise a list. | Works | `rust.imp.use-crate-self-super` |
+| `crate::` in a binary under `src/bin/` | `src/bin/tool.rs`: `mod util; use crate::util::helper; helper();` | The call jumps to `src/util.rs` instead of `src/bin/util.rs`. | Wrong, to fix | `rust.imp.crate-root-of-binaries` |
+| `crate::` in a crate with no `src/` directory | `[lib] path = "lib.rs"`; `a/b.rs`: `use crate::c::f; f();` | The call jumps to `a/c.rs` instead of `c.rs` at the crate root. | Wrong, to fix | `rust.imp.crate-root-outside-src` |
+| `use` groups and aliases | `use crate::dep::{Work as Alias, Other};` | One level of braces and `as` work. A nested group drops the whole `use`: a list or nothing. † | Gap, to fix | `rust.imp.use-groups-and-aliases` |
+| `use` inside a block | `fn f() { use crate::other::run; run(); }` | Applies inside the block only. | Works | `rust.imp.block-local-use` |
+| `mod`, `#[path]` and `include!` | `#[path = "imp/unix.rs"] mod sys; use crate::sys::open;` | Not followed. A list or nothing. † | Gap, to fix | `rust.imp.module-path-conventions-only` |
+| The standard library | `use std::io::Read;` | An outside answer showing the `use` line, for `std`, `core` and `alloc`. | Works | `rust.imp.std-core-alloc-outside` |
+| A registry crate | `use serde::Serialize;` | A list of names spelled the same, or nothing. Never an outside answer. † | Limit | `rust.imp.external-registry-crates` |
+| Another crate in the workspace | `use sibling_crate::Thing;` | A list of every `Thing`, or nothing. † | Gap, to fix | `rust.imp.workspace-path-dependencies` |
+| Glob import | `use super::*;` | In the same file (`mod tests { use super::*; … }`), a jump. From another file, not followed: a list or nothing. Every reference card in the file is withheld. † | Gap, to fix | `rust.imp.glob-use` |
+| `pub use` re-export | `lib.rs`: `pub use model::Ticket;`, elsewhere `use crate::Ticket;` | Not followed: a list containing the real `Ticket`. † | Gap, to fix | `rust.imp.pub-use-reexport` |
+
+## Reference cards
+
+| Construct | Example | You get | Status | Entry |
+| --- | --- | --- | --- | --- |
+| `chars()` on a string | `fn w(label: &str) { label.chars() }` | A card for `str::chars` when the receiver is a literal, or a name typed `&str`, `String` or `&String`, or set from a literal. | Works | `rust.card.str-chars` |
+| `count()` after `chars()` | `label.chars().count()` | A card for `Iterator::count`. Withheld in a file that imports from anywhere other than the standard library. | Works | `rust.card.iterator-count` |
+| Primitive types | `u32` | A card, unless the crate could replace the prelude. † | To be removed | `rust.card.primitive-type-gating` |
+| Local names that hide a card | a local type `str`, `use … as str`, a trait import, a glob, `r#` spellings | No card. Nothing or a list instead. | Works | `rust.card.shadowing-trait-imports-and-spellings` |
+| A crate that could replace the standard library | `#![no_std]`, a dependency named `core`, `[lib] name = "core"`, Rust 2015 `extern crate` | Cards withheld in that crate, or on the whole side. † | To be removed | `rust.card.no-std-prelude`<br>`rust.card.cargo-dependency-and-library-names`<br>`rust.card.edition-2015-root-imports` |
+| A Cargo layout that cannot be checked | a missing `[[bin]]` file, an unseen workspace member, `.cargo/config.toml` `paths`, a symlink to a crate root | Cards withheld in the affected package, often on the whole side. Navigation is unchanged. † | To be removed | `rust.card.cargo-target-check`<br>`rust.card.cargo-workspace-and-local-packages`<br>`rust.card.cargo-config-redirects`<br>`rust.card.links-and-gitlinks` |
+| Modules and `include!` files | `mod x;`, `#[path]`, `include!("x.rs")` | Followed for cards only: a card is withheld when a module or include is missing or could change the name. Navigation is unchanged. | To be removed | `rust.card.module-tree-model`<br>`rust.card.include-scope-model` |
+| `include!` paths with escapes | `include!("rece\u{6_9}pt.rs");` | The path is read for cards. † | Works | `rust.def.escaped-path-recovery` |
+| Very large crates | a very large crate | Every method and primitive card on the side is withheld. Jumps and lists are unchanged. | Works | `rust.card.budgets-make-the-side-uncertain` |
+
+## Documentation on hover
+
+| Comment | Example | You get | Status | Entry |
+| --- | --- | --- | --- | --- |
+| Doc comments | `/// Reads.` `// note` `#[inline]` `/// More.` `fn read() {}` | `///`, `/** */` and `#[doc]` lines combine in order: "Reads. More." | Works | `rust.doc.outer-docs-merge` |
+| `#[doc = "…"]` | `#[doc = r#"Reads."#]` | The literal text, with escapes as typed. `include_str!` and `concat!` are not evaluated. | Works | `rust.doc.doc-attribute-literal` |
+| Plain comments when there are no doc comments | `/* Cache. */` above `fn read() {}` | The plain comment: "Cache.". | Works | `rust.doc.ordinary-comment-fallback` |
+| Inner doc comments | `//! Crate header` above `fn read() {}` | Not used for the function below. | Works | `rust.doc.inner-docs-excluded` |
+| A licence line between the doc and the item | `/// Reads.` `// SPDX-License-Identifier: MIT` `fn read() {}` | The doc comment above it. | Works | `rust.doc.notice-skips-to-explicit-docs` |
+
+## Highlighting
+
+| Construct | Example | You get | Status | Entry |
+| --- | --- | --- | --- | --- |
+| Rust source | `fn f() { let x = 42; }` | Coloured. | Works | `rust.hl.upstream-query` |
