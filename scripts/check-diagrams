@@ -23,7 +23,7 @@ python3 - "$out" <<'PY'
 import pathlib, re, sys
 
 out = pathlib.Path(sys.argv[1])
-files = [pathlib.Path("README.md"), *sorted(pathlib.Path("docs").glob("*.md"))]
+files = [pathlib.Path("README.md"), *sorted(pathlib.Path("docs").rglob("*.md"))]
 failed = False
 
 def slug(heading: str) -> str:
@@ -41,7 +41,7 @@ for f in files:
         if first not in {"flowchart", "sequenceDiagram", "stateDiagram-v2", "erDiagram"}:
             print(f"{f}: diagram {n} uses '{first}', which is not an allowed diagram type")
             failed = True
-        (out / f"{f.stem}-{n}.mmd").write_text(block)
+        (out / f"{'-'.join(f.with_suffix('').parts)}-{n}.mmd").write_text(block)
 
 for f in files:
     prose = re.sub(r"```.*?```", "", f.read_text(), flags=re.S)
