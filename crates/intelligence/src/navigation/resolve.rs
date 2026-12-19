@@ -278,7 +278,8 @@ impl Index {
         for d in f.named(name) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
-            if d.js_member {
+            // A Go case variable is declared before its scope begins.
+            if d.js_member || own && g == Go && !d.scope.contains(&n.byte) {
                 if own {
                     return Some(answer(vec![(f, d)], Badge::Scoped));
                 }
@@ -295,7 +296,7 @@ impl Index {
             if g == CSharp && !d.local {
                 continue;
             }
-            if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp | Go) && own)
+            if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
                 || (d.hidden_at(n) && !own)
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
@@ -617,8 +618,13 @@ impl Index {
                 {
                     continue;
                 }
+                // A Go type switch variable has one definition per case.
                 if let Some(d) = local
-                    && (f.path != file.path || site.receiver.is_some() || !d.visible_at(site))
+                    && (f.path != file.path
+                        || site.receiver.is_some()
+                        || !file
+                            .named(&at.name)
+                            .any(|other| other.pos == d.pos && other.visible_at(site)))
                 {
                     continue;
                 }

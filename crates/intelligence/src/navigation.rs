@@ -128,12 +128,14 @@ struct RustTraitImport {
     library_root: Option<usize>,
 }
 
+#[derive(Clone)]
 struct Documentation {
     plain: Box<str>,
     // Only keep a second spelling when layout matters.
     lines: Option<Box<str>>,
 }
 
+#[derive(Clone)]
 struct Definition {
     pos: u32,
     kind: Kind,

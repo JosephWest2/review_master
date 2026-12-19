@@ -5,6 +5,11 @@
 // `case v := <-ch` in a select declares v for that case only.
 package shapes
 
+import (
+    "net/url"
+    "reflect"
+)
+
 func describe(v any) int {
     //        ^ def param
     switch v := v.(type) {
@@ -61,4 +66,35 @@ func receive(v int, ch chan int, done chan bool) int {
     }
     return v
     //     ^ jump outer
+}
+
+// A later case's type list does not see the case variable.
+func address(x any) string {
+    switch url := x.(type) {
+    //     ^ def url-case
+    case string:
+        return url
+        //     ^ jump url-case
+    case *url.URL:
+    //    ^ outside
+        return url.Host
+        //     ^ jump url-case
+    }
+    return ""
+}
+
+// The shape of scanOne in Go's fmt/scan.go: a case body declares v again.
+func scan(arg any, ptr reflect.Value) {
+    switch v := arg.(type) {
+    case *bool:
+        *v = true
+    default:
+        switch v := ptr.Elem(); v.Kind() {
+        //     ^ def inner
+        //                      ^ jump inner
+        case reflect.Bool:
+            v.SetBool(true)
+        //  ^ jump inner
+        }
+    }
 }

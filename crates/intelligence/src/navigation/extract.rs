@@ -582,7 +582,16 @@ impl Grammar {
                             def.uncertain_from = n.byte;
                         }
                         def.pos = out.names.len() as u32;
-                        out.definitions.entry(n.name.clone()).or_default().push(def);
+                        let defs = out.definitions.entry(n.name.clone()).or_default();
+                        if self == Grammar::Go {
+                            for scope in site.go_type_case_scopes().into_iter().skip(1) {
+                                defs.push(Definition {
+                                    scope,
+                                    ..def.clone()
+                                });
+                            }
+                        }
+                        defs.push(def);
                         n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()

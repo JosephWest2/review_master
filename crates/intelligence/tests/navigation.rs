@@ -4350,6 +4350,25 @@ func f(x any, ch chan int, channels []chan int) {
     );
 }
 
+// A type switch variable has one definition per case.
+#[test]
+fn go_type_switch_variable_is_used_in_every_case() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "x.go",
+        "package p\nfunc f(x any) {\n switch v := x.(type) {\n case int:\n  use(v)\n case string:\n  use(v)\n }\n}\n",
+        false,
+    );
+    let Answer::Matches { targets, .. } = index.references("x.go", 3, 9, 0) else {
+        panic!()
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+        [5, 7]
+    );
+}
+
 #[test]
 fn reference_js_loop_assignments() {
     for path in ["x.js", "x.jsx", "x.ts", "x.tsx"] {
