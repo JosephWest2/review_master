@@ -1368,7 +1368,7 @@ async fn list_open_returns_each_review_once_with_all_available_threads() {
 
 #[tokio::test]
 async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let id = submit(&db, "first").await;
@@ -1554,7 +1554,7 @@ async fn agent_release_returns_open_work_to_waiters_without_replaying_changes() 
 
 #[tokio::test]
 async fn thread_action_conflicts_leave_the_claim_comments_events_and_key_alone() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let id = submit(&db, "first").await;
@@ -3054,7 +3054,7 @@ async fn actionable_skips_policy_and_auto_resolution_caused_by_own_revision() {
 
 #[tokio::test]
 async fn version_without_tables_is_refused() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.pragma_update(None, "user_version", 1).unwrap();
     let before = std::fs::read(file.path()).unwrap();
@@ -3067,7 +3067,7 @@ async fn version_without_tables_is_refused() {
 
 #[tokio::test]
 async fn concurrent_open_initializes_once() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let open = || Store::open(file.path(), vec![], Settings::default());
     let (a, b) = tokio::join!(open(), open());
     a.unwrap();
@@ -3082,7 +3082,7 @@ async fn concurrent_open_initializes_once() {
 }
 
 async fn failed_delivery(action: &str) {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let sql = rusqlite::Connection::open(file.path()).unwrap();
@@ -3154,7 +3154,7 @@ async fn failed_delivery_backoff() {
 
 #[tokio::test]
 async fn post_commit_pin_store_fault_returns_warning_and_retries() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let sql = rusqlite::Connection::open(file.path()).unwrap();
@@ -3228,7 +3228,7 @@ async fn live_pin_retries_back_off_and_preserve_keyed_warning() {
 
 #[tokio::test]
 async fn open_and_other_reviews_do_not_wait_for_blocked_pin() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let db = Clock::default().open(file.path()).await;
     submit(&db, "pin_pause").await;
     let other = submit(&db, "fast").await;
@@ -3323,7 +3323,7 @@ async fn cleanup_timeout_returns_warning_and_finishes_late() {
 
 #[tokio::test]
 async fn panic_on_retry_is_local_and_unknown_kinds_are_retired() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let db = Clock::default().open(file.path()).await;
     let broken = db
         .submit("s".into(), None, input("pin_panic"))
@@ -3374,7 +3374,7 @@ async fn panic_on_retry_is_local_and_unknown_kinds_are_retired() {
 
 #[tokio::test]
 async fn revision_write_fault_does_not_lose_keyed_warning() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let db = Clock::default().open(file.path()).await;
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch("CREATE TRIGGER fail_pin BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'write fault'); END;").unwrap();
@@ -3416,7 +3416,7 @@ async fn worker_timer_retries_a_pin_without_another_request() {
 
 #[tokio::test]
 async fn delivery_backoff_is_local_to_one_review() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let first = submit(&db, "first").await;
@@ -3441,7 +3441,7 @@ async fn delivery_backoff_is_local_to_one_review() {
 
 #[tokio::test]
 async fn restarted_replay_times_out_behind_an_earlier_pin() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let db = Clock::default().open(file.path()).await;
     let id = submit(&db, "pin_pause").await;
     db.revise("s".into(), Some("revision".into()), next(id))
@@ -3482,7 +3482,7 @@ async fn restarted_replay_times_out_behind_an_earlier_pin() {
 
 #[tokio::test]
 async fn retry_for_an_older_hold_does_not_allow_queue_removal() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let id = submit(&db, "held").await;
@@ -3500,7 +3500,7 @@ async fn retry_for_an_older_hold_does_not_allow_queue_removal() {
 
 #[tokio::test]
 async fn broken_claim_expiry_does_not_block_delivery() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let id = submit(&db, "held").await;
@@ -3762,7 +3762,7 @@ fn reading_list() -> ReadingList {
 
 #[tokio::test]
 async fn repository_list_and_progress_survive_restart_without_a_review() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     assert!(matches!(
@@ -3890,7 +3890,7 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
 
 #[tokio::test]
 async fn repository_list_validation_and_events_are_atomic_and_scoped() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let db = Clock::default().open(file.path()).await;
     let mut invalid = reading_list();
     invalid.title.clear();
@@ -3938,7 +3938,7 @@ async fn repository_list_validation_and_events_are_atomic_and_scoped() {
 
 #[tokio::test]
 async fn version_one_upgrade_keeps_curated_items_checks_and_keyed_receipts() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let id = submit(&db, "old").await;
@@ -3983,7 +3983,7 @@ async fn version_one_upgrade_keeps_curated_items_checks_and_keyed_receipts() {
 
 #[tokio::test]
 async fn replacement_after_a_clock_step_does_not_inherit_a_failed_delivery() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let id = submit(&db, "held").await;
@@ -4417,7 +4417,7 @@ async fn reader_keys_replay_separately_from_agent_sessions() {
 
 #[tokio::test]
 async fn amendments_keep_advice_in_receipts_and_preserve_pin_warnings() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let kind = Arc::new(Sample::default());
     kind.fail_pin.store(true, Ordering::SeqCst);
     let db = Store::open(
@@ -4747,7 +4747,7 @@ async fn repository_replacement_cannot_resurrect_a_removed_owner_item() {
 
 #[tokio::test]
 async fn advice_never_enters_shared_revision_storage() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let db = Store::open(
         file.path(),
         vec![Arc::new(Sample::default())],
@@ -4779,7 +4779,7 @@ async fn advice_never_enters_shared_revision_storage() {
 
 #[tokio::test]
 async fn permanent_pin_failure_is_reported_once_and_replayed_without_retry() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let kind = Arc::new(Sample::default());
     for _ in 0..2 {
         let db = Store::open(file.path(), vec![kind.clone()], Settings::default())
@@ -4813,7 +4813,7 @@ async fn answered_review_points_to_submit_revision() {
 
 #[tokio::test]
 async fn older_choices_keep_their_meaning_and_retry_keys_after_restart() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let mut request = input("first");
@@ -4921,7 +4921,7 @@ async fn older_choices_keep_their_meaning_and_retry_keys_after_restart() {
 
 #[tokio::test]
 async fn empty_list_replays_a_legacy_submission_without_a_saved_default_mode() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let mut empty = input("first");
     empty.items.clear();
@@ -4960,7 +4960,7 @@ async fn empty_list_replays_a_legacy_submission_without_a_saved_default_mode() {
 
 #[tokio::test]
 async fn legacy_sections_in_documents_and_every_keyed_list_call_survive_restart() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let key = || Some("same".to_owned());
     let mut list = reading_list();
@@ -5043,7 +5043,7 @@ async fn legacy_sections_in_documents_and_every_keyed_list_call_survive_restart(
 
 #[tokio::test]
 async fn version_three_upgrade_recovers_only_the_current_agent_and_keeps_old_reply_keys() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let id = submit(&db, "before").await;
@@ -5088,7 +5088,7 @@ async fn version_three_upgrade_recovers_only_the_current_agent_and_keeps_old_rep
 
 #[tokio::test]
 async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies() {
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = DbFile::new().unwrap();
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let id = submit(&db, "old").await;
@@ -5151,4 +5151,18 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     );
     assert!(page.events[0].data["thread"].get("intent").is_none());
     assert_eq!(page.reviews[&id].open_threads, 1);
+}
+
+/// A database path in its own directory, so SQLite's `-wal` and `-shm`
+/// companions are removed with it even if the store's worker closes later.
+struct DbFile(tempfile::TempDir);
+
+impl DbFile {
+    fn new() -> std::io::Result<Self> {
+        tempfile::tempdir().map(Self)
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.0.path().join("reviews.sqlite")
+    }
 }
