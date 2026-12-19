@@ -66,8 +66,8 @@ and the snapshot and anchor formats. Anything two reasonable people could want d
 configuration with good defaults that a person or repository can change: what agents are told,
 option sets, rubric and policy, timings, limits, layout defaults and selectors.
 
-**Status.** From the owner 2026-12-11; the exact line between contract and configuration is
-proposed. Option sets and guidance are configurable today. Selectors are not built.
+**Status.** Accepted 2026-12-19. Option sets and guidance are configurable today. Selectors are
+not built.
 
 **Reason.** A compiled-in default encodes today's way of working. Configuration lets people move
 the tool as their habits change, and lets guidance be trimmed without a release (D17).
