@@ -50,6 +50,23 @@ impl File {
             changed: self.changed,
         }
     }
+    /// The file itself, as a jump target: an empty span at its start, which
+    /// no declaration can have.
+    fn start(&self) -> Location<'_> {
+        Location {
+            path: &self.path,
+            span: Span {
+                line: 1,
+                columns: [1, 0],
+            },
+            kind: None,
+            signature: None,
+            documentation: None,
+            documentation_lines: None,
+            container: None,
+            changed: self.changed,
+        }
+    }
     pub(super) fn named<'a>(
         &'a self,
         name: &str,
@@ -223,9 +240,10 @@ impl Index {
                     .min_by_key(|d| d.scope.len());
                 hint = bound.and_then(|d| d.hint.as_deref());
                 if g == Python {
-                    if let Some(imports) = class.modules(f, n, receiver, bound)
-                        && let Some(result) =
-                            self.resolve_imports(f, n, Some(receiver), imports, Vec::new())
+                    if let Some(imports) = class.modules(f, n, receiver, bound, |i| {
+                        self.python_submodule(f, i).is_some()
+                    }) && let Some(result) =
+                        self.resolve_imports(f, n, Some(receiver), imports, Vec::new())
                     {
                         return result;
                     }

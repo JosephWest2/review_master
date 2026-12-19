@@ -36,6 +36,6 @@ run. Where a row has several entries, its statuses follow their order.
 | [Java](parser-support/java.md) | 13 | 0 | 2 | 6 | 0 | 0 | 0 |
 | [JavaScript and TypeScript](parser-support/javascript-typescript.md) | 29 | 9 | 4 | 13 | 5 | 2 | 0 |
 | [PHP](parser-support/php.md) | 5 | 1 | 5 | 9 | 1 | 0 | 1 |
-| [Python](parser-support/python.md) | 20 | 4 | 3 | 7 | 5 | 1 | 0 |
+| [Python](parser-support/python.md) | 21 | 4 | 2 | 7 | 5 | 1 | 0 |
 | [Rust](parser-support/rust.md) | 23 | 3 | 5 | 8 | 2 | 11 | 2 |
 | [Highlight-only formats](parser-support/highlight-only.md) | 7 | 0 | 0 | 0 | 1 | 0 | 0 |

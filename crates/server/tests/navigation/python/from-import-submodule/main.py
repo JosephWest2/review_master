@@ -6,13 +6,41 @@
 # Naming the file accepts only the module file itself, so a jump to f in
 # it does not count.
 from pkg import sub
-#               ^ jump pkg/sub.py; known failure: gets outside
+#               ^ jump pkg/sub.py
 import pkg.sub
 
 print(sub.f())
-#     ^ jump pkg/sub.py; known failure: gets outside
-#         ^ jump sub-f; known failure: gets list sub-f
+#     ^ jump pkg/sub.py
+#         ^ jump sub-f
 
 # Control: the same module imported by its full name.
 print(pkg.sub.f())
 #             ^ jump sub-f
+
+# A name the package itself declares wins over a module file of that name,
+# and so does its member. A method through a class is a list today (#370),
+# but never pkg/shadow.py or its run.
+from pkg import shadow
+#               ^ jump package-shadow
+
+print(shadow.run())
+#     ^ jump package-shadow
+#            ^ jump package-run; known failure: gets list package-run, module-run
+
+# A package that imports the name rebinds it, so the module file is not the
+# answer. Following the import is a re-export (#322).
+from rebind import tool
+#                  ^ jump rebind-tool; known failure: gets list rebind-tool
+
+# So can a star import in the package.
+from star import helper
+#                ^ jump star-helper; known failure: gets list star-helper
+
+# Two submodules bound to one name give a list of both files.
+try:
+    from pkg import fast as impl
+except ImportError:
+    from pkg import slow as impl
+
+print(impl)
+#     ^ list pkg/fast.py, pkg/slow.py

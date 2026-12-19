@@ -51,7 +51,7 @@ A marked use says what the reader should get:
 | Marker | The reader gets |
 | --- | --- |
 | `^ jump <label>` | a jump to that declaration |
-| `^ jump <file>` | a jump to that file of the fixture itself, at a place that is not a name; a declaration inside the file does not count |
+| `^ jump <file>` | a jump to that file of the fixture itself: an empty span at line 1, column 1, which no declaration can have |
 | `^ list <label>, <label>` | a list that contains at least these candidates |
 | `^ list` | any list (only after `gets`: a right answer names its candidates) |
 | `^ outside` | an answer that the definition is outside this repository, or a language built-in |
