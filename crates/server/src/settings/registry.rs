@@ -25,6 +25,9 @@ pub const SECRET: &str = "assistant.api_key";
 pub const ADDRESS: &str = "assistant.address";
 pub const GUIDELINES: &str = "guidance.guidelines";
 pub const RUBRIC: &str = "review.rubric";
+// Settings an earlier build declared. Its `rvw config set` wrote them to the user
+// file, so a saved one is skipped with a warning. A key never declared is refused.
+pub const RETIRED: &[&str] = &["viewer.fold_unchanged", "viewer.split.sync_scroll"];
 const BOTH: &str = "global or repository";
 
 pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| {

@@ -22,13 +22,24 @@ fn table(text: &str) -> Result<Values> {
     toml::from_str(text).map_err(|_| invalid("Invalid settings TOML"))
 }
 
-fn flatten(prefix: &str, raw: Values, values: &mut Values, dir: &Path, scoped: bool) -> Result<()> {
+fn flatten(
+    prefix: &str,
+    raw: Values,
+    values: &mut Values,
+    dir: &Path,
+    scoped: bool,
+    retired: &mut BTreeSet<String>,
+) -> Result<()> {
     for (name, mut v) in raw {
         let key = if prefix.is_empty() {
             name
         } else {
             format!("{prefix}.{name}")
         };
+        if RETIRED.contains(&key.as_str()) {
+            retired.insert(key);
+            continue;
+        }
         if let Ok(d) = declaration(&key) {
             if d.secret || (scoped && d.scope == "global") {
                 return Err(invalid(format!(
@@ -57,7 +68,14 @@ fn flatten(prefix: &str, raw: Values, values: &mut Values, dir: &Path, scoped: b
                 return Err(invalid("Duplicate setting"));
             }
         } else if v.is_object() && !v.as_object().unwrap().is_empty() {
-            flatten(&key, serde_json::from_value(v)?, values, dir, scoped)?;
+            flatten(
+                &key,
+                serde_json::from_value(v)?,
+                values,
+                dir,
+                scoped,
+                retired,
+            )?;
         } else {
             return Err(invalid("Unknown setting. See config schema."));
         }
@@ -67,9 +85,14 @@ fn flatten(prefix: &str, raw: Values, values: &mut Values, dir: &Path, scoped: b
 
 impl User {
     pub fn read(dir: &Path) -> Result<Self> {
+        Self::read_noting_retired(dir).map(|(user, _)| user)
+    }
+    /// Also names the retired settings the file still holds.
+    pub fn read_noting_retired(dir: &Path) -> Result<(Self, BTreeSet<String>)> {
         let path = dir.join("config.toml");
+        let mut retired = BTreeSet::new();
         if !path.try_exists()? {
-            return Ok(Self::default());
+            return Ok((Self::default(), retired));
         }
         let mut raw = table(&read(&path)?)?;
         let mut user = Self::default();
@@ -82,7 +105,14 @@ impl User {
                         "Use the absolute main worktree or bare repository path",
                     ));
                 }
-                flatten("", values, user.0.entry(scope).or_default(), dir, true)?;
+                flatten(
+                    "",
+                    values,
+                    user.0.entry(scope).or_default(),
+                    dir,
+                    true,
+                    &mut retired,
+                )?;
             }
         }
         flatten(
@@ -91,10 +121,11 @@ impl User {
             user.0.entry(String::new()).or_default(),
             dir,
             false,
+            &mut retired,
         )?;
         user.0.retain(|_, values| !values.is_empty());
         user.validate()?;
-        Ok(user)
+        Ok((user, retired))
     }
     pub fn validate(&self) -> Result<()> {
         for scope in self.0.keys().map(String::as_str).chain([""]) {

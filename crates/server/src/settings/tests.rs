@@ -492,7 +492,7 @@ async fn rubric_preserves_existing_texts_and_accepts_free_form_advice() {
 }
 
 #[tokio::test]
-async fn saved_values_for_removed_keys_are_dropped_on_replay() {
+async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Arc::new(MemoryVault::default());
     let manager = manager_with_vault(dir.path(), vault.clone()).await;
@@ -504,7 +504,8 @@ async fn saved_values_for_removed_keys_are_dropped_on_replay() {
     )
     .await
     .unwrap();
-    // A batch recorded by an earlier build that still declared a removed key.
+    // An earlier build that declared the retired keys recorded this batch and
+    // wrote every key in it to config.toml, as its `rvw config set` did.
     let change = |key, old, new| json!({"scope":"","key":key,"old":old,"new":new,"restart":false});
     let mixed = manager
         .store
@@ -514,16 +515,24 @@ async fn saved_values_for_removed_keys_are_dropped_on_replay() {
                 "command_line".into(),
                 json!({"changes":[
                     change("notify.non_blocking", Value::Null, json!(false)),
-                    change("viewer.fold_unchanged", json!(true), json!(false)),
+                    change("viewer.fold_unchanged", json!(false), json!(true)),
+                    change("viewer.split.sync_scroll", Value::Null, json!(false)),
                 ],"restart":false,"undo_of":null}),
             )),
         )
         .await
         .unwrap();
-    // The earlier build wrote the live key to the file. The removed one is gone from it.
     let config = dir.path().join("config.toml");
     let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, format!("{text}\n[notify]\nnon_blocking = false\n")).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "{text}\n[notify]\nnon_blocking = false\n\n[viewer]\nfold_unchanged = true\n\n\
+             [viewer.split]\nsync_scroll = false\n\n[repo.\"/absent/repo\".viewer]\n\
+             fold_unchanged = true\n"
+        ),
+    )
+    .unwrap();
     drop(manager);
 
     let manager = manager_with_vault(dir.path(), vault).await;
@@ -538,8 +547,22 @@ async fn saved_values_for_removed_keys_are_dropped_on_replay() {
     assert!(listed.get("file_error").is_none(), "{listed}");
     let keys = listed["settings"].as_array().unwrap();
     assert!(keys.iter().any(|s| s["key"] == "options.sets.mine"));
-    assert!(!listed.to_string().contains("viewer.fold_unchanged"));
+    assert!(!keys.iter().any(|s| s["key"] == "viewer.fold_unchanged"));
+    let named = |result: &Value| {
+        result["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w["message"].as_str()?.split(':').next())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(&listed),
+        ["viewer.fold_unchanged", "viewer.split.sync_scroll"]
+    );
 
+    // The next write of the file leaves the retired lines out.
     let changed = call(
         Action::Change,
         json!({"changes":[{"key":"review.undo_ms","value":88}]}),
@@ -547,9 +570,15 @@ async fn saved_values_for_removed_keys_are_dropped_on_replay() {
     .await
     .unwrap();
     assert_eq!(changed["changes"].as_array().unwrap().len(), 1);
+    assert!(named(&changed).is_empty(), "{changed}");
     assert_eq!(manager.snapshot().number("review.undo_ms"), 88);
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(!text.contains("fold_unchanged") && !text.contains("sync_scroll"));
+    assert!(text.contains("non_blocking = false"));
+    let listed = call(Action::SettingsList, json!({})).await.unwrap();
+    assert!(named(&listed).is_empty() && listed.get("file_error").is_none());
 
-    // Undo of the mixed batch restores the live key and skips the removed one.
+    // Undo of the earlier batch restores the live key and skips the retired ones.
     let undone = call(Action::Undo, json!({"id":mixed})).await.unwrap();
     assert_eq!(undone["changes"].as_array().unwrap().len(), 1);
     assert_eq!(undone["changes"][0]["key"], "notify.non_blocking");
@@ -560,18 +589,21 @@ async fn saved_values_for_removed_keys_are_dropped_on_replay() {
 }
 
 #[test]
-fn a_user_file_naming_a_removed_key_is_refused_like_any_unknown_key() {
+fn a_user_file_skips_retired_keys_and_still_refuses_unknown_ones() {
     let dir = tempfile::tempdir().unwrap();
-    let refusal = |text: &str| {
+    let read = |text: &str| {
         std::fs::write(dir.path().join("config.toml"), text).unwrap();
-        User::read(dir.path()).err().map(|e| e.to_string())
+        User::read_noting_retired(dir.path())
     };
-    let unknown = refusal("[review]\nundo_ms = 77\n[viewer]\nnot_a_setting = true\n");
-    assert!(unknown.is_some());
-    for text in [
-        "[review]\nundo_ms = 77\n[viewer]\nfold_unchanged = true\n",
-        "[review]\nundo_ms = 77\n[viewer.split]\nsync_scroll = false\n",
-    ] {
-        assert_eq!(refusal(text), unknown);
-    }
+    assert!(read("[review]\nundo_ms = 77\n[viewer]\nnot_a_setting = true\n").is_err());
+    assert!(read("[review]\nundo_ms = 77\n[viewer]\nfold_unchanged = 1\nsplit = 1\n").is_err());
+    let (user, retired) = read(
+        "[review]\nundo_ms = 77\n[viewer]\nfold_unchanged = true\n[viewer.split]\nsync_scroll = false\n",
+    )
+    .unwrap();
+    assert_eq!(at(&user, "", "review.undo_ms"), 77);
+    assert_eq!(
+        retired.into_iter().collect::<Vec<_>>(),
+        ["viewer.fold_unchanged", "viewer.split.sync_scroll"]
+    );
 }
