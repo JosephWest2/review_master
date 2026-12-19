@@ -8,9 +8,7 @@ a code base. Both use the same viewer.
 - **Exploring.** Open a repository or a directory, search it and follow names. An agent can point
   out code and leave notes in your window.
 
-Installing: [README](../README.md). What a person can do: [using.md](using.md). What works today:
-[roadmap](roadmap.md). Decided future work: [planned.md](planned.md). Also
-[requirements.md](requirements.md) and [budgets.md](budgets.md).
+Installing: [README](../README.md). The other pages: [docs/README.md](README.md).
 
 ## Priorities
 
@@ -45,8 +43,7 @@ Deliberately left out:
 - Hosting. It is a local tool: the browser and the window run on the daemon's machine, and it does
   not replace a pull request on a hosting service.
 
-Designed for and built later: see [planned.md](planned.md). Asking an agent for a change from
-inside Review Master is under consideration ([D14](decisions/assistant.md#d14-changing-code-from-inside-review-master)).
+Asking an agent for a change from inside Review Master is under consideration ([D14](decisions/assistant.md#d14-changing-code-from-inside-review-master)).
 
 ## The ideas it rests on
 
@@ -58,5 +55,3 @@ inside Review Master is under consideration ([D14](decisions/assistant.md#d14-ch
 - The viewer's tools are open to any agent: [D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent).
 - One daemon owns the data and the work: [D5](decisions/platform.md#d5-one-rust-daemon).
 - Exploring and reviewing are one system, and exploring has no status: [D22](decisions/reviews.md#d22-exploring-and-reviewing-are-one-system).
-- Code review and exploration only: [D34](decisions/principles.md#d34-project-scope). The store and
-  Git stay apart where that helps ([AGENTS.md](../AGENTS.md#the-design)).

@@ -44,7 +44,9 @@ browsers, and some send audio to a server.
 
 **Decision.** None yet. It is a possibility, not a requirement, and review and exploration come
 first. If it is taken, it is a separate role, the worker, distinct from the read-only assistant,
-and every result comes back as a diff in the viewer.
+and every result comes back as a diff in the viewer. Until it is decided, code that runs an agent's
+client is a general session with stated permissions, and nothing may assume that an agent started
+from here can never write.
 
 **Status.** Under consideration.
 

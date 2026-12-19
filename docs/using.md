@@ -22,7 +22,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 - `rvw stop` stops the daemon. Your data is in a private `review-master` directory under the XDG
   data home (Linux) or Application Support (macOS). To back it up or move it, stop the daemon and
   copy the directory, keeping any `reviews.sqlite-wal` and `-shm` files beside the database.
-- If the port is taken, `rvw config set server.port=0` moves to a free one.
+- The default port is fixed so that links and browser pairing survive a restart. If it is taken,
+  `rvw config set server.port=0` moves to a free one, chosen anew at each start, after which
+  old links and browser pairings stop working.
 
 ## The launcher, queue and history
 

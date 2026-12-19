@@ -1,28 +1,6 @@
 # Roadmap
 
-This page separates what is built from what is not. Decided commitments for unbuilt work are in
-[planned.md](planned.md). The MVP was [issue #1](https://github.com/JosephWest2/review_master/issues/1);
-`make acceptance` runs its workflow.
-
-## Today
-
-[using.md](using.md) has the detail.
-
-- **Review.** Submit a snapshot or comparison from an agent or the CLI. Read the sections, check
-  off, comment, publish held feedback and respond with the revision's choices. Switch whether the
-  agent waits. Revisions carry check-offs and threads, and you can compare with an earlier one.
-  The gate checks the reviewed tree.
-- **Explore.** Open a repository or a plain directory. Search, follow names, peek, list uses and
-  point at a name to read its documentation ([D35](decisions/reading.md#d35-documentation-beside-the-code)).
-  Git repositories also take comparisons. Outside a review, a repository has its own reading list
-  and comments.
-- **Agents in the window.** Any agent can show locations, run a tour, annotate and start a
-  discussion.
-- **Run locally.** The desktop app and the browser share the client and the daemon. Grammars and
-  an offline reference for Python, Go, Rust and the JavaScript family are built in. Parser
-  navigation gives a jump, a ranked list or nothing; it cannot prove every binding.
-- **Snapshots are kept.** Commits are pinned under `refs/review-master/`. Captured working-tree
-  files stay in the daemon's store, and no Git commit is made.
+What works today is in [using.md](using.md); this page holds what is next and the open questions.
 
 ## Next
 
@@ -48,7 +26,7 @@ Wanted, design not settled:
 - Moved-block detection.
 - Suggested changes in comments: a comment carries a replacement for its lines, and the agent
   applies it.
-- Rebindable keys. Every action is already a named command.
+- Rebindable keys.
 - A searchable settings page.
 - Rules for notifications.
 - Starting the daemon from a service manager.
@@ -64,7 +42,7 @@ The owner decides these.
 | --- | --- |
 | Is changing code from inside Review Master wanted? | [D14](decisions/assistant.md#d14-changing-code-from-inside-review-master) |
 | Should a plain click follow a name, as a setting to try? | [D15](decisions/reading.md#d15-pointing-not-a-cursor) |
-| Without a pointer, is a reading mode needed for off-screen rows and screen-reader key conflicts? Orca needed one to three Escapes before Home reached the code; VoiceOver is untested. | [D15](decisions/reading.md#d15-pointing-not-a-cursor), [#39](https://github.com/JosephWest2/review_master/issues/39) |
+| Without a pointer, is a reading mode needed for off-screen rows and screen-reader key conflicts? | [D15](decisions/reading.md#d15-pointing-not-a-cursor), [#39](https://github.com/JosephWest2/review_master/issues/39) |
 | Claude Code's terms say a product must not restrict the client's sign-in; the lock-down removes provider keys. Can both hold? | [D10](decisions/assistant.md#d10-assistant-runtime) |
 | Is remote review, or review of cloud agents' work, wanted? | |
 | Which languages beyond the ten sampled should be measured against the bar? | [budgets.md](budgets.md#navigation-accuracy-bar-proposed) |
@@ -79,6 +57,8 @@ The owner decides these.
 | May an agent rewrite the note on an item the owner added? | [D33](decisions/reviews.md#d33-an-item-the-owner-added-is-the-owners) |
 | May the reader add or change response options, may an option ask for more than a note, and may more than one be chosen? | [D18](decisions/reviews.md#d18-the-submission-sets-the-response-options) |
 | Should a reply that asks you something return a review to the queue? | [D21](decisions/reviews.md#d21-a-queue-and-a-history-and-status-that-does-not-follow-git) |
+| How long are annotation sets kept outside a review, and can you write annotations yourself? | [D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent) |
+| Should guidance be composed from named parts that can be switched on and off, or stay text to edit? | [D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration) |
 | Should an explored repository appear in history, and can you start a review yourself? | [D22](decisions/reviews.md#d22-exploring-and-reviewing-are-one-system) |
 | Keep the current defaults of the file filters and the pickers? | [D30](decisions/reading.md#d30-file-filters-in-the-explorer), [D29](decisions/reading.md#d29-a-compact-comparison-control-that-agents-can-set) |
 | Should the summary box open on the first visit? | [D26](decisions/reading.md#d26-a-right-panel-that-can-be-put-away) |

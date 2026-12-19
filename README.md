@@ -124,7 +124,7 @@ code cannot say; [docs/README.md](docs/README.md) maps them.
 | [docs/requirements.md](docs/requirements.md) | Requirements a change must keep |
 | [docs/security.md](docs/security.md) | Trust boundaries and the code that enforces each |
 | [docs/budgets.md](docs/budgets.md) | Performance budgets with their latest numbers |
-| [docs/roadmap.md](docs/roadmap.md) | What works today, what is next and open questions |
+| [docs/roadmap.md](docs/roadmap.md) | What is next and the open questions |
 | [docs/planned.md](docs/planned.md) | What is decided about work not yet built |
 | [docs/decisions/](docs/decisions/README.md) | Decisions D1–D35, with status, reasons and alternatives |
 

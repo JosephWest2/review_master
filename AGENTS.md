@@ -4,8 +4,8 @@ Review Master is a local application for code review and exploration. Start with
 `docs/overview.md`. For what is built, the code and its tests are the source of truth. The
 documents under `docs/` hold what the code cannot say: what a person can do in each area, in
 brief; requirements a change must keep and the reasons that matter; decisions; measurements
-against the budgets; and what is decided about work not yet built. `docs/roadmap.md`
-distinguishes current features from future work. The MVP acceptance flow is in
+against the budgets; and what is decided about work not yet built. `docs/using.md` holds
+what works today, `docs/roadmap.md` what is next and the open questions. The MVP acceptance flow is in
 `desktop/acceptance.mjs` and results are in `docs/budgets.md`. Standalone questions,
 decisions, plans and other review types are out of scope for now (D34).
 

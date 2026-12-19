@@ -44,9 +44,9 @@ because highlighting, navigation, search and the assistant only need a snapshot.
 
 **Decision.** Everything agents read or call assumes capable, trustworthy agents: tool
 descriptions and schemas, command-line help, guidelines and the default rubric, errors, prompts
-and this repository's `AGENTS.md`. Guidance states goals and reasons, and interfaces check facts.
-A rule about behaviour is added only for a problem seen more than once, and removed when the
-problem stops.
+and this repository's `AGENTS.md`. Guidance states goals and reasons, and interfaces check facts;
+no call exists only to prove that an agent prepared. A rule about behaviour is added only for a
+problem seen more than once, and removed when the problem stops.
 
 **Status.** Accepted 2026-12-11.
 
