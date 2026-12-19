@@ -22,14 +22,28 @@ fn main() -> anyhow::Result<()> {
     let start = Instant::now();
     let snapshot = reader.snapshot("WORKTREE")?;
     let index = RwLock::new(Index::default());
-    let stats =
-        Blobs::default().build(&reader, &snapshot, &Default::default(), &index, || false)?;
+    let stats = blobs().build(&reader, &snapshot, &Default::default(), &index, || false)?;
     let index = index.into_inner().unwrap();
     let built = start.elapsed();
     let mut w: Box<dyn Write> = match out {
         Some(path) => Box::new(BufWriter::new(fs::File::create(path)?)),
         None => Box::new(BufWriter::new(std::io::stdout().lock())),
     };
+    // Anything that makes the answers incomplete goes first, so that diff shows it.
+    let mut skipped = stats.skipped_paths.clone();
+    skipped.sort();
+    let complete = !index.incomplete && !stats.limited;
+    writeln!(
+        w,
+        "# incomplete {}, limited {}, omitted {}, skipped {}",
+        index.incomplete,
+        stats.limited,
+        snapshot.omitted_count(),
+        stats.skipped
+    )?;
+    for (path, limit) in &skipped {
+        writeln!(w, "# skipped {path}: {limit}")?;
+    }
     let start = Instant::now();
     let mut names = 0;
     // Paths are relative to the root and sorted, and names come in source order.
@@ -63,7 +77,24 @@ fn main() -> anyhow::Result<()> {
         stats.skipped,
         stats.limited,
     );
+    for (path, limit) in &skipped {
+        eprintln!("skipped {path}: {limit}");
+    }
+    if !complete {
+        eprintln!(
+            "the answers are incomplete (incomplete {}, limited {}, omitted {})",
+            index.incomplete,
+            stats.limited,
+            snapshot.omitted_count()
+        );
+        std::process::exit(2);
+    }
     Ok(())
+}
+
+// The output must not depend on how busy the machine is.
+fn blobs() -> Blobs {
+    Blobs::without_time_limit()
 }
 
 fn at(l: &Location) -> String {
@@ -78,9 +109,8 @@ fn describe(answer: &Answer) -> String {
             targets,
             truncated,
         } => {
-            // A list's order is not part of the answer.
-            let mut targets = targets.iter().map(at).collect::<Vec<_>>();
-            targets.sort();
+            // In the order the reader sees them: the order is part of the answer.
+            let targets = targets.iter().map(at).collect::<Vec<_>>();
             let more = if *truncated { " and more" } else { "" };
             format!("list {badge:?} {}{more}", targets.join(" "))
         }
@@ -88,7 +118,7 @@ fn describe(answer: &Answer) -> String {
             path,
             line,
             statement,
-            ..
+            reference,
         } => {
             let place = match (path, line) {
                 (Some(p), Some(l)) => format!("{p}:{l}"),
@@ -96,7 +126,7 @@ fn describe(answer: &Answer) -> String {
                 _ => "-".to_owned(),
             };
             let statement = statement.split_whitespace().collect::<Vec<_>>().join(" ");
-            format!("outside {place} {statement}")
+            format!("outside {place} {} {statement}", reference.unwrap_or("-"))
         }
         Answer::NameOnly => "name only".to_owned(),
         Answer::None => "nothing".to_owned(),
