@@ -2495,7 +2495,7 @@ fn settings_layers_atomic_validation_and_undo() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        1
     );
     let a = h.rvw(&[
         "config",
