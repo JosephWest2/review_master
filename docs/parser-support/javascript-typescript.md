@@ -35,18 +35,18 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | A class used with `new` | `function c(Model) { return new Model(); }` | `Model` is looked up as a value, so a parameter or local can win. TypeScript types are skipped for calls. | Works | `js.def.constructor-is-a-value` |
 | Methods, fields and object keys | `const o = { read() { return read(); } }` | Members, not variables: the bare `read()` jumps to the outer `read`. | Works | `js.def.members-do-not-bind-bare-names` |
 | Members added by assignment | `X.prototype.m = fn`, `obj.m = () => …`, `exports.m = …`, object-literal methods | Yes, as members of the object on the left. They appear in lists. | Works | `js.mem.prototype-and-object-member-declarations` |
-| A plain object-literal property | `const cfg = { port: 1 }; cfg.port;` | No. `cfg.port` gets nothing. | Gap, to fix | `js.mem.object-literal-properties` |
+| A plain object-literal property | `const cfg = { port: 1 }; cfg.port;` | No. `cfg.port` gets nothing. | Gap, to fix | `js.mem.object-literal-properties` [#360](https://github.com/JosephWest2/review_master/issues/360) |
 | TypeScript interfaces, type aliases, type parameters and signatures | `interface Box<T> { get(): T }` | Yes. A use in a type position jumps. Signature members appear only in lists. | Works | `ts.def.type-level-declarations` |
-| TypeScript abstract class | `abstract class Base {}` then `extends Base` | No. Nothing, or a list of other `Base`s. † | Gap, to fix | `ts.def.abstract-class-not-a-definition` |
-| TypeScript enum member | `enum Color { Red }` then `Color.Red` | No. Nothing, or a list of unrelated `Red`s. † | Gap, to fix | `ts.def.enum-members-not-definitions` |
+| TypeScript abstract class | `abstract class Base {}` then `extends Base` | No. Nothing, or a list of other `Base`s. `this.size()` inside it is a list. | Gap, to fix | `ts.def.abstract-class-not-a-definition` [#328](https://github.com/JosephWest2/review_master/issues/328) |
+| TypeScript enum member | `enum Color { Red }` then `Color.Red` | No. Nothing, or a list of unrelated `Red`s. † | Gap, to fix | `ts.def.enum-members-not-definitions` [#328](https://github.com/JosephWest2/review_master/issues/328) |
 | Declarations sharing a name | `interface Box {} class Box {}` then `let b: Box` | Not merged. A list in a type position, a jump to the class or function in a call. A namespace is never offered. † | List | `ts.def.declaration-merging` |
 
 ## Uses
 
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| A JSX attribute name | `function f(title) { return <Card title={title} />; }` | The attribute `title` jumps to the parameter `title`. | Wrong, to fix | `js.def.jsx-attribute-name` |
-| The key of a renamed destructuring property | `const { name: label } = opts; const name = 1;` | The key `name` jumps to the local `name`. | Wrong, to fix | `js.def.destructuring-key` |
+| A JSX attribute name | `function f(title) { return <Card title={title} />; }` | The attribute `title` jumps to the parameter `title`. | Wrong, to fix | `js.def.jsx-attribute-name` [#305](https://github.com/JosephWest2/review_master/issues/305) |
+| The key of a renamed destructuring property | `const { name: label } = opts; const name = 1;` | The key `name` jumps to the local `name`. | Wrong, to fix | `js.def.destructuring-key` [#305](https://github.com/JosephWest2/review_master/issues/305) |
 | `this.m()` inside a class declaration | `class A { m() {} run() { this.m(); } }` | Jump to the member, instance or static. A list when there are several. Arrow functions and computed keys see the outer `this`. | Works | `js.mem.this-in-class-declaration` |
 | `this` anywhere else | `const C = class { m() { this.n(); } }`, object methods, abstract classes | A list, same file first. | List | `js.mem.this-outside-class-declaration` |
 | A field assigned in the class | `constructor() { this.size = 1 }` then `this.size` | A list instead of a jump, for every read of `this.size` in the class. | List | `js.mem.this-field-assignment-lists` |
@@ -57,11 +57,11 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | A method call on a variable with a type annotation | `function run(s: Searcher) { s.reset(); }`, `s?: Searcher` | A list of every `reset`, with `Searcher`'s first. Never a jump. | List | `ts.mem.type-annotation-orders-list` |
 | A method call on a variable set by `new` | `const t = new Searcher(); t.reset();` | A list of every `reset`, in no particular order of class. | List | `all.mem.member-access-lists` |
 | A static method of an imported class, and a getter | `Searcher.create()`, `s.size` | A list. | List | `all.mem.member-access-lists` |
-| A member of a TypeScript namespace | `export namespace N { export const x = 1; }` imported, then `N.x` | Nothing. | Gap, to fix | `ts.mem.namespace-members` |
+| A member of a TypeScript namespace | `export namespace N { export const x = 1; }` imported, then `N.x` | Nothing. | Gap, to fix | `ts.mem.namespace-members` [#328](https://github.com/JosephWest2/review_master/issues/328) |
 | A member of a `require`d module that is written to | `api.read = patch; api.read()` | A list with the local replacement. Other members still jump. | List | `js.mem.require-member-writes` |
 | Members written through `Object.assign` and similar | `Object.assign(api, { read })`, `defineProperty`, `Reflect.set`, `call`, `apply`, `bind` | A list with the replacement for the affected names. | Works | `js.mem.computed-call-writes` |
-| Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()` | `lib.run` jumps to `exports.run` in `lib.js`, although the call runs the replacement. | Wrong, to fix | `js.mem.untracked-writes` |
-| Where used, through an import alias | `import {a as b}` | Uses of `b` are missing from the uses of `a`, and the other way round. † | Wrong, to fix | `js.ref.import-alias-uses-missed` |
+| Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()`, or `Object.assign.bind(null, lib)` | `lib.run` jumps to `exports.run` in `lib.js`, although the call runs the replacement. | Wrong, to fix | `js.mem.untracked-writes` [#310](https://github.com/JosephWest2/review_master/issues/310) |
+| Where used, through an import alias | `import {a as b}` | Uses of `b` are missing from the uses of `a`, and the other way round. † | Wrong, to fix | `js.ref.import-alias-uses-missed` [#324](https://github.com/JosephWest2/review_master/issues/324) |
 
 ## Imports and exports
 
@@ -70,18 +70,18 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Named import from a relative path | `import {Work as Alias} from '../dep'` | Jump to the exported declaration, including `index` files and `./x.js` meaning `x.ts`. A list when several files match. | Works | `js.imp.relative-named-import` |
 | Namespace import | `import * as ns from './a'` then `ns.read()` | Jump. An outside answer for a package. | Works | `js.imp.namespace-import` |
 | Type-only import | `import type {A} from './a'` | Jump, as for a named import. † | Works | `js.imp.type-only-import` |
-| Default import from a relative path | `import make from "./m"; make()` | A list, or the name only. Never a jump. | Gap, to fix | `js.imp.default-import-relative` |
-| An export list | `function read(){} export { read };` then `import {read} from './a'` | A list, or the name only. The export list is not read. † | Gap, to fix | `js.imp.export-clause-not-exported` |
-| Re-exports and barrel files | `export * from './a'`, `import {a} from './index'` | A list, the name only, or nothing. † | Gap, to fix | `js.imp.reexport` |
+| Default import from a relative path | `import make from "./m"; make()` | A list, or the name only. Never a jump. | Gap, to fix | `js.imp.default-import-relative` [#313](https://github.com/JosephWest2/review_master/issues/313) |
+| An export list | `function read(){} export { read };` then `import {read} from './a'` | A list, or the name only. The export list is not read. † | Gap, to fix | `js.imp.export-clause-not-exported` [#313](https://github.com/JosephWest2/review_master/issues/313) |
+| Re-exports and barrel files | `export * from './a'`, `import {a} from './index'` | A list, the name only, or nothing. † | Gap, to fix | `js.imp.reexport` [#313](https://github.com/JosephWest2/review_master/issues/313) |
 | Package import | `import {x} from 'pkg'` | An outside answer with the import line. A list if the name is declared in the repository and not renamed. | Limit | `js.imp.bare-package` |
-| `tsconfig` path alias | `import {a} from '@/lib/a'` | A list, or the name only. A renamed import from `@app/x` gets an outside answer. † | Gap, to fix | `ts.imp.paths-alias` |
-| Dynamic import | `const m = await import('./x'); m.read()` | `m` jumps to the local. `m.read` gives a list. † | Gap, to fix | `js.imp.dynamic-import` |
-| A path containing `from` | `import { fromEnv } from "./fromEnv"; fromEnv();` | A list with the right target, not a jump. | Gap, to fix | `js.imp.from-inside-module-path` |
-| Comments and mixed forms in an import | `import { a, // note`, `import x, * as ns from`, `import x = require()` | The affected names get a list or the name only. † | Gap, to fix | `js.imp.textual-clause-parsing` |
+| `tsconfig` path alias | `import {a} from '@/lib/a'` | A list, or the name only. A renamed import from `@app/x` gets an outside answer. † | Gap, to fix | `ts.imp.paths-alias` [#332](https://github.com/JosephWest2/review_master/issues/332) |
+| Dynamic import | `const m = await import('./x'); m.read()` | `m` jumps to the local. `m.read` gives a list. † | Gap, to fix | `js.imp.dynamic-import` [#345](https://github.com/JosephWest2/review_master/issues/345) |
+| A path containing `from` | `import { fromEnv } from "./fromEnv"; fromEnv();` | A list with the right target, not a jump. | Gap, to fix | `js.imp.from-inside-module-path` [#325](https://github.com/JosephWest2/review_master/issues/325) |
+| Comments and mixed forms in an import | `import { a, // note`, `import x, * as ns from`, `import x = require()` | The affected names get a list or the name only. † | Gap, to fix | `js.imp.textual-clause-parsing` [#325](https://github.com/JosephWest2/review_master/issues/325) |
 | `require` bound to a name | `const api = require('./dep'); api.read()` | Jump to `exports.read`. An outside answer for a package. | Works | `js.imp.commonjs-require-binding` |
 | A `require` binding that changes | `let api = require('./dep'); api = o; api.read();` | A list. | List | `js.imp.require-binding-validity` |
-| Destructured `require` | `const {read} = require('./dep'); read()` | Jump to the local line, not to the export. † | Gap, to fix | `js.imp.commonjs-destructured-require` |
-| CommonJS export forms | `module.exports = {a}`, `defineProperty(exports, 'a', …)`, `module.exports = fn` | Not read as exports: a list or nothing. `exports.a =` and `module.exports.a =` work. † | Gap, to fix | `js.imp.commonjs-export-shapes` |
+| Destructured `require` | `const {read} = require('./dep'); read()` | Jump to the local line, not to the export. † | Gap, to fix | `js.imp.commonjs-destructured-require` [#314](https://github.com/JosephWest2/review_master/issues/314) |
+| CommonJS export forms | `module.exports = {a}`, `defineProperty(exports, 'a', …)`, `module.exports = fn` | Not read as exports: a list or nothing. `exports.a =` and `module.exports.a =` work. † | Gap, to fix | `js.imp.commonjs-export-shapes` [#314](https://github.com/JosephWest2/review_master/issues/314) |
 
 ## Reference cards
 
@@ -98,9 +98,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| Licence banners | `/*! Lib v2.5.1, (c) 2026 X, MIT */` | Not shown. Banners without a year, `(c)` or licence name are shown as text. | To be removed | `js.doc.notice-preserved-banner` |
+| Licence banners | `/*! Lib v2.5.1, (c) 2026 X, MIT */` | Not shown. Banners without a year, `(c)` or licence name are shown as text. | To be removed | `js.doc.notice-preserved-banner` [#341](https://github.com/JosephWest2/review_master/issues/341) |
 | Lint and type-check comments | `// eslint-disable-next-line`, `// @ts-ignore`, `// prettier-ignore` | Skipped, so the doc above shows. `// biome-ignore` and `/* global */` are shown as text. | Limit | `js.doc.lint-directives` |
-| File pragmas | `/** @jsxImportSource preact */`, `@flow` | Skipped. | To be removed | `js.doc.file-pragmas` |
+| File pragmas | `/** @jsxImportSource preact */`, `@flow` | Skipped. | To be removed | `js.doc.file-pragmas` [#340](https://github.com/JosephWest2/review_master/issues/340) |
 | TypeScript triple-slash directives | `/// <reference types="node" />` | Skipped in `.ts` and `.tsx`, shown as text in `.js`. | Works | `ts.doc.triple-slash-directives` |
 | A comment after `export default` | `/** Outer. */` `export default` `// Nearest.` `function read() {}` | The nearest comment. | Works | `js.doc.export-and-default` |
 | A decorated exported class | `/** Outer. */` `export default @sealed` `class read {}` | The nearest comment, across the decorators. | Works | `js.doc.decorated-exported-class` |

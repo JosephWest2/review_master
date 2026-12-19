@@ -23,10 +23,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | --- | --- | --- | --- | --- |
 | Class, interface or enum | `class View { … }` then `new View()` in another file of the package | Yes. A use jumps to it. | Works | `java.imp.same-package-and-wildcards` |
 | Record | `record Point(int x, int y) {}` then `Point p` | Yes. `Point` jumps to it. | Works | `java.imp.same-package-and-wildcards` |
-| Record accessor | `p.x()` on a `Point` | No. `x` gets nothing. | Gap, to fix | `java.def.record-accessor` |
+| Record accessor | `p.x()` on a `Point` | No. `x` gets nothing. | Gap, to fix | `java.def.record-accessor` [#346](https://github.com/JosephWest2/review_master/issues/346) |
 | Enhanced-for variable | `for (String s : names) use(s);` | Yes. `s` jumps to it. | Works | `all.def.lexical-scope-jump` |
 | Field and method | `class A { void same(){} void run(){ same(); } }` | Yes. A bare use inside the class jumps. Overloads give a list. | Works | `java.mem.bare-members-of-enclosing-class` |
-| Enum constant | `enum Color { RED }` then `Color.RED` | Yes, reached through a list, even with one candidate. | List | `all.mem.member-access-lists` |
 | Catch parameter | `catch (IllegalStateException problem) { use(problem); }` | Yes, inside its handler. | Works | `java.def.catch-parameter` |
 | try-with-resources variable | `try (Stream in = open(); Stream c = wrap(in)) {}` | Yes, in later resources and the body. | Works | `java.def.try-resource` |
 | Local under a `case` label | `case 0: int count = 3; break; default: count = 7;` | Yes, also in later groups of the switch. | Works | `java.def.switch-block-locals` |
@@ -34,18 +33,19 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | `instanceof` pattern variable | `if (x instanceof String t && ok(t)) use(t);` | Yes, along the path where the match holds, through `!`, `&&`, ternaries and loops. | Works | `java.def.instanceof-pattern-flow` |
 | A negated match that exits | `if (!(x instanceof String t)) return;` `use(t);` | Yes, for the rest of the block. A complex exit or a loop gives a list. | Works | `java.def.instanceof-guard-exit` |
 | `case` pattern | `case String t when ok(t) -> use(t);` | Yes, in its guard and its own case. | Works | `java.def.switch-case-patterns` |
-| Generic type parameter | `class T` in the package, then `class Box<T> { T value; }` | Not a declaration: every `T`, the one in `<T>` too, jumps to `class T`. Otherwise nothing or a list. | Wrong, to fix | `java.def.generic-type-parameters` |
-| Annotation type | `public @interface Cached {}` then `@Cached void f()` | No. A list of other `Cached`s, or nothing. † | Gap, to fix | `java.def.annotation-types-not-indexed` |
+| Generic type parameter | `class T` in the package, then `class Box<T> { T value; }` | Not a declaration: every `T`, the one in `<T>` too, jumps to `class T`. Otherwise nothing or a list. | Wrong, to fix | `java.def.generic-type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
+| Annotation type | `public @interface Cached {}` then `@Cached void f()` | No. A list of other `Cached`s, or nothing. † | Gap, to fix | `java.def.annotation-types-not-indexed` [#346](https://github.com/JosephWest2/review_master/issues/346) |
 
 ## Uses
 
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | `this.x` | `this.n` | Jump in the innermost named class. Not found gives a list. `super.x` gives a list. | Works | `java.mem.this-receiver` |
-| A bare call with a local of the same name | `int size = 2; return size();` | The call jumps to the variable `size`. | Wrong, to fix | `java.def.bare-call-jumps-to-local` |
+| A bare call with a local of the same name | `int size = 2; return size();` | The call jumps to the variable `size`. | Wrong, to fix | `java.def.bare-call-jumps-to-local` [#306](https://github.com/JosephWest2/review_master/issues/306) |
 | A method call on a variable of a declared type | `void f(View v) { v.render(); }`, `View w = new View(); w.render();` | A list of every `render`, with `View`'s first. Never a jump. | List | `all.mem.receiver-hint-orders-list` |
 | A method call on a `var` variable | `var z = new View(); z.render();` | A list of every `render`, in no particular order of class. | List | `all.mem.member-access-lists` |
-| A static method or a field through a variable | `View.make()`, `v.width` | A list, even with one candidate. For `View.make()`, `View`'s methods come first. | List | `all.mem.member-access-lists` |
+| A static method or enum constant through its type | `View.make()`, `Color.RED` | A list, even with one candidate. For `View.make()`, `View`'s methods come first. | Gap, to fix | `java.mem.named-type-access` [#370](https://github.com/JosephWest2/review_master/issues/370) |
+| A field through a variable | `v.width` | A list, even with one candidate. | List | `all.mem.member-access-lists` |
 | An enum constant in a `case` label | `switch (c) { case RED: … }` | A list. | List | `all.def.ranked-name-lookup` |
 | A bare call to an interface's default method | `hi()` inside a class that implements the interface | A list. | Works | `java.mem.bare-members-of-enclosing-class` |
 | The left of `.` or `::` | `String Bill; … Bill::trim` and `Bill::new` | A local or field `Bill` wins. `Bill::new` jumps to the type. | Works | `java.def.qualifier-and-method-reference-roles` |
@@ -56,14 +56,14 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | --- | --- | --- | --- | --- |
 | Single-type import | `import prices.Bill; void print(Bill b)` | Jump, ahead of a `Bill` in the same package. A missing target gives an outside answer or a list. | Works | `java.imp.single-type-import-precedence` |
 | Same package and wildcard imports | `package report; import prices.*; Bill b;` | Jump: the same package first, then the wildcard. Several give a list. | Works | `java.imp.same-package-and-wildcards` |
-| Static import | `import static java.lang.Math.abs; abs(5)` | Never followed: an outside answer, or a list if any Java file declares `abs`. | Gap, to fix | `java.imp.static-import` |
-| Nested and qualified types | `import java.util.Map.Entry;` | A list, never a jump. | Gap, to fix | `java.imp.nested-and-qualified-types` |
+| Static import | `import static java.lang.Math.abs; abs(5)` | Never followed: an outside answer, or a list if any Java file declares `abs`. | Gap, to fix | `java.imp.static-import` [#317](https://github.com/JosephWest2/review_master/issues/317) |
+| Nested and qualified types | `import java.util.Map.Entry;` | A list, never a jump. | Gap, to fix | `java.imp.nested-and-qualified-types` [#317](https://github.com/JosephWest2/review_master/issues/317) |
 
 ## Documentation on hover
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| Javadoc | `/** Reads {@link Bill}. <p>More. */` | The text, across annotations. Only `{@code …}` is formatted; `{@link …}`, `<p>`, `{@inheritDoc}` and `@see` are shown as typed. | Gap, to fix | `java.doc.javadoc-inline-tags` |
+| Javadoc | `/** Reads {@link Bill}. <p>More. */` | The text, across annotations. Only `{@code …}` is formatted; `{@link …}`, `<p>`, `{@inheritDoc}` and `@see` are shown as typed. | Gap, to fix | `java.doc.javadoc-inline-tags` [#331](https://github.com/JosephWest2/review_master/issues/331) |
 
 ## Highlighting
 

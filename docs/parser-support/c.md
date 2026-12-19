@@ -23,20 +23,20 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | --- | --- | --- | --- | --- |
 | Function | `int helper(void) { return 1; }` | Yes. A call in the same file jumps to it. | Works | `c.def.top-level-kinds` |
 | `static` function and `extern` declaration | `static int helper(void) { … }`, `extern int shared;` | Yes. A use in the same file jumps to it. | Works | `all.def.lexical-scope-jump` |
-| Prototype | `int helper(void);` | Yes. With its definition in the same file, a use gives a list of both, not a jump. | Works<br>Gap, to fix | `c.def.top-level-kinds`<br>`c.def.prototype-and-definition-listed` |
+| Prototype | `int helper(void);` | Yes. With its definition in the same file, a use gives a list of both, not a jump. | Works<br>Gap, to fix | `c.def.top-level-kinds`<br>`c.def.prototype-and-definition-listed` [#318](https://github.com/JosephWest2/review_master/issues/318) |
 | Struct, union or enum with a body | `struct Point { int x; };` `union Value { int i; };` | Yes. `struct Point origin;` and `union Value v;` jump to it. | Works | `c.def.top-level-kinds` |
 | Forward declaration | `struct S;` | No. It is a use of `S`, not a declaration. | Works | `c.def.top-level-kinds` |
 | Typedef | `typedef int Count;` | Yes. `Count total;` jumps to it. | Works | `c.def.top-level-kinds` |
-| Typedef with the same name as its struct | `typedef struct Foo { int x; } Foo;` | Both are declarations, so `Foo` gives a list of two items on the same line. | Gap, to fix | `c.def.typedef-struct-same-name` |
-| Enum constant | `enum Color { RED };` | Yes, but every use gives a list, even in the same file. | Gap, to fix | `c.def.enum-constants` |
+| Typedef with the same name as its struct | `typedef struct Foo { int x; } Foo;` | Both are declarations, so `Foo` gives a list of two items on the same line. | Gap, to fix | `c.def.typedef-struct-same-name` [#318](https://github.com/JosephWest2/review_master/issues/318) |
+| Enum constant | `enum Color { RED };` | Yes, but every use gives a list, even in the same file. | Gap, to fix | `c.def.enum-constants` [#354](https://github.com/JosephWest2/review_master/issues/354) |
 | Field | `struct P { int x; };` | Yes. Uses give a list (see uses below). | Works | `c.def.top-level-kinds` |
 | Nested struct field and bit-field | `struct Outer { struct Inner { int depth; } in; int bits : 3; };` | Yes. `o->in.depth` and `o->bits` give a list of one. | List | `c.mem.member-access-ranked` |
-| Constant of an anonymous enum | `enum { MAX_ITEMS = 8 };` | Yes. A use gives a list of one. | Gap, to fix | `c.def.enum-constants` |
+| Constant of an anonymous enum | `enum { MAX_ITEMS = 8 };` | Yes. A use gives a list of one. | Gap, to fix | `c.def.enum-constants` [#354](https://github.com/JosephWest2/review_master/issues/354) |
 | Macro | `#define LIMIT 10`, `#define SQ(x) ((x) * (x))` | Yes. `LIMIT` and `SQ(y)` jump to the `#define` in the same file. A macro parameter inside the body gets nothing. | Works<br>Not supported | `c.def.top-level-kinds`<br>`c.def.macros-not-expanded` |
 | Global variable | `int counter;` | Yes. A use in the same file jumps to it. | Works | `all.def.lexical-scope-jump` |
 | Local variable | `int count = sizeof(count), next = sizeof(count);` | Yes, from the end of its own declarator, so its own initializer already sees it. | Works | `c.def.declarator-visibility` |
 | Parameter | `int twice(int n) { return n * 2; }` | Yes. `n` in the body jumps to the parameter. | Works | `all.def.lexical-scope-jump` |
-| Callback parameter | `int count; int run(int (*cb)(int count)) { return count; }` | In a `.c` file the callback's `count` covers the whole function, so the `count` in the body jumps to it instead of the global. In a `.cpp` file it jumps to the global. | Wrong, to fix | `c.def.callback-parameters-in-c` |
+| Callback parameter | `int count; int run(int (*cb)(int count)) { return count; }` | In a `.c` file the callback's `count` covers the whole function, so the `count` in the body jumps to it instead of the global. In a `.cpp` file it jumps to the global. With a parameter of the same name after the callback (`void each(void (*cb)(int count), int count)`), `count` in the body is a list of both. | Wrong, to fix | `c.def.callback-parameters-in-c` [#301](https://github.com/JosephWest2/review_master/issues/301) |
 | Declarations in `#ifdef` branches | `#ifdef A void work(){} #else void work(){} #endif` | Every branch is kept, so a use gives a list of both. Build flags are not evaluated. | List | `c.def.ifdef-branches-listed` |
 | Names a macro creates | `#define DECLARE(n) int n;` then `DECLARE(counter); counter++;` | No. `counter` gets nothing, or a list of unrelated names spelled the same. † | Not supported | `c.def.macros-not-expanded` |
 
@@ -58,7 +58,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | --- | --- | --- | --- | --- |
 | Quoted include | `#include "dep.h"` | Names declared directly in `dep.h` resolve, relative to the including file. Includes of includes are not followed, and include paths are not read. | Works | `c.imp.quoted-include` |
 | Angle-bracket include | `#include <stdio.h>` | Not read. | Not supported | `c.imp.angle-include-and-system-names` |
-| File extensions | `.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.ipp`, `.C`, `.H` | Navigation in these files. `.tcc`, `.inl`, `.inc`, `.cppm` and headers with no extension get none. † | Limit | `c.def.file-extensions` |
+| File extensions | `.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.ipp`, `.C`, `.H` | Navigation in these files. Other C++ file types are on the [C++ page](cpp.md#highlighting-and-files). | Works | `c.def.file-extensions` |
 | A lowercase `.h` header | `inline int f(int x) { … }` in `a.h` | Navigation reads it as C or C++ by its content. | Works | `c.def.header-grammar-choice` |
 
 ## Documentation on hover
@@ -68,9 +68,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | Doxygen and plain comments above | `//! Reads.` above `int read();` | The comment text. `///`, `//!` and `/*!` count, and so does any plain `//` or `/* */` comment directly above. | Works | `c.doc.doxygen-markers` |
 | Several names in one declaration | `int a, b;` | Names on the first line share the comment above. A name on a later line shows only its own comment. | Works | `c.doc.first-line-declarators-share` |
 | A typedef with several names | `/// Shared.` `typedef int First,` `*read;` | The comment is shared until a comment or blank line interrupts. | Works | `c.doc.typedef-alias-list` |
-| A comment inside a declaration | `/// Outer.` `unsigned` `/// Near.` `long read;` | The nearest comment wins. A blank line inside the declaration gives no text. | To be removed | `c.doc.comments-inside-declaration` |
+| A comment inside a declaration | `/// Outer.` `unsigned` `/// Near.` `long read;` | The nearest comment wins. A blank line inside the declaration gives no text. | To be removed | `c.doc.comments-inside-declaration` [#342](https://github.com/JosephWest2/review_master/issues/342) |
 | A very deeply nested declarator |  | A card without text. | Works | `c.doc.declarator-search-limit` |
-| A trailing member comment | `int count; ///< Number of items.` | Not read. The member gets no text. † | Gap, to fix | `c.doc.trailing-member-doc` |
+| A trailing member comment | `int count; ///< Number of items.` | Not read. The member gets no text. † | Gap, to fix | `c.doc.trailing-member-doc` [#312](https://github.com/JosephWest2/review_master/issues/312) |
 | `clang-format` comments | `// clang-format off` between the doc and `int read();` | Skipped, so the doc above shows. | Works | `c.doc.clang-format-directive` |
 | Lint comments | `// NOLINTNEXTLINE(bugprone-x)` above `int read();` | Shown as text, or added to the doc above. † | Limit | `c.doc.nolint-not-skipped` |
 
@@ -79,4 +79,4 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | C source | `constexpr int f(){ return 42; }` | Coloured. | Works | `c.hl.upstream-query` |
-| A `.h` file with C++ in it | `namespace a { template<class T> class B {}; }` in `x.h` | Always coloured as C, so C++ syntax loses colour, although navigation reads it as C++. † | Gap, to fix | `c.hl.header-uses-c-query` |
+| A `.h` file with C++ in it | `namespace a { template<class T> class B {}; }` in `x.h` | Always coloured as C, so C++ syntax loses colour, although navigation reads it as C++. † | Gap, to fix | `c.hl.header-uses-c-query` [#316](https://github.com/JosephWest2/review_master/issues/316) |

@@ -28,7 +28,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | Type in a namespace | `namespace App.UI;` and `namespace App { namespace UI { } }` | Yes. Block, nested, dotted and file-scoped namespaces are the same namespace across files. | Works | `cs.def.namespace-declarations` |
 | Generic types of different arity | `Panel` and `Panel<T>`, `typeof(Pair<,>)` | Different types. A use jumps to the one with the matching number of type arguments. | Works | `cs.def.type-arity` |
 | Type parameter | `class Test<T> { void Run() { _ = typeof(T); } }` | Yes, and it hides an outer type of the same name. | Works | `cs.def.type-parameters` |
-| `file` class | `file class Local {}` | Yes, visible in its own file only. | To be removed | `cs.def.file-local-types` |
+| `file` class | `file class Local {}` | Yes, visible in its own file only. | To be removed | `cs.def.file-local-types` [#339](https://github.com/JosephWest2/review_master/issues/339) |
 | Partial type | `partial class Panel` in two files | One type. A member declared in one part jumps. A member both parts declare gives a list. | List | `cs.def.partial-types` |
 | Escaped identifiers | `@Open`, `Open` and `\U0000004F` | The same name. | Works | `cs.def.escaped-identifiers` |
 | Local, parameter, loop variable and local function | `void Run(T x) { int local = 3; Use(local); }` | Yes, ahead of members. A local is hidden in its own initializer. | Works | `cs.def.locals-and-parameters` |
@@ -36,14 +36,14 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | Pattern and `out` variables | `if (int.TryParse(s, out var n)) return n;` | Yes, in the pattern's scope. | Works | `cs.def.pattern-and-out-variables` |
 | Variables in conditions and unbraced statements | `lock (this) int.TryParse("4", out var n);` | A condition variable lasts to the end of the block. A local in an unbraced statement ends with it. | Works | `cs.def.condition-and-embedded-statement-scopes` |
 | Locals in `switch` sections | `case 0: var count = 3; break; default: count = 7;` | Unbraced sections share the switch block. Case patterns and guards bind in their own section. | Works | `cs.def.switch-sections` |
-| LINQ range variables | `from n in xs join i in ys on n equals i` | Yes, after their clause. `into` starts a new set. | To be removed | `cs.def.linq-range-variables` |
+| LINQ range variables | `from n in xs join i in ys on n equals i` | Yes, after their clause. `into` starts a new set. | To be removed | `cs.def.linq-range-variables` [#339](https://github.com/JosephWest2/review_master/issues/339) |
 | Catch variable | `catch (Exception problem) when (Check(problem)) { }` | Yes, in the filter and the handler. | Works | `cs.def.catch-parameter-and-filter` |
 | `using` and `fixed` resources | `{ using var s = Open(); s.Flush(); }` | Yes, for the statement, or to the end of the block for `using var`. | Works | `cs.def.using-and-fixed-resources` |
 | Lambda and anonymous method parameters | `Func<string,string> echo = value => value + this.value;` | Yes, inside the lambda. | Works | `cs.def.lambda-and-anonymous-method-parameters` |
 | `value` in a setter and `field` in a property | `set => this.value = value;` | No declaration: nothing. | Works | `cs.def.accessor-value-and-field` |
 | Declarations under `#if` | `#if NET8_0 class Shim {} #else class Shim {} #endif` | Every branch is kept: a list when both declare. A declaration only in an inactive branch still jumps. † | List | `cs.def.conditional-compilation` |
-| Delegates, events with accessors, and some parameters | `record P(int X); … p.X`, operator and indexer parameters | No. Nothing or a list. † | Gap, to fix | `cs.def.undeclared-member-kinds` |
-| Primary-constructor parameter | `class Svc(int logger) { private readonly int logger = logger; }` | The initializer's `logger` jumps to the field, not the parameter. | Wrong, to fix | `cs.def.primary-constructor-parameter` |
+| Delegates, events with accessors, and some parameters | `record P(int X); … p.X`, operator and indexer parameters | No. Nothing or a list. † | Gap, to fix | `cs.def.undeclared-member-kinds` [#347](https://github.com/JosephWest2/review_master/issues/347) |
+| Primary-constructor parameter | `class Svc(int logger) { private readonly int logger = logger; }` | The initializer's `logger` jumps to the field, not the parameter. | Wrong, to fix | `cs.def.primary-constructor-parameter` [#357](https://github.com/JosephWest2/review_master/issues/357) |
 | Members a source generator creates | `[ObservableProperty] string name;` then `Name = "x";` | No. Generated files committed to the repository are read. † | Not supported | `cs.def.source-generated-members` |
 
 ## Uses
@@ -51,19 +51,20 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | A simple name | `namespace Domain.View { class App { Model m; } }` | Jump to the declaration the compiler would find through enclosing types, namespaces, aliases and `using`s. With a base class in play, a list. | Works | `cs.def.enclosing-type-and-namespace-lookup` |
-| An attribute | `[JsonProperty("id")]` with `class JsonPropertyAttribute` | Nothing, or unrelated names: the `Attribute` suffix is not added. `[JsonPropertyAttribute]` jumps. † | Gap, to fix | `cs.def.attribute-names` |
-| A named argument or initializer member | `Foo(count: count)`, `new W { Name = Name }` | The label and the member jump to a local or parameter of the same name. | Wrong, to fix | `cs.def.named-arguments-and-initializer-members` |
+| An attribute | `[JsonProperty("id")]` with `class JsonPropertyAttribute` | Nothing, or unrelated names: the `Attribute` suffix is not added. `[JsonPropertyAttribute]` jumps. † | Gap, to fix | `cs.def.attribute-names` [#347](https://github.com/JosephWest2/review_master/issues/347) |
+| A named argument or initializer member | `Foo(count: count)`, `new W { Name = Name }` | The label and the member jump to a local or parameter of the same name. | Wrong, to fix | `cs.def.named-arguments-and-initializer-members` [#305](https://github.com/JosephWest2/review_master/issues/305) |
 | `this.X` | `this.Paint(3)` in `partial class Panel` | Jump to the member in any part, or a list of overloads. | Works | `cs.mem.this-member` |
 | A method call on a variable of a declared type | `void F(Widget p) { p.Draw(); }`, `Widget w = new Widget(); w.Draw();` | A list of every `Draw`, with `Widget`'s first when the type is written as a plain name. Never a jump. | List | `cs.mem.receiver-member-list` |
-| A method call on a nullable type | `void G(Widget? q) { q?.Draw(); }` | A list of every `Draw`, in no particular order of type. | Gap, to fix | `cs.mem.nullable-receiver-type` |
+| A method call on a nullable type | `void G(Widget? q) { q?.Draw(); }` | A list of every `Draw`, in no particular order of type. | Gap, to fix | `cs.mem.nullable-receiver-type` [#327](https://github.com/JosephWest2/review_master/issues/327) |
 | A method call on a `var` variable | `var reader = new JsonTextReader(sr); reader.Read();` | A list with no ordering by type. | List | `cs.mem.var-type-inference` |
-| A static member, enum member or `?.` call | `Widget.Make()`, `obj?.M()` | A list, even with one candidate. `Widget.Make()` does not put `Widget`'s members first. | List | `cs.mem.receiver-member-list`<br>`cs.mem.static-call-ordering` |
+| A `?.` call | `obj?.M()` | A list, even with one candidate. | List | `cs.mem.receiver-member-list` |
+| A static member or enum member through its type | `Widget.Make()`, `Color.Red` | A list, even with one candidate, without `Widget`'s members first. | Gap, to fix | `cs.mem.named-type-access` [#371](https://github.com/JosephWest2/review_master/issues/371) |
 | A name in a class with a base class | `class Child : Parent { void Run() { Render(); } }` | A list of the class's own and possibly inherited candidates, when another type also declares the name. Without a base class, a jump. | List | `cs.mem.inherited-members-base-list` |
 | `base.M()` | `base.Print();` in `class Panel : Parent` | A list by name, including the class's own `Print`. | List | `cs.mem.base-chain-tracing` |
 | An overloaded method | `Render(1)` with `Render(int)` and `Render(double)` | A list of every overload. `new Foo(1)` jumps to the type. | List | `cs.mem.overload-resolution` |
 | A call with explicit type arguments | `Price<int>()` | Jump when one method has that many type parameters, a list otherwise. | List | `cs.mem.explicit-type-arguments` |
-| `this.M(…)` with extension methods | `this.Render("a")` with `Render(int)` and `Render(this Canvas, string)` | The arguments are counted against the methods and extension methods. A list, possibly with extensions for other types. | Works | `cs.mem.extension-methods-on-this` |
-| C# 14 extension blocks | `extension<T>(Canvas<T> c) { public void Render(string v) {} }` | Their methods appear in lists as extension methods. | To be removed | `cs.mem.extension-blocks` |
+| `this.M(…)` with extension methods | `this.Render("a")` with `Render(int)` and `Render(this Canvas, string)` | The arguments are counted against the methods and extension methods. A list, possibly with extensions for other types. `this.Render()` with a parameterless `Render()` jumps to it. | Works | `cs.mem.extension-methods-on-this` |
+| C# 14 extension blocks | `extension<T>(Canvas<T> c) { public void Render(string v) {} }` | Their methods appear in lists as extension methods. | To be removed | `cs.mem.extension-blocks` [#339](https://github.com/JosephWest2/review_master/issues/339) |
 
 ## `using` directives
 
@@ -81,8 +82,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| XML doc comments | `/// <summary>Reads.</summary>` | The text with its tags, as typed. | Gap, to fix | `cs.doc.xml-doc-raw` |
-| Generated-file headers | `// <auto-generated />` | Not shown. | To be removed | `cs.doc.notice-auto-generated` |
+| XML doc comments | `/// <summary>Reads.</summary>` | The text with its tags, as typed. | Gap, to fix | `cs.doc.xml-doc-raw` [#331](https://github.com/JosephWest2/review_master/issues/331) |
+| Generated-file headers | `// <auto-generated />` | Not shown. | To be removed | `cs.doc.notice-auto-generated` [#341](https://github.com/JosephWest2/review_master/issues/341) |
 
 ## Highlighting
 
