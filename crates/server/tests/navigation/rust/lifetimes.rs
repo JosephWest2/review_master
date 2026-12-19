@@ -5,16 +5,18 @@
 // declaration nor a use should land on the parameter.
 fn first<'s>(s: &'s str) -> &'s str {
 //        ^ def lifetime
-//        ^ nothing; known failure: gets jump param
+//        ^ jump lifetime; known failure: gets jump param
 //           ^ def param
-//                ^ jump lifetime or nothing; known failure: gets jump param
-//                            ^ jump lifetime or nothing; known failure: gets jump param
+//                ^ jump lifetime; known failure: gets jump param
+//                            ^ jump lifetime; known failure: gets jump param
     s
 //  ^ jump param
 }
 
-// Control: a lifetime that shares no name with a parameter.
+// Control: a lifetime that shares no name with a parameter. Today it gets
+// nothing, not a wrong jump.
 fn second<'a>(text: &'a str) -> &'a str {
-//                    ^ nothing
+//         ^ def lifetime-a
+//                    ^ jump lifetime-a; known failure: gets nothing
     text
 }
