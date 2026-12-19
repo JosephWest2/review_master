@@ -6,15 +6,15 @@ documents under `docs/` hold what the code cannot say: what a person can do in e
 brief; requirements a change must keep and the reasons that matter; decisions; measurements
 against the budgets; and what is decided about work not yet built. `docs/roadmap.md`
 distinguishes current features from future work. The MVP acceptance flow is in
-`desktop/acceptance.mjs` and results are in `docs/measurements.md`. Standalone questions,
+`desktop/acceptance.mjs` and results are in `docs/budgets.md`. Standalone questions,
 decisions, plans and other review types are out of scope for now (D34).
 
 ## Building it
 
 - Work is planned and tracked in GitHub issues. The MVP is issue #1, which lists the work items in
   order, what "done" means, and the choices the MVP is built on. Several of those choices are still
-  marked as proposed in `docs/decisions.md`. Build on them as issue #1 says, and keep each behind
-  an interface where that is cheap.
+  marked as proposed in `docs/decisions/README.md`. Build on them as issue #1 says, and keep each
+  behind an interface where that is cheap.
 - One issue is one pull request. The branch name describes the work and carries no tool or vendor
   prefix. The pull request says `Closes #N`, what was built, how it was tested, and anything the
   design left open that had to be decided.
@@ -25,7 +25,8 @@ decisions, plans and other review types are out of scope for now (D34).
 - Behaviour comes with tests, and the checks named in the issue pass before a pull request is
   opened. Measurements that an issue asks for go in the pull request as numbers.
 - The installed app uses Git 2.36 or newer for repositories. Keep compilers, language
-  servers and project toolchains out of the runtime requirements. See `docs/zero-setup.md`.
+  servers and project toolchains out of the runtime requirements. See
+  `docs/requirements.md#out-of-the-box`.
 - Keep machine names, user names and home directory paths out of commits, issues and pull
   requests.
 
@@ -159,8 +160,8 @@ under 6. A page that outgrows that is usually holding something the code already
 
 ## The design
 
-- Technology choices are proposals until `docs/decisions.md` marks them accepted. A measurement is
-  what changes one.
+- Technology choices are proposals until `docs/decisions/README.md` marks them accepted. A
+  measurement is what changes one.
 - This repository is public, at `github.com/JosephWest2/review_master`, under the Apache License 2.0.
   Work is planned and tracked in its GitHub issues.
 - Diagrams are Mermaid blocks inside the markdown. Use only `flowchart`, `sequenceDiagram`,
@@ -169,32 +170,33 @@ under 6. A page that outgrows that is usually holding something the code already
 - State each fact in one document and link to it from others. When a change alters a requirement
   or a decision, update the document that states it.
 - The unit is a snapshot of the code, and a comparison is optional. Nothing in the viewer, the
-  index or the assistant may assume a diff exists. See D13 in `docs/decisions.md`.
+  index or the assistant may assume a diff exists. See D13 in `docs/decisions/README.md`.
 - The answers a review offers are set by its submission. Do not build anything around a fixed
   pair such as accept and reject, or around a verdict on each file. See D18 in
-  `docs/decisions.md`.
+  `docs/decisions/README.md`.
 - Keep the existing boundary between the review store and Git when it helps with code reviews.
-  Design new interfaces around actual code review and exploration needs. See D34 and
-  `docs/extensibility.md`.
+  Design new interfaces around actual code review and exploration needs. See D34 in
+  `docs/decisions/README.md`.
 - Everything works with no configuration. A change that adds a required setting, a required
-  install or a first-run question needs a default that removes it. See `docs/zero-setup.md`.
+  install or a first-run question needs a default that removes it. See
+  `docs/requirements.md#out-of-the-box`.
 - MCP and the `rvw` command line are both first-class interfaces for agents. The command line
   offers every operation. MCP offers the ones an agent uses during a session. Do not describe an
   agent operation as available through MCP only, and list any new operation in the table in
-  `docs/mcp-api.md` that says which are where.
+  `docs/agents.md` that says which are where.
 - Keep mechanism and behaviour apart. Mechanisms (tools, events, the stored model) are fixed and
   few. What agents are told, what answers a review offers and what the defaults are belong in
-  configuration, where a person can change them. See D19 in `docs/decisions.md`.
+  configuration, where a person can change them. See D19 in `docs/decisions/README.md`.
 - Every setting is declared in the settings registry, so that it can be found and changed by an
   agent. Do not design a behaviour that is tunable only through the UI or only through a file. See
-  `docs/configuration.md`.
+  D12 in `docs/decisions/README.md`.
 - Anything written for agents to read or call (tool descriptions, guidelines, errors, prompts,
   schemas) assumes capable, trustworthy agents. State the goal and the reason, and leave the
   method to the agent. Add a rule only for a problem seen repeatedly, and prefer removing rules
-  to adding them. See D17 in `docs/decisions.md`.
+  to adding them. See D17 in `docs/decisions/README.md`.
 - Describe behaviour the way an application has it, not the way a legal document words it. "The
   assistant is off until you set up a connection" is the style. Consent dialogs, confirmations
   on settings and lists of things the program promises not to do are not. Settings are changed
   freely by the person and by agents, with no confirmation step (D12).
-- Performance budgets in `docs/overview.md` are requirements. A change that affects one needs a
+- Performance budgets in `docs/budgets.md` are requirements. A change that affects one needs a
   measurement.

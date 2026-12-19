@@ -48,14 +48,14 @@ You can skip this step to explore or use the CLI. For MCP, run `rvw install` onc
 It registers the local MCP server with the supported clients it finds and opens a
 browser for pairing. Restart the clients to pick up the change. Use
 `rvw install --dry-run` to preview the edits, or `rvw uninstall` to remove the entries.
-The [setup guide](docs/zero-setup.md#installation-and-browser-pairing-proposed) lists the
-files for Codex, Claude Code, Antigravity and Gemini CLI. If you manage those files with
-a dotfile manager, keep the entries in its source too.
+The preview names each file it would change for Codex, Claude Code, Antigravity and
+Gemini CLI. If you manage those files with a dotfile manager, keep the entries in its
+source too.
 
 Ask an agent to submit the change with a short reading list, explain why each range matters
 and wait for feedback. An agent can also show a location, create a guided tour or leave
-annotations in the open viewer. The [agent reference](docs/mcp-api.md) covers MCP and the
-equivalent commands.
+annotations in the open viewer. The [agent reference](docs/agents.md) says which operations
+MCP and the command line offer.
 
 ## Try it
 
@@ -93,44 +93,40 @@ the returned `url` in a paired browser.
 - Point at a resolved name to see its signature and any documentation attached to its
   definition. The card appears beside the source or above it in a narrow pane.
   Press `g` to follow the name, `v` to peek and `w` for uses. Press `Alt-Left` to go back.
-  Ambiguous matches open a ranked list. The [navigation guide](docs/code-intelligence.md)
-  describes the limits.
+  Ambiguous matches open a ranked list.
 - Press `x` to check off the current reading item and advance. The eye hides or shows read items.
 - For Markdown, choose **Source** to comment. Point at a line or select text, press `c`,
   type a comment and post with `Ctrl-Enter`. An agent can reply while you keep reading.
 - In **Summary**, choose **Make informational** to let the agent continue or **Make
   blocking** to ask it to wait. You can also ask the agent to change the
-  [mode](docs/mcp-api.md#amend_review). The offered answers stay the same.
+  [mode](docs/agents.md#which-operations-are-where). The offered answers stay the same.
 - Choose an answer from the review. You have a short time to undo. Expand **Resolved** in the launcher
   to reopen a review and use **Revision** to read an earlier submission.
 
 Closing the window leaves the local daemon running. Use `rvw stop` to stop it.
 For a browser-only build, `make build` produces `target/release/rvw` with the client embedded.
 See [development and tests](AGENTS.md#development) and the
-[measured performance and limitations](docs/measurements.md).
+[performance budgets](docs/budgets.md).
 
 The current scope is code review and exploration. The built-in assistant and dictation are
 [future work](docs/roadmap.md). You can use your existing coding agent today.
 
 ## Documents
 
-The overview links the working viewer to the longer-term design. The roadmap separates them.
+For what is built, the code and its tests are the source of truth. The documents hold what the
+code cannot say; [docs/README.md](docs/README.md) maps them.
 
 | Document | What it covers |
 | --- | --- |
-| [docs/overview.md](docs/overview.md) | Architecture, scope and performance budgets |
-| [docs/measurements.md](docs/measurements.md) | Results on Git and Rust, methods and budgets missed |
-| [docs/review-model.md](docs/review-model.md) | Reviews, reading lists and sections, blocking and non-blocking modes, comments, revisions |
-| [docs/mcp-api.md](docs/mcp-api.md) | MCP tools and the equivalent `rvw` commands, with example payloads, and how feedback reaches agents |
-| [docs/code-intelligence.md](docs/code-intelligence.md) | Reading git without a checkout, diffing, highlighting, go-to-definition in tiers |
-| [docs/ui.md](docs/ui.md) | Layout, the code viewer, pointing and keys, search, commenting |
-| [docs/zero-setup.md](docs/zero-setup.md) | What "works out of the box" means, and the default that removes each piece of setup |
-| [docs/configuration.md](docs/configuration.md) | Settings, history and undo through the CLI and viewer, and the agent settings tools |
-| [docs/assistant.md](docs/assistant.md) | Agent tools for location lists, tours and annotations, and the planned assistant |
-| [docs/voice.md](docs/voice.md) | Dictating comments and questions, and how speech providers are chosen |
-| [docs/extensibility.md](docs/extensibility.md) | How the review store and the code snapshot layer fit together |
-| [docs/decisions.md](docs/decisions.md) | Architecture decisions, alternatives and open questions |
-| [docs/roadmap.md](docs/roadmap.md) | Current features, original milestones and open questions |
+| [docs/overview.md](docs/overview.md) | What it is, its priorities, scope and the ideas it rests on |
+| [docs/using.md](docs/using.md) | What a person can do today |
+| [docs/agents.md](docs/agents.md) | Which operations MCP and `rvw` offer, and the limits an agent can hit |
+| [docs/requirements.md](docs/requirements.md) | Requirements a change must keep |
+| [docs/security.md](docs/security.md) | Trust boundaries and the code that enforces each |
+| [docs/budgets.md](docs/budgets.md) | Performance budgets with their latest numbers |
+| [docs/roadmap.md](docs/roadmap.md) | What works today, what is next and open questions |
+| [docs/planned.md](docs/planned.md) | What is decided about work not yet built |
+| [docs/decisions/](docs/decisions/README.md) | Decisions D1–D35, with status, reasons and alternatives |
 
 ## The idea in one diagram
 

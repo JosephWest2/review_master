@@ -1,7 +1,7 @@
 # Mockups
 
-Pictures for choosing a direction, not a specification. Where a mockup and [ui.md](../ui.md)
-disagree, ui.md is right.
+Pictures for choosing a direction, not a specification. Where a mockup and the client disagree,
+the client is right.
 
 The PNGs live in Git LFS. If a local image opens as a short text file, run
 `git lfs install --local` and `git lfs pull` at the repository root. The HTML versions
@@ -10,7 +10,7 @@ can be opened directly.
 ## Round 4: a right panel that can be put away
 
 The owner asked for the right panel back, as something that collapses
-([D26](../decisions.md#d26-a-right-panel-that-can-be-put-away)). Three things need a home: a chat
+([D26](../decisions/reading.md#d26-a-right-panel-that-can-be-put-away)). Three things need a home: a chat
 with the assistant, which can also write a reading list; the note for the open file; and the
 summary of the whole review. Each screen puts them somewhere different.
 
@@ -56,7 +56,7 @@ The same arrangement with both sides open.
 The second of the two pickers, open: a title, a search field, *None*, and the branch names. Two
 small pickers replace "at review head 4b77, compared with review base 9c1e" in every screen of
 this round
-([D29](../decisions.md#d29-a-compact-comparison-control-that-agents-can-set)).
+([D29](../decisions/reading.md#d29-a-compact-comparison-control-that-agents-can-set)).
 
 ![Comparison control open](c6-comparison-control-open.png)
 
@@ -66,7 +66,7 @@ this round
 
 The switch between all files and changed files is gone from every screen of this round. In its
 place is a *Filter* button, shown here with the original four filters on. The reader also has Lacks
-([D30](../decisions.md#d30-file-filters-in-the-explorer)).
+([D30](../decisions/reading.md#d30-file-filters-in-the-explorer)).
 
 ![C7](c7-file-filters-open.png)
 
@@ -76,7 +76,7 @@ place is a *Filter* button, shown here with the original four filters on. The re
 
 A *Summary* button beside the answers shows and hides the summary. It opens at the top right,
 over the assistant and part of the code, and leaves the header alone
-([D26](../decisions.md#d26-a-right-panel-that-can-be-put-away)). C3 and the screens after it
+([D26](../decisions/reading.md#d26-a-right-panel-that-can-be-put-away)). C3 and the screens after it
 carry the button and no longer have the card over the code. The line above the code now holds
 only the note and its expand control: the owner dropped "HIGH, 1 of 5" from it.
 
@@ -87,7 +87,7 @@ only the note and its expand control: the owner dropped "HIGH, 1 of 5" from it.
 ### C9. Sections the agent named
 
 A reading list whose sections are the author's own, in place of high, medium and low
-([D32](../decisions.md#d32-the-sections-of-a-reading-list-are-free-form)). There is one level
+([D32](../decisions/reviews.md#d32-the-sections-of-a-reading-list-are-free-form)). There is one level
 of sections, every item has a checkbox, and the eye in the header hides the items already
 checked off. A first drawing had lists inside sections, which the owner did not want.
 
@@ -106,7 +106,7 @@ The assistant has just written the reading list.
 ## Round 3: one list or a launcher, and plain boxes
 
 After round 2 the owner dropped the sidebar tabs and asked to see two ways of moving between
-reviews side by side ([D25](../decisions.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
+reviews side by side ([D25](../decisions/reviews.md#d25-one-list-of-everything-and-plain-comment-and-question-boxes)).
 Both keep everything from round 2. New in every screen: `c` opens a comment box and `q` a question
 box, and neither has anything to choose. There is no must-fix colour any more.
 
@@ -156,7 +156,7 @@ The review screen that goes with it. The code gets the width the rail would have
 ## Round 2: variants of Workbench
 
 The owner chose Workbench from round 1 and asked for changes
-([D24](../decisions.md#d24-solid-code-a-plain-header-and-a-curated-reading-list)). Every screen in
+([D24](../decisions/reading.md#d24-solid-code-a-plain-header-and-a-curated-reading-list)). Every screen in
 this round has them:
 
 - The code is solid. Threads, drafts and annotations are markers, and what they hold opens over

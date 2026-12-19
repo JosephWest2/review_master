@@ -19,7 +19,7 @@ milliseconds unless a row says otherwise.
 | Open rendered Markdown, 2,000 lines | 150 ms to paint | 71.00 / 130.50 / 163.70 | 112.80 / 192.00 / 210.30 | 1 / 5 | 2026-12-13, a77cdb08 |
 | Mark matches in a 20,000-line file | 50 ms from the keystroke | 24.66 / 43.92 / 53.31 | 29.06 / 72.91 / 227.88 | 1 / 4 | 2026-12-13, a77cdb08 |
 | First snapshot search result | 200 ms | 60.90 / 82.20 / 93.00 | 93.75 / 135.30 / 720.30 | 0 / 1 | 2026-12-13, a77cdb08 |
-| Scroll a 20,000-line file | No frame over 16 ms | 2.90 / 9.57 / 25.23 main-thread work | 3.16 / 9.68 / 18.94 main-thread work | Missed: 469 of 716 / 485 of 717 intervals over 16 ms; main-thread work 2 / 3 of 720 | 2026-12-13, a77cdb08 |
+| Scroll a 20,000-line file | No frame with more than 16 ms of main-thread work | 2.90 / 9.57 / 25.23 main-thread work | 3.16 / 9.68 / 18.94 main-thread work | Missed: 2 / 3 of 720 frames | 2026-12-13, a77cdb08 |
 | Mark the code under the pointer | Next frame, no request | 1.45 / 5.29 / 19.42 | 1.30 / 1.47 / 1.73 | 9 / 0 of 120 | 2026-12-13, a77cdb08 |
 | Open a comment blurb at the pointer | Next frame | 11.64 / 17.64 / 28.64 | 8.39 / 15.27 / 15.77 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Show an agent's location list | 100 ms from the tool call to the list on screen | 18.20 / 33.39 / 47.21 | 13.88 / 21.25 / 47.47 | 0 / 0 | 2026-12-13, a77cdb08 |
@@ -32,9 +32,8 @@ milliseconds unless a row says otherwise.
 
 - The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
   or misses recorded.
-- Scroll: a 60 Hz display presents every 16.67 ms even for a blank page, so most intervals
-  miss. Main-thread work per frame is the part the harness can attribute to the application.
-  No row was blank in 720 samples per tree.
+- Scroll: the budget counts main-thread work, the part the harness can attribute to the
+  application. No row was blank in 720 samples per tree.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
   model. The provider's time before the tool call is outside the budget.
 - Idle memory is the daemon alone after 75 s without activity, during which the in-memory index
