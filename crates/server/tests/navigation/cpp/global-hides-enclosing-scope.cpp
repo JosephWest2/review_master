@@ -61,3 +61,6 @@ struct Ref { int x; int& get(); };
 int& Ref::get() { return x; }
 //                       ^ jump refx
 
+namespace outer { int helper(); namespace sib {} int f() { return helper(); } }
+//                    ^ def outer-helper
+//                                                                ^ jump outer-helper

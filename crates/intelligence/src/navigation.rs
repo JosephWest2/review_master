@@ -247,7 +247,8 @@ pub struct Symbols {
 struct CppScopes {
     // The qualifiers of each out-of-line function body, outermost first.
     bodies: Vec<(std::ops::Range<u32>, Name)>,
-    namespaces: Vec<(std::ops::Range<u32>, Name)>,
+    // Each with the index of the namespace around it.
+    namespaces: Vec<(std::ops::Range<u32>, Name, Option<usize>)>,
     // Each class or namespace name with its range and whether it is a
     // namespace, or None when the file has more than one by that name.
     scopes: HashMap<Name, Option<(std::ops::Range<u32>, bool)>>,

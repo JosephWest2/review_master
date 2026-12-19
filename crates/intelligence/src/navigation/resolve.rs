@@ -104,9 +104,22 @@ impl File {
         let end = cpp.bodies.partition_point(|(r, _)| r.start <= n.byte);
         let bodies = cpp.bodies[..end].iter().rev();
         let bodies = bodies.take_while(|(r, _)| r.contains(&n.byte));
-        let namespaces = cpp.namespaces.iter().rev();
-        let namespaces = namespaces.filter(|(r, _)| r.contains(&n.byte));
-        bodies.chain(namespaces).map(|(_, s)| s.as_ref())
+        let bodies = bodies.map(|(_, s)| s.as_ref());
+        // The last namespace opened before the use, or one around it.
+        let mut next = cpp
+            .namespaces
+            .partition_point(|(r, ..)| r.start <= n.byte)
+            .checked_sub(1);
+        let namespaces = std::iter::from_fn(move || {
+            while let Some((r, s, parent)) = next.map(|i| &cpp.namespaces[i]) {
+                next = *parent;
+                if r.contains(&n.byte) {
+                    return Some(s.as_ref());
+                }
+            }
+            None
+        });
+        bodies.chain(namespaces)
     }
 }
 

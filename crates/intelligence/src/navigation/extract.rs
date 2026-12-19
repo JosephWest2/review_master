@@ -1907,7 +1907,13 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
     {
         let name = intern(pool, name);
         if namespace {
-            cpp.namespaces.push((range(node), name.clone()));
+            let mut parent = cpp.namespaces.len().checked_sub(1);
+            while let Some(p) =
+                parent.filter(|&p| !cpp.namespaces[p].0.contains(&range(node).start))
+            {
+                parent = cpp.namespaces[p].2;
+            }
+            cpp.namespaces.push((range(node), name.clone(), parent));
         }
         cpp.scopes
             .entry(name)
