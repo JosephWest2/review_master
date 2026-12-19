@@ -19,7 +19,7 @@ A feature that cannot work without setup is justified on this page, and its setu
 - A check-off carries the target the reader saw. If the list changed since, the check is refused
   and the reader decides again on the new list.
 - A snapshot that left anything out or holds raw filtered changes cannot satisfy a blocking gate,
-  because an approval must cover every byte that will ship. No test pins the omission case yet.
+  because an approval must cover every byte that will ship.
 - Reviews and comments saved by an earlier version stay readable after an upgrade. A person's
   record of past reviews must not be lost to a schema change.
 

@@ -1185,6 +1185,45 @@ fn agent_records_the_readers_decision_through_cli_and_mcp() {
 }
 
 #[test]
+fn gate_refuses_an_approved_snapshot_that_omitted_a_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let h = Home::repo();
+    fs::create_dir(h.root.path().join("repo/sub")).unwrap();
+    // A committed name that is not UTF-8 cannot be captured, so the snapshot omits it.
+    h.git(&["hash-object", "-w", "--stdin"]);
+    success(
+        Command::new("git")
+            .current_dir(h.root.path().join("repo"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", h.root.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["update-index", "--add", "--cacheinfo", "100644"])
+            .arg("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+            .arg(std::ffi::OsStr::from_bytes(b"omitted-\xff"))
+            .output()
+            .unwrap(),
+    );
+    h.git(&["commit", "-qm", "omitted"]);
+    let review = |mode: &str| {
+        let submitted = h.rvw(&["submit", "--head", "HEAD", "--mode", mode]);
+        let id = submitted["review_id"].as_str().unwrap().to_owned();
+        h.rvw(&["decide", &id, "--revision", "1", "--option", "approve"]);
+        (id, submitted["warnings"].clone())
+    };
+    let (omitted, warnings) = review("blocking");
+    assert_eq!(warnings[0]["code"], "paths_omitted", "{warnings}");
+    h.gate(&omitted, 1, "approve", false);
+    // The same approval of a complete snapshot passes, so only the omission denies it.
+    h.git(&["rm", "-q", "--cached", "-r", "."]);
+    h.git(&["add", "f"]);
+    h.git(&["commit", "-qm", "complete"]);
+    let (complete, warnings) = review("blocking");
+    assert_eq!(warnings, json!([]));
+    h.gate(&complete, 1, "approve", true);
+}
+
+#[test]
 fn gate_rejects_ambiguous_inputs_instead_of_matching_another_answer() {
     let h = Home::repo();
     let review = h.rvw(&["submit", "--head", "HEAD"]);
@@ -4013,6 +4052,80 @@ fn settings_stalled_keyring_has_a_deadline_and_does_not_block_submit() {
             .contains("assistant")
     );
     assert!(h.rvw(&["config", "get", "assistant.api_key"])["settings"][0]["value"].is_null());
+}
+
+// On macOS the helper would reach the user's Keychain whatever the environment.
+#[cfg(target_os = "linux")]
+#[test]
+fn settings_keys_never_fall_back_to_files_or_come_from_the_environment() {
+    let h = Home::repo();
+    let (entered, inherited) = ("entered-key-7c1e", "inherited-key-52b9");
+    // The daemon and its keyring helper see only an absent, private bus.
+    let mut command = h.command();
+    command
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", h.root.path().join("no-bus").display()),
+        )
+        .env("XDG_RUNTIME_DIR", h.root.path());
+    for name in [
+        "RVW_ASSISTANT_API_KEY",
+        "RVW_API_KEY",
+        "ASSISTANT_API_KEY",
+        "API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+    ] {
+        command.env(name, inherited);
+    }
+    let mut server = Home::foreground_with(command);
+    let value = |name: &str| h.rvw(&["config", "get", name])["settings"][0]["value"].clone();
+    let address = value("assistant.address");
+    assert!(value("assistant.api_key").is_null());
+    let mut child = h
+        .agent()
+        .args([
+            "config",
+            "set",
+            "assistant.address=https://example.invalid",
+            "assistant.api_key=-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{entered}").unwrap();
+    let result = child.wait_with_output().unwrap();
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        !result.status.success() && text.contains("Cannot update the system keyring"),
+        "{text}"
+    );
+    assert!(value("assistant.api_key").is_null());
+    assert_eq!(value("assistant.address"), address);
+    assert_eq!(h.rvw(&["config", "log"])["events"], json!([]));
+    let mut pending = vec![h.root.path().to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                let bytes = fs::read(&path).unwrap();
+                for secret in [entered, inherited] {
+                    assert!(
+                        !bytes.windows(secret.len()).any(|s| s == secret.as_bytes()),
+                        "{secret} in {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    h.stop();
+    server.wait().unwrap();
 }
 
 #[test]
