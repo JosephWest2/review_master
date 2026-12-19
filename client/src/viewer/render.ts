@@ -100,7 +100,8 @@ export function renderCode(
   let selection: Selection | undefined, drag: Point | undefined;
   let pointer: ReturnType<typeof pointerAt> | undefined;
   let fontDialog: HTMLDialogElement | undefined;
-  let scale = options.openingScale;
+  // The scale the pointer was last checked at, unset while a check is due.
+  let scale: number | undefined = options.openingScale;
   let fetching: Promise<void> | undefined,
     frame = 0;
   let previousTop: number | undefined;
@@ -459,7 +460,12 @@ export function renderCode(
   function draw(readingRow?: number, pinnedOffset = 0) {
     // A zoom can redraw the source before the sidebar takes its new
     // position. Keep the last target until we can hit-test that layout.
-    if (scale !== devicePixelRatio && !drag) pointer = undefined;
+    // A second zoom can return to the old scale before that hit test runs,
+    // so forget the scale along with the pointer.
+    if (scale !== devicePixelRatio && !drag) {
+      pointer = undefined;
+      scale = undefined;
+    }
     const viewport = host.clientHeight;
     if (height !== viewport) {
       hint.clear();
